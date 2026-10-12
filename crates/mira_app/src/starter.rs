@@ -64,6 +64,8 @@ const MUZZLE: Vec3 = Vec3::new(0.27, -0.248, -0.9);
 /// this near, it filled a quarter of the picture.
 const GUN_SIZE: f32 = 0.55;
 const BALL: f32 = 0.11;
+/// The horse's model file, by the name the asset server knows it.
+const HORSE: &str = "res/starter/horse.glb";
 
 /// The walker, the gun and the shots: add it to play the starter scene or one saved from it.
 pub struct StarterPlugin;
@@ -252,6 +254,19 @@ pub fn scene(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes
     }
     for (index, (x, z)) in [(5.0, 2.0), (6.5, 0.5), (4.0, -0.5)].into_iter().enumerate() {
         loose(format!("Ball {}", index + 1), Vec3::new(x, 0.5, z), 1.0, true, blue);
+    }
+
+    // A horse, where there is one: a model made from a photograph by TRELLIS.2, to see how
+    // such a thing looks in the engine. The file is a unit long and is not kept in the
+    // repository, so the level is the same without it.
+    if server.root().join(HORSE).exists() {
+        commands.spawn((
+            Transform::from_xyz(-1.8, 0.92, 9.0)
+                .with_rotation(Quat::from_rotation_y(1.0))
+                .with_scale(Vec3::splat(2.4)),
+            Model::new(HORSE),
+            Name::new("Horse"),
+        ));
     }
 
     // The player: a capsule that walks, the camera at its eyes, the gun in front of that.
