@@ -16,7 +16,11 @@ use crate::{
 
 /// How much room a body takes up on the ground.
 fn person_radius(person: &Person) -> f32 {
-    if person.role == Role::Child { 0.22 } else { 0.3 }
+    if person.role == Role::Child {
+        0.22
+    } else {
+        0.3
+    }
 }
 
 fn beast_radius(beast: &Beast) -> f32 {
@@ -48,16 +52,31 @@ pub fn push_out(p: &mut Vec2, radius: f32, solids: &[(Vec2, f32)]) {
             *p = *center + away.normalize_or(Vec2::X) * min;
         }
     }
-    p.x = p.x.clamp(square::WALK_MIN.x + radius, square::WALK_MAX.x - radius);
-    p.y = p.y.clamp(square::WALK_MIN.y + radius, square::WALK_MAX.y - radius);
+    p.x =
+        p.x.clamp(square::WALK_MIN.x + radius, square::WALK_MAX.x - radius);
+    p.y =
+        p.y.clamp(square::WALK_MIN.y + radius, square::WALK_MAX.y - radius);
 }
 
-pub fn separate(traffic: Option<Res<Traffic>>, mut people: Query<&mut Person>, mut beasts: Query<&mut Beast>) {
+pub fn separate(
+    traffic: Option<Res<Traffic>>,
+    mut people: Query<&mut Person>,
+    mut beasts: Query<&mut Beast>,
+) {
     let solids = solids(traffic.as_deref());
     // (position, radius, how readily it gives way): the tethered horses don't budge.
-    let mut bodies: Vec<(Vec2, f32, f32)> = people.iter_mut().map(|p| (p.position, person_radius(&p), 1.0)).collect();
+    let mut bodies: Vec<(Vec2, f32, f32)> = people
+        .iter_mut()
+        .map(|p| (p.position, person_radius(&p), 1.0))
+        .collect();
     let people_count = bodies.len();
-    bodies.extend(beasts.iter_mut().map(|b| (b.position, beast_radius(&b), if b.kind == Kind::Tethered { 0.0 } else { 1.0 })));
+    bodies.extend(beasts.iter_mut().map(|b| {
+        (
+            b.position,
+            beast_radius(&b),
+            if b.kind == Kind::Tethered { 0.0 } else { 1.0 },
+        )
+    }));
     for _ in 0..3 {
         for i in 0..bodies.len() {
             for j in i + 1..bodies.len() {

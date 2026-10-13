@@ -96,7 +96,8 @@ impl ShaderLibrary {
 
     /// Adds a module from text.
     pub fn add_text(&mut self, name: &str, text: impl Into<String>) -> &mut Self {
-        self.modules.insert(name.to_owned(), Source::Text(text.into()));
+        self.modules
+            .insert(name.to_owned(), Source::Text(text.into()));
         self
     }
 
@@ -107,7 +108,13 @@ impl ShaderLibrary {
     /// Puts a shader together: its imports taken in, the parts kept that `defines` asks
     /// for, and `enable` lines moved to the top.
     pub fn compose(&self, source: &str, defines: &[&str]) -> Result<String, ComposeError> {
-        let mut composing = Composing { library: self, defines, taken: BTreeSet::new(), enables: vec![], body: String::new() };
+        let mut composing = Composing {
+            library: self,
+            defines,
+            taken: BTreeSet::new(),
+            enables: vec![],
+            body: String::new(),
+        };
         composing.take("the shader", source)?;
         let mut whole = String::new();
         for enable in &composing.enables {
@@ -130,7 +137,11 @@ struct Composing<'a> {
 
 impl Composing<'_> {
     fn take(&mut self, module: &str, text: &str) -> Result<(), ComposeError> {
-        let wrong = |line: usize, what: String| ComposeError { module: module.to_owned(), line: line + 1, what };
+        let wrong = |line: usize, what: String| ComposeError {
+            module: module.to_owned(),
+            line: line + 1,
+            what,
+        };
         // For each `#ifdef` open: whether its part is kept, whether the one around it is,
         // and whether its `#else` has been met.
         let mut open: Vec<(bool, bool, bool)> = vec![];
@@ -142,9 +153,13 @@ impl Composing<'_> {
                     let defined = self.defines.contains(name);
                     open.push((kept && (defined == (*how == "#ifdef")), kept, false));
                 }
-                ["#ifdef" | "#ifndef", ..] => return Err(wrong(at, "`#ifdef` takes one name".into())),
+                ["#ifdef" | "#ifndef", ..] => {
+                    return Err(wrong(at, "`#ifdef` takes one name".into()))
+                }
                 ["#else"] => match open.last_mut() {
-                    Some((_, _, true)) => return Err(wrong(at, "a second `#else` for one `#ifdef`".into())),
+                    Some((_, _, true)) => {
+                        return Err(wrong(at, "a second `#else` for one `#ifdef`".into()))
+                    }
                     Some((kept, around, other)) => (*kept, *other) = (*around && !*kept, true),
                     None => return Err(wrong(at, "`#else` with no `#ifdef` before it".into())),
                 },
@@ -157,7 +172,10 @@ impl Composing<'_> {
                 ["#import", name] => {
                     if self.taken.insert((*name).to_owned()) {
                         let Some(source) = self.library.modules.get(*name) else {
-                            return Err(wrong(at, format!("there is no shader module called `{name}`")));
+                            return Err(wrong(
+                                at,
+                                format!("there is no shader module called `{name}`"),
+                            ));
                         };
                         self.body.push_str(&format!("// {name}\n"));
                         self.take(name, &source.text())?;
@@ -178,7 +196,10 @@ impl Composing<'_> {
         }
         match open.is_empty() {
             true => Ok(()),
-            false => Err(wrong(text.lines().count().saturating_sub(1), "an `#ifdef` is never closed with `#endif`".into())),
+            false => Err(wrong(
+                text.lines().count().saturating_sub(1),
+                "an `#ifdef` is never closed with `#endif`".into(),
+            )),
         }
     }
 }
@@ -190,15 +211,23 @@ mod tests {
     fn library() -> ShaderLibrary {
         let mut library = ShaderLibrary::default();
         library
-            .add_text("light", "#import maths\nfn lit() -> f32 { return half(2.0); }")
+            .add_text(
+                "light",
+                "#import maths\nfn lit() -> f32 { return half(2.0); }",
+            )
             .add_text("maths", "fn half(x: f32) -> f32 { return x * 0.5; }")
-            .add_text("rays", "enable wgpu_ray_query;\n#import maths\nfn trace() {}");
+            .add_text(
+                "rays",
+                "enable wgpu_ray_query;\n#import maths\nfn trace() {}",
+            );
         library
     }
 
     #[test]
     fn a_module_is_taken_in_once_however_many_ask_for_it() {
-        let whole = library().compose("#import light\n#import maths\nfn main() {}", &[]).unwrap();
+        let whole = library()
+            .compose("#import light\n#import maths\nfn main() {}", &[])
+            .unwrap();
         assert_eq!(whole.matches("fn half").count(), 1);
         // What a module needs comes before it, and the shader's own text last.
         let at = |what: &str| whole.find(what).unwrap();
@@ -210,10 +239,20 @@ mod tests {
         let source = "#ifdef RAYS\n#import rays\nconst traced = true;\n#else\nconst traced = false;\n#endif\nfn main() {}";
         let library = library();
         let with = library.compose(source, &["RAYS"]).unwrap();
-        assert!(with.contains("traced = true") && with.contains("fn trace") && !with.contains("traced = false"));
+        assert!(
+            with.contains("traced = true")
+                && with.contains("fn trace")
+                && !with.contains("traced = false")
+        );
         let without = library.compose(source, &[]).unwrap();
-        assert!(without.contains("traced = false") && !without.contains("fn trace") && !without.contains("enable"));
-        let not = library.compose("#ifndef RAYS\nconst plain = 1;\n#endif", &["RAYS"]).unwrap();
+        assert!(
+            without.contains("traced = false")
+                && !without.contains("fn trace")
+                && !without.contains("enable")
+        );
+        let not = library
+            .compose("#ifndef RAYS\nconst plain = 1;\n#endif", &["RAYS"])
+            .unwrap();
         assert!(!not.contains("plain"));
     }
 
@@ -230,7 +269,9 @@ mod tests {
 
     #[test]
     fn enable_lines_go_to_the_top_once() {
-        let whole = library().compose("fn main() {}\n#import rays\nenable wgpu_ray_query;", &[]).unwrap();
+        let whole = library()
+            .compose("fn main() {}\n#import rays\nenable wgpu_ray_query;", &[])
+            .unwrap();
         assert!(whole.starts_with("enable wgpu_ray_query;\n"));
         assert_eq!(whole.matches("enable").count(), 1);
     }
@@ -244,8 +285,12 @@ mod tests {
         assert!(missing.what.contains("nothing"));
         assert!(wrong("#endif").what.contains("no `#ifdef`"));
         assert!(wrong("#else").what.contains("no `#ifdef`"));
-        assert!(wrong("#ifdef A\n#else\n#else\n#endif").what.contains("second"));
-        assert!(wrong("#ifdef A\nfn main() {}").what.contains("never closed"));
+        assert!(wrong("#ifdef A\n#else\n#else\n#endif")
+            .what
+            .contains("second"));
+        assert!(wrong("#ifdef A\nfn main() {}")
+            .what
+            .contains("never closed"));
         // A mistake in a module is told as that module's.
         let mut library = library;
         library.add_text("broken", "fn ok() {}\n#endif");
@@ -266,14 +311,22 @@ mod tests {
         ];
         for shader in shaders {
             for defines in [&[][..], &[RAY_TRACING][..]] {
-                let whole = library.compose(shader.embedded, defines).unwrap_or_else(|mistake| panic!("{}: {mistake}", shader.name));
+                let whole = library
+                    .compose(shader.embedded, defines)
+                    .unwrap_or_else(|mistake| panic!("{}: {mistake}", shader.name));
                 if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&whole) {
-                    panic!("{} with {defines:?}:\n{}", shader.name, wrong.emit_to_string(&whole));
+                    panic!(
+                        "{} with {defines:?}:\n{}",
+                        shader.name,
+                        wrong.emit_to_string(&whole)
+                    );
                 }
             }
         }
         // The probes are baked only where rays are traced.
-        let probes = library.compose(crate::shader!("probes.wgsl").embedded, &[RAY_TRACING]).unwrap();
+        let probes = library
+            .compose(crate::shader!("probes.wgsl").embedded, &[RAY_TRACING])
+            .unwrap();
         if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&probes) {
             panic!("probes.wgsl:\n{}", wrong.emit_to_string(&probes));
         }
@@ -288,7 +341,10 @@ mod tests {
             "game::glow",
             "fn surface(s: Surface, in: VertexOutput) -> Surface {\n    var out = s;\n    out.emissive = in.color.rgb * (0.5 + 0.5 * sin(time()));\n    return out;\n}",
         );
-        let source = format!("{}\n#import game::glow\n", crate::shader!("mesh.wgsl").embedded);
+        let source = format!(
+            "{}\n#import game::glow\n",
+            crate::shader!("mesh.wgsl").embedded
+        );
         for defines in [&["SURFACE"][..], &["SURFACE", RAY_TRACING][..]] {
             let whole = library.compose(&source, defines).unwrap();
             assert!(whole.contains("s = surface(s, in);"));
@@ -297,13 +353,19 @@ mod tests {
             }
         }
         // Without one, the mesh shader does not ask for it.
-        assert!(!library.compose(crate::shader!("mesh.wgsl").embedded, &[]).unwrap().contains("surface(s, in)"));
+        assert!(!library
+            .compose(crate::shader!("mesh.wgsl").embedded, &[])
+            .unwrap()
+            .contains("surface(s, in)"));
     }
 
     #[test]
-    fn the_engines_lighting_comes_with_and_without_ray_tracing() {        let library = ShaderLibrary::engine();
+    fn the_engines_lighting_comes_with_and_without_ray_tracing() {
+        let library = ShaderLibrary::engine();
         let plain = library.compose("#import mira::pbr", &[]).unwrap();
-        let traced = library.compose("#import mira::pbr", &[RAY_TRACING]).unwrap();
+        let traced = library
+            .compose("#import mira::pbr", &[RAY_TRACING])
+            .unwrap();
         let directive = |text: &str| text.lines().any(|line| line.trim_start().starts_with('#'));
         assert!(!plain.starts_with("enable ") && !directive(&plain));
         assert!(traced.starts_with("enable ") && !directive(&traced));

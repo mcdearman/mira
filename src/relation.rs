@@ -192,13 +192,19 @@ pub fn sync<R: Relation>(world: &mut World) {
     let mut targets = by_target::<R>(world);
     // Settle what named an entity that has gone.
     if R::WHEN_TARGET_GOES != WhenTargetGoes::Keep {
-        let gone: Vec<Entity> = targets.keys().filter(|target| !world.contains_entity(**target)).copied().collect();
+        let gone: Vec<Entity> = targets
+            .keys()
+            .filter(|target| !world.contains_entity(**target))
+            .copied()
+            .collect();
         for target in &gone {
             for source in targets.remove(target).unwrap_or_default() {
                 match R::WHEN_TARGET_GOES {
                     WhenTargetGoes::Keep => {}
                     WhenTargetGoes::Unlink => {
-                        let kept = world.get_mut::<R>(source).is_some_and(|relation| relation.unlink(*target));
+                        let kept = world
+                            .get_mut::<R>(source)
+                            .is_some_and(|relation| relation.unlink(*target));
                         if !kept {
                             world.remove::<R>(source);
                         }
@@ -355,7 +361,9 @@ mod tests {
     #[test]
     fn what_named_an_entity_that_went_is_settled_as_its_relation_says() {
         let mut app = App::new();
-        app.add_relation::<InSquad>().add_relation::<Aiming>().add_relation::<Follows>();
+        app.add_relation::<InSquad>()
+            .add_relation::<Aiming>()
+            .add_relation::<Follows>();
         let squad = app.world.spawn(());
         let soldier = app.world.spawn(InSquad(squad));
         // What belongs to the soldier in the same way goes when the soldier does.
@@ -370,14 +378,21 @@ mod tests {
         assert!(!app.world.contains_entity(soldier) && !app.world.contains_entity(pack));
         // The archer is still there, aiming at nothing; the dog still follows what is gone.
         assert!(app.world.contains_entity(archer) && !app.world.has::<Aiming>(archer));
-        assert!(app.world.get::<Follows>(dog).is_some_and(|follows| follows.0 == squad));
+        assert!(app
+            .world
+            .get::<Follows>(dog)
+            .is_some_and(|follows| follows.0 == squad));
     }
 
     #[test]
     fn a_relation_may_name_several_entities() {
         let mut app = App::new();
         app.add_relation::<Likes>();
-        let (ann, ben, cat) = (app.world.spawn(()), app.world.spawn(()), app.world.spawn(()));
+        let (ann, ben, cat) = (
+            app.world.spawn(()),
+            app.world.spawn(()),
+            app.world.spawn(()),
+        );
         app.world.insert(ann, Likes(vec![ben, cat, ben]));
         app.world.insert(ben, Likes(vec![cat]));
         app.update();
@@ -388,7 +403,10 @@ mod tests {
         // Cat goes: Ann still likes Ben, and Ben, liking no one now, has no `Likes` left.
         app.world.despawn(cat);
         app.update();
-        assert_eq!(app.world.get::<Likes>(ann).map(|likes| likes.0.clone()), Some(vec![ben, ben]));
+        assert_eq!(
+            app.world.get::<Likes>(ann).map(|likes| likes.0.clone()),
+            Some(vec![ben, ben])
+        );
         assert!(!app.world.has::<Likes>(ben));
         assert_eq!(related::<Likes>(&app.world, ben), [ann]);
     }

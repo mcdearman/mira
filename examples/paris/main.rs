@@ -11,8 +11,8 @@
 //! reflections and light bounced about the square. Click to capture the mouse; WASD walks,
 //! Shift runs, Tab flies, F2 saves a screenshot, Esc releases the mouse and again quits.
 
-mod buildings;
 mod animals;
+mod buildings;
 mod collide;
 mod crowd;
 mod decals;
@@ -39,7 +39,12 @@ fn main() -> anyhow::Result<()> {
     // back across the square toward the eye. The sky photo's sun stands higher; its disc is
     // cut out of the image, so the light alone is lowered, and warmed as a low sun is.
     let mut environment = Environment::from_hdr_with_sun(&sky, Vec3::new(-0.3, 0.0, -0.95))?;
-    let across = Vec3::new(environment.sun_direction.x, 0.0, environment.sun_direction.z).normalize();
+    let across = Vec3::new(
+        environment.sun_direction.x,
+        0.0,
+        environment.sun_direction.z,
+    )
+    .normalize();
     let elevation = 22f32.to_radians();
     environment.sun_direction = across * elevation.cos() + Vec3::Y * elevation.sin();
     environment.sun_illuminance *= Vec3::new(1.0, 0.88, 0.72);
@@ -85,13 +90,33 @@ fn main() -> anyhow::Result<()> {
         .insert_resource(RayTracingSettings {
             enabled: true,
             max_distance: 500.0,
-            probes: Some(ProbeGrid::new(Vec3::new(-32.0, -0.5, -110.0), Vec3::new(46.0, 27.0, 50.0), 1.5)),
+            probes: Some(ProbeGrid::new(
+                Vec3::new(-32.0, -0.5, -110.0),
+                Vec3::new(46.0, 27.0, 50.0),
+                1.5,
+            )),
         })
         .add_plugins(DefaultPlugins)
         .add_plugins(PhysicsPlugin)
         .add_plugins(smoke::plugin)
         .add_systems(Stage::Startup, (setup, build))
-        .add_systems(Stage::Update, (grab_cursor, move_player, show_stats, take_screenshot, collide::separate, (water::stir, kick_ball), crowd::think, animals::think, traffic::drive, traffic::spin_wheels, chimney_smoke, fountain_spray))
+        .add_systems(
+            Stage::Update,
+            (
+                grab_cursor,
+                move_player,
+                show_stats,
+                take_screenshot,
+                collide::separate,
+                (water::stir, kick_ball),
+                crowd::think,
+                animals::think,
+                traffic::drive,
+                traffic::spin_wheels,
+                chimney_smoke,
+                fountain_spray,
+            ),
+        )
         .run()
 }
 
@@ -148,9 +173,13 @@ fn setup(mut commands: Commands, environment: Res<Environment>) {
 /// scripted screenshots.
 fn start_view() -> (Vec3, Vec3, bool) {
     if let Ok(view) = std::env::var("MIRA_VIEW") {
-        let v: Vec<f32> = view.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        let v: Vec<f32> = view
+            .split(',')
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
         if let [x, y, z, yaw, pitch] = v[..] {
-            let rotation = Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.0);
+            let rotation =
+                Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.0);
             return (Vec3::new(x, y, z), rotation * Vec3::NEG_Z, true);
         }
     }
@@ -163,7 +192,11 @@ fn start_view() -> (Vec3, Vec3, bool) {
 
 fn load(world: &mut World, name: &str) -> Option<GltfScene> {
     let scene = world.resource_scope(|world, meshes: &mut Assets<Mesh>| {
-        GltfScene::load(materials::asset(&format!("models/{name}.glb")), meshes, world.resource_mut::<Assets<Image>>())
+        GltfScene::load(
+            materials::asset(&format!("models/{name}.glb")),
+            meshes,
+            world.resource_mut::<Assets<Image>>(),
+        )
     });
     match scene {
         Ok(s) => Some(s),
@@ -175,13 +208,32 @@ fn load(world: &mut World, name: &str) -> Option<GltfScene> {
 }
 
 /// Spawns a model's parts under one root, its feet at `at`, facing `facing`.
-fn place(world: &mut World, parts: &[(Handle<Mesh>, Material, Mat4)], at: Vec3, facing: Vec2, scale: f32) {
+fn place(
+    world: &mut World,
+    parts: &[(Handle<Mesh>, Material, Mat4)],
+    at: Vec3,
+    facing: Vec2,
+    scale: f32,
+) {
     // The models were exported facing +Z; turn them to face where they look.
     let yaw = (-facing.x).atan2(-facing.y) + PI;
-    let root = world.spawn(Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(scale)));
+    let root = world.spawn(
+        Transform::from_translation(at)
+            .with_rotation(Quat::from_rotation_y(yaw))
+            .with_scale(Vec3::splat(scale)),
+    );
     for (mesh, material, local) in parts {
         let (scale, rotation, translation) = local.to_scale_rotation_translation();
-        world.spawn((Transform { translation, rotation, scale }, Mesh3d(*mesh), *material, Parent(root)));
+        world.spawn((
+            Transform {
+                translation,
+                rotation,
+                scale,
+            },
+            Mesh3d(*mesh),
+            *material,
+            Parent(root),
+        ));
     }
 }
 
@@ -202,14 +254,22 @@ fn build(world: &mut World) {
         world.spawn((Transform::from_translation(at), collider));
     }
     // A leather ball the children kick about, and anyone may stumble into.
-    let ball = world.resource_mut::<Assets<Mesh>>().add(Mesh::uv_sphere(BALL_RADIUS, 20, 14));
-    let leather = Material { color: Color::rgb(0.32, 0.18, 0.09), roughness: 0.55, ..Default::default() };
+    let ball = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::uv_sphere(BALL_RADIUS, 20, 14));
+    let leather = Material {
+        color: Color::rgb(0.32, 0.18, 0.09),
+        roughness: 0.55,
+        ..Default::default()
+    };
     world.spawn((
         Transform::from_xyz(3.0, BALL_RADIUS, 4.0),
         Mesh3d(ball),
         leather,
         RigidBody::dynamic().with_density(90.0),
-        Collider::sphere(BALL_RADIUS).with_restitution(0.55).with_friction(0.8),
+        Collider::sphere(BALL_RADIUS)
+            .with_restitution(0.55)
+            .with_friction(0.8),
         Ball { kicked: 0.0 },
         Interpolate::default(),
     ));
@@ -229,7 +289,9 @@ fn build(world: &mut World) {
         let model = placement.model.trim_end_matches("_walk");
         let walking = placement.model.ends_with("_walk");
         if !models.contains_key(model) {
-            let Some(mut scene) = load(world, model) else { continue };
+            let Some(mut scene) = load(world, model) else {
+                continue;
+            };
             for part in &mut scene.parts {
                 dress(&part.material_name, &mut part.material);
             }
@@ -240,7 +302,10 @@ fn build(world: &mut World) {
             if let Some(skeleton) = scene.skeleton.clone() {
                 for clip in &mut scene.clips {
                     let name = clip.name.clone();
-                    if name.starts_with("walk") || name.starts_with("stroll") || name.starts_with("run") {
+                    if name.starts_with("walk")
+                        || name.starts_with("stroll")
+                        || name.starts_with("run")
+                    {
                         let speed = std::sync::Arc::make_mut(clip).remove_root_motion(&skeleton);
                         if speed > 0.1 {
                             if name.starts_with("walk") {
@@ -254,23 +319,32 @@ fn build(world: &mut World) {
                     }
                 }
             }
-            log::info!("{model}: walk clip {walk:.2} m/s, stroll {stroll:.2} m/s, run {run:.2} m/s");
+            log::info!(
+                "{model}: walk clip {walk:.2} m/s, stroll {stroll:.2} m/s, run {run:.2} m/s"
+            );
             models.insert(model, (scene, walk, stroll, run));
         }
         let (scene, walk_pace, stroll_pace, run_pace) = &models[model];
         let shade = |k: f32| 0.9 + 0.2 * buildings::hash(i as f32 * 7.3, k);
         let yaw = placement.facing.x.atan2(placement.facing.y);
-        let transform = Transform::from_translation(placement.at).with_rotation(Quat::from_rotation_y(yaw));
+        let transform =
+            Transform::from_translation(placement.at).with_rotation(Quat::from_rotation_y(yaw));
         let root = scene.spawn_animated(world, transform, |part| {
             let mut m = part.material;
             if m.subsurface == 0.0 {
-                m.color = Color::rgb(m.color.r * shade(1.0), m.color.g * shade(2.0), m.color.b * shade(3.0));
+                m.color = Color::rgb(
+                    m.color.r * shade(1.0),
+                    m.color.g * shade(2.0),
+                    m.color.b * shade(3.0),
+                );
             }
             m
         });
         let role = match model {
             "grenadier" => crowd::Role::Guard,
-            "market_woman" => crowd::Role::Vendor { home: Vec2::new(placement.at.x, placement.at.z) },
+            "market_woman" => crowd::Role::Vendor {
+                home: Vec2::new(placement.at.x, placement.at.z),
+            },
             "water_carrier" => crowd::Role::Carrier,
             m if m.starts_with("boy") || m.starts_with("girl") => crowd::Role::Child,
             _ => crowd::Role::Stroller,
@@ -278,26 +352,55 @@ fn build(world: &mut World) {
         let stroll = matches!(model, "lady2" | "lady3" | "elder" | "market_woman" | "maid");
         let pace = if stroll { *stroll_pace } else { *walk_pace };
         let at = Vec2::new(placement.at.x, placement.at.z);
-        let person = crowd::Person::new(role, at, placement.facing, i as u32 + 1, walking, stroll, pace, *run_pace);
+        let person = crowd::Person::new(
+            role,
+            at,
+            placement.facing,
+            i as u32 + 1,
+            walking,
+            stroll,
+            pace,
+            *run_pace,
+        );
         world.insert(root, person);
         // A body for the physics: moved by the crowd's minds, it shoves whatever it walks into.
-        let height = if role == crowd::Role::Child { 1.25 } else { 1.72 };
+        let height = if role == crowd::Role::Child {
+            1.25
+        } else {
+            1.72
+        };
         world.insert(root, RigidBody::animated());
-        world.insert(root, Collider::capsule(height, 0.24).at(Vec3::Y * height * 0.5));
+        world.insert(
+            root,
+            Collider::capsule(height, 0.24).at(Vec3::Y * height * 0.5),
+        );
     }
 
     // The fountain's statues: limestone, and the Victory in gold.
     for statue in &square.statues {
-        let Some(scene) = load(world, statue.model) else { continue };
+        let Some(scene) = load(world, statue.model) else {
+            continue;
+        };
         let gold = statue.model == "victory";
         let parts: Vec<_> = scene
             .parts
             .into_iter()
             .map(|p| {
                 let material = if gold {
-                    Material { color: Color::rgb(1.0, 0.74, 0.34), roughness: 0.28, metallic: 1.0, normal_texture: p.material.normal_texture, ..Default::default() }
+                    Material {
+                        color: Color::rgb(1.0, 0.74, 0.34),
+                        roughness: 0.28,
+                        metallic: 1.0,
+                        normal_texture: p.material.normal_texture,
+                        ..Default::default()
+                    }
                 } else {
-                    Material { roughness: 0.75, weathering: 0.6, normal_texture: p.material.normal_texture, ..palette.plaster }
+                    Material {
+                        roughness: 0.75,
+                        weathering: 0.6,
+                        normal_texture: p.material.normal_texture,
+                        ..palette.plaster
+                    }
                 };
                 (p.mesh, material, p.transform)
             })
@@ -336,7 +439,11 @@ fn build(world: &mut World) {
             let scene = load(world, &format!("animals/{model}"))?;
             // Each rig names its bones after its animal.
             let prefix = animals::prefix(model);
-            let feet = if prefix == "chicken " || prefix == "rooster " || prefix == "goose " { ["L Foot", "R Foot"] } else { ["L Toe0", "R Toe0"] };
+            let feet = if prefix == "chicken " || prefix == "rooster " || prefix == "goose " {
+                ["L Foot", "R Foot"]
+            } else {
+                ["L Toe0", "R Toe0"]
+            };
             let feet = feet.map(|f| format!("{prefix}{f}"));
             let pace = scene
                 .skeleton
@@ -347,7 +454,11 @@ fn build(world: &mut World) {
                 .unwrap_or(0.8);
             // Measuring by the lowest foot is fooled by four legs out of step; a horse's walk,
             // a stride of about 1.4 m each 1.15 s cycle, covers about 1.2 m a second.
-            let pace = if model.starts_with("horse") { 1.2 } else { pace };
+            let pace = if model.starts_with("horse") {
+                1.2
+            } else {
+                pace
+            };
             log::info!("{model}: walk clip {pace:.2} m/s");
             beasts.insert(model, (scene, pace));
         }
@@ -355,17 +466,35 @@ fn build(world: &mut World) {
     };
     let animal_material = |part: &mira::render::GltfPart| {
         let mut m = part.material;
-        m.metallic = if part.material_name.contains("brass") { 1.0 } else { 0.0 };
+        m.metallic = if part.material_name.contains("brass") {
+            1.0
+        } else {
+            0.0
+        };
         m.roughness = m.roughness.max(0.55);
         m
     };
 
     // The coach horses stand waiting.
     for (i, (coat, at, facing)) in square.horses.iter().enumerate() {
-        let Some((scene, pace)) = animal(world, coat) else { continue };
+        let Some((scene, pace)) = animal(world, coat) else {
+            continue;
+        };
         let yaw = facing.x.atan2(facing.y);
-        let root = scene.spawn_animated(world, Transform::from_translation(*at).with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(0.95)), animal_material);
-        let mut beast = animals::Beast::new(animals::Kind::Tethered, Vec2::new(at.x, at.z), 0.0, 900 + i as u32, pace);
+        let root = scene.spawn_animated(
+            world,
+            Transform::from_translation(*at)
+                .with_rotation(Quat::from_rotation_y(yaw))
+                .with_scale(Vec3::splat(0.95)),
+            animal_material,
+        );
+        let mut beast = animals::Beast::new(
+            animals::Kind::Tethered,
+            Vec2::new(at.x, at.z),
+            0.0,
+            900 + i as u32,
+            pace,
+        );
         beast.face(yaw);
         world.insert(root, beast);
         animals::give_legs(world, root, coat, pace);
@@ -374,9 +503,24 @@ fn build(world: &mut World) {
     }
     // Hens, geese, pigs and dogs about the square.
     for (i, (model, home, range)) in square.animals.iter().enumerate() {
-        let Some((scene, pace)) = animal(world, model) else { continue };
-        let root = scene.spawn_animated(world, Transform::from_translation(Vec3::new(home.x, 0.0, home.y)), animal_material);
-        world.insert(root, animals::Beast::new(animals::Kind::of(model), *home, *range, 500 + i as u32, pace));
+        let Some((scene, pace)) = animal(world, model) else {
+            continue;
+        };
+        let root = scene.spawn_animated(
+            world,
+            Transform::from_translation(Vec3::new(home.x, 0.0, home.y)),
+            animal_material,
+        );
+        world.insert(
+            root,
+            animals::Beast::new(
+                animals::Kind::of(model),
+                *home,
+                *range,
+                500 + i as u32,
+                pace,
+            ),
+        );
         animals::give_legs(world, root, model, pace);
         world.insert(root, RigidBody::animated());
         world.insert(root, animals::collider(animals::Kind::of(model), model));
@@ -399,19 +543,36 @@ fn build(world: &mut World) {
                     .collect();
                 slot.insert(parts);
             }
-            let wheel = world.spawn((Transform::from_translation(center), traffic::Wheel { cart: root, radius }, Parent(root)));
+            let wheel = world.spawn((
+                Transform::from_translation(center),
+                traffic::Wheel { cart: root, radius },
+                Parent(root),
+            ));
             for (mesh, material) in &wheel_meshes[&key] {
                 world.spawn((Transform::IDENTITY, Mesh3d(*mesh), *material, Parent(wheel)));
             }
         }
         let (offset, coat) = vehicle.horse;
-        let Some((scene, pace)) = animal(world, coat) else { continue };
-        let horse = scene.spawn_animated(world, Transform::from_translation(offset).with_scale(Vec3::splat(0.95)), animal_material);
+        let Some((scene, pace)) = animal(world, coat) else {
+            continue;
+        };
+        let horse = scene.spawn_animated(
+            world,
+            Transform::from_translation(offset).with_scale(Vec3::splat(0.95)),
+            animal_material,
+        );
         world.insert(horse, Parent(root));
         animals::give_legs(world, horse, coat, pace);
-        world.insert(root, traffic::Cart::new(vehicle.start, horse, pace * 0.95, offset.z));
+        world.insert(
+            root,
+            traffic::Cart::new(vehicle.start, horse, pace * 0.95, offset.z),
+        );
     }
-    log::info!("{} people placed in {:.1?}", square.people.len(), started.elapsed());
+    log::info!(
+        "{} people placed in {:.1?}",
+        square.people.len(),
+        started.elapsed()
+    );
 }
 
 const BALL_RADIUS: f32 = 0.11;
@@ -424,14 +585,21 @@ struct Ball {
 impl Component for Ball {}
 
 /// A child who runs up to the ball kicks it on, away from them and a little up.
-fn kick_ball(time: Res<Time>, mut balls: Query<(&Transform, &mut RigidBody, &mut Ball)>, people: Query<&crowd::Person>) {
+fn kick_ball(
+    time: Res<Time>,
+    mut balls: Query<(&Transform, &mut RigidBody, &mut Ball)>,
+    people: Query<&crowd::Person>,
+) {
     let now = time.elapsed_secs();
     for (transform, mut body, mut ball) in &mut balls {
         if now - ball.kicked < 1.2 {
             continue;
         }
         let at = Vec2::new(transform.translation.x, transform.translation.z);
-        let kicker = people.iter().filter(|p| p.role == crowd::Role::Child).find(|p| p.position.distance(at) < 0.45);
+        let kicker = people
+            .iter()
+            .filter(|p| p.role == crowd::Role::Child)
+            .find(|p| p.position.distance(at) < 0.45);
         if let Some(child) = kicker {
             let away = (at - child.position).normalize_or(Vec2::X);
             let strength = 1.0 + ((now * 7.3).sin() * 0.5 + 0.5) * 0.8;
@@ -445,7 +613,12 @@ fn kick_ball(time: Res<Time>, mut balls: Query<(&Transform, &mut RigidBody, &mut
 struct Chimneys(Vec<Vec3>);
 
 /// Puffs of woodsmoke from the lit chimneys, a few a second.
-fn chimney_smoke(time: Res<Time>, chimneys: Option<Res<Chimneys>>, mut smoke: ResMut<smoke::Smoke>, mut clock: Local<f32>) {
+fn chimney_smoke(
+    time: Res<Time>,
+    chimneys: Option<Res<Chimneys>>,
+    mut smoke: ResMut<smoke::Smoke>,
+    mut clock: Local<f32>,
+) {
     let Some(chimneys) = chimneys else { return };
     *clock += time.delta_secs();
     while *clock > 0.35 {
@@ -471,7 +644,10 @@ fn fountain_spray(time: Res<Time>, mut smoke: ResMut<smoke::Smoke>, mut clock: L
 /// Tunes the figures' materials: skin scatters light, cloth and felt are matt, metal shines.
 fn dress(material_name: &str, m: &mut Material) {
     // glTF counts a material as metal unless it says otherwise; only the brass and steel are.
-    if ["brass", "steel", "iron"].iter().any(|metal| material_name.contains(metal)) {
+    if ["brass", "steel", "iron"]
+        .iter()
+        .any(|metal| material_name.contains(metal))
+    {
         return;
     }
     m.metallic = 0.0;

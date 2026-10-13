@@ -24,7 +24,12 @@ use std::collections::HashMap;
 use glam::Mat4;
 use wgpu::util::DeviceExt;
 
-use super::{gpu::Gpu, mesh::Mesh, probes::{ProbeGrid, ProbeVolume}, Color};
+use super::{
+    gpu::Gpu,
+    mesh::Mesh,
+    probes::{ProbeGrid, ProbeVolume},
+    Color,
+};
 use crate::assets::Assets;
 
 /// The most instances the ray-traced scene holds at once.
@@ -92,14 +97,28 @@ pub(crate) struct Structure {
 }
 
 impl Structure {
-    fn new(device: &wgpu::Device, label: &str, room: u32, base: u32, flags: wgpu::AccelerationStructureFlags) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        label: &str,
+        room: u32,
+        base: u32,
+        flags: wgpu::AccelerationStructureFlags,
+    ) -> Self {
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some(label),
             max_instances: room,
             flags,
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         });
-        Self { tlas, entries: Vec::new(), free: Vec::new(), room, base, unplaced: Vec::new(), built: false }
+        Self {
+            tlas,
+            entries: Vec::new(),
+            free: Vec::new(),
+            room,
+            base,
+            unplaced: Vec::new(),
+            built: false,
+        }
     }
 
     fn count(&self) -> usize {
@@ -155,10 +174,20 @@ impl Structure {
             // Row-major 3x4: the first three rows of the (column-major) matrix.
             let rows: [f32; 12] = t[..12].try_into().unwrap();
             // The custom index finds the instance's material: both are kept by place.
-            self.tlas[place as usize] = Some(wgpu::TlasInstance::new(&geometry[g].blas, rows, self.base + place, 0xff));
+            self.tlas[place as usize] = Some(wgpu::TlasInstance::new(
+                &geometry[g].blas,
+                rows,
+                self.base + place,
+                0xff,
+            ));
         }
         // A figure that is posed again each frame moves under the instance that shows it.
-        build |= pending.iter().any(|g| geometry[*g].dynamic) && self.entries.iter().flatten().any(|entry| geometry[entry.geometry.0 as usize].dynamic);
+        build |= pending.iter().any(|g| geometry[*g].dynamic)
+            && self
+                .entries
+                .iter()
+                .flatten()
+                .any(|entry| geometry[entry.geometry.0 as usize].dynamic);
         self.built |= build;
         build
     }
@@ -278,8 +307,20 @@ fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer 
 impl RayTracing {
     pub(crate) fn new(gpu: &Gpu, settings: RayTracingSettings, white: wgpu::TextureView) -> Self {
         let device = &gpu.device;
-        let still = Structure::new(device, "scene at rest", MAX_INSTANCES, 0, wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE);
-        let moving = Structure::new(device, "scene moving", MAX_MOVING, MAX_INSTANCES, wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD);
+        let still = Structure::new(
+            device,
+            "scene at rest",
+            MAX_INSTANCES,
+            0,
+            wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        );
+        let moving = Structure::new(
+            device,
+            "scene moving",
+            MAX_MOVING,
+            MAX_INSTANCES,
+            wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+        );
         let places = (MAX_INSTANCES + MAX_MOVING) as usize;
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hit instances"),
@@ -384,13 +425,26 @@ impl RayTracing {
     /// An instance that stays put for the rest of the run, like terrain or a building.
     pub fn add_fixed(&mut self, geometry: GeometryId, transform: Mat4, material: HitMaterial) {
         if let Some(place) = self.still.take_place() {
-            self.still.set(place, Entry { geometry, transform, number: UNKNOWN, touched: 0 });
+            self.still.set(
+                place,
+                Entry {
+                    geometry,
+                    transform,
+                    number: UNKNOWN,
+                    touched: 0,
+                },
+            );
             self.paint(place, geometry, material);
         }
     }
 
     /// The traced copy of an engine mesh, made the first time it's needed.
-    pub(crate) fn mesh_geometry(&mut self, gpu: &Gpu, meshes: &Assets<Mesh>, id: u32) -> Option<GeometryId> {
+    pub(crate) fn mesh_geometry(
+        &mut self,
+        gpu: &Gpu,
+        meshes: &Assets<Mesh>,
+        id: u32,
+    ) -> Option<GeometryId> {
         if let Some(g) = self.meshes.get(&id) {
             return Some(*g);
         }
@@ -408,7 +462,14 @@ impl RayTracing {
 
     /// The traced copy of a skinned mesh: built from its GPU vertex buffer (the engine's
     /// `Vertex`, positions first) and rebuilt every frame as it moves.
-    pub(crate) fn skinned_geometry(&mut self, gpu: &Gpu, id: u32, mesh: &Mesh, vertices: &wgpu::Buffer, indices: &wgpu::Buffer) -> GeometryId {
+    pub(crate) fn skinned_geometry(
+        &mut self,
+        gpu: &Gpu,
+        id: u32,
+        mesh: &Mesh,
+        vertices: &wgpu::Buffer,
+        indices: &wgpu::Buffer,
+    ) -> GeometryId {
         if let Some(g) = self.meshes.get(&id) {
             return *g;
         }
@@ -441,7 +502,8 @@ impl RayTracing {
         // Reflections shade it with its rest-pose normals: near enough.
         let first_vertex = (self.hit_vertices.len() / HIT_STRIDE) as u32;
         for v in &mesh.vertices {
-            self.hit_vertices.extend([v.normal[0], v.normal[1], v.normal[2], v.uv[0], v.uv[1]]);
+            self.hit_vertices
+                .extend([v.normal[0], v.normal[1], v.normal[2], v.uv[0], v.uv[1]]);
         }
         let first_index = self.hit_indices.len() as u32;
         self.hit_indices.extend_from_slice(&mesh.indices);
@@ -496,7 +558,9 @@ impl RayTracing {
     /// Whether an instance of the scene has been looked at and found within reach: traced
     /// against, or left out for what it is. One that has not is to be looked at.
     pub(crate) fn known(&self, number: u32) -> bool {
-        self.of.get(number as usize).is_some_and(|place| *place != UNKNOWN)
+        self.of
+            .get(number as usize)
+            .is_some_and(|place| *place != UNKNOWN)
     }
 
     /// Where an instance of the scene is kept, making room to say so.
@@ -509,12 +573,19 @@ impl RayTracing {
 
     /// The structure a place is in, and the place's number within it.
     fn structure(&mut self, place: u32) -> (&mut Structure, u32) {
-        if place < MAX_INSTANCES { (&mut self.still, place) } else { (&mut self.moving, place - MAX_INSTANCES) }
+        if place < MAX_INSTANCES {
+            (&mut self.still, place)
+        } else {
+            (&mut self.moving, place - MAX_INSTANCES)
+        }
     }
 
     /// Says what a place's material is.
     fn paint(&mut self, place: u32, geometry: GeometryId, material: HitMaterial) {
-        self.materials[place as usize] = HitMaterial { geometry: geometry.0, ..material };
+        self.materials[place as usize] = HitMaterial {
+            geometry: geometry.0,
+            ..material
+        };
         self.stale.push(place);
     }
 
@@ -524,13 +595,26 @@ impl RayTracing {
     /// one at rest that has moved is taken there; they go back among the things that stand
     /// still once they have stood still a while ([`Self::settle`]). One whose material alone
     /// has changed has nothing built for it at all. Where there is no room it is left out.
-    pub(crate) fn place(&mut self, number: u32, geometry: GeometryId, transform: Mat4, material: HitMaterial) {
-        let entry = Entry { geometry, transform, number, touched: self.frame };
+    pub(crate) fn place(
+        &mut self,
+        number: u32,
+        geometry: GeometryId,
+        transform: Mat4,
+        material: HitMaterial,
+    ) {
+        let entry = Entry {
+            geometry,
+            transform,
+            number,
+            touched: self.frame,
+        };
         let current = *self.place_of(number);
         if current != UNKNOWN && current != LEFT_OUT {
             self.paint(current, geometry, material);
             let (structure, local) = self.structure(current);
-            let was = structure.entries[local as usize].as_ref().expect("an instance's place holds it");
+            let was = structure.entries[local as usize]
+                .as_ref()
+                .expect("an instance's place holds it");
             if was.geometry == geometry && was.transform == transform {
                 return;
             }
@@ -556,7 +640,11 @@ impl RayTracing {
         // alone. A crowd of them at once is a scene being loaded: most of it will never
         // move, and it would only fill the small structure and have to be moved out again.
         self.arrivals += 1;
-        let among_moving = if self.arrivals <= ARRIVE_AS_MOVING { self.moving.take_place() } else { None };
+        let among_moving = if self.arrivals <= ARRIVE_AS_MOVING {
+            self.moving.take_place()
+        } else {
+            None
+        };
         let place = match among_moving {
             Some(moving) => {
                 self.moving.set(moving, entry);
@@ -565,7 +653,10 @@ impl RayTracing {
             // Where there is no room among the things that stand still it is left out, and
             // not put among those that move: rays are traced against that structure too, and
             // filled with things at rest it costs every ray dear.
-            None => self.still.take_place().inspect(|still| self.still.set(*still, entry)),
+            None => self
+                .still
+                .take_place()
+                .inspect(|still| self.still.set(*still, entry)),
         };
         match place {
             Some(place) => {
@@ -580,7 +671,10 @@ impl RayTracing {
     /// still there and near enough, only not a thing rays can be traced against: such a one
     /// is known and not looked at again until it changes.
     pub(crate) fn leave_out(&mut self, number: u32, within_reach: bool) {
-        let kept = std::mem::replace(self.place_of(number), if within_reach { LEFT_OUT } else { UNKNOWN });
+        let kept = std::mem::replace(
+            self.place_of(number),
+            if within_reach { LEFT_OUT } else { UNKNOWN },
+        );
         if kept != UNKNOWN && kept != LEFT_OUT {
             let (structure, local) = self.structure(kept);
             structure.clear(local);
@@ -595,7 +689,10 @@ impl RayTracing {
             .filter(|local| {
                 self.moving.entries[*local as usize]
                     .as_ref()
-                    .is_some_and(|entry| self.frame - entry.touched >= IDLE &&!self.geometry[entry.geometry.0 as usize].dynamic)
+                    .is_some_and(|entry| {
+                        self.frame - entry.touched >= IDLE
+                            && !self.geometry[entry.geometry.0 as usize].dynamic
+                    })
             })
             .collect();
         let filling = self.moving.count() * 4 > MAX_MOVING as usize * 3;
@@ -605,7 +702,10 @@ impl RayTracing {
         }
         self.settled = self.frame;
         for local in idle {
-            let entry = self.moving.clear(local).expect("an idle place holds an instance");
+            let entry = self
+                .moving
+                .clear(local)
+                .expect("an idle place holds an instance");
             // Where the large structure is full, a thing at rest is left out and not kept
             // among those that move: a ray is traced against that structure too, and pays
             // for whatever is in it.
@@ -632,15 +732,31 @@ impl RayTracing {
         self.settle();
         if self.buffers_stale {
             self.buffers_stale = false;
-            self.vertex_buffer = storage(&gpu.device, "hit vertices", bytemuck::cast_slice(&self.hit_vertices));
-            self.index_buffer = storage(&gpu.device, "hit indices", bytemuck::cast_slice(&self.hit_indices));
-            self.range_buffer = storage(&gpu.device, "hit ranges", bytemuck::cast_slice(&self.hit_ranges));
+            self.vertex_buffer = storage(
+                &gpu.device,
+                "hit vertices",
+                bytemuck::cast_slice(&self.hit_vertices),
+            );
+            self.index_buffer = storage(
+                &gpu.device,
+                "hit indices",
+                bytemuck::cast_slice(&self.hit_indices),
+            );
+            self.range_buffer = storage(
+                &gpu.device,
+                "hit ranges",
+                bytemuck::cast_slice(&self.hit_ranges),
+            );
             self.generation += 1;
         }
         const STRIDE: u64 = std::mem::size_of::<HitMaterial>() as u64;
         for run in super::instances::runs(std::mem::take(&mut self.stale), 32) {
             let stretch = &self.materials[run.start as usize..run.end as usize];
-            gpu.queue.write_buffer(&self.instance_buffer, run.start as u64 * STRIDE, bytemuck::cast_slice(stretch));
+            gpu.queue.write_buffer(
+                &self.instance_buffer,
+                run.start as u64 * STRIDE,
+                bytemuck::cast_slice(stretch),
+            );
         }
     }
 
@@ -680,16 +796,18 @@ impl RayTracing {
                 let g = &self.geometry[i];
                 wgpu::BlasBuildEntry {
                     blas: &g.blas,
-                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                        size: &g.size,
-                        vertex_buffer: &g.positions,
-                        first_vertex: 0,
-                        vertex_stride: g.stride,
-                        index_buffer: Some(&g.indices),
-                        first_index: Some(0),
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    }]),
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                        wgpu::BlasTriangleGeometry {
+                            size: &g.size,
+                            vertex_buffer: &g.positions,
+                            first_vertex: 0,
+                            vertex_stride: g.stride,
+                            index_buffer: Some(&g.indices),
+                            first_index: Some(0),
+                            transform_buffer: None,
+                            transform_buffer_offset: None,
+                        },
+                    ]),
                 }
             })
             .collect();
@@ -700,4 +818,3 @@ impl RayTracing {
         }
     }
 }
-

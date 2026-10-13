@@ -47,7 +47,9 @@ impl BatchKey {
         let id = |h: Option<crate::assets::Handle<Image>>| h.map_or(NONE, |h| h.id());
         Self {
             // Decals sort after everything else, so they lie over what is already drawn.
-            variant: m.alpha_cutoff.is_some() as u8 | (m.double_sided as u8) << 1 | (m.decal as u8) << 2,
+            variant: m.alpha_cutoff.is_some() as u8
+                | (m.double_sided as u8) << 1
+                | (m.decal as u8) << 2,
             surface,
             mesh,
             textures: TextureSet {
@@ -113,7 +115,11 @@ fn main_pipeline(
         }),
         primitive: wgpu::PrimitiveState {
             cull_mode: (!double_sided).then_some(wgpu::Face::Back),
-            polygon_mode: if lines { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill },
+            polygon_mode: if lines {
+                wgpu::PolygonMode::Line
+            } else {
+                wgpu::PolygonMode::Fill
+            },
             ..Default::default()
         },
         depth_stencil: Some(if decal {
@@ -137,8 +143,22 @@ fn main_pipeline(
 }
 
 /// The main pass's pipelines for one shader, by `BatchKey::variant`.
-fn main_pipelines(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule) -> [wgpu::RenderPipeline; 8] {
-    std::array::from_fn(|variant| main_pipeline(device, layout, shader, variant & 1 != 0, variant & 2 != 0, variant & 4 != 0, false))
+fn main_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> [wgpu::RenderPipeline; 8] {
+    std::array::from_fn(|variant| {
+        main_pipeline(
+            device,
+            layout,
+            shader,
+            variant & 1 != 0,
+            variant & 2 != 0,
+            variant & 4 != 0,
+            false,
+        )
+    })
 }
 
 /// The numbers of the instances a view sees, as the card holds them.
@@ -257,7 +277,11 @@ impl MeshRenderer {
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh pipeline layout"),
-            bind_group_layouts: &[Some(&view.layout), Some(&material_layout), Some(&scene_layout)],
+            bind_group_layouts: &[
+                Some(&view.layout),
+                Some(&material_layout),
+                Some(&scene_layout),
+            ],
             immediate_size: 0,
         });
         let pipelines = main_pipelines(device, &layout, &shader);
@@ -268,7 +292,11 @@ impl MeshRenderer {
 
         let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh shadow layout"),
-            bind_group_layouts: &[Some(&shadows.layout), Some(&material_layout), Some(&scene_layout)],
+            bind_group_layouts: &[
+                Some(&shadows.layout),
+                Some(&material_layout),
+                Some(&scene_layout),
+            ],
             immediate_size: 0,
         });
         let shadow_pipeline = |masked: bool| {
@@ -388,7 +416,11 @@ impl MeshRenderer {
             }
             // Skinning writes posed vertices into the buffer, and the ray-traced scene can build
             // from it directly.
-            let traced = if gpu.ray_tracing { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+            let traced = if gpu.ray_tracing {
+                wgpu::BufferUsages::BLAS_INPUT
+            } else {
+                wgpu::BufferUsages::empty()
+            };
             let vertices = gpu
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -438,7 +470,10 @@ impl MeshRenderer {
             self.pixelated.remove(id);
         }
         // Mip chains take a while for big textures; make them on every core at once.
-        let arrived: Vec<(u32, &Image)> = modified.iter().filter_map(|id| images.get_by_id(*id).map(|image| (*id, image))).collect();
+        let arrived: Vec<(u32, &Image)> = modified
+            .iter()
+            .filter_map(|id| images.get_by_id(*id).map(|image| (*id, image)))
+            .collect();
         for (id, image) in &arrived {
             if image.pixelated {
                 self.pixelated.insert(*id);
@@ -449,24 +484,37 @@ impl MeshRenderer {
         // What was processed ahead of time goes up as it is.
         for (id, image) in &arrived {
             if let Some(processed) = &image.processed {
-                self.images.insert(*id, processed.upload(&gpu.device, &gpu.queue));
+                self.images
+                    .insert(*id, processed.upload(&gpu.device, &gpu.queue));
             }
         }
-        let pending: Vec<(u32, &Image)> = arrived.into_iter().filter(|(_, image)| image.processed.is_none()).collect();
+        let pending: Vec<(u32, &Image)> = arrived
+            .into_iter()
+            .filter(|(_, image)| image.processed.is_none())
+            .collect();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let chains: Vec<Vec<(u32, u32, Vec<u8>)>> = std::thread::scope(|s| {
             let chunk = pending.len().div_ceil(threads).max(1);
             let jobs: Vec<_> = pending
                 .chunks(chunk)
-                .map(|part| s.spawn(move || part.iter().map(|(_, image)| image.mip_chain()).collect::<Vec<_>>()))
+                .map(|part| {
+                    s.spawn(move || {
+                        part.iter()
+                            .map(|(_, image)| image.mip_chain())
+                            .collect::<Vec<_>>()
+                    })
+                })
                 .collect();
-            jobs.into_iter().flat_map(|j| j.join().expect("mip generation panicked")).collect()
+            jobs.into_iter()
+                .flat_map(|j| j.join().expect("mip generation panicked"))
+                .collect()
         });
         // Send the uploads in batches of their own, so no one submission keeps the GPU busy for
         // long (Windows resets a GPU that is unresponsive for two seconds).
         let mut batch = 0usize;
         for ((id, image), levels) in pending.iter().zip(&chains) {
-            self.images.insert(*id, image.upload_levels(&gpu.device, &gpu.queue, levels));
+            self.images
+                .insert(*id, image.upload_levels(&gpu.device, &gpu.queue, levels));
             batch += levels.iter().map(|(_, _, data)| data.len()).sum::<usize>();
             if batch > 128 << 20 {
                 gpu.queue.submit([]);
@@ -486,9 +534,7 @@ impl MeshRenderer {
         if self.materials.contains_key(&set) {
             return;
         }
-        let pick = |id: u32, slot: usize| {
-            self.images.get(&id).unwrap_or(&self.defaults[slot])
-        };
+        let pick = |id: u32, slot: usize| self.images.get(&id).unwrap_or(&self.defaults[slot]);
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("material"),
             layout: &self.material_layout,
@@ -512,7 +558,13 @@ impl MeshRenderer {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     // A material whose colour is pixel art is drawn sharp throughout.
-                    resource: wgpu::BindingResource::Sampler(if self.pixelated.contains(&set.base_color) { &self.sharp } else { &self.sampler }),
+                    resource: wgpu::BindingResource::Sampler(
+                        if self.pixelated.contains(&set.base_color) {
+                            &self.sharp
+                        } else {
+                            &self.sampler
+                        },
+                    ),
                 },
             ],
         });
@@ -522,11 +574,17 @@ impl MeshRenderer {
     /// How a batch knows the surface shader of this name: its place among those named so
     /// far, counted from one. Its pipelines are made when it is first drawn.
     pub(crate) fn surface(&self, name: &str) -> u16 {
-        let mut names = self.surface_names.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let at = names.iter().position(|known| known == name).unwrap_or_else(|| {
-            names.push(name.to_owned());
-            names.len() - 1
-        });
+        let mut names = self
+            .surface_names
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let at = names
+            .iter()
+            .position(|known| known == name)
+            .unwrap_or_else(|| {
+                names.push(name.to_owned());
+                names.len() - 1
+            });
         at as u16 + 1
     }
 
@@ -535,11 +593,23 @@ impl MeshRenderer {
     /// so that it is asked. A shader that is not there, or will not compile, is said once
     /// and its surfaces are drawn the standard way.
     fn build_surfaces(&mut self, gpu: &Gpu) {
-        let names = self.surface_names.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let names = self
+            .surface_names
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         while self.surfaces.len() < names.len() {
-            self.surfaces.push(SurfacePipelines { pipelines: None, tried: false });
+            self.surfaces.push(SurfacePipelines {
+                pipelines: None,
+                tried: false,
+            });
         }
-        for (surface, name) in self.surfaces.iter_mut().zip(&names).filter(|(surface, _)| !surface.tried) {
+        for (surface, name) in self
+            .surfaces
+            .iter_mut()
+            .zip(&names)
+            .filter(|(surface, _)| !surface.tried)
+        {
             surface.tried = true;
             let source = format!("{}\n#import {name}\n", crate::shader!("mesh.wgsl").source());
             let whole = match gpu.compose_with(&source, &["SURFACE"]) {
@@ -551,13 +621,17 @@ impl MeshRenderer {
             };
             // Collected, where wgpu would otherwise stop the program at the first.
             let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(name),
-                source: wgpu::ShaderSource::Wgsl(whole.into()),
-            });
+            let module = gpu
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(name),
+                    source: wgpu::ShaderSource::Wgsl(whole.into()),
+                });
             let pipelines = main_pipelines(&gpu.device, &self.layout, &module);
             match pollster::block_on(scope.pop()) {
-                Some(error) => log::error!("the surface shader `{name}` is drawn the standard way:\n{error}"),
+                Some(error) => {
+                    log::error!("the surface shader `{name}` is drawn the standard way:\n{error}")
+                }
                 None => surface.pipelines = Some(pipelines),
             }
         }
@@ -582,32 +656,62 @@ impl MeshRenderer {
         let meshes = &self.meshes;
         let on_card = self.culler.is_some();
         if on_card {
-            self.scene.size(|mesh| meshes.get(&mesh).map(|m| (m.center, m.radius)));
+            self.scene
+                .size(|mesh| meshes.get(&mesh).map(|m| (m.center, m.radius)));
         }
         self.scene.upload(gpu);
         // Where the card decides what is seen, it is given room to list it; otherwise it is
         // decided here and the list sent.
         let seen = if on_card {
-            self.drawn = self.scene.batches().map(|(key, number, _)| (key, number)).collect();
+            self.drawn = self
+                .scene
+                .batches()
+                .map(|(key, number, _)| (key, number))
+                .collect();
             self.cascades = from.cascades.len();
             self.light_maps = from.lights.len();
-            frame.moved = if from.blended { self.scene.moved_near(from.camera) } else { Vec::new() };
+            frame.moved = if from.blended {
+                self.scene.moved_near(from.camera)
+            } else {
+                Vec::new()
+            };
             None
         } else {
-            let seen = self.scene.seen(from, |mesh| meshes.get(&mesh).map(|m| (m.center, m.radius)));
-            let batch = |(key, instances): &(BatchKey, Range<u32>)| Batch { key: *key, instances: instances.clone() };
+            let seen = self
+                .scene
+                .seen(from, |mesh| meshes.get(&mesh).map(|m| (m.center, m.radius)));
+            let batch = |(key, instances): &(BatchKey, Range<u32>)| Batch {
+                key: *key,
+                instances: instances.clone(),
+            };
             self.batches = seen.batches.iter().map(batch).collect();
-            self.shadow_batches = seen.shadow_batches.iter().map(|cascade| cascade.iter().map(batch).collect()).collect();
+            self.shadow_batches = seen
+                .shadow_batches
+                .iter()
+                .map(|cascade| cascade.iter().map(batch).collect())
+                .collect();
             frame.moved = seen.moved;
             Some(seen.numbers)
         };
-        let sets: Vec<_> = self.batches.iter().chain(self.shadow_batches.iter().flatten()).map(|b| b.key.textures).chain(self.drawn.iter().map(|(key, _)| key.textures)).collect();
+        let sets: Vec<_> = self
+            .batches
+            .iter()
+            .chain(self.shadow_batches.iter().flatten())
+            .map(|b| b.key.textures)
+            .chain(self.drawn.iter().map(|(key, _)| key.textures))
+            .collect();
         for set in sets {
             self.material(gpu, set);
         }
 
-        let listed = seen.as_ref().map_or_else(|| Culler::listed(&self.scene, from), Vec::len);
-        if self.seen.as_ref().is_none_or(|on_card| listed > on_card.room) {
+        let listed = seen
+            .as_ref()
+            .map_or_else(|| Culler::listed(&self.scene, from), Vec::len);
+        if self
+            .seen
+            .as_ref()
+            .is_none_or(|on_card| listed > on_card.room)
+        {
             let room = listed.next_power_of_two().max(256);
             let numbers = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("instances in view"),
@@ -615,26 +719,46 @@ impl MeshRenderer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.seen = Some(SeenOnCard { numbers, room, bound: None });
+            self.seen = Some(SeenOnCard {
+                numbers,
+                room,
+                bound: None,
+            });
         }
         let SeenOnCard { numbers, bound, .. } = self.seen.as_mut().unwrap();
         match (&seen, &mut self.culler) {
-            (Some(seen), _) => gpu.queue.write_buffer(numbers, 0, bytemuck::cast_slice(seen)),
+            (Some(seen), _) => gpu
+                .queue
+                .write_buffer(numbers, 0, bytemuck::cast_slice(seen)),
             (None, Some(culler)) => {
                 let meshes = &self.meshes;
-                culler.prepare(gpu, &self.scene, from, numbers, |mesh| meshes.get(&mesh).map(|m| m.index_count));
+                culler.prepare(gpu, &self.scene, from, numbers, |mesh| {
+                    meshes.get(&mesh).map(|m| m.index_count)
+                });
             }
             (None, None) => unreachable!("what is seen is decided here or on the card"),
         }
         // Bound again whenever either buffer is another one.
-        if bound.as_ref().is_none_or(|(generation, _)| *generation != self.scene.generation) {
+        if bound
+            .as_ref()
+            .is_none_or(|(generation, _)| *generation != self.scene.generation)
+        {
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("instances"),
                 layout: &self.scene_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.scene.buffer().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: numbers.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: self.scene.looks().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.scene.buffer().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: numbers.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.scene.looks().as_entire_binding(),
+                    },
                 ],
             });
             *bound = Some((self.scene.generation, group));
@@ -658,15 +782,21 @@ impl MeshRenderer {
         match (&self.wire, self.wireframe) {
             (Some(wire), true) => self.draw_with(pass, 0, &self.batches, |_| wire),
             _ => self.draw_with(pass, 0, &self.batches, |key| {
-                let own = key.surface.checked_sub(1).and_then(|at| self.surfaces.get(at as usize));
-                &own.and_then(|surface| surface.pipelines.as_ref()).unwrap_or(&self.pipelines)[key.variant as usize]
+                let own = key
+                    .surface
+                    .checked_sub(1)
+                    .and_then(|at| self.surfaces.get(at as usize));
+                &own.and_then(|surface| surface.pipelines.as_ref())
+                    .unwrap_or(&self.pipelines)[key.variant as usize]
             }),
         }
     }
 
     /// A mesh's vertex and index buffers on the GPU, and how many indices there are.
     pub(crate) fn buffers(&self, mesh: u32) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32)> {
-        self.meshes.get(&mesh).map(|m| (&m.vertices, &m.indices, m.index_count))
+        self.meshes
+            .get(&mesh)
+            .map(|m| (&m.vertices, &m.indices, m.index_count))
     }
 
     /// A mesh's vertex and index buffers on the GPU.
@@ -695,7 +825,13 @@ impl MeshRenderer {
             Some(batches) => batches.as_slice(),
             // Where the card decided what is seen: a cascade there are draws for, or, after
             // the cascades, a light's shadow map.
-            None if self.culler.is_some() && (cascade < self.cascades.min(cull::LIGHTS - 1) || (cull::LIGHTS - 1..cull::LIGHTS - 1 + self.light_maps).contains(&cascade)) => &[],
+            None if self.culler.is_some()
+                && (cascade < self.cascades.min(cull::LIGHTS - 1)
+                    || (cull::LIGHTS - 1..cull::LIGHTS - 1 + self.light_maps)
+                        .contains(&cascade)) =>
+            {
+                &[]
+            }
             None => return,
         };
         self.draw_with(pass, 1 + cascade, batches, |key| {
@@ -726,7 +862,12 @@ impl MeshRenderer {
         // filled in, which is of no instances where it saw none.
         if let Some(culler) = &self.culler {
             for (key, number) in &self.drawn {
-                let (Some(mesh), Some(material)) = (self.meshes.get(&key.mesh), self.materials.get(&key.textures)) else { continue };
+                let (Some(mesh), Some(material)) = (
+                    self.meshes.get(&key.mesh),
+                    self.materials.get(&key.textures),
+                ) else {
+                    continue;
+                };
                 let p = pipeline(key);
                 if current != Some(p as *const _) {
                     pass.set_pipeline(p);

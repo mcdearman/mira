@@ -154,11 +154,18 @@ fn setup(mut commands: Commands, environment: Res<Environment>) {
 /// for scripted screenshots.
 fn start_view() -> (Vec3, Vec3, bool) {
     if let Ok(view) = std::env::var("MIRA_VIEW") {
-        let v: Vec<f32> = view.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        let v: Vec<f32> = view
+            .split(',')
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
         if let [x, y, z, yaw, pitch] = v[..] {
             let rotation =
                 Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.0);
-            return (Vec3::new(x, terrain::walk_height(x, z) + y, z), rotation * Vec3::NEG_Z, true);
+            return (
+                Vec3::new(x, terrain::walk_height(x, z) + y, z),
+                rotation * Vec3::NEG_Z,
+                true,
+            );
         }
         log::warn!("MIRA_VIEW should be x,y,z,yaw,pitch");
     }
@@ -258,7 +265,11 @@ fn move_player(
             player.walked += step.length() / step_length;
             let moving = if step.length() > 0.0 { 1.0 } else { 0.0 };
             let rise = if fast { 0.09 } else { 0.04 };
-            p.y = floor + ((player.walked * std::f32::consts::PI).cos().abs() * 2.0 - 1.0) * rise * 0.5 * moving;
+            p.y = floor
+                + ((player.walked * std::f32::consts::PI).cos().abs() * 2.0 - 1.0)
+                    * rise
+                    * 0.5
+                    * moving;
         }
         transform.translation = p;
     }

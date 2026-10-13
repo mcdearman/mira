@@ -16,7 +16,10 @@ pub struct Iso {
 }
 
 impl Iso {
-    pub const IDENTITY: Self = Self { position: Vec3::ZERO, rotation: Quat::IDENTITY };
+    pub const IDENTITY: Self = Self {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+    };
 
     pub fn new(position: Vec3, rotation: Quat) -> Self {
         Self { position, rotation }
@@ -31,7 +34,10 @@ impl Iso {
     }
 
     pub fn mul(&self, other: &Iso) -> Iso {
-        Iso { position: self.transform_point(other.position), rotation: (self.rotation * other.rotation).normalize() }
+        Iso {
+            position: self.transform_point(other.position),
+            rotation: (self.rotation * other.rotation).normalize(),
+        }
     }
 }
 
@@ -43,18 +49,30 @@ pub struct Aabb {
 }
 
 impl Aabb {
-    pub const EMPTY: Self = Self { min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN) };
+    pub const EMPTY: Self = Self {
+        min: Vec3::splat(f32::MAX),
+        max: Vec3::splat(f32::MIN),
+    };
 
     pub fn from_points(points: impl IntoIterator<Item = Vec3>) -> Self {
-        points.into_iter().fold(Self::EMPTY, |b, p| Self { min: b.min.min(p), max: b.max.max(p) })
+        points.into_iter().fold(Self::EMPTY, |b, p| Self {
+            min: b.min.min(p),
+            max: b.max.max(p),
+        })
     }
 
     pub fn union(&self, other: &Aabb) -> Aabb {
-        Aabb { min: self.min.min(other.min), max: self.max.max(other.max) }
+        Aabb {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
     }
 
     pub fn expand(&self, by: f32) -> Aabb {
-        Aabb { min: self.min - Vec3::splat(by), max: self.max + Vec3::splat(by) }
+        Aabb {
+            min: self.min - Vec3::splat(by),
+            max: self.max + Vec3::splat(by),
+        }
     }
 
     pub fn overlaps(&self, other: &Aabb) -> bool {
@@ -83,14 +101,23 @@ impl Aabb {
 #[derive(Clone, Debug, Reflect)]
 #[reflect(name = "mira.Shape")]
 pub enum Shape {
-    Sphere { radius: f32 },
+    Sphere {
+        radius: f32,
+    },
     /// A box with the given half extents along its local axes.
-    Cuboid { half: Vec3 },
+    Cuboid {
+        half: Vec3,
+    },
     /// A capsule along local Y: a segment `half_height` either side of the origin, swept by
     /// `radius`.
-    Capsule { half_height: f32, radius: f32 },
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
     /// Everything below the plane through the origin facing local `normal`: the ground.
-    HalfSpace { normal: Vec3 },
+    HalfSpace {
+        normal: Vec3,
+    },
     /// Triangles, for static level geometry. Only spheres, capsules and boxes collide with it.
     TriMesh(Arc<TriMesh>),
 }
@@ -106,7 +133,10 @@ impl Shape {
 
     /// A capsule standing `height` tall overall.
     pub fn capsule(height: f32, radius: f32) -> Self {
-        Shape::Capsule { half_height: (height * 0.5 - radius).max(0.0), radius }
+        Shape::Capsule {
+            half_height: (height * 0.5 - radius).max(0.0),
+            radius,
+        }
     }
 
     pub fn ground() -> Self {
@@ -116,18 +146,34 @@ impl Shape {
     /// Bounds in world space at `iso`.
     pub fn aabb(&self, iso: &Iso) -> Aabb {
         match self {
-            Shape::Sphere { radius } => Aabb { min: iso.position - Vec3::splat(*radius), max: iso.position + Vec3::splat(*radius) },
+            Shape::Sphere { radius } => Aabb {
+                min: iso.position - Vec3::splat(*radius),
+                max: iso.position + Vec3::splat(*radius),
+            },
             Shape::Cuboid { half } => {
                 let m = Mat3::from_quat(iso.rotation);
-                let extent = m.x_axis.abs() * half.x + m.y_axis.abs() * half.y + m.z_axis.abs() * half.z;
-                Aabb { min: iso.position - extent, max: iso.position + extent }
+                let extent =
+                    m.x_axis.abs() * half.x + m.y_axis.abs() * half.y + m.z_axis.abs() * half.z;
+                Aabb {
+                    min: iso.position - extent,
+                    max: iso.position + extent,
+                }
             }
-            Shape::Capsule { half_height, radius } => {
+            Shape::Capsule {
+                half_height,
+                radius,
+            } => {
                 let axis = iso.rotation * Vec3::Y * *half_height;
                 let extent = axis.abs() + Vec3::splat(*radius);
-                Aabb { min: iso.position - extent, max: iso.position + extent }
+                Aabb {
+                    min: iso.position - extent,
+                    max: iso.position + extent,
+                }
             }
-            Shape::HalfSpace { .. } => Aabb { min: Vec3::splat(-1e7), max: Vec3::splat(1e7) },
+            Shape::HalfSpace { .. } => Aabb {
+                min: Vec3::splat(-1e7),
+                max: Vec3::splat(1e7),
+            },
             Shape::TriMesh(mesh) => {
                 let b = mesh.bounds();
                 Aabb::from_points((0..8).map(|i| {
@@ -152,16 +198,28 @@ impl Shape {
             Shape::Cuboid { half } => {
                 let d = *half * 2.0;
                 let v = d.x * d.y * d.z;
-                (v, Vec3::new(d.y * d.y + d.z * d.z, d.x * d.x + d.z * d.z, d.x * d.x + d.y * d.y) * v / 12.0)
+                (
+                    v,
+                    Vec3::new(
+                        d.y * d.y + d.z * d.z,
+                        d.x * d.x + d.z * d.z,
+                        d.x * d.x + d.y * d.y,
+                    ) * v
+                        / 12.0,
+                )
             }
-            Shape::Capsule { half_height, radius } => {
+            Shape::Capsule {
+                half_height,
+                radius,
+            } => {
                 let (r, h) = (*radius, *half_height * 2.0);
                 let cylinder = std::f32::consts::PI * r * r * h;
                 let caps = 4.0 / 3.0 * std::f32::consts::PI * r.powi(3);
                 let v = cylinder + caps;
                 // Cylinder, plus the two hemispheres moved out to the ends.
                 let iy = cylinder * r * r * 0.5 + caps * 0.4 * r * r;
-                let ix = cylinder * (3.0 * r * r + h * h) / 12.0 + caps * (0.4 * r * r + h * h / 4.0 + 3.0 * h * r / 8.0);
+                let ix = cylinder * (3.0 * r * r + h * h) / 12.0
+                    + caps * (0.4 * r * r + h * h / 4.0 + 3.0 * h * r / 8.0);
                 (v, Vec3::new(ix, iy, ix))
             }
             // Infinitely heavy: only ever static.
@@ -176,7 +234,10 @@ impl Shape {
         let hit = match self {
             Shape::Sphere { radius } => ray_sphere(o, d, Vec3::ZERO, *radius),
             Shape::Cuboid { half } => ray_box(o, d, *half),
-            Shape::Capsule { half_height, radius } => ray_capsule(o, d, *half_height, *radius),
+            Shape::Capsule {
+                half_height,
+                radius,
+            } => ray_capsule(o, d, *half_height, *radius),
             Shape::HalfSpace { normal } => {
                 let denom = d.dot(*normal);
                 let t = -o.dot(*normal) / denom;
@@ -184,7 +245,8 @@ impl Shape {
             }
             Shape::TriMesh(mesh) => mesh.ray(o, d, max_t),
         };
-        hit.filter(|(t, _)| *t <= max_t).map(|(t, n)| (t, iso.rotation * n))
+        hit.filter(|(t, _)| *t <= max_t)
+            .map(|(t, n)| (t, iso.rotation * n))
     }
 }
 
@@ -215,7 +277,13 @@ fn ray_box(o: Vec3, d: Vec3, half: Vec3) -> Option<(f32, Vec3)> {
         return None;
     }
     let t = tn.max(0.0);
-    let axis = if near.x >= near.y && near.x >= near.z { 0 } else if near.y >= near.z { 1 } else { 2 };
+    let axis = if near.x >= near.y && near.x >= near.z {
+        0
+    } else if near.y >= near.z {
+        1
+    } else {
+        2
+    };
     let mut n = Vec3::ZERO;
     n[axis] = -d[axis].signum();
     Some((t, n))
@@ -319,7 +387,12 @@ impl Reflect for Arc<TriMesh> {
 
 impl TriMesh {
     pub fn new(vertices: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> Self {
-        let mut mesh = Self { vertices, triangles, nodes: Vec::new(), order: Vec::new() };
+        let mut mesh = Self {
+            vertices,
+            triangles,
+            nodes: Vec::new(),
+            order: Vec::new(),
+        };
         mesh.order = (0..mesh.triangles.len() as u32).collect();
         if !mesh.triangles.is_empty() {
             let n = mesh.triangles.len();
@@ -330,14 +403,22 @@ impl TriMesh {
 
     /// From an engine mesh (in its own space; place it with the collider's transform).
     pub fn from_mesh(mesh: &crate::render::Mesh) -> Self {
-        let vertices = mesh.vertices.iter().map(|v| Vec3::from(v.position)).collect();
+        let vertices = mesh
+            .vertices
+            .iter()
+            .map(|v| Vec3::from(v.position))
+            .collect();
         let triangles = mesh.indices.as_chunks::<3>().0.to_vec();
         Self::new(vertices, triangles)
     }
 
     pub fn triangle(&self, i: u32) -> [Vec3; 3] {
         let t = self.triangles[i as usize];
-        [self.vertices[t[0] as usize], self.vertices[t[1] as usize], self.vertices[t[2] as usize]]
+        [
+            self.vertices[t[0] as usize],
+            self.vertices[t[1] as usize],
+            self.vertices[t[2] as usize],
+        ]
     }
 
     fn tri_bounds(&self, i: u32) -> Aabb {
@@ -345,28 +426,56 @@ impl TriMesh {
     }
 
     fn build(&mut self, start: usize, end: usize) -> usize {
-        let bounds = self.order[start..end].iter().fold(Aabb::EMPTY, |b, &i| b.union(&self.tri_bounds(i)));
+        let bounds = self.order[start..end]
+            .iter()
+            .fold(Aabb::EMPTY, |b, &i| b.union(&self.tri_bounds(i)));
         let index = self.nodes.len();
-        self.nodes.push(Node { bounds, start: start as u32, count: (end - start) as u32 });
+        self.nodes.push(Node {
+            bounds,
+            start: start as u32,
+            count: (end - start) as u32,
+        });
         if end - start <= 4 {
             return index;
         }
         // Split at the median along the longest axis of the triangles' centres.
-        let centres = Aabb::from_points(self.order[start..end].iter().map(|&i| self.tri_bounds(i).center()));
+        let centres = Aabb::from_points(
+            self.order[start..end]
+                .iter()
+                .map(|&i| self.tri_bounds(i).center()),
+        );
         let size = centres.max - centres.min;
-        let axis = if size.x >= size.y && size.x >= size.z { 0 } else if size.y >= size.z { 1 } else { 2 };
+        let axis = if size.x >= size.y && size.x >= size.z {
+            0
+        } else if size.y >= size.z {
+            1
+        } else {
+            2
+        };
         let mid = (start + end) / 2;
         let mut part: Vec<u32> = self.order[start..end].to_vec();
-        part.sort_by(|&a, &b| self.tri_bounds(a).center()[axis].total_cmp(&self.tri_bounds(b).center()[axis]));
+        part.sort_by(|&a, &b| {
+            self.tri_bounds(a).center()[axis].total_cmp(&self.tri_bounds(b).center()[axis])
+        });
         self.order[start..end].copy_from_slice(&part);
         let left = self.build(start, mid);
         self.build(mid, end);
-        self.nodes[index] = Node { bounds, start: left as u32, count: 0 };
+        self.nodes[index] = Node {
+            bounds,
+            start: left as u32,
+            count: 0,
+        };
         index
     }
 
     pub fn bounds(&self) -> Aabb {
-        self.nodes.first().map_or(Aabb { min: Vec3::ZERO, max: Vec3::ZERO }, |n| n.bounds)
+        self.nodes.first().map_or(
+            Aabb {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+            },
+            |n| n.bounds,
+        )
     }
 
     /// Every triangle whose bounds overlap `query` (in the mesh's space).

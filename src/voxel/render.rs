@@ -32,7 +32,12 @@ impl VoxelRenderer {
         self.shadow_pipeline = fresh.shadow_pipeline;
     }
 
-    pub fn new(gpu: &Gpu, view: &ViewBinding, shadows: &ShadowMaps, textures: &TextureArray) -> Self {
+    pub fn new(
+        gpu: &Gpu,
+        view: &ViewBinding,
+        shadows: &ShadowMaps,
+        textures: &TextureArray,
+    ) -> Self {
         let device = &gpu.device;
         let shader = gpu.shader(crate::shader!("voxel.wgsl"));
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

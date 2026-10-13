@@ -5,7 +5,11 @@
 
 use glam::{Mat4, Quat, Vec3};
 
-use super::{gpu::Gpu, graph::{slots, PassContext}, Color, RenderFrame};
+use super::{
+    gpu::Gpu,
+    graph::{slots, PassContext},
+    Color, RenderFrame,
+};
 use crate::ecs::World;
 
 /// Must match the instance inputs of `debug_lines.wgsl`.
@@ -41,7 +45,12 @@ pub struct DebugLines {
 
 impl Default for DebugLines {
     fn default() -> Self {
-        Self { lines: Vec::new(), width: 1.5, shown: true, through: 0.15 }
+        Self {
+            lines: Vec::new(),
+            width: 1.5,
+            shown: true,
+            through: 0.15,
+        }
     }
 }
 
@@ -98,7 +107,11 @@ impl DebugLines {
             (Vec3::Y, Color::rgb(0.3, 0.8, 0.2)),
             (Vec3::Z, Color::rgb(0.2, 0.4, 0.95)),
         ] {
-            self.line(origin, origin + transform.transform_vector3(axis).normalize_or_zero() * size, color);
+            self.line(
+                origin,
+                origin + transform.transform_vector3(axis).normalize_or_zero() * size,
+                color,
+            );
         }
     }
 
@@ -119,7 +132,11 @@ impl DebugLines {
 
     /// The edges of the box from `min` to `max`, along the world's axes.
     pub fn bounds(&mut self, min: Vec3, max: Vec3, color: Color) {
-        self.cuboid(Mat4::from_translation((min + max) * 0.5), (max - min) * 0.5, color);
+        self.cuboid(
+            Mat4::from_translation((min + max) * 0.5),
+            (max - min) * 0.5,
+            color,
+        );
     }
 
     /// A circle about `centre`, lying across `normal`.
@@ -130,12 +147,24 @@ impl DebugLines {
     /// Part of a circle: `steps` of `AROUND` segments, starting from `start` (any direction
     /// across `normal`; one is chosen when none is given).
     #[allow(clippy::too_many_arguments)]
-    fn arc(&mut self, centre: Vec3, normal: Vec3, radius: f32, steps: usize, of: usize, start: Option<Vec3>, color: Color) {
+    fn arc(
+        &mut self,
+        centre: Vec3,
+        normal: Vec3,
+        radius: f32,
+        steps: usize,
+        of: usize,
+        start: Option<Vec3>,
+        color: Color,
+    ) {
         let normal = normal.normalize_or_zero();
         if normal == Vec3::ZERO {
             return;
         }
-        let u = start.map_or_else(|| normal.any_orthonormal_vector(), |start| start.normalize_or_zero());
+        let u = start.map_or_else(
+            || normal.any_orthonormal_vector(),
+            |start| start.normalize_or_zero(),
+        );
         let v = normal.cross(u);
         let at = |i: usize| {
             let angle = i as f32 / of as f32 * std::f32::consts::TAU;
@@ -155,7 +184,14 @@ impl DebugLines {
 
     /// A capsule along the local y of `rotation`: a segment `half_height` either side of
     /// `centre`, swept by `radius`.
-    pub fn capsule(&mut self, centre: Vec3, rotation: Quat, half_height: f32, radius: f32, color: Color) {
+    pub fn capsule(
+        &mut self,
+        centre: Vec3,
+        rotation: Quat,
+        half_height: f32,
+        radius: f32,
+        color: Color,
+    ) {
         let (x, up, z) = (rotation * Vec3::X, rotation * Vec3::Y, rotation * Vec3::Z);
         let (top, bottom) = (centre + up * half_height, centre - up * half_height);
         self.circle(top, up, radius, color);
@@ -166,7 +202,15 @@ impl DebugLines {
         // The caps: a half circle over each end, in both upright planes.
         for (across, start) in [(z, x), (x, -z)] {
             self.arc(top, across, radius, AROUND / 2, AROUND, Some(start), color);
-            self.arc(bottom, across, radius, AROUND / 2, AROUND, Some(-start), color);
+            self.arc(
+                bottom,
+                across,
+                radius,
+                AROUND / 2,
+                AROUND,
+                Some(-start),
+                color,
+            );
         }
     }
 
@@ -182,8 +226,16 @@ impl DebugLines {
         let reach = cell * cells as f32;
         for i in 0..=cells * 2 {
             let across = i as f32 * cell - reach;
-            self.line(centre + u * across - v * reach, centre + u * across + v * reach, color);
-            self.line(centre + v * across - u * reach, centre + v * across + u * reach, color);
+            self.line(
+                centre + u * across - v * reach,
+                centre + u * across + v * reach,
+                color,
+            );
+            self.line(
+                centre + v * across - u * reach,
+                centre + v * across + u * reach,
+                color,
+            );
         }
     }
 
@@ -203,7 +255,9 @@ impl DebugLines {
 
     /// Both ends of every line waiting, for tests and tools.
     pub fn segments(&self) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
-        self.lines.iter().map(|line| (Vec3::from(line.from), Vec3::from(line.to)))
+        self.lines
+            .iter()
+            .map(|line| (Vec3::from(line.from), Vec3::from(line.to)))
     }
 }
 
@@ -294,7 +348,13 @@ impl LineRenderer {
             mapped_at_creation: false,
         });
         let room = 1024;
-        Self { pipeline, layout, uniform, instances: Self::buffer(device, room), room }
+        Self {
+            pipeline,
+            layout,
+            uniform,
+            instances: Self::buffer(device, room),
+            room,
+        }
     }
 
     fn buffer(device: &wgpu::Device, room: usize) -> wgpu::Buffer {
@@ -328,19 +388,31 @@ pub(crate) fn draw(world: &mut World, cx: &mut PassContext) {
             renderer.room = lines.len().next_power_of_two();
             renderer.instances = LineRenderer::buffer(&gpu.device, renderer.room);
         }
-        gpu.queue.write_buffer(&renderer.instances, 0, bytemuck::cast_slice(&lines));
-        let size = [gpu.config.width as f32, gpu.config.height as f32, through, 0.0];
+        gpu.queue
+            .write_buffer(&renderer.instances, 0, bytemuck::cast_slice(&lines));
+        let size = [
+            gpu.config.width as f32,
+            gpu.config.height as f32,
+            through,
+            0.0,
+        ];
         gpu.queue.write_buffer(
             &renderer.uniform,
             0,
-            bytemuck::bytes_of(&ViewUniform { view_proj: view_proj.to_cols_array_2d(), size }),
+            bytemuck::bytes_of(&ViewUniform {
+                view_proj: view_proj.to_cols_array_2d(),
+                size,
+            }),
         );
         // The depth target is another one whenever the frame changes size, so it is bound anew.
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("debug lines"),
             layout: &renderer.layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: renderer.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: renderer.uniform.as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&depth),
@@ -354,7 +426,10 @@ pub(crate) fn draw(world: &mut World, cx: &mut PassContext) {
                     view: &target,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -383,12 +458,21 @@ mod tests {
     #[test]
     fn a_box_has_twelve_edges_each_as_long_as_its_side() {
         let mut lines = DebugLines::default();
-        lines.cuboid(Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)), Vec3::new(1.0, 2.0, 3.0), Color::WHITE);
+        lines.cuboid(
+            Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+            Vec3::new(1.0, 2.0, 3.0),
+            Color::WHITE,
+        );
         assert_eq!(lines.len(), 12);
         let mut lengths: Vec<f32> = lines.segments().map(|(a, b)| a.distance(b)).collect();
         lengths.sort_by(f32::total_cmp);
-        assert_eq!(lengths, [2.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 4.0, 6.0, 6.0, 6.0, 6.0]);
-        assert!(lines.segments().all(|(a, b)| (a.x - 3.0).abs() <= 1.0 && (b.x - 3.0).abs() <= 1.0));
+        assert_eq!(
+            lengths,
+            [2.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 4.0, 6.0, 6.0, 6.0, 6.0]
+        );
+        assert!(lines
+            .segments()
+            .all(|(a, b)| (a.x - 3.0).abs() <= 1.0 && (b.x - 3.0).abs() <= 1.0));
     }
 
     #[test]
@@ -402,7 +486,10 @@ mod tests {
             assert!((a.distance(centre) - 2.5).abs() < 1e-4);
             assert!((a.y - 2.0).abs() < 1e-4);
             let next = segments[(i + 1) % segments.len()].0;
-            assert!(b.distance(next) < 1e-4, "segment {i} does not meet the next");
+            assert!(
+                b.distance(next) < 1e-4,
+                "segment {i} does not meet the next"
+            );
         }
     }
 
@@ -410,11 +497,20 @@ mod tests {
     fn a_capsule_reaches_its_ends_and_no_further() {
         let mut lines = DebugLines::default();
         lines.capsule(Vec3::ZERO, Quat::IDENTITY, 1.0, 0.5, Color::WHITE);
-        let highest = lines.segments().map(|(a, b)| a.y.max(b.y)).fold(f32::MIN, f32::max);
-        let lowest = lines.segments().map(|(a, b)| a.y.min(b.y)).fold(f32::MAX, f32::min);
+        let highest = lines
+            .segments()
+            .map(|(a, b)| a.y.max(b.y))
+            .fold(f32::MIN, f32::max);
+        let lowest = lines
+            .segments()
+            .map(|(a, b)| a.y.min(b.y))
+            .fold(f32::MAX, f32::min);
         assert!((highest - 1.5).abs() < 1e-4, "top at {highest}");
         assert!((lowest + 1.5).abs() < 1e-4, "bottom at {lowest}");
-        let widest = lines.segments().map(|(a, _)| a.x.abs().max(a.z.abs())).fold(0.0, f32::max);
+        let widest = lines
+            .segments()
+            .map(|(a, _)| a.x.abs().max(a.z.abs()))
+            .fold(0.0, f32::max);
         assert!((widest - 0.5).abs() < 1e-4);
     }
 }

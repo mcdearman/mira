@@ -56,7 +56,19 @@ struct Bob {
 }
 
 fn asked() -> Asked {
-    let mut asked = Asked { count: 100_000, moving: 0.1, frames: None, rays: true, shadows: true, lights: 0, size: (1280, 720), lods: false, spots: 0, lanterns: 0, scale: 1.0 };
+    let mut asked = Asked {
+        count: 100_000,
+        moving: 0.1,
+        frames: None,
+        rays: true,
+        shadows: true,
+        lights: 0,
+        size: (1280, 720),
+        lods: false,
+        spots: 0,
+        lanterns: 0,
+        scale: 1.0,
+    };
     for arg in std::env::args().skip(1) {
         match arg.split_once('=') {
             Some(("count", value)) => asked.count = value.parse().expect("count=<how many>"),
@@ -81,7 +93,12 @@ fn asked() -> Asked {
 
 /// Lays the things out in a square field, a few shapes in a few colours so that they fall
 /// into a few dozen batches, as a scene built from a kit of parts does.
-fn field(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: ResMut<Assets<Mesh>>, asked: Res<Asked>) {
+fn field(
+    mut commands: Commands,
+    mut server: ResMut<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    asked: Res<Asked>,
+) {
     let shapes = [
         server.cube(&mut meshes, 0.6),
         server.sphere(&mut meshes, 0.35),
@@ -98,7 +115,10 @@ fn field(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: Re
     ];
     // A ball is 960 triangles close to, and at a distance is a few pixels across: with
     // `lods=on` it is drawn with fewer the further away it is.
-    let coarser = [0.35f32, 0.25].map(|radius| [(12, 6), (6, 4)].map(|(sectors, stacks)| meshes.add(Mesh::uv_sphere(radius, sectors, stacks))));
+    let coarser = [0.35f32, 0.25].map(|radius| {
+        [(12, 6), (6, 4)]
+            .map(|(sectors, stacks)| meshes.add(Mesh::uv_sphere(radius, sectors, stacks)))
+    });
     let side = (asked.count as f32).sqrt().ceil() as usize;
     let spacing = 1.2;
     let half = side as f32 * spacing * 0.5;
@@ -106,18 +126,48 @@ fn field(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: Re
     let every = (asked.moving > 0.0).then(|| (1.0 / asked.moving).round().max(1.0) as usize);
     for i in 0..asked.count {
         let (column, row) = (i % side, i / side);
-        let at = Vec3::new(column as f32 * spacing - half, 0.4, row as f32 * spacing - half);
-        let material = Material { color: colours[(column + row * 3) % colours.len()], roughness: 0.6, ..Default::default() };
+        let at = Vec3::new(
+            column as f32 * spacing - half,
+            0.4,
+            row as f32 * spacing - half,
+        );
+        let material = Material {
+            color: colours[(column + row * 3) % colours.len()],
+            roughness: 0.6,
+            ..Default::default()
+        };
         let shape = (column * 7 + row) % shapes.len();
         let thing = if asked.lods && shape % 2 == 1 {
             let [middle, far] = coarser[shape / 2];
-            let level = |max_distance, mesh| LodLevel { max_distance, mesh, material };
-            commands.spawn((Transform::from_translation(at), Lods(vec![level(30.0, shapes[shape]), level(90.0, middle), level(f32::MAX, far)]))).id()
+            let level = |max_distance, mesh| LodLevel {
+                max_distance,
+                mesh,
+                material,
+            };
+            commands
+                .spawn((
+                    Transform::from_translation(at),
+                    Lods(vec![
+                        level(30.0, shapes[shape]),
+                        level(90.0, middle),
+                        level(f32::MAX, far),
+                    ]),
+                ))
+                .id()
         } else {
-            commands.spawn((Transform::from_translation(at), Mesh3d(shapes[shape]), material)).id()
+            commands
+                .spawn((
+                    Transform::from_translation(at),
+                    Mesh3d(shapes[shape]),
+                    material,
+                ))
+                .id()
         };
         if every.is_some_and(|every| i % every == 0) {
-            commands.entity(thing).insert(Bob { rest: at.y, phase: i as f32 * 0.37 });
+            commands.entity(thing).insert(Bob {
+                rest: at.y,
+                phase: i as f32 * 0.37,
+            });
         }
     }
     // Lamps spread evenly over the field, each lighting the few things about it.
@@ -125,8 +175,17 @@ fn field(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: Re
     let between = half * 2.0 / lamps_across as f32;
     for i in 0..asked.lights {
         let (column, row) = (i % lamps_across, i / lamps_across);
-        let at = Vec3::new((column as f32 + 0.5) * between - half, 1.6, (row as f32 + 0.5) * between - half);
-        let lamp = PointLight { color: colours[(column * 5 + row) % colours.len()], intensity: 12.0, range: (between * 0.75).clamp(3.0, 12.0), shadows: false };
+        let at = Vec3::new(
+            (column as f32 + 0.5) * between - half,
+            1.6,
+            (row as f32 + 0.5) * between - half,
+        );
+        let lamp = PointLight {
+            color: colours[(column * 5 + row) % colours.len()],
+            intensity: 12.0,
+            range: (between * 0.75).clamp(3.0, 12.0),
+            shadows: false,
+        };
         commands.spawn((Transform::from_translation(at), lamp));
     }
     // Spot lights in a ring over the middle of the field, each leaning outward a little, so
@@ -135,24 +194,58 @@ fn field(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: Re
         let turn = i as f32 / asked.spots as f32 * std::f32::consts::TAU;
         let out = Vec3::new(turn.cos(), 0.0, turn.sin());
         let at = out * 4.0 + Vec3::new(0.0, 7.0, 0.0);
-        let lamp = SpotLight { color: colours[i % colours.len()], intensity: 400.0, range: 22.0, inner: 0.5, outer: 0.75, shadows: true };
-        commands.spawn((Transform::from_translation(at).looking_at(out * 10.0, Vec3::Y), lamp));
+        let lamp = SpotLight {
+            color: colours[i % colours.len()],
+            intensity: 400.0,
+            range: 22.0,
+            inner: 0.5,
+            outer: 0.75,
+            shadows: true,
+        };
+        commands.spawn((
+            Transform::from_translation(at).looking_at(out * 10.0, Vec3::Y),
+            lamp,
+        ));
     }
     // Lanterns between the things, a little above them, in a row across the middle.
     for i in 0..asked.lanterns {
         let across = (i as f32 - (asked.lanterns as f32 - 1.0) * 0.5) * 4.8 + 0.6;
-        let lamp = PointLight { color: colours[(i + 2) % colours.len()], intensity: 30.0, range: 9.0, shadows: true };
+        let lamp = PointLight {
+            color: colours[(i + 2) % colours.len()],
+            intensity: 30.0,
+            range: 9.0,
+            shadows: true,
+        };
         commands.spawn((Transform::from_xyz(across, 1.3, 0.6), lamp));
     }
     let ground = server.plane(&mut meshes, half * 2.0 + 20.0);
-    commands.spawn((Transform::IDENTITY, Mesh3d(ground), Material { color: Color::rgb(0.3, 0.32, 0.35), roughness: 0.9, ..Default::default() }));
+    commands.spawn((
+        Transform::IDENTITY,
+        Mesh3d(ground),
+        Material {
+            color: Color::rgb(0.3, 0.32, 0.35),
+            roughness: 0.9,
+            ..Default::default()
+        },
+    ));
     // High enough, and far enough back, that most of the field is in sight.
     commands.spawn((
-        Transform::from_xyz(0.0, half * 0.55 + 6.0, half * 1.25 + 8.0).looking_at(Vec3::new(0.0, 0.0, -half * 0.2), Vec3::Y),
+        Transform::from_xyz(0.0, half * 0.55 + 6.0, half * 1.25 + 8.0)
+            .looking_at(Vec3::new(0.0, 0.0, -half * 0.2), Vec3::Y),
         Camera::default(),
     ));
-    commands.spawn((Transform::IDENTITY.looking_at(Vec3::new(-0.5, -1.0, -0.35), Vec3::Y), DirectionalLight { shadows: asked.shadows, ..Default::default() }));
-    log::info!("{} things in a field {side} across, {} of them moving", asked.count, every.map_or(0, |every| asked.count.div_ceil(every)));
+    commands.spawn((
+        Transform::IDENTITY.looking_at(Vec3::new(-0.5, -1.0, -0.35), Vec3::Y),
+        DirectionalLight {
+            shadows: asked.shadows,
+            ..Default::default()
+        },
+    ));
+    log::info!(
+        "{} things in a field {side} across, {} of them moving",
+        asked.count,
+        every.map_or(0, |every| asked.count.div_ceil(every))
+    );
 }
 
 fn bob(time: Res<Time>, mut things: Query<(&Bob, &mut Transform)>) {
@@ -165,7 +258,9 @@ fn bob(time: Res<Time>, mut things: Query<(&Bob, &mut Transform)>) {
 /// Once the frames asked for have run, says what a frame cost and stops the app. It runs
 /// after the frame is drawn, when every stage before the drawing has been timed.
 fn report(world: &mut World) {
-    let Some(frames) = world.resource::<Asked>().frames else { return };
+    let Some(frames) = world.resource::<Asked>().frames else {
+        return;
+    };
     if world.resource::<Time>().frame_count() < frames {
         return;
     }
@@ -174,15 +269,26 @@ fn report(world: &mut World) {
     let millis = |time: Duration| time.as_secs_f64() * 1e3;
     let stats = world.resource::<FrameStats>();
     let (mean, worst) = (stats.mean(), stats.worst());
-    println!("\n{} things, over the last {} frames:", world.resource::<Asked>().count, stats.frames().count());
+    println!(
+        "\n{} things, over the last {} frames:",
+        world.resource::<Asked>().count,
+        stats.frames().count()
+    );
     let on_card = world.resource::<RenderGraph>().on_card();
     let slower = mean.max(on_card.unwrap_or_default());
-    println!("  on the processor {:8.3} ms mean, {:8.3} ms worst", millis(mean), millis(worst));
+    println!(
+        "  on the processor {:8.3} ms mean, {:8.3} ms worst",
+        millis(mean),
+        millis(worst)
+    );
     match on_card {
         Some(on_card) => println!("  on the card      {:8.3} ms", millis(on_card)),
         None => println!("  on the card      not told: this card does not time its passes"),
     }
-    println!("  so {:.0} frames a second could be reached", 1.0 / slower.as_secs_f64().max(1e-9));
+    println!(
+        "  so {:.0} frames a second could be reached",
+        1.0 / slower.as_secs_f64().max(1e-9)
+    );
     let stats = world.resource::<FrameStats>();
     println!("  by stage, this frame:");
     let mut counted = Duration::ZERO;
@@ -193,13 +299,25 @@ fn report(world: &mut World) {
         }
     }
     // The drawing stage is still running, since this is in it.
-    println!("    {:<12} {:8.3} ms  (the mean frame, less the stages above)", "Render", millis(mean.saturating_sub(counted)));
+    println!(
+        "    {:<12} {:8.3} ms  (the mean frame, less the stages above)",
+        "Render",
+        millis(mean.saturating_sub(counted))
+    );
     if let Ok(passes) = world.resource_mut::<RenderGraph>().describe() {
         println!("  by pass, recording its work and then the card doing it:");
         for pass in passes {
-            let (took, on_card) = (pass.took.unwrap_or_default(), pass.on_card.unwrap_or_default());
+            let (took, on_card) = (
+                pass.took.unwrap_or_default(),
+                pass.on_card.unwrap_or_default(),
+            );
             if millis(took) >= 0.01 || millis(on_card) >= 0.01 {
-                println!("    {:<16} {:8.3} ms {:8.3} ms", pass.name, millis(took), millis(on_card));
+                println!(
+                    "    {:<16} {:8.3} ms {:8.3} ms",
+                    pass.name,
+                    millis(took),
+                    millis(on_card)
+                );
             }
         }
     }
@@ -209,13 +327,24 @@ fn report(world: &mut World) {
 fn main() -> anyhow::Result<()> {
     let asked = asked();
     let mut app = App::new();
-    app.insert_resource(WindowSettings { title: "instances".into(), width: asked.size.0, height: asked.size.1, ..Default::default() })
-        .insert_resource(RayTracingSettings { enabled: asked.rays, ..Default::default() })
-        .insert_resource(PostProcess { render_scale: asked.scale, ..Default::default() })
-        .add_plugins(DefaultPlugins)
-        .insert_resource(asked)
-        .add_systems(Stage::Startup, field)
-        .add_systems(Stage::Update, bob)
-        .add_systems(Stage::Render, report);
+    app.insert_resource(WindowSettings {
+        title: "instances".into(),
+        width: asked.size.0,
+        height: asked.size.1,
+        ..Default::default()
+    })
+    .insert_resource(RayTracingSettings {
+        enabled: asked.rays,
+        ..Default::default()
+    })
+    .insert_resource(PostProcess {
+        render_scale: asked.scale,
+        ..Default::default()
+    })
+    .add_plugins(DefaultPlugins)
+    .insert_resource(asked)
+    .add_systems(Stage::Startup, field)
+    .add_systems(Stage::Update, bob)
+    .add_systems(Stage::Render, report);
     app.run()
 }

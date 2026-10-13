@@ -194,7 +194,10 @@ mod tests {
     fn a_frame_is_shrunk_to_one_width_whatever_the_screen() {
         let small = shrink(&frame(2560, 1440, [9, 9, 9]));
         assert_eq!(small.dimensions(), (320, 180));
-        assert_eq!(shrink(&frame(1280, 720, [9, 9, 9])).dimensions(), (320, 180));
+        assert_eq!(
+            shrink(&frame(1280, 720, [9, 9, 9])).dimensions(),
+            (320, 180)
+        );
         assert_eq!(shrink(&frame(64, 64, [9, 9, 9])).dimensions(), (64, 64));
         assert_eq!(small.get_pixel(100, 100), &Rgba([9, 9, 9, 255]));
     }

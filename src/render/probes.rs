@@ -245,7 +245,13 @@ impl ProbeBaker {
 
     /// Records the next few slices of a bake; at the end of each bounce, copies the result
     /// to where shaders read it.
-    pub(crate) fn bake(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, volume: &mut ProbeVolume) {
+    pub(crate) fn bake(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::BindGroup,
+        volume: &mut ProbeVolume,
+    ) {
         let (Some(grid), Some((scene, bounce, first))) = (volume.grid, volume.progress) else {
             return;
         };
@@ -263,7 +269,8 @@ impl ProbeBaker {
                 dims: [x, y, z, grid.rays],
                 bounce: [bounce, first, 0, 0],
             };
-            gpu.queue.write_buffer(params, 0, bytemuck::bytes_of(&uniform));
+            gpu.queue
+                .write_buffer(params, 0, bytemuck::bytes_of(&uniform));
             let mut entries = vec![wgpu::BindGroupEntry {
                 binding: 0,
                 resource: params.as_entire_binding(),

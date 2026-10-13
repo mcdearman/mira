@@ -16,7 +16,11 @@ use std::collections::HashMap;
 
 use glam::{IVec3, Vec2, Vec3};
 
-use super::{collide, shape::{Iso, Shape}, BodyKind, Collider, PhysicsWorld, RigidBody};
+use super::{
+    collide,
+    shape::{Iso, Shape},
+    BodyKind, Collider, PhysicsWorld, RigidBody,
+};
 use crate::{
     assets::{Assets, Handle},
     ecs::{Component, Query, Res, ResMut},
@@ -52,7 +56,10 @@ impl Component for WaterSurface {}
 impl WaterSurface {
     /// A rectangle of water `width` by `depth` metres.
     pub fn new(width: f32, depth: f32, cell: f32) -> Self {
-        let size = ((width / cell).ceil() as usize + 1, (depth / cell).ceil() as usize + 1);
+        let size = (
+            (width / cell).ceil() as usize + 1,
+            (depth / cell).ceil() as usize + 1,
+        );
         Self {
             size,
             cell,
@@ -78,24 +85,41 @@ impl WaterSurface {
     }
 
     fn offset(&self, i: usize, j: usize) -> Vec2 {
-        Vec2::new(i as f32 - (self.size.0 - 1) as f32 * 0.5, j as f32 - (self.size.1 - 1) as f32 * 0.5) * self.cell
+        Vec2::new(
+            i as f32 - (self.size.0 - 1) as f32 * 0.5,
+            j as f32 - (self.size.1 - 1) as f32 * 0.5,
+        ) * self.cell
     }
 
     fn cell_at(&self, p: Vec3) -> Option<(f32, f32)> {
         let local = Vec2::new(p.x - self.center.x, p.z - self.center.z) / self.cell
-            + Vec2::new((self.size.0 - 1) as f32 * 0.5, (self.size.1 - 1) as f32 * 0.5);
-        (local.x >= 0.0 && local.y >= 0.0 && local.x <= (self.size.0 - 1) as f32 && local.y <= (self.size.1 - 1) as f32).then_some((local.x, local.y))
+            + Vec2::new(
+                (self.size.0 - 1) as f32 * 0.5,
+                (self.size.1 - 1) as f32 * 0.5,
+            );
+        (local.x >= 0.0
+            && local.y >= 0.0
+            && local.x <= (self.size.0 - 1) as f32
+            && local.y <= (self.size.1 - 1) as f32)
+            .then_some((local.x, local.y))
     }
 
     /// Whether a point (world x/z) lies over the water.
     pub fn contains(&self, p: Vec3) -> bool {
-        self.cell_at(p).is_some_and(|(x, y)| self.inside[(y.round() as usize) * self.size.0 + x.round() as usize])
+        self.cell_at(p).is_some_and(|(x, y)| {
+            self.inside[(y.round() as usize) * self.size.0 + x.round() as usize]
+        })
     }
 
     /// The water's surface height at a world point (its resting level off the water).
     pub fn height_at(&self, p: Vec3) -> f32 {
-        let Some((x, y)) = self.cell_at(p) else { return self.center.y };
-        let (i, j) = ((x as usize).min(self.size.0 - 2), (y as usize).min(self.size.1 - 2));
+        let Some((x, y)) = self.cell_at(p) else {
+            return self.center.y;
+        };
+        let (i, j) = (
+            (x as usize).min(self.size.0 - 2),
+            (y as usize).min(self.size.1 - 2),
+        );
         let (fx, fy) = (x - i as f32, y - j as f32);
         let h = |a: usize, b: usize| self.height[b * self.size.0 + a];
         let top = h(i, j) * (1.0 - fx) + h(i + 1, j) * fx;
@@ -114,7 +138,9 @@ impl WaterSurface {
     /// Pushes the surface down (negative `speed`: something falling in) or up, in metres a
     /// second, over a round patch.
     pub fn disturb(&mut self, p: Vec3, radius: f32, speed: f32) {
-        let Some((x, y)) = self.cell_at(p) else { return };
+        let Some((x, y)) = self.cell_at(p) else {
+            return;
+        };
         let r = (radius / self.cell).ceil() as isize;
         for dj in -r..=r {
             for di in -r..=r {
@@ -123,7 +149,8 @@ impl WaterSurface {
                     continue;
                 }
                 let k = j as usize * self.size.0 + i as usize;
-                let d = Vec2::new(i as f32 - x, j as f32 - y).length() * self.cell / radius.max(1e-4);
+                let d =
+                    Vec2::new(i as f32 - x, j as f32 - y).length() * self.cell / radius.max(1e-4);
                 if d < 1.0 && self.inside[k] {
                     self.velocity[k] += speed * (1.0 - d * d);
                 }
@@ -145,14 +172,22 @@ impl WaterSurface {
                         continue;
                     }
                     // Walls reflect: a dry neighbour counts as level with this cell.
-                    let side = |n: usize| if self.inside[n] { self.height[n] } else { self.height[c] };
-                    let laplacian = side(c - 1) + side(c + 1) + side(c - w) + side(c + w) - 4.0 * self.height[c];
+                    let side = |n: usize| {
+                        if self.inside[n] {
+                            self.height[n]
+                        } else {
+                            self.height[c]
+                        }
+                    };
+                    let laplacian = side(c - 1) + side(c + 1) + side(c - w) + side(c + w)
+                        - 4.0 * self.height[c];
                     self.velocity[c] += (laplacian * k - self.velocity[c] * self.damping) * sub;
                 }
             }
             for c in 0..w * h {
                 if self.inside[c] {
-                    self.height[c] = (self.height[c] + self.velocity[c] * sub).clamp(-self.cell * 2.0, self.cell * 2.0);
+                    self.height[c] = (self.height[c] + self.velocity[c] * sub)
+                        .clamp(-self.cell * 2.0, self.cell * 2.0);
                 } else {
                     self.height[c] = 0.0;
                 }
@@ -169,7 +204,8 @@ impl WaterSurface {
             for i in 0..w {
                 let o = self.offset(i, j);
                 let p = center + Vec3::new(o.x, 0.0, o.y);
-                mesh.vertices.push(Vertex::new(p, Vec3::Y, Vec2::new(p.x, p.z) / 4.0));
+                mesh.vertices
+                    .push(Vertex::new(p, Vec3::Y, Vec2::new(p.x, p.z) / 4.0));
             }
         }
         for j in 0..h - 1 {
@@ -274,16 +310,26 @@ impl ParticleFluid {
         self.owed.resize(self.emitters.len(), 0.0);
         for k in 0..self.emitters.len() {
             let e = self.emitters[k];
-            let pulse = 1.0 + e.pulse * ((self.clock * 5.3 + k as f32 * 1.7).sin() * 0.6 + (self.clock * 13.1 + k as f32).sin() * 0.4);
+            let pulse = 1.0
+                + e.pulse
+                    * ((self.clock * 5.3 + k as f32 * 1.7).sin() * 0.6
+                        + (self.clock * 13.1 + k as f32).sin() * 0.4);
             self.owed[k] += e.rate * pulse.max(0.0) * dt;
             while self.owed[k] >= 1.0 {
                 self.owed[k] -= 1.0;
-                let (a, r) = (self.random() * std::f32::consts::TAU, self.random().sqrt() * e.radius);
+                let (a, r) = (
+                    self.random() * std::f32::consts::TAU,
+                    self.random().sqrt() * e.radius,
+                );
                 let dir = e.velocity.normalize_or(Vec3::Y);
                 let side = dir.any_orthonormal_vector();
                 let up = dir.cross(side);
                 let offset = (side * a.cos() + up * a.sin()) * r;
-                let jitter = Vec3::new(self.random() - 0.5, self.random() - 0.5, self.random() - 0.5) * e.spread;
+                let jitter = Vec3::new(
+                    self.random() - 0.5,
+                    self.random() - 0.5,
+                    self.random() - 0.5,
+                ) * e.spread;
                 // Spread along the step so a fast jet isn't a string of beads.
                 let along = self.random();
                 let v = e.velocity + jitter;
@@ -293,7 +339,13 @@ impl ParticleFluid {
     }
 
     /// Steps the fluid: emission, gravity, keeping density, collisions.
-    pub fn step(&mut self, dt: f32, gravity: Vec3, world: Option<&PhysicsWorld>, surfaces: &mut [&mut WaterSurface]) {
+    pub fn step(
+        &mut self,
+        dt: f32,
+        gravity: Vec3,
+        world: Option<&PhysicsWorld>,
+        surfaces: &mut [&mut WaterSurface],
+    ) {
         self.emit(dt);
         let n = self.positions.len();
         if n == 0 {
@@ -312,7 +364,8 @@ impl ParticleFluid {
             for x in -r..=r {
                 for y in -r..=r {
                     for z in -r..=r {
-                        let q = (Vec3::new(x as f32, y as f32, z as f32) * self.spacing).length_squared();
+                        let q = (Vec3::new(x as f32, y as f32, z as f32) * self.spacing)
+                            .length_squared();
                         if q < h2 {
                             d += poly6 * (h2 - q).powi(3);
                         }
@@ -322,10 +375,12 @@ impl ParticleFluid {
             d
         };
         let old = self.positions.clone();
-        let mut predicted: Vec<Vec3> = (0..n).map(|i| {
-            self.velocities[i] += gravity * dt;
-            self.positions[i] + self.velocities[i] * dt
-        }).collect();
+        let mut predicted: Vec<Vec3> = (0..n)
+            .map(|i| {
+                self.velocities[i] += gravity * dt;
+                self.positions[i] + self.velocities[i] * dt
+            })
+            .collect();
 
         // Neighbours, by a hash grid of cell `h`.
         let key = |p: Vec3| (p / h).floor().as_ivec3();
@@ -343,7 +398,10 @@ impl ParticleFluid {
                     for dy in -1..=1 {
                         for dx in -1..=1 {
                             if let Some(cell) = grid.get(&(c + IVec3::new(dx, dy, dz))) {
-                                out.extend(cell.iter().copied().filter(|&j| j as usize != i && (predicted[j as usize] - *p).length_squared() < h2));
+                                out.extend(cell.iter().copied().filter(|&j| {
+                                    j as usize != i
+                                        && (predicted[j as usize] - *p).length_squared() < h2
+                                }));
                             }
                         }
                     }
@@ -388,7 +446,10 @@ impl ParticleFluid {
                             // A small repulsion (tensile correction) keeps particles from clumping.
                             let w = poly6 * (h2 - d * d).powi(3);
                             let s_corr = -0.001 * (w / corr_q).powi(4);
-                            dp += r / d * spiky * (h - d).powi(2) * (lambda[i] + lambda[j as usize] + s_corr);
+                            dp += r / d
+                                * spiky
+                                * (h - d).powi(2)
+                                * (lambda[i] + lambda[j as usize] + s_corr);
                         }
                     }
                     dp / rest
@@ -481,7 +542,11 @@ impl ParticleFluid {
             let theta = std::f32::consts::PI * i as f32 / (RINGS + 1) as f32;
             for j in 0..SECTORS {
                 let phi = std::f32::consts::TAU * j as f32 / SECTORS as f32;
-                base.push(Vec3::new(theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()));
+                base.push(Vec3::new(
+                    theta.sin() * phi.cos(),
+                    theta.cos(),
+                    theta.sin() * phi.sin(),
+                ));
             }
         }
         base.push(Vec3::NEG_Y);
@@ -492,14 +557,23 @@ impl ParticleFluid {
             faces.push([0, ring(1, j + 1), ring(1, j)]);
             faces.push([bottom, ring(RINGS, j), ring(RINGS, j + 1)]);
             for i in 1..RINGS {
-                let (a, b, c, d) = (ring(i, j), ring(i, j + 1), ring(i + 1, j), ring(i + 1, j + 1));
+                let (a, b, c, d) = (
+                    ring(i, j),
+                    ring(i, j + 1),
+                    ring(i + 1, j),
+                    ring(i + 1, j + 1),
+                );
                 faces.push([a, b, c]);
                 faces.push([b, d, c]);
             }
         }
         // Wind every face outward (counter-clockwise seen from outside).
         for f in &mut faces {
-            let (pa, pb, pc) = (base[f[0] as usize], base[f[1] as usize], base[f[2] as usize]);
+            let (pa, pb, pc) = (
+                base[f[0] as usize],
+                base[f[1] as usize],
+                base[f[2] as usize],
+            );
             if (pb - pa).cross(pc - pa).dot(pa + pb + pc) < 0.0 {
                 f.swap(1, 2);
             }
@@ -515,17 +589,23 @@ impl ParticleFluid {
                 let q = *b + dir * along * (length - 1.0);
                 // The normal of the stretched ellipsoid.
                 let n = (*b - dir * along * (1.0 - 1.0 / length)).normalize();
-                mesh.vertices.push(Vertex::new(*p + q * r, n, glam::Vec2::ZERO));
+                mesh.vertices
+                    .push(Vertex::new(*p + q * r, n, glam::Vec2::ZERO));
             }
             for f in &faces {
-                mesh.indices.extend([start + f[0], start + f[1], start + f[2]]);
+                mesh.indices
+                    .extend([start + f[0], start + f[1], start + f[2]]);
             }
         }
         mesh
     }
 }
 
-pub(super) fn step_water(fixed: Res<FixedTime>, mut surfaces: Query<(&Transform, &mut WaterSurface)>, mut bodies: Query<(&Transform, &mut RigidBody, &Collider)>) {
+pub(super) fn step_water(
+    fixed: Res<FixedTime>,
+    mut surfaces: Query<(&Transform, &mut WaterSurface)>,
+    mut bodies: Query<(&Transform, &mut RigidBody, &Collider)>,
+) {
     let dt = fixed.timestep_secs();
     for (transform, mut water) in &mut surfaces {
         water.center = transform.translation;
@@ -536,14 +616,23 @@ pub(super) fn step_water(fixed: Res<FixedTime>, mut surfaces: Query<(&Transform,
                 continue;
             }
             let iso = Iso::new(bt.translation, bt.rotation);
-            let bounds = collider.shapes.iter().fold(super::Aabb::EMPTY, |b, (o, s)| b.union(&s.aabb(&iso.mul(o))));
+            let bounds = collider
+                .shapes
+                .iter()
+                .fold(super::Aabb::EMPTY, |b, (o, s)| {
+                    b.union(&s.aabb(&iso.mul(o)))
+                });
             let level = water.height_at(bt.translation);
             let depth = bounds.max.y - bounds.min.y;
             if depth <= 0.0 || bounds.min.y > level {
                 continue;
             }
             let submerged = ((level - bounds.min.y) / depth).clamp(0.0, 1.0);
-            let volume = collider.shapes.iter().map(|(_, s)| s.mass_properties().0).sum::<f32>();
+            let volume = collider
+                .shapes
+                .iter()
+                .map(|(_, s)| s.mass_properties().0)
+                .sum::<f32>();
             let lift = WATER_DENSITY * 9.81 * volume * submerged;
             let v = body.linear_velocity;
             body.apply_force(glam::Vec3::Y * lift - v * (WATER_DENSITY * volume * submerged * 2.0));
@@ -568,7 +657,9 @@ pub(super) fn step_particles(
     mut surfaces: Query<&mut WaterSurface>,
 ) {
     let dt = fixed.timestep_secs();
-    let gravity = world.as_ref().map_or(Vec3::new(0.0, -9.81, 0.0), |w| w.gravity);
+    let gravity = world
+        .as_ref()
+        .map_or(Vec3::new(0.0, -9.81, 0.0), |w| w.gravity);
     for mut fluid in &mut fluids {
         let mut s: Vec<_> = surfaces.iter_mut().collect();
         let mut refs: Vec<&mut WaterSurface> = s.iter_mut().map(|m| &mut **m).collect();
@@ -577,11 +668,17 @@ pub(super) fn step_particles(
 }
 
 /// Keeps water surface and droplet meshes matching the simulation.
-pub fn update_fluid_meshes(meshes: Option<ResMut<Assets<Mesh>>>, surfaces: Query<&WaterSurface>, fluids: Query<&ParticleFluid>) {
+pub fn update_fluid_meshes(
+    meshes: Option<ResMut<Assets<Mesh>>>,
+    surfaces: Query<&WaterSurface>,
+    fluids: Query<&ParticleFluid>,
+) {
     let Some(mut meshes) = meshes else { return };
     for water in &surfaces {
         let Some(handle) = water.mesh else { continue };
-        let Some(mesh) = meshes.get_mut(handle) else { continue };
+        let Some(mesh) = meshes.get_mut(handle) else {
+            continue;
+        };
         let (w, h) = water.size;
         if mesh.vertices.len() != w * h {
             continue;
@@ -590,12 +687,17 @@ pub fn update_fluid_meshes(meshes: Option<ResMut<Assets<Mesh>>>, surfaces: Query
             for i in 0..w {
                 let k = j * w + i;
                 let at = |di: isize, dj: isize| {
-                    let (x, y) = ((i as isize + di).clamp(0, w as isize - 1) as usize, (j as isize + dj).clamp(0, h as isize - 1) as usize);
+                    let (x, y) = (
+                        (i as isize + di).clamp(0, w as isize - 1) as usize,
+                        (j as isize + dj).clamp(0, h as isize - 1) as usize,
+                    );
                     water.height[y * w + x]
                 };
                 let v = &mut mesh.vertices[k];
                 v.position[1] = water.center.y + water.height[k];
-                v.normal = Vec3::new(at(-1, 0) - at(1, 0), 2.0 * water.cell, at(0, -1) - at(0, 1)).normalize().into();
+                v.normal = Vec3::new(at(-1, 0) - at(1, 0), 2.0 * water.cell, at(0, -1) - at(0, 1))
+                    .normalize()
+                    .into();
             }
         }
     }

@@ -23,8 +23,8 @@ use std::collections::HashMap;
 
 use glam::{Mat3, Quat, Vec3};
 
-pub use debug::PhysicsDebug;
 pub use collide::{closest_on_segment, closest_on_triangle, closest_segments, Manifold, MARGIN};
+pub use debug::PhysicsDebug;
 pub use query::{CharacterController, RayHit};
 pub use shape::{ray_triangle, Aabb, Iso, Shape, TriMesh};
 
@@ -112,12 +112,18 @@ impl RigidBody {
     }
 
     pub fn kinematic() -> Self {
-        Self { kind: BodyKind::Kinematic, ..Self::dynamic() }
+        Self {
+            kind: BodyKind::Kinematic,
+            ..Self::dynamic()
+        }
     }
 
     /// A kinematic body moved by setting its `Transform` (see `follows_transform`).
     pub fn animated() -> Self {
-        Self { follows_transform: true, ..Self::kinematic() }
+        Self {
+            follows_transform: true,
+            ..Self::kinematic()
+        }
     }
 
     pub fn with_mass(mut self, mass: f32) -> Self {
@@ -181,7 +187,14 @@ impl Component for Collider {}
 
 impl Collider {
     pub fn new(shape: Shape) -> Self {
-        Self { shapes: vec![(Iso::IDENTITY, shape)], friction: 0.6, restitution: 0.1, sensor: false, layers: 1, mask: u32::MAX }
+        Self {
+            shapes: vec![(Iso::IDENTITY, shape)],
+            friction: 0.6,
+            restitution: 0.1,
+            sensor: false,
+            layers: 1,
+            mask: u32::MAX,
+        }
     }
 
     pub fn sphere(radius: f32) -> Self {
@@ -207,7 +220,10 @@ impl Collider {
 
     /// Several shapes as one.
     pub fn compound(shapes: Vec<(Iso, Shape)>) -> Self {
-        Self { shapes, ..Self::new(Shape::sphere(0.0)) }
+        Self {
+            shapes,
+            ..Self::new(Shape::sphere(0.0))
+        }
     }
 
     /// Moves the (single) shape off the entity's origin.
@@ -254,7 +270,12 @@ impl Collider {
                 (r.z_axis * r.z_axis * unit).element_sum(),
             );
             let d = iso.position;
-            inertia += local * density + m * Vec3::new(d.y * d.y + d.z * d.z, d.x * d.x + d.z * d.z, d.x * d.x + d.y * d.y);
+            inertia += local * density
+                + m * Vec3::new(
+                    d.y * d.y + d.z * d.z,
+                    d.x * d.x + d.z * d.z,
+                    d.x * d.x + d.y * d.y,
+                );
             mass += m;
         }
         (mass, inertia)
@@ -268,7 +289,11 @@ pub enum JointKind {
     Ball,
     /// The anchors held together, turning only about `axis` (in each body's own space), within
     /// `limits` (radians) if given.
-    Hinge { axis_a: Vec3, axis_b: Vec3, limits: Option<(f32, f32)> },
+    Hinge {
+        axis_a: Vec3,
+        axis_b: Vec3,
+        limits: Option<(f32, f32)>,
+    },
     /// The anchors kept between `min` and `max` apart: a rod when equal, a rope when min is 0.
     Distance { min: f32, max: f32 },
     /// Welded: the anchors held together and the relative orientation kept.
@@ -413,7 +438,13 @@ impl Plugin for PhysicsPlugin {
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
-                (step, publish_contacts, query::move_characters, fluid::step_water, fluid::step_particles),
+                (
+                    step,
+                    publish_contacts,
+                    query::move_characters,
+                    fluid::step_water,
+                    fluid::step_particles,
+                ),
             )
             .add_systems(Stage::PostUpdate, (fluid::update_fluid_meshes, debug::draw));
     }
@@ -448,7 +479,16 @@ fn step(
     fixed: Res<FixedTime>,
     mut world: ResMut<PhysicsWorld>,
     mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider)>,
-    statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
+    statics: Query<
+        (
+            Entity,
+            &Transform,
+            &GlobalTransform,
+            Option<&Parent>,
+            &Collider,
+        ),
+        Without<RigidBody>,
+    >,
     joints: Query<&Joint>,
 ) {
     let dt = fixed.timestep_secs();
@@ -468,12 +508,19 @@ fn step(
         };
         let dynamic = body.kind == BodyKind::Dynamic && mass > 0.0;
         let inv_mass = if dynamic { 1.0 / mass } else { 0.0 };
-        let inv_inertia_local = if dynamic && !body.lock_rotation { inertia.max(Vec3::splat(1e-6)).recip() } else { Vec3::ZERO };
+        let inv_inertia_local = if dynamic && !body.lock_rotation {
+            inertia.max(Vec3::splat(1e-6)).recip()
+        } else {
+            Vec3::ZERO
+        };
         let mut v = body.linear_velocity;
         let mut w = body.angular_velocity;
         if dynamic && !body.sleeping {
-            v += (gravity * body.gravity_scale + body.force * inv_mass) * dt + body.impulse * inv_mass;
-            w += Mat3::from_quat(transform.rotation) * (inv_inertia_local * (transform.rotation.inverse() * body.torque)) * dt;
+            v += (gravity * body.gravity_scale + body.force * inv_mass) * dt
+                + body.impulse * inv_mass;
+            w += Mat3::from_quat(transform.rotation)
+                * (inv_inertia_local * (transform.rotation.inverse() * body.torque))
+                * dt;
             v *= (1.0 - body.linear_damping * dt).max(0.0);
             w *= (1.0 - body.angular_damping * dt).max(0.0);
         }
@@ -483,8 +530,14 @@ fn step(
         let follows = body.kind == BodyKind::Kinematic && body.follows_transform;
         if follows {
             // Smoothed, as the game may move it once for several steps (or several for one).
-            let measured = body.last_position.map_or(Vec3::ZERO, |last| (transform.translation - last) / dt);
-            let measured = if measured.length() > 30.0 { Vec3::ZERO } else { measured };
+            let measured = body
+                .last_position
+                .map_or(Vec3::ZERO, |last| (transform.translation - last) / dt);
+            let measured = if measured.length() > 30.0 {
+                Vec3::ZERO
+            } else {
+                measured
+            };
             v = body.linear_velocity * 0.5 + measured * 0.5;
             body.linear_velocity = v;
             body.last_position = Some(transform.translation);
@@ -522,7 +575,9 @@ fn step(
     order.sort_by(|&a, &b| records[a].aabb.min.x.total_cmp(&records[b].aabb.min.x));
     let mut pairs = Vec::new();
     // Half spaces span everything; keep them out of the sweep.
-    let (planes, sweep): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| matches!(records[i].shape, Shape::HalfSpace { .. }));
+    let (planes, sweep): (Vec<usize>, Vec<usize>) = order
+        .into_iter()
+        .partition(|&i| matches!(records[i].shape, Shape::HalfSpace { .. }));
     for (k, &i) in sweep.iter().enumerate() {
         for &j in &sweep[k + 1..] {
             if records[j].aabb.min.x > records[i].aabb.max.x {
@@ -551,14 +606,20 @@ fn step(
         }
         // Static: no body, or a dynamic one with no mass. Resting: static, asleep, or a
         // kinematic body standing still.
-        let fixed = |r: &ColliderRecord| r.body.is_none_or(|b| list[b].is_static() && list[b].kind == BodyKind::Dynamic);
+        let fixed = |r: &ColliderRecord| {
+            r.body
+                .is_none_or(|b| list[b].is_static() && list[b].kind == BodyKind::Dynamic)
+        };
         let resting = |r: &ColliderRecord| {
             r.body.is_none_or(|b| {
                 let x = &list[b];
-                x.sleeping || (x.kind == BodyKind::Dynamic && x.is_static()) || (x.kind == BodyKind::Kinematic && x.v == Vec3::ZERO && x.w == Vec3::ZERO)
+                x.sleeping
+                    || (x.kind == BodyKind::Dynamic && x.is_static())
+                    || (x.kind == BodyKind::Kinematic && x.v == Vec3::ZERO && x.w == Vec3::ZERO)
             })
         };
-        let (static_a, static_b, asleep_a, asleep_b) = (fixed(ra), fixed(rb), resting(ra), resting(rb));
+        let (static_a, static_b, asleep_a, asleep_b) =
+            (fixed(ra), fixed(rb), resting(ra), resting(rb));
         if (static_a && static_b) || (asleep_a && asleep_b && !ra.sensor && !rb.sensor) {
             continue;
         }
@@ -575,7 +636,11 @@ fn step(
         }
         if ra.sensor || rb.sensor {
             if scratch.iter().any(|m| m.points.iter().any(|p| p.1 > 0.0)) {
-                let (s, o) = if ra.sensor { (ra.entity, rb.entity) } else { (rb.entity, ra.entity) };
+                let (s, o) = if ra.sensor {
+                    (ra.entity, rb.entity)
+                } else {
+                    (rb.entity, ra.entity)
+                };
                 world.sensor_overlaps.push((s, o));
             }
             continue;
@@ -590,7 +655,10 @@ fn step(
         let (bi, bj) = (records[*i].body, records[*j].body);
         for (x, y) in [(bi, bj), (bj, bi)] {
             if let (Some(x), Some(y)) = (x, y) {
-                if list[x].sleeping && !list[y].sleeping && (list[y].v.length() + list[y].w.length()) > 0.05 {
+                if list[x].sleeping
+                    && !list[y].sleeping
+                    && (list[y].v.length() + list[y].w.length()) > 0.05
+                {
                     list[x].sleeping = false;
                 }
             }
@@ -606,26 +674,47 @@ fn step(
         let key = (ra.entity, rb.entity, ra.part * 1024 + rb.part);
         let cached = world.cache.get(&key);
         let n = m.normal;
-        let t1 = if n.x.abs() < 0.57 { n.cross(Vec3::X) } else { n.cross(Vec3::Y) }.normalize();
+        let t1 = if n.x.abs() < 0.57 {
+            n.cross(Vec3::X)
+        } else {
+            n.cross(Vec3::Y)
+        }
+        .normalize();
         let t2 = n.cross(t1);
         let friction = (ra.friction * rb.friction).sqrt();
         let restitution = ra.restitution.max(rb.restitution);
         let mut points = Vec::with_capacity(m.points.len());
         for (p, depth) in m.points {
-            let (pa, qa) = a.map_or((p, Quat::IDENTITY), |a| (list[a].position, list[a].rotation));
+            let (pa, qa) = a.map_or((p, Quat::IDENTITY), |a| {
+                (list[a].position, list[a].rotation)
+            });
             let pb = b.map_or(p, |b| list[b].position);
             let (ra_v, rb_v) = (p - pa, p - pb);
-            let velocity_at = |body: Option<usize>, r: Vec3| body.map_or(Vec3::ZERO, |b| list[b].v + list[b].w.cross(r));
+            let velocity_at = |body: Option<usize>, r: Vec3| {
+                body.map_or(Vec3::ZERO, |b| list[b].v + list[b].w.cross(r))
+            };
             let vn = (velocity_at(b, rb_v) - velocity_at(a, ra_v)).dot(n);
             let mass_along = |dir: Vec3| {
                 let term = |body: Option<usize>, r: Vec3| {
-                    body.map_or(0.0, |b| list[b].inv_mass + (list[b].inv_inertia * r.cross(dir)).cross(r).dot(dir))
+                    body.map_or(0.0, |b| {
+                        list[b].inv_mass + (list[b].inv_inertia * r.cross(dir)).cross(r).dot(dir)
+                    })
                 };
                 let k = term(a, ra_v) + term(b, rb_v);
-                if k > 0.0 { 1.0 / k } else { 0.0 }
+                if k > 0.0 {
+                    1.0 / k
+                } else {
+                    0.0
+                }
             };
             // Push apart what overlaps, a little at a time; let what's apart approach.
-            let mut target = if depth > 0.005 { 0.2 / dt * (depth - 0.005) } else if depth < 0.0 { depth / dt } else { 0.0 };
+            let mut target = if depth > 0.005 {
+                0.2 / dt * (depth - 0.005)
+            } else if depth < 0.0 {
+                depth / dt
+            } else {
+                0.0
+            };
             if vn < -1.0 {
                 target = target.max(-restitution * vn);
             }
@@ -633,7 +722,11 @@ fn step(
             let warm = cached
                 .and_then(|c| c.iter().find(|c| c.local.distance(local) < 0.05))
                 .copied()
-                .unwrap_or(CachedPoint { local, normal: 0.0, tangent: [0.0; 2] });
+                .unwrap_or(CachedPoint {
+                    local,
+                    normal: 0.0,
+                    tangent: [0.0; 2],
+                });
             points.push(ContactPoint {
                 ra: ra_v,
                 rb: rb_v,
@@ -646,18 +739,32 @@ fn step(
                 world: p,
             });
         }
-        constraints.push(ContactConstraint { a, b, normal: n, tangents: [t1, t2], friction, points, key, entities: (ra.entity, rb.entity) });
+        constraints.push(ContactConstraint {
+            a,
+            b,
+            normal: n,
+            tangents: [t1, t2],
+            friction,
+            points,
+            key,
+            entities: (ra.entity, rb.entity),
+        });
     }
     for c in &constraints {
         for p in &c.points {
-            let impulse = c.normal * p.normal_impulse + c.tangents[0] * p.tangent_impulse[0] + c.tangents[1] * p.tangent_impulse[1];
+            let impulse = c.normal * p.normal_impulse
+                + c.tangents[0] * p.tangent_impulse[0]
+                + c.tangents[1] * p.tangent_impulse[1];
             apply(&mut list, c.a, -impulse, p.ra);
             apply(&mut list, c.b, impulse, p.rb);
         }
     }
 
     // ---- Joints.
-    let mut joint_rows: Vec<JointRow> = joints.iter().filter_map(|j| JointRow::new(j, &index, &list, dt)).collect();
+    let mut joint_rows: Vec<JointRow> = joints
+        .iter()
+        .filter_map(|j| JointRow::new(j, &index, &list, dt))
+        .collect();
     for row in &mut joint_rows {
         if let Some(a) = row.a {
             list[a].sleeping = false;
@@ -675,8 +782,10 @@ fn step(
         for c in &mut constraints {
             for p in &mut c.points {
                 let rel = |list: &[Body]| {
-                    let va = c.a.map_or(Vec3::ZERO, |a| list[a].v + list[a].w.cross(p.ra));
-                    let vb = c.b.map_or(Vec3::ZERO, |b| list[b].v + list[b].w.cross(p.rb));
+                    let va =
+                        c.a.map_or(Vec3::ZERO, |a| list[a].v + list[a].w.cross(p.ra));
+                    let vb =
+                        c.b.map_or(Vec3::ZERO, |b| list[b].v + list[b].w.cross(p.rb));
                     vb - va
                 };
                 // Friction first, bounded by last pass's normal impulse.
@@ -712,7 +821,11 @@ fn step(
                 .map(|p| {
                     total += p.normal_impulse;
                     point += p.world;
-                    CachedPoint { local: p.local, normal: p.normal_impulse, tangent: p.tangent_impulse }
+                    CachedPoint {
+                        local: p.local,
+                        normal: p.normal_impulse,
+                        tangent: p.tangent_impulse,
+                    }
                 })
                 .collect(),
         );
@@ -730,7 +843,9 @@ fn step(
 
     // ---- Integrate positions and write back.
     for (entity, mut transform, mut body, _) in &mut bodies {
-        let Some(&i) = index.get(&entity) else { continue };
+        let Some(&i) = index.get(&entity) else {
+            continue;
+        };
         let b = &list[i];
         if b.sleeping {
             body.sleeping = true;
@@ -767,7 +882,12 @@ fn step(
     for r in &mut records {
         if let Some(b) = r.body {
             let body = &list[b];
-            let moved = if (body.kind == BodyKind::Kinematic && !body.follows) || body.inv_mass > 0.0 { body.v * dt } else { Vec3::ZERO };
+            let moved =
+                if (body.kind == BodyKind::Kinematic && !body.follows) || body.inv_mass > 0.0 {
+                    body.v * dt
+                } else {
+                    Vec3::ZERO
+                };
             r.iso.position += moved;
             r.aabb = r.shape.aabb(&r.iso);
         }
@@ -775,13 +895,24 @@ fn step(
     world.colliders = records;
 }
 
-fn push_records(records: &mut Vec<ColliderRecord>, entity: Entity, collider: &Collider, base: &Iso, body: Option<usize>, v: Vec3, dt: f32) {
+fn push_records(
+    records: &mut Vec<ColliderRecord>,
+    entity: Entity,
+    collider: &Collider,
+    base: &Iso,
+    body: Option<usize>,
+    v: Vec3,
+    dt: f32,
+) {
     for (part, (offset, shape)) in collider.shapes.iter().enumerate() {
         let iso = base.mul(offset);
         let mut aabb = shape.aabb(&iso).expand(MARGIN);
         // Reach ahead along the way it's moving, so fast bodies find what they're about to hit.
         let ahead = v * dt;
-        aabb = Aabb { min: aabb.min.min(aabb.min + ahead), max: aabb.max.max(aabb.max + ahead) };
+        aabb = Aabb {
+            min: aabb.min.min(aabb.min + ahead),
+            max: aabb.max.max(aabb.max + ahead),
+        };
         records.push(ColliderRecord {
             entity,
             shape: shape.clone(),
@@ -810,7 +941,11 @@ fn apply(list: &mut [Body], body: Option<usize>, impulse: Vec3, r: Vec3) {
 }
 
 fn skew(v: Vec3) -> Mat3 {
-    Mat3::from_cols(Vec3::new(0.0, v.z, -v.y), Vec3::new(-v.z, 0.0, v.x), Vec3::new(v.y, -v.x, 0.0))
+    Mat3::from_cols(
+        Vec3::new(0.0, v.z, -v.y),
+        Vec3::new(-v.z, 0.0, v.x),
+        Vec3::new(v.y, -v.x, 0.0),
+    )
 }
 
 /// One joint's rows in the solver.
@@ -841,17 +976,33 @@ impl JointRow {
         };
         let (pa, qa) = (list[a?].position, list[a?].rotation);
         let ra = qa * j.anchor_a;
-        let (pb, qb) = b.map_or((Vec3::ZERO, Quat::IDENTITY), |b| (list[b].position, list[b].rotation));
-        let rb = if b.is_some() { qb * j.anchor_b } else { Vec3::ZERO };
+        let (pb, qb) = b.map_or((Vec3::ZERO, Quat::IDENTITY), |b| {
+            (list[b].position, list[b].rotation)
+        });
+        let rb = if b.is_some() {
+            qb * j.anchor_b
+        } else {
+            Vec3::ZERO
+        };
         let world_a = pa + ra;
         let world_b = if b.is_some() { pb + rb } else { j.anchor_b };
         let error = world_b - world_a;
         let inv_i = |body: Option<usize>| body.map_or(Mat3::ZERO, |b| list[b].inv_inertia);
         let inv_m = |body: Option<usize>| body.map_or(0.0, |b| list[b].inv_mass);
-        let k = Mat3::from_diagonal(Vec3::splat(inv_m(a) + inv_m(b))) - skew(ra) * inv_i(a) * skew(ra) - skew(rb) * inv_i(b) * skew(rb);
-        let point_mass = if k.determinant().abs() > 1e-12 { k.inverse() } else { Mat3::ZERO };
+        let k = Mat3::from_diagonal(Vec3::splat(inv_m(a) + inv_m(b)))
+            - skew(ra) * inv_i(a) * skew(ra)
+            - skew(rb) * inv_i(b) * skew(rb);
+        let point_mass = if k.determinant().abs() > 1e-12 {
+            k.inverse()
+        } else {
+            Mat3::ZERO
+        };
         let ang = inv_i(a) + inv_i(b);
-        let angular_mass = if ang.determinant().abs() > 1e-12 { ang.inverse() } else { Mat3::ZERO };
+        let angular_mass = if ang.determinant().abs() > 1e-12 {
+            ang.inverse()
+        } else {
+            Mat3::ZERO
+        };
         let mut row = JointRow {
             a,
             b,
@@ -868,7 +1019,11 @@ impl JointRow {
             distance_target: None,
         };
         match j.kind {
-            JointKind::Hinge { axis_a, axis_b, limits } => {
+            JointKind::Hinge {
+                axis_a,
+                axis_b,
+                limits,
+            } => {
                 let (wa, wb) = ((qa * axis_a).normalize(), (qb * axis_b).normalize());
                 row.hinge_axis = wa;
                 // Turn the axes back into line.
@@ -884,13 +1039,23 @@ impl JointRow {
             JointKind::Fixed => {
                 let rel = qb * qa.inverse();
                 let (axis, angle) = rel.to_axis_angle();
-                let angle = if angle > std::f32::consts::PI { angle - std::f32::consts::TAU } else { angle };
+                let angle = if angle > std::f32::consts::PI {
+                    angle - std::f32::consts::TAU
+                } else {
+                    angle
+                };
                 row.angular_bias = -axis * angle * (0.2 / dt);
             }
             JointKind::Distance { min, max } => {
                 let d = error.length();
                 row.distance_dir = if d > 1e-6 { error / d } else { Vec3::Y };
-                row.distance_target = if d > max { Some(d - max) } else if d < min { Some(d - min) } else { None };
+                row.distance_target = if d > max {
+                    Some(d - max)
+                } else if d < min {
+                    Some(d - min)
+                } else {
+                    None
+                };
             }
             JointKind::Ball => {}
         }
@@ -898,8 +1063,12 @@ impl JointRow {
     }
 
     fn velocity(&self, list: &[Body]) -> (Vec3, Vec3) {
-        let va = self.a.map_or(Vec3::ZERO, |a| list[a].v + list[a].w.cross(self.ra));
-        let vb = self.b.map_or(Vec3::ZERO, |b| list[b].v + list[b].w.cross(self.rb));
+        let va = self
+            .a
+            .map_or(Vec3::ZERO, |a| list[a].v + list[a].w.cross(self.ra));
+        let vb = self
+            .b
+            .map_or(Vec3::ZERO, |b| list[b].v + list[b].w.cross(self.rb));
         let wa = self.a.map_or(Vec3::ZERO, |a| list[a].w);
         let wb = self.b.map_or(Vec3::ZERO, |b| list[b].w);
         (vb - va, wb - wa)
@@ -921,13 +1090,19 @@ impl JointRow {
     fn solve(&mut self, list: &mut [Body]) {
         match self.kind {
             JointKind::Distance { .. } => {
-                let Some(err) = self.distance_target else { return };
+                let Some(err) = self.distance_target else {
+                    return;
+                };
                 let (dv, _) = self.velocity(list);
                 let n = self.distance_dir;
                 let k = self.distance_mass(list, n);
                 let lambda = -(dv.dot(n) + err * 10.0) * k;
                 // A rope only pulls; a strut only pushes.
-                let lambda = if err > 0.0 { lambda.min(0.0) } else { lambda.max(0.0) };
+                let lambda = if err > 0.0 {
+                    lambda.min(0.0)
+                } else {
+                    lambda.max(0.0)
+                };
                 self.push(list, n * lambda, Vec3::ZERO);
             }
             _ => {
@@ -968,8 +1143,16 @@ impl JointRow {
     }
 
     fn distance_mass(&self, list: &[Body], n: Vec3) -> f32 {
-        let term = |body: Option<usize>, r: Vec3| body.map_or(0.0, |b| list[b].inv_mass + (list[b].inv_inertia * r.cross(n)).cross(r).dot(n));
+        let term = |body: Option<usize>, r: Vec3| {
+            body.map_or(0.0, |b| {
+                list[b].inv_mass + (list[b].inv_inertia * r.cross(n)).cross(r).dot(n)
+            })
+        };
         let k = term(self.a, self.ra) + term(self.b, self.rb);
-        if k > 0.0 { 1.0 / k } else { 0.0 }
+        if k > 0.0 {
+            1.0 / k
+        } else {
+            0.0
+        }
     }
 }

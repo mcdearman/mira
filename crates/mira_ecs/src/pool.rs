@@ -10,9 +10,7 @@
 use std::{
     collections::VecDeque,
     panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
-    sync::{
-        Arc, Condvar, Mutex, OnceLock,
-    },
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
 };
 
@@ -273,8 +271,7 @@ mod tests {
             });
         };
         for _ in 0..20 {
-            let others: Vec<Box<dyn FnOnce() + Send + '_>> =
-                vec![Box::new(inner), Box::new(inner)];
+            let others: Vec<Box<dyn FnOnce() + Send + '_>> = vec![Box::new(inner), Box::new(inner)];
             pool.run(others, inner);
         }
         assert_eq!(done.load(Ordering::Relaxed), 20 * 3 * 5);

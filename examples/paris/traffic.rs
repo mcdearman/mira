@@ -83,7 +83,8 @@ pub fn drive(
         // Steer toward the waypoint, a horse's turn at a time.
         let to = target - cart.position;
         let desired = to.x.atan2(to.y);
-        let turn = ((desired - cart.heading + PI).rem_euclid(TAU) - PI).clamp(-0.35 * dt, 0.35 * dt);
+        let turn =
+            ((desired - cart.heading + PI).rem_euclid(TAU) - PI).clamp(-0.35 * dt, 0.35 * dt);
         cart.heading += turn * (cart.speed / cart.pace.max(0.1));
         let step = Vec2::new(cart.heading.sin(), cart.heading.cos()) * cart.speed * dt;
         cart.position += step;

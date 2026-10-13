@@ -129,7 +129,8 @@ pub fn mesh_chunk(padded: &PaddedChunk, registry: &BlockRegistry, chunk: IVec3) 
         // those axes lead away from.
         let corner = (u.min(IVec3::ZERO) + v.min(IVec3::ZERO)) * -(CHUNK_SIZE - 1);
         for depth in 0..CHUNK_SIZE {
-            let block_at = |i: usize, j: usize| normal.abs() * depth + corner + *u * i as i32 + *v * j as i32;
+            let block_at =
+                |i: usize, j: usize| normal.abs() * depth + corner + *u * i as i32 + *v * j as i32;
             // What there is to draw in this slice.
             let mut any = false;
             for j in 0..size {
@@ -137,22 +138,31 @@ pub fn mesh_chunk(padded: &PaddedChunk, registry: &BlockRegistry, chunk: IVec3) 
                     let local = block_at(i, j);
                     let id = padded.get(local);
                     let front = local + *normal;
-                    faces[j * size + i] = match registry.get(id).filter(|_| id != BlockId::AIR && !solid(front)) {
+                    faces[j * size + i] = match registry
+                        .get(id)
+                        .filter(|_| id != BlockId::AIR && !solid(front))
+                    {
                         None => None,
                         Some(block) => {
                             // A corner gets darker the more of its three neighbours in the
                             // layer in front of the face are solid. 3 is fully lit, 0 is
                             // fully occluded.
                             let ao = CORNERS.map(|(su, sv)| {
-                                let (side_a, side_b) = (solid(front + *u * su), solid(front + *v * sv));
+                                let (side_a, side_b) =
+                                    (solid(front + *u * su), solid(front + *v * sv));
                                 if side_a && side_b {
                                     0
                                 } else {
-                                    3 - (side_a as u32 + side_b as u32 + solid(front + *u * su + *v * sv) as u32)
+                                    3 - (side_a as u32
+                                        + side_b as u32
+                                        + solid(front + *u * su + *v * sv) as u32)
                                 }
                             });
                             any = true;
-                            Some(Face { layer: block.layers[face], ao })
+                            Some(Face {
+                                layer: block.layers[face],
+                                ao,
+                            })
                         }
                     };
                 }
@@ -162,7 +172,9 @@ pub fn mesh_chunk(padded: &PaddedChunk, registry: &BlockRegistry, chunk: IVec3) 
             }
             for j in 0..size {
                 for i in 0..size {
-                    let Some(first) = faces[j * size + i] else { continue };
+                    let Some(first) = faces[j * size + i] else {
+                        continue;
+                    };
                     // As far along the row as the faces are the same, then as far up as whole
                     // rows of them are.
                     let (mut wide, mut high) = (1, 1);
@@ -170,7 +182,10 @@ pub fn mesh_chunk(padded: &PaddedChunk, registry: &BlockRegistry, chunk: IVec3) 
                         while i + wide < size && faces[j * size + i + wide] == Some(first) {
                             wide += 1;
                         }
-                        while j + high < size && (i..i + wide).all(|across| faces[(j + high) * size + across] == Some(first)) {
+                        while j + high < size
+                            && (i..i + wide)
+                                .all(|across| faces[(j + high) * size + across] == Some(first))
+                        {
                             high += 1;
                         }
                     }
@@ -181,19 +196,29 @@ pub fn mesh_chunk(padded: &PaddedChunk, registry: &BlockRegistry, chunk: IVec3) 
                     let base = mesh.vertices.len() as u32;
                     for (at, (su, sv)) in CORNERS.iter().enumerate() {
                         // The block the corner belongs to, and the corner of that block.
-                        let block = block_at(if *su < 0 { i } else { i + wide - 1 }, if *sv < 0 { j } else { j + high - 1 });
+                        let block = block_at(
+                            if *su < 0 { i } else { i + wide - 1 },
+                            if *sv < 0 { j } else { j + high - 1 },
+                        );
                         let center = (origin + block).as_vec3() + 0.5 + normal.as_vec3() * 0.5;
                         let offset = (*u * *su + *v * *sv).as_vec3() * 0.5;
                         mesh.vertices.push(VoxelVertex {
                             position: (center + offset).into(),
-                            uv: [(*su + 1) as f32 * 0.5 * wide as f32, (1 - *sv) as f32 * 0.5 * high as f32],
+                            uv: [
+                                (*su + 1) as f32 * 0.5 * wide as f32,
+                                (1 - *sv) as f32 * 0.5 * high as f32,
+                            ],
                             packed: face as u32 | first.ao[at] << 3 | first.layer << 5,
                         });
                     }
                     // Split the quad along the diagonal that keeps the shading symmetric;
                     // otherwise a single dark corner smears across the whole face.
                     let ao = first.ao;
-                    let order = if ao[0] + ao[2] < ao[1] + ao[3] { [1, 2, 3, 1, 3, 0] } else { [0, 1, 2, 0, 2, 3] };
+                    let order = if ao[0] + ao[2] < ao[1] + ao[3] {
+                        [1, 2, 3, 1, 3, 0]
+                    } else {
+                        [0, 1, 2, 0, 2, 3]
+                    };
                     mesh.indices.extend(order.map(|corner| base + corner));
                 }
             }

@@ -158,7 +158,11 @@ impl ShadowMaps {
         });
         let light_maps = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("light shadow maps"),
-            size: wgpu::Extent3d { width: lights::SHADOW_MAP, height: lights::SHADOW_MAP, depth_or_array_layers: lights::SHADOWED as u32 },
+            size: wgpu::Extent3d {
+                width: lights::SHADOW_MAP,
+                height: lights::SHADOW_MAP,
+                depth_or_array_layers: lights::SHADOWED as u32,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -176,7 +180,10 @@ impl ShadowMaps {
                 })
             })
             .collect();
-        let light_array_view = light_maps.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let light_array_view = light_maps.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -239,7 +246,11 @@ impl ShadowMaps {
     /// first light's is at `offset(CASCADES)`.
     pub(crate) fn write_lights(&self, gpu: &Gpu, maps: &[Mat4]) {
         for (i, m) in maps.iter().take(lights::SHADOWED).enumerate() {
-            gpu.queue.write_buffer(&self.buffer, SLOT * (CASCADES + i) as u64, bytemuck::bytes_of(m));
+            gpu.queue.write_buffer(
+                &self.buffer,
+                SLOT * (CASCADES + i) as u64,
+                bytemuck::bytes_of(m),
+            );
         }
     }
 

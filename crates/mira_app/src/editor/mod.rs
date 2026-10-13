@@ -297,9 +297,9 @@ const PLAYER: &str = "Player view";
 
 /// Every panel there is, in the order the Window menu lists them.
 const PANELS: [&str; 24] = [
-    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, AGENT, LOG, CONSOLE, PROFILER,
-    SYSTEMS, PHYSICS, HISTORY, TIME, FAILURES, PLUGINS, STATISTICS, REFERENCES, CHANGES, TESTS,
-    BUILD,
+    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, AGENT, LOG, CONSOLE,
+    PROFILER, SYSTEMS, PHYSICS, HISTORY, TIME, FAILURES, PLUGINS, STATISTICS, REFERENCES, CHANGES,
+    TESTS, BUILD,
 ];
 
 /// Where the arrangement of the panels is kept, in the folder the app is run from.
@@ -1155,7 +1155,9 @@ impl Editor {
     /// How big the picture in the Player view is, when there is one.
     pub fn player_picture(&self) -> Option<(u32, u32)> {
         let (_, shown) = self.player.as_ref()?;
-        shown.as_ref().map(|(texture, _)| (texture.width(), texture.height()))
+        shown
+            .as_ref()
+            .map(|(texture, _)| (texture.width(), texture.height()))
     }
 
     /// The game through its own camera, beside the scene.
@@ -2214,11 +2216,13 @@ impl App for Editor {
             .get_resource::<ViewMode>()
             .copied()
             .unwrap_or_default();
-        let view = ViewMode::ALL.into_iter().fold(Menu::new("View"), |menu, mode| {
-            let mark = if mode == now { "✓ " } else { "" };
-            let label = format!("{mark}{}", mode.name());
-            menu.push(MenuEntry::new(label, Message::ViewMode(mode)))
-        });
+        let view = ViewMode::ALL
+            .into_iter()
+            .fold(Menu::new("View"), |menu, mode| {
+                let mark = if mode == now { "✓ " } else { "" };
+                let label = format!("{mark}{}", mode.name());
+                menu.push(MenuEntry::new(label, Message::ViewMode(mode)))
+            });
         vec![window, view]
     }
 

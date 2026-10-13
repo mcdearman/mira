@@ -104,7 +104,10 @@ impl MotionRenderer {
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
             // Against the depth the main pass left, without changing it; pulled a little
             // toward the eye (depth is reversed) so a surface passes against itself.
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -112,9 +115,17 @@ impl MotionRenderer {
                 depth_write_enabled: Some(false),
                 depth_compare: Some(DEPTH_COMPARE),
                 stencil: Default::default(),
-                bias: wgpu::DepthBiasState { constant: 8, slope_scale: 1.5, clamp: 0.0 },
+                bias: wgpu::DepthBiasState {
+                    constant: 8,
+                    slope_scale: 1.5,
+                    clamp: 0.0,
+                },
             }),
-            multisample: wgpu::MultisampleState { count: super::gpu::samples(), mask: !0, alpha_to_coverage_enabled: false },
+            multisample: wgpu::MultisampleState {
+                count: super::gpu::samples(),
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -127,10 +138,19 @@ impl MotionRenderer {
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("motion"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
         });
         let room = 256;
-        Self { pipeline, bind_group, uniform, instances: Self::buffer(device, room), room }
+        Self {
+            pipeline,
+            bind_group,
+            uniform,
+            instances: Self::buffer(device, room),
+            room,
+        }
     }
 
     fn buffer(device: &wgpu::Device, room: usize) -> wgpu::Buffer {
@@ -144,7 +164,15 @@ impl MotionRenderer {
 
     /// Draws how far each moved mesh has come. Returns whether anything was drawn: if not,
     /// the target was left alone and holds nothing to read.
-    pub(crate) fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, meshes: &MeshRenderer, frame: &RenderFrame) -> bool {
+    pub(crate) fn render(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        meshes: &MeshRenderer,
+        frame: &RenderFrame,
+    ) -> bool {
         if frame.moved.is_empty() {
             return false;
         }
@@ -155,9 +183,13 @@ impl MotionRenderer {
         let instances: Vec<Instance> = frame
             .moved
             .iter()
-            .map(|moved| Instance { model: moved.model.to_cols_array_2d(), was: moved.was.to_cols_array_2d() })
+            .map(|moved| Instance {
+                model: moved.model.to_cols_array_2d(),
+                was: moved.was.to_cols_array_2d(),
+            })
             .collect();
-        gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
+        gpu.queue
+            .write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
         gpu.queue.write_buffer(
             &self.uniform,
             0,
@@ -173,7 +205,10 @@ impl MotionRenderer {
                 view: target,
                 resolve_target: None,
                 depth_slice: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(MOTION_CLEAR), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(MOTION_CLEAR),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
@@ -208,7 +243,10 @@ mod tests {
     fn a_thing_has_moved_when_its_place_or_turn_has_changed() {
         let here = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
         assert!(!has_moved(&here, &here));
-        assert!(has_moved(&Mat4::from_translation(Vec3::new(1.0, 2.001, 3.0)), &here));
+        assert!(has_moved(
+            &Mat4::from_translation(Vec3::new(1.0, 2.001, 3.0)),
+            &here
+        ));
         assert!(has_moved(&(here * Mat4::from_rotation_y(0.01)), &here));
     }
 }

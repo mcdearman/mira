@@ -25,8 +25,15 @@ impl Kinds for Smoke {
         for i in 0..5 {
             let r = self.random();
             let speed = 6.0 + i as f32 * 2.5 + r * 3.0;
-            let jitter = Vec3::new(self.random() - 0.5, self.random() * 0.6, self.random() - 0.5) * 1.2;
-            let mut p = self.puff(muzzle + forward * (i as f32 * 0.15), forward * speed + jitter);
+            let jitter = Vec3::new(
+                self.random() - 0.5,
+                self.random() * 0.6,
+                self.random() - 0.5,
+            ) * 1.2;
+            let mut p = self.puff(
+                muzzle + forward * (i as f32 * 0.15),
+                forward * speed + jitter,
+            );
             p.size = 0.25 + r * 0.15;
             p.spread = 5.0 + r * 3.0;
             p.life = 14.0 + r * 8.0;
@@ -55,8 +62,15 @@ impl Kinds for Smoke {
         for i in 0..44 {
             let r = self.random();
             let speed = 4.0 + (i % 22) as f32 * 1.1 + r * 6.0;
-            let jitter = Vec3::new(self.random() - 0.5, self.random() * 0.8, self.random() - 0.5) * 2.5;
-            let mut p = self.puff(muzzle + forward * ((i % 22) as f32 * 0.2), forward * speed + jitter);
+            let jitter = Vec3::new(
+                self.random() - 0.5,
+                self.random() * 0.8,
+                self.random() - 0.5,
+            ) * 2.5;
+            let mut p = self.puff(
+                muzzle + forward * ((i % 22) as f32 * 0.2),
+                forward * speed + jitter,
+            );
             p.size = 0.4 + r * 0.35;
             p.spread = 3.5 + r * 3.0;
             p.life = 20.0 + r * 12.0;

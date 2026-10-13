@@ -104,7 +104,10 @@ impl Shafts {
                 entry_point: Some("fs_shafts"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState { color: add, alpha: add }),
+                    blend: Some(wgpu::BlendState {
+                        color: add,
+                        alpha: add,
+                    }),
                     write_mask: wgpu::ColorWrites::COLOR,
                 })],
                 compilation_options: Default::default(),
@@ -128,12 +131,26 @@ impl Shafts {
     }
 
     /// Adds the scattered light to the resolved HDR image.
-    pub(crate) fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, settings: &VolumetricLight, hdr: &wgpu::TextureView, depth: &wgpu::TextureView) {
+    pub(crate) fn render(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::BindGroup,
+        settings: &VolumetricLight,
+        hdr: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
         let uniform = ShaftsUniform {
-            params: [settings.density, settings.anisotropy, settings.max_distance, settings.height_falloff],
+            params: [
+                settings.density,
+                settings.anisotropy,
+                settings.max_distance,
+                settings.height_falloff,
+            ],
             more: [settings.base_height, 0.0, 0.0, 0.0],
         };
-        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        gpu.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("light shafts"),
             layout: &self.layout,

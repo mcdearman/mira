@@ -27,8 +27,13 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 5] =
-        [Self::Lit, Self::Unlit, Self::LightingOnly, Self::Normals, Self::Wireframe];
+    pub const ALL: [Self; 5] = [
+        Self::Lit,
+        Self::Unlit,
+        Self::LightingOnly,
+        Self::Normals,
+        Self::Wireframe,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -97,7 +102,12 @@ pub struct ViewBinding {
 
 impl ViewBinding {
     /// `scene` is the ray-traced scene, bound at 5 when the GPU traces rays.
-    pub(crate) fn new(gpu: &Gpu, shadows: &ShadowMaps, sky: &GpuEnvironment, scene: Option<&RayTracing>) -> Self {
+    pub(crate) fn new(
+        gpu: &Gpu,
+        shadows: &ShadowMaps,
+        sky: &GpuEnvironment,
+        scene: Option<&RayTracing>,
+    ) -> Self {
         let device = &gpu.device;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("view uniform"),
@@ -130,7 +140,10 @@ impl ViewBinding {
                     multisampled: false,
                 },
             ),
-            entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
+            entry(
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            ),
             entry(
                 3,
                 wgpu::BindingType::Texture {
@@ -139,7 +152,10 @@ impl ViewBinding {
                     multisampled: false,
                 },
             ),
-            entry(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(
+                4,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
         ];
         if scene.is_some() {
             let fragment = |binding, ty, count| wgpu::BindGroupLayoutEntry {
@@ -159,7 +175,13 @@ impl ViewBinding {
                 min_binding_size: None,
             };
             entries.extend([
-                fragment(5, wgpu::BindingType::AccelerationStructure { vertex_return: false }, None),
+                fragment(
+                    5,
+                    wgpu::BindingType::AccelerationStructure {
+                        vertex_return: false,
+                    },
+                    None,
+                ),
                 fragment(6, read_only(), None),
                 fragment(7, read_only(), None),
                 fragment(8, read_only(), None),
@@ -173,13 +195,23 @@ impl ViewBinding {
                     },
                     std::num::NonZeroU32::new(TEXTURE_SLOTS),
                 ),
-                fragment(11, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), None),
+                fragment(
+                    11,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    None,
+                ),
                 fragment(12, probe_texture(), None),
                 fragment(13, probe_texture(), None),
                 fragment(14, probe_texture(), None),
                 fragment(15, probe_texture(), None),
                 // What moves, in a structure of its own beside the one of what stands still.
-                fragment(18, wgpu::BindingType::AccelerationStructure { vertex_return: false }, None),
+                fragment(
+                    18,
+                    wgpu::BindingType::AccelerationStructure {
+                        vertex_return: false,
+                    },
+                    None,
+                ),
             ]);
         }
         // The lights with a place, read where surfaces are shaded.
@@ -199,7 +231,11 @@ impl ViewBinding {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: 19,
             visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
             count: None,
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -216,7 +252,16 @@ impl ViewBinding {
             ..Default::default()
         });
         let lights = LightBuffers::new(device);
-        let bind_group = Self::bind(device, &layout, &buffer, &lights, shadows, sky, &sky_sampler, scene);
+        let bind_group = Self::bind(
+            device,
+            &layout,
+            &buffer,
+            &lights,
+            shadows,
+            sky,
+            &sky_sampler,
+            scene,
+        );
         Self {
             rt_generation: scene.map_or(0, |rt| rt.generation),
             buffer,
@@ -325,8 +370,23 @@ impl ViewBinding {
     }
 
     /// Points the bind group at a new sky texture.
-    pub(crate) fn rebind(&mut self, gpu: &Gpu, shadows: &ShadowMaps, sky: &GpuEnvironment, scene: Option<&RayTracing>) {
-        self.bind_group = Self::bind(&gpu.device, &self.layout, &self.buffer, &self.lights, shadows, sky, &self.sky_sampler, scene);
+    pub(crate) fn rebind(
+        &mut self,
+        gpu: &Gpu,
+        shadows: &ShadowMaps,
+        sky: &GpuEnvironment,
+        scene: Option<&RayTracing>,
+    ) {
+        self.bind_group = Self::bind(
+            &gpu.device,
+            &self.layout,
+            &self.buffer,
+            &self.lights,
+            shadows,
+            sky,
+            &self.sky_sampler,
+            scene,
+        );
     }
 
     /// Sends a frame's lights, sorted into the view's cells. Answers whether there is a new
@@ -335,17 +395,25 @@ impl ViewBinding {
         self.lights.write(&gpu.device, &gpu.queue, grid)
     }
 
-
     /// Says whether anything is in the traced structure of the things that move, so that a
     /// ray is not traced against it while it is empty. After `write`, which is before the
     /// traced scene has been brought up to date.
     pub(crate) fn say_traced(&self, gpu: &Gpu, any_moving: bool) {
         let said = [if any_moving { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0];
         let at = std::mem::offset_of!(ViewUniform, traced) as u64;
-        gpu.queue.write_buffer(&self.buffer, at, bytemuck::bytes_of(&said));
+        gpu.queue
+            .write_buffer(&self.buffer, at, bytemuck::bytes_of(&said));
     }
 
-    pub(crate) fn write(&self, gpu: &Gpu, frame: &RenderFrame, mode: ViewMode, sky_mips: u32, shadows: &ShadowMaps, probes: [[f32; 4]; 2]) {
+    pub(crate) fn write(
+        &self,
+        gpu: &Gpu,
+        frame: &RenderFrame,
+        mode: ViewMode,
+        sky_mips: u32,
+        shadows: &ShadowMaps,
+        probes: [[f32; 4]; 2],
+    ) {
         let v4 = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
         let mut sh = [[0.0; 4]; 9];
         for (dst, src) in sh.iter_mut().zip(frame.sh) {
@@ -353,7 +421,10 @@ impl ViewBinding {
         }
         let cascades = &frame.cascades;
         // The size the scene is drawn at: what a fragment's place in the picture is counted in.
-        let (w, h) = (frame.scene_size.0.max(1) as f32, frame.scene_size.1.max(1) as f32);
+        let (w, h) = (
+            frame.scene_size.0.max(1) as f32,
+            frame.scene_size.1.max(1) as f32,
+        );
         let view = ViewUniform {
             view_proj: frame.view_proj.to_cols_array_2d(),
             inverse_view_proj: frame.view_proj.inverse().to_cols_array_2d(),
@@ -389,7 +460,14 @@ impl ViewBinding {
             ],
             // Said once the traced scene is up to date: see `say_traced`.
             traced: [0.0; 4],
-            light_shadows: std::array::from_fn(|map| frame.light_shadows.get(map).copied().unwrap_or_default().to_cols_array_2d()),
+            light_shadows: std::array::from_fn(|map| {
+                frame
+                    .light_shadows
+                    .get(map)
+                    .copied()
+                    .unwrap_or_default()
+                    .to_cols_array_2d()
+            }),
         };
         gpu.queue
             .write_buffer(&self.buffer, 0, bytemuck::bytes_of(&view));

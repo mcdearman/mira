@@ -213,7 +213,9 @@ impl World {
                     return Vec::new();
                 };
                 let written = |entity: &&Entity| {
-                    storage.ticks(**entity).is_some_and(|ticks| ticks.is_changed(since))
+                    storage
+                        .ticks(**entity)
+                        .is_some_and(|ticks| ticks.is_changed(since))
                 };
                 storage.entities().iter().filter(written).copied().collect()
             }));
@@ -231,7 +233,10 @@ impl World {
             .collect();
         for (key, written, told) in watched {
             let entities = written(self, told);
-            let hooks = self.hooks.get(&key).map_or(Vec::new(), |hooks| hooks.on_change.clone());
+            let hooks = self
+                .hooks
+                .get(&key)
+                .map_or(Vec::new(), |hooks| hooks.on_change.clone());
             for entity in entities {
                 for hook in &hooks {
                     // A hook before this one may have removed it, or the entity.
@@ -256,7 +261,9 @@ impl World {
         &mut self,
         observer: impl Fn(&mut World, Entity, &E) + Send + Sync + 'static,
     ) {
-        self.observers_of::<E>().anywhere.push(std::sync::Arc::new(observer));
+        self.observers_of::<E>()
+            .anywhere
+            .push(std::sync::Arc::new(observer));
     }
 
     /// Runs `observer` whenever an `E` is aimed at this entity, after those that listen for
@@ -275,7 +282,12 @@ impl World {
     fn observers_of<E: Send + Sync + 'static>(&mut self) -> &mut Observers<E> {
         self.observers
             .entry(TypeId::of::<E>())
-            .or_insert_with(|| Box::new(Observers::<E> { anywhere: Vec::new(), on: HashMap::new() }))
+            .or_insert_with(|| {
+                Box::new(Observers::<E> {
+                    anywhere: Vec::new(),
+                    on: HashMap::new(),
+                })
+            })
             .as_any_mut()
             .downcast_mut()
             .expect("observers are kept by their event's type")
@@ -562,12 +574,7 @@ impl World {
     ///
     /// # Safety
     /// `src` must point to a valid value of the component, which the caller gives up.
-    pub unsafe fn insert_raw(
-        &mut self,
-        entity: Entity,
-        key: ComponentKey,
-        src: *const u8,
-    ) -> bool {
+    pub unsafe fn insert_raw(&mut self, entity: Entity, key: ComponentKey, src: *const u8) -> bool {
         let tick = self.change_tick();
         if !self.contains_entity(entity) {
             return false;

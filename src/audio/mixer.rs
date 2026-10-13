@@ -15,10 +15,19 @@ pub struct VoiceId(pub(crate) u64);
 /// Where a voice's samples come from.
 pub(crate) enum Source {
     /// A sound held whole: frames of `channels` samples each, at `rate` frames a second.
-    Memory { samples: Arc<[f32]>, channels: usize, rate: u32 },
+    Memory {
+        samples: Arc<[f32]>,
+        channels: usize,
+        rate: u32,
+    },
     /// A sound that arrives as it plays, as music read from a file does: what has been
     /// decoded and not yet played, and whether there is no more to come.
-    Stream { queue: VecDeque<f32>, channels: usize, rate: u32, ended: bool },
+    Stream {
+        queue: VecDeque<f32>,
+        channels: usize,
+        rate: u32,
+        ended: bool,
+    },
 }
 
 struct Voice {
@@ -51,14 +60,34 @@ pub struct Mixer {
 
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Self {
-        Self { voices: Vec::new(), next: 1, rate: rate.max(1), volume: 1.0 }
+        Self {
+            voices: Vec::new(),
+            next: 1,
+            rate: rate.max(1),
+            volume: 1.0,
+        }
     }
 
-    pub(crate) fn play(&mut self, source: Source, gain: [f32; 2], pitch: f32, looping: bool) -> VoiceId {
+    pub(crate) fn play(
+        &mut self,
+        source: Source,
+        gain: [f32; 2],
+        pitch: f32,
+        looping: bool,
+    ) -> VoiceId {
         let id = VoiceId(self.next);
         self.next += 1;
         // A sound begins as loud as it is asked to be: only changes are eased.
-        self.voices.push(Voice { id, source, at: 0.0, asked: gain, now: gain, pitch: pitch.max(0.01), looping, paused: false });
+        self.voices.push(Voice {
+            id,
+            source,
+            at: 0.0,
+            asked: gain,
+            now: gain,
+            pitch: pitch.max(0.01),
+            looping,
+            paused: false,
+        });
         id
     }
 
@@ -98,15 +127,22 @@ impl Mixer {
 
     /// How many frames a stream has decoded and not yet played, or none if it is not there.
     pub(crate) fn queued(&self, id: VoiceId) -> Option<usize> {
-        self.voices.iter().find(|voice| voice.id == id).and_then(|voice| match &voice.source {
-            Source::Stream { queue, channels, .. } => Some(queue.len() / channels.max(&1)),
-            Source::Memory { .. } => None,
-        })
+        self.voices
+            .iter()
+            .find(|voice| voice.id == id)
+            .and_then(|voice| match &voice.source {
+                Source::Stream {
+                    queue, channels, ..
+                } => Some(queue.len() / channels.max(&1)),
+                Source::Memory { .. } => None,
+            })
     }
 
     /// Gives a stream more of its sound, and says whether that is the end of it.
     pub(crate) fn feed(&mut self, id: VoiceId, samples: &[f32], last: bool) {
-        if let Some(Source::Stream { queue, ended, .. }) = self.voice(id).map(|voice| &mut voice.source) {
+        if let Some(Source::Stream { queue, ended, .. }) =
+            self.voice(id).map(|voice| &mut voice.source)
+        {
             queue.extend(samples);
             *ended |= last;
         }
@@ -123,7 +159,9 @@ impl Mixer {
                 return true;
             }
             let (of, from_rate) = match &voice.source {
-                Source::Memory { channels, rate, .. } | Source::Stream { channels, rate, .. } => ((*channels).max(1), *rate as f64),
+                Source::Memory { channels, rate, .. } | Source::Stream { channels, rate, .. } => {
+                    ((*channels).max(1), *rate as f64)
+                }
             };
             let step = voice.pitch as f64 * from_rate / rate;
             for frame in out.chunks_exact_mut(channels) {
@@ -160,9 +198,11 @@ impl Mixer {
                 for ear in 0..2 {
                     voice.now[ear] += (voice.asked[ear] - voice.now[ear]) * FOLLOW;
                     // One channel is heard in both ears; of two, each ear has its own.
-                    let heard = sample(first, ear) * (1.0 - between) + sample(second, ear) * between;
+                    let heard =
+                        sample(first, ear) * (1.0 - between) + sample(second, ear) * between;
                     let into = if channels == 1 { 0 } else { ear };
-                    frame[into] += heard * voice.now[ear] * volume * if channels == 1 { 0.5 } else { 1.0 };
+                    frame[into] +=
+                        heard * voice.now[ear] * volume * if channels == 1 { 0.5 } else { 1.0 };
                 }
                 voice.at += step;
                 // What a stream has played is let go of.
@@ -187,13 +227,22 @@ mod tests {
     use super::*;
 
     fn memory(samples: &[f32], channels: usize, rate: u32) -> Source {
-        Source::Memory { samples: samples.into(), channels, rate }
+        Source::Memory {
+            samples: samples.into(),
+            channels,
+            rate,
+        }
     }
 
     #[test]
     fn a_sound_plays_through_once_and_is_let_go() {
         let mut mixer = Mixer::new(100);
-        let voice = mixer.play(memory(&[0.5, 0.25, -0.5, 1.0], 1, 100), [1.0, 0.5], 1.0, false);
+        let voice = mixer.play(
+            memory(&[0.5, 0.25, -0.5, 1.0], 1, 100),
+            [1.0, 0.5],
+            1.0,
+            false,
+        );
         let mut out = [9.0; 12];
         mixer.mix(&mut out, 2);
         // Each of its frames in both ears, as loud as each was asked; then silence.
@@ -229,7 +278,12 @@ mod tests {
         }
         // Twice the pitch is twice as fast, and so over in half the time.
         let mut mixer = Mixer::new(100);
-        let voice = mixer.play(memory(&[0.0, 0.2, 0.4, 0.6], 1, 100), [1.0, 1.0], 2.0, false);
+        let voice = mixer.play(
+            memory(&[0.0, 0.2, 0.4, 0.6], 1, 100),
+            [1.0, 1.0],
+            2.0,
+            false,
+        );
         mixer.mix(&mut out, 1);
         assert_eq!(&out[..3], &[0.0, 0.4, 0.0]);
         assert!(!mixer.is_playing(voice));
@@ -238,11 +292,20 @@ mod tests {
     #[test]
     fn two_channels_keep_their_ears_and_sounds_add_up_without_going_over() {
         let mut mixer = Mixer::new(10);
-        mixer.play(memory(&[0.25, -0.25, 0.5, -0.5], 2, 10), [1.0, 1.0], 1.0, false);
+        mixer.play(
+            memory(&[0.25, -0.25, 0.5, -0.5], 2, 10),
+            [1.0, 1.0],
+            1.0,
+            false,
+        );
         mixer.play(memory(&[0.5, 0.75], 1, 10), [1.0, 1.0], 1.0, false);
         let mut out = [0.0; 4];
         mixer.mix(&mut out, 2);
-        assert_eq!(out, [0.75, 0.25, 1.0, 0.25], "the second frame's left is held at one");
+        assert_eq!(
+            out,
+            [0.75, 0.25, 1.0, 0.25],
+            "the second frame's left is held at one"
+        );
         // Everything is as loud as the mixer's volume says.
         let mut quiet = Mixer::new(10);
         quiet.volume = 0.5;
@@ -260,17 +323,32 @@ mod tests {
         mixer.mix(&mut out, 2);
         let left: Vec<f32> = out.chunks(2).map(|frame| frame[0]).collect();
         assert!(left[0] > 0.99 && left[1999] < 0.01);
-        assert!(left.windows(2).all(|pair| pair[1] <= pair[0] && pair[0] - pair[1] < 0.005));
+        assert!(left
+            .windows(2)
+            .all(|pair| pair[1] <= pair[0] && pair[0] - pair[1] < 0.005));
         assert!(out.chunks(2).all(|frame| frame[1] == 1.0));
     }
 
     #[test]
     fn a_stream_plays_what_it_is_given_waits_for_more_and_ends() {
         let mut mixer = Mixer::new(10);
-        let voice = mixer.play(Source::Stream { queue: VecDeque::new(), channels: 1, rate: 10, ended: false }, [1.0, 1.0], 1.0, false);
+        let voice = mixer.play(
+            Source::Stream {
+                queue: VecDeque::new(),
+                channels: 1,
+                rate: 10,
+                ended: false,
+            },
+            [1.0, 1.0],
+            1.0,
+            false,
+        );
         let mut out = [0.0; 4];
         mixer.mix(&mut out, 1);
-        assert!(out == [0.0; 4] && mixer.is_playing(voice), "nothing yet, and it waits");
+        assert!(
+            out == [0.0; 4] && mixer.is_playing(voice),
+            "nothing yet, and it waits"
+        );
         mixer.feed(voice, &[0.25, 0.5, 0.75], false);
         assert_eq!(mixer.queued(voice), Some(3));
         mixer.mix(&mut out[..2], 1);

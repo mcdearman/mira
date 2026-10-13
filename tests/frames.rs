@@ -210,20 +210,33 @@ fn what_the_card_holds_follows_the_entities() {
         return;
     }
     let scene = Scene::start("sacred_sites");
-    let listed = scene.ask(r#"{"cmd": "entities", "with": "mira.Mesh3d"}"#).expect("the entities");
+    let listed = scene
+        .ask(r#"{"cmd": "entities", "with": "mira.Mesh3d"}"#)
+        .expect("the entities");
     let Some(Value::List(meshed)) = listed.field("entities") else {
         panic!("entities: {listed:?}");
     };
-    let ids: Vec<i64> = meshed.iter().filter_map(|entity| entity.field("entity").and_then(Value::as_f64)).map(|id| id as i64).collect();
+    let ids: Vec<i64> = meshed
+        .iter()
+        .filter_map(|entity| entity.field("entity").and_then(Value::as_f64))
+        .map(|id| id as i64)
+        .collect();
     let all = ids.len() as i64;
     assert!(all >= 3, "the scene has things to draw");
     // One instance for each entity with a mesh.
     assert_eq!(instances(&scene, all), all);
 
     // One despawned, and one that keeps living without its mesh.
-    scene.ask(&format!(r#"{{"cmd": "despawn", "entity": {}}}"#, ids[0])).expect("despawning");
+    scene
+        .ask(&format!(r#"{{"cmd": "despawn", "entity": {}}}"#, ids[0]))
+        .expect("despawning");
     assert_eq!(instances(&scene, all - 1), all - 1);
-    scene.ask(&format!(r#"{{"cmd": "remove", "entity": {}, "component": "mira.Mesh3d"}}"#, ids[1])).expect("removing");
+    scene
+        .ask(&format!(
+            r#"{{"cmd": "remove", "entity": {}, "component": "mira.Mesh3d"}}"#,
+            ids[1]
+        ))
+        .expect("removing");
     assert_eq!(instances(&scene, all - 2), all - 2);
     // What is left is still drawn: the frame can still be taken.
     let scratch = std::env::temp_dir().join(format!("mira-frame-{}-left.png", std::process::id()));

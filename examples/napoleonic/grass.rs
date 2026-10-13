@@ -7,7 +7,10 @@
 use mira::{
     glam::{Vec2, Vec3, Vec4},
     prelude::*,
-    render::{main_depth_state, main_multisample, DrawFunctions, Gpu, RenderFrame, ViewBinding, HDR_FORMAT},
+    render::{
+        main_depth_state, main_multisample, DrawFunctions, Gpu, RenderFrame, ViewBinding,
+        HDR_FORMAT,
+    },
 };
 use wgpu::util::DeviceExt;
 
@@ -56,7 +59,10 @@ pub fn cover(x: f32, z: f32, trampled: f32) -> [f32; 4] {
     let along = (f.x / terrain::FIELD_WIDTH).fract() * terrain::FIELD_WIDTH;
     let offset = terrain::hash(5, column, 0.0) * terrain::FIELD_LENGTH;
     let down = ((f.y + offset) / terrain::FIELD_LENGTH).fract() * terrain::FIELD_LENGTH;
-    let edge = along.min(terrain::FIELD_WIDTH - along).min(down).min(terrain::FIELD_LENGTH - down);
+    let edge = along
+        .min(terrain::FIELD_WIDTH - along)
+        .min(down)
+        .min(terrain::FIELD_LENGTH - down);
     let headland = edge < 1.8;
 
     let mut c = match terrain::crop(x, z) {
@@ -70,7 +76,8 @@ pub fn cover(x: f32, z: f32, trampled: f32) -> [f32; 4] {
         Crop::Stubble => [0.7, 0.0, 1.0, 0.12],
     };
     let village = (Vec2::new(x, z) - crate::scene::VILLAGE).length();
-    let lush = terrain::smoothstep(90.0, 50.0, river).max(terrain::smoothstep(150.0, 110.0, village));
+    let lush =
+        terrain::smoothstep(90.0, 50.0, river).max(terrain::smoothstep(150.0, 110.0, village));
     if lush > 0.0 {
         let meadow = [0.95, 0.0, 0.1, 0.9];
         c = std::array::from_fn(|i| c[i] + (meadow[i] - c[i]) * lush);
@@ -79,7 +86,11 @@ pub fn cover(x: f32, z: f32, trampled: f32) -> [f32; 4] {
         c = [0.25, 0.0, 0.3, 0.4];
     }
     // Verges beside the road, dusty and short.
-    let verge = terrain::smoothstep(terrain::ROAD_HALF_WIDTH + 3.0, terrain::ROAD_HALF_WIDTH + 0.5, road);
+    let verge = terrain::smoothstep(
+        terrain::ROAD_HALF_WIDTH + 3.0,
+        terrain::ROAD_HALF_WIDTH + 0.5,
+        road,
+    );
     c[1] *= 1.0 - verge;
     c[0] = c[0].max(verge * 0.8);
     c[2] = c[2].max(verge * 0.5);
@@ -185,27 +196,42 @@ pub fn init(world: &mut World, ground: &Ground, trampled: &(dyn Fn(Vec2) -> f32 
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("grass layout"),
         entries: &[
-            entry(0, wgpu::BindingType::Texture {
-                multisampled: false,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            }),
-            entry(1, wgpu::BindingType::Texture {
-                multisampled: false,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            }),
-            entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            entry(3, wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            }),
-            entry(4, wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            }),
+            entry(
+                0,
+                wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                },
+            ),
+            entry(
+                1,
+                wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+            ),
+            entry(
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+            entry(
+                3,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            entry(
+                4,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
         ],
     });
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -220,11 +246,15 @@ pub fn init(world: &mut World, ground: &Ground, trampled: &(dyn Fn(Vec2) -> f32 
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&heights.create_view(&Default::default())),
+                resource: wgpu::BindingResource::TextureView(
+                    &heights.create_view(&Default::default()),
+                ),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(&cover.create_view(&Default::default())),
+                resource: wgpu::BindingResource::TextureView(
+                    &cover.create_view(&Default::default()),
+                ),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
@@ -244,7 +274,9 @@ pub fn init(world: &mut World, ground: &Ground, trampled: &(dyn Fn(Vec2) -> f32 
     let view = world.resource::<ViewBinding>();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("grass shader"),
-        source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", gpu.pbr_wgsl(), include_str!("grass.wgsl")).into()),
+        source: wgpu::ShaderSource::Wgsl(
+            format!("{}\n{}", gpu.pbr_wgsl(), include_str!("grass.wgsl")).into(),
+        ),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("grass pipeline layout"),
@@ -309,9 +341,16 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<GrassRen
             if distance > FADE_END {
                 continue;
             }
-            let center = Vec3::new(center2.x, terrain::height(center2.x, center2.y) + 0.5, center2.y);
+            let center = Vec3::new(
+                center2.x,
+                terrain::height(center2.x, center2.y) + 0.5,
+                center2.y,
+            );
             let radius = TILE * 0.75 + 1.0;
-            if planes.iter().any(|p| p.truncate().dot(center) + p.w < -radius * p.truncate().length()) {
+            if planes
+                .iter()
+                .any(|p| p.truncate().dot(center) + p.w < -radius * p.truncate().length())
+            {
                 continue;
             }
             let d = distance.max(0.0);
@@ -324,7 +363,8 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<GrassRen
     tiles.truncate(MAX_TILES);
     let data: Vec<[f32; 4]> = tiles.iter().map(|t| t.1).collect();
     if !data.is_empty() {
-        gpu.queue.write_buffer(&grass.tiles, 0, bytemuck::cast_slice(&data));
+        gpu.queue
+            .write_buffer(&grass.tiles, 0, bytemuck::cast_slice(&data));
     }
     grass.draws = tiles
         .iter()

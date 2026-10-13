@@ -9,7 +9,6 @@ use crate::world::{self, WorldMesh, WorldVertex};
 
 use mira::{
     glam::{Vec2, Vec3},
-
     voxel::{fbm, value_noise},
 };
 
@@ -200,7 +199,6 @@ pub fn walk_height(x: f32, z: f32) -> f32 {
     BRIDGE.deck_at(x, z).map_or(ground, |deck| deck.max(ground))
 }
 
-
 /// The highest point within `radius` of `center`, for putting things on hilltops.
 pub fn high_point(center: Vec2, radius: f32) -> Vec2 {
     let mut best = (center, f32::MIN);
@@ -247,7 +245,15 @@ pub fn ground(x: f32, z: f32, h: f32, n: Vec3) -> ([f32; 7], Vec3) {
     toward(&mut w, FOREST_FLOOR, smoothstep(-0.02, 0.03, forest(x, z)));
     toward(&mut w, SOIL, smoothstep(0.9, 0.78, n.y));
     toward(&mut w, MUD, smoothstep(18.0, 12.0, river));
-    toward(&mut w, ROAD, smoothstep(ROAD_HALF_WIDTH + 1.5, ROAD_HALF_WIDTH - 0.5, road_distance(x, z)));
+    toward(
+        &mut w,
+        ROAD,
+        smoothstep(
+            ROAD_HALF_WIDTH + 1.5,
+            ROAD_HALF_WIDTH - 0.5,
+            road_distance(x, z),
+        ),
+    );
     if h < WATER_LEVEL + 0.2 {
         toward(&mut w, MUD, 1.0);
     }

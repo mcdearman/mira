@@ -27,16 +27,31 @@ impl TextureArray {
     }
 
     fn build(gpu: &Gpu, images: &[Image], srgb: bool, mag_filter: wgpu::FilterMode) -> Self {
-        assert!(!images.is_empty(), "a texture array needs at least one layer");
+        assert!(
+            !images.is_empty(),
+            "a texture array needs at least one layer"
+        );
         let (width, height) = (images[0].width, images[0].height);
         for image in images {
-            assert_eq!((image.width, image.height), (width, height), "layers differ in size");
+            assert_eq!(
+                (image.width, image.height),
+                (width, height),
+                "layers differ in size"
+            );
         }
         // Filtering big layers down is slow; do them side by side.
         let chains: Vec<_> = std::thread::scope(|s| {
             let jobs: Vec<_> = images
                 .iter()
-                .map(|image| s.spawn(move || Image { srgb, ..image.clone() }.mip_chain()))
+                .map(|image| {
+                    s.spawn(move || {
+                        Image {
+                            srgb,
+                            ..image.clone()
+                        }
+                        .mip_chain()
+                    })
+                })
                 .collect();
             jobs.into_iter()
                 .map(|j| j.join().expect("mip generation panicked"))

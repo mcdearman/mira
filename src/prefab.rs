@@ -657,12 +657,20 @@ mod tests {
     fn a_prefab_tells_the_asset_server_what_it_needs() {
         let mut world = world();
         world.insert_resource(AssetServer::new("."));
-        let asset = |name: &str| Value::Asset { kind: "mesh".to_owned(), name: name.to_owned() };
+        let asset = |name: &str| Value::Asset {
+            kind: "mesh".to_owned(),
+            name: name.to_owned(),
+        };
         let entity = |id, components: Vec<(&str, Value)>| crate::reflect::SceneEntity {
             id,
-            components: components.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(),
+            components: components
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
         };
-        let named = |field: &str, name: &str| Value::Map(vec![(field.to_owned(), Value::Text(name.to_owned()))]);
+        let named = |field: &str, name: &str| {
+            Value::Map(vec![(field.to_owned(), Value::Text(name.to_owned()))])
+        };
         let street = Scene {
             entities: vec![
                 entity(0, vec![("mira.Mesh3d", asset("shape:cube:1"))]),
@@ -671,18 +679,27 @@ mod tests {
             ],
             resources: Vec::new(),
         };
-        assert_eq!(needs_of(&street), ["lamp", "models/cart.glb", "shape:cube:1"]);
+        assert_eq!(
+            needs_of(&street),
+            ["lamp", "models/cart.glb", "shape:cube:1"]
+        );
         world.resource_mut::<Prefabs>().insert("street", street);
         world.resource_mut::<Prefabs>().insert("lamp", lamp(3.0));
         update_prefabs(&mut world);
         let server = world.resource::<AssetServer>();
-        assert_eq!(server.dependencies("street"), ["lamp", "models/cart.glb", "shape:cube:1"]);
+        assert_eq!(
+            server.dependencies("street"),
+            ["lamp", "models/cart.glb", "shape:cube:1"]
+        );
         assert_eq!(server.dependents("lamp"), ["street"]);
 
         // A prefab that changes is asked again what it needs.
         world.resource_mut::<Prefabs>().insert("street", lamp(1.0));
         update_prefabs(&mut world);
-        assert!(world.resource::<AssetServer>().dependencies("street").is_empty());
+        assert!(world
+            .resource::<AssetServer>()
+            .dependencies("street")
+            .is_empty());
     }
 
     #[test]

@@ -86,7 +86,10 @@ impl Processing {
             return Image::from_bytes(bytes, srgb);
         }
         let key = crate::asset_cache::key(bytes, if srgb { "bc7-srgb" } else { "bc7-linear" });
-        let cached = self.cache.as_ref().and_then(|dir| crate::asset_cache::read(dir, &key));
+        let cached = self
+            .cache
+            .as_ref()
+            .and_then(|dir| crate::asset_cache::read(dir, &key));
         if let (Some(processed), false) = (&cached, self.keep_pixels) {
             return Ok(Image::from_processed(processed.clone()));
         }
@@ -95,7 +98,12 @@ impl Processing {
 
     /// Compresses a picture that is here as pixels, keeping the result under `key`; or takes
     /// what the cache already had for it.
-    fn finish(&self, mut image: Image, key: &str, cached: Option<crate::render::Processed>) -> Image {
+    fn finish(
+        &self,
+        mut image: Image,
+        key: &str,
+        cached: Option<crate::render::Processed>,
+    ) -> Image {
         let Some(processed) = cached.or_else(|| {
             let processed = image.process()?;
             if let Some(dir) = &self.cache {
@@ -120,9 +128,17 @@ impl Processing {
         if !self.compress {
             return image;
         }
-        let how = format!("bc7-{}-pixels-{}x{}", if image.srgb { "srgb" } else { "linear" }, image.width, image.height);
+        let how = format!(
+            "bc7-{}-pixels-{}x{}",
+            if image.srgb { "srgb" } else { "linear" },
+            image.width,
+            image.height
+        );
         let key = crate::asset_cache::key(&image.data, &how);
-        let cached = self.cache.as_ref().and_then(|dir| crate::asset_cache::read(dir, &key));
+        let cached = self
+            .cache
+            .as_ref()
+            .and_then(|dir| crate::asset_cache::read(dir, &key));
         self.finish(image, &key, cached)
     }
 }
@@ -326,7 +342,10 @@ impl AssetServer {
     /// what needs it is in use.
     pub fn depends_on(&mut self, name: &str, on: &str) {
         if name != on {
-            self.needs.entry(name.to_owned()).or_default().insert(on.to_owned());
+            self.needs
+                .entry(name.to_owned())
+                .or_default()
+                .insert(on.to_owned());
         }
     }
 
@@ -400,12 +419,22 @@ impl AssetServer {
             .collect();
         if ids.is_empty() {
             // Known only as something another asset needs, or as a name others are told of.
-            return if self.needs.contains_key(name) { AssetState::Loaded } else { AssetState::Unknown };
+            return if self.needs.contains_key(name) {
+                AssetState::Loaded
+            } else {
+                AssetState::Unknown
+            };
         }
         let image = TypeId::of::<Image>();
-        if ids.iter().any(|(kind, id)| *kind == image && self.images_loading.contains(id)) {
+        if ids
+            .iter()
+            .any(|(kind, id)| *kind == image && self.images_loading.contains(id))
+        {
             AssetState::Loading
-        } else if ids.iter().any(|(kind, id)| *kind == image && self.images_failed.contains(id)) {
+        } else if ids
+            .iter()
+            .any(|(kind, id)| *kind == image && self.images_failed.contains(id))
+        {
             AssetState::Failed
         } else {
             AssetState::Loaded
@@ -423,7 +452,8 @@ impl AssetServer {
     /// Every name the server knows, in order: assets loaded or loading, and whatever they
     /// are said to need.
     pub fn known(&self) -> Vec<String> {
-        let mut names: BTreeSet<String> = self.names.values().map(|(_, name)| name.clone()).collect();
+        let mut names: BTreeSet<String> =
+            self.names.values().map(|(_, name)| name.clone()).collect();
         names.extend(self.gltf.keys().cloned());
         names.extend(self.models_loading.iter().cloned());
         names.extend(self.models_failed.iter().cloned());
@@ -492,7 +522,12 @@ impl AssetServer {
                     .filter(|(key, _)| used.contains(key))
                     .map(|(_, (_, name))| name.clone()),
             );
-            roots.extend(world.query::<&Model>().iter().map(|model| model.name.clone()));
+            roots.extend(
+                world
+                    .query::<&Model>()
+                    .iter()
+                    .map(|model| model.name.clone()),
+            );
             roots.extend(
                 world
                     .query::<&crate::prefab::PrefabInstance>()
@@ -1025,7 +1060,10 @@ pub(crate) fn show_models(world: &mut World) {
             .collect();
         for part in old {
             // A part a skeleton bends draws with a mesh of its own, which goes with it.
-            if let (Some(_), Some(mesh)) = (world.get::<Skinned>(part), world.get::<Mesh3d>(part).copied()) {
+            if let (Some(_), Some(mesh)) = (
+                world.get::<Skinned>(part),
+                world.get::<Mesh3d>(part).copied(),
+            ) {
                 if let Some(meshes) = world.get_resource_mut::<Assets<Mesh>>() {
                     meshes.remove(mesh.0);
                 }
@@ -1390,7 +1428,9 @@ mod tests {
 
         let mut app = build();
         let playing = Playing::new(clip.clone()).at(0.4);
-        let figure = app.world.spawn((Transform::IDENTITY, Model::new(file), playing));
+        let figure = app
+            .world
+            .spawn((Transform::IDENTITY, Model::new(file), playing));
         arrive(&mut app, figure);
         // Its skinned parts are under it, each with a mesh of its own to be posed.
         let skinned = app
@@ -1408,16 +1448,18 @@ mod tests {
         app.world.get_mut::<Animator>(figure).unwrap().seek(0.9);
         app.update();
         assert!((app.world.get::<Playing>(figure).unwrap().time - 0.9).abs() < 1e-4);
-        let scene = app.world.resource_scope(|world, registry: &mut TypeRegistry| {
-            Scene::capture(world, registry)
-        });
+        let scene = app
+            .world
+            .resource_scope(|world, registry: &mut TypeRegistry| Scene::capture(world, registry));
         assert_eq!(scene.entities.len(), 1, "the parts are not saved");
 
         // In another run the figure comes back at that moment of that clip.
         let mut again = build();
-        let spawned = again.world.resource_scope(|world, registry: &mut TypeRegistry| {
-            scene.spawn(world, registry).entities
-        });
+        let spawned = again
+            .world
+            .resource_scope(|world, registry: &mut TypeRegistry| {
+                scene.spawn(world, registry).entities
+            });
         let figure = spawned[0];
         arrive(&mut again, figure);
         let animator = again.world.get::<Animator>(figure).unwrap();
@@ -1438,9 +1480,11 @@ mod tests {
     fn pictures_are_compressed_once_and_read_from_the_cache_after() {
         let dir = TempDir::new("compress");
         let save = |name: &str, side: u32, shade: u8| {
-            image::RgbaImage::from_fn(side, side, |x, y| image::Rgba([(x * 30) as u8, (y * 30) as u8, shade, 255]))
-                .save(dir.0.join(name))
-                .unwrap();
+            image::RgbaImage::from_fn(side, side, |x, y| {
+                image::Rgba([(x * 30) as u8, (y * 30) as u8, shade, 255])
+            })
+            .save(dir.0.join(name))
+            .unwrap();
         };
         save("wall.png", 8, 40);
         save("odd.png", 6, 40);
@@ -1453,7 +1497,8 @@ mod tests {
             server.wait(&mut images);
             images.get(handle).cloned().unwrap()
         };
-        let cached = || std::fs::read_dir(dir.0.join(".mira/cache")).map_or(0, |files| files.count());
+        let cached =
+            || std::fs::read_dir(dir.0.join(".mira/cache")).map_or(0, |files| files.count());
 
         // Compressed, its pixels let go, and kept on disk under its bytes' hash.
         let wall = load(false, "wall.png");
@@ -1469,9 +1514,15 @@ mod tests {
         assert_eq!(cached(), 1);
         // As data and not colour it is another thing, and so is the file once it changes.
         let linear = load(false, "wall.png?linear");
-        assert_eq!(linear.processed.unwrap().format, wgpu::TextureFormat::Bc7RgbaUnorm);
+        assert_eq!(
+            linear.processed.unwrap().format,
+            wgpu::TextureFormat::Bc7RgbaUnorm
+        );
         save("wall.png", 8, 200);
-        assert_ne!(load(false, "wall.png").processed.as_deref(), Some(&*processed));
+        assert_ne!(
+            load(false, "wall.png").processed.as_deref(),
+            Some(&*processed)
+        );
         assert_eq!(cached(), 3);
         // A size that blocks can't hold stays as plain pixels.
         let odd = load(false, "odd.png");
@@ -1508,7 +1559,9 @@ mod tests {
             assert_eq!(texture.processed.is_some(), fits(&texture));
             assert_eq!(texture.has_pixels(), !fits(&texture));
         }
-        assert!(load(false).iter().all(|texture| texture.processed.is_none() && texture.has_pixels()));
+        assert!(load(false)
+            .iter()
+            .all(|texture| texture.processed.is_none() && texture.has_pixels()));
     }
 
     #[test]
@@ -1523,7 +1576,10 @@ mod tests {
         server.depends_on("door", "house");
         server.depends_on("door", "door");
         assert_eq!(server.dependencies("house"), ["door", "wall.png"]);
-        assert_eq!(server.all_dependencies("level"), ["door", "house", "wall.png"]);
+        assert_eq!(
+            server.all_dependencies("level"),
+            ["door", "house", "wall.png"]
+        );
         assert_eq!(server.all_dependencies("door"), ["house", "wall.png"]);
         assert_eq!(server.dependents("house"), ["door", "level"]);
         assert!(server.dependencies("wall.png").is_empty());

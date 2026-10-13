@@ -612,7 +612,13 @@ unsafe extern "C" fn trampoline(system: *mut sys::MiraSystem, user: *mut c_void)
         };
         let trace = failure::take();
         // SAFETY: still inside the system; the engine copies both strings.
-        (api().system_fail)(raw, message.as_ptr(), message.len(), trace.as_ptr(), trace.len());
+        (api().system_fail)(
+            raw,
+            message.as_ptr(),
+            message.len(),
+            trace.as_ptr(),
+            trace.len(),
+        );
     }
 }
 
@@ -639,7 +645,9 @@ mod failure {
                 if !WATCHING.with(Cell::get) {
                     return previous(info);
                 }
-                let at = info.location().map_or(String::new(), |l| format!("at {l}\n"));
+                let at = info
+                    .location()
+                    .map_or(String::new(), |l| format!("at {l}\n"));
                 let stack = Backtrace::force_capture().to_string();
                 TRACE.with(|trace| *trace.borrow_mut() = format!("{at}{stack}"));
             }));
@@ -1057,7 +1065,15 @@ impl System {
     /// engine pauses the game with the message on show. Return after calling it.
     pub fn fail(&mut self, message: &str) {
         // SAFETY: called inside the system; the engine copies the message.
-        unsafe { (api().system_fail)(self.raw, message.as_ptr(), message.len(), std::ptr::null(), 0) }
+        unsafe {
+            (api().system_fail)(
+                self.raw,
+                message.as_ptr(),
+                message.len(),
+                std::ptr::null(),
+                0,
+            )
+        }
     }
 
     /// Spawns an instance of a prefab by name: a new entity at `transform` with the prefab's

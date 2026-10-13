@@ -586,7 +586,9 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                     "instances",
                     app.world
                         .get_resource::<crate::render::MeshRenderer>()
-                        .map_or(Value::Null, |renderer| Value::Int(renderer.instance_count() as i64)),
+                        .map_or(Value::Null, |renderer| {
+                            Value::Int(renderer.instance_count() as i64)
+                        }),
                 ),
             ]))
         }
@@ -845,8 +847,16 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                     ("name", Value::Text(pass.name.to_owned())),
                     ("reads", slots(pass.reads)),
                     ("writes", slots(pass.writes)),
-                    ("micros", pass.took.map_or(Value::Null, |took| Value::Int(took.as_micros() as i64))),
-                    ("card_micros", pass.on_card.map_or(Value::Null, |took| Value::Int(took.as_micros() as i64))),
+                    (
+                        "micros",
+                        pass.took
+                            .map_or(Value::Null, |took| Value::Int(took.as_micros() as i64)),
+                    ),
+                    (
+                        "card_micros",
+                        pass.on_card
+                            .map_or(Value::Null, |took| Value::Int(took.as_micros() as i64)),
+                    ),
                 ])
             });
             Ok(map([("passes", Value::List(passes.collect()))]))
@@ -904,7 +914,10 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             let millis = |time: Duration| Value::Float(time.as_secs_f64() * 1e3);
             // A frame is the engine's work and then the card's: the slower of the two is
             // what holds the frames back.
-            let card = app.world.get_resource::<crate::render::RenderGraph>().and_then(|graph| graph.on_card());
+            let card = app
+                .world
+                .get_resource::<crate::render::RenderGraph>()
+                .and_then(|graph| graph.on_card());
             let stats = app.world.resource::<FrameStats>();
             let mean = stats.mean();
             let slower = mean.max(card.unwrap_or_default());
@@ -1112,8 +1125,9 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 let entity = world.spawn_empty();
                 for (name, value) in components {
                     let component = registry.get(name).expect("checked above");
-                    let inserted = load_assets(world, value)
-                        .and_then(|value| (component.insert)(world, entity, &value).map_err(|err| err.to_string()));
+                    let inserted = load_assets(world, value).and_then(|value| {
+                        (component.insert)(world, entity, &value).map_err(|err| err.to_string())
+                    });
                     if let Err(err) = inserted {
                         world.despawn(entity);
                         return Err(format!("`{name}`: {err}"));
@@ -2066,7 +2080,11 @@ mod tests {
 
         let mut graph = RenderGraph::default();
         graph
-            .add(Pass::new("post", nothing).reads(&["scene"]).writes(&["frame"]))
+            .add(
+                Pass::new("post", nothing)
+                    .reads(&["scene"])
+                    .writes(&["frame"]),
+            )
             .add(Pass::new("main", nothing).writes(&["scene"]));
         graph.timed([("main", std::time::Duration::from_micros(250))]);
         graph.timed_on_card([("main", std::time::Duration::from_micros(7000))]);
@@ -2075,13 +2093,25 @@ mod tests {
         let Some(Value::List(passes)) = told.field("passes") else {
             panic!("passes: {told:?}");
         };
-        let names: Vec<_> = passes.iter().map(|pass| pass.field("name").cloned()).collect();
-        assert_eq!(names, [Some(Value::Text("main".into())), Some(Value::Text("post".into()))]);
+        let names: Vec<_> = passes
+            .iter()
+            .map(|pass| pass.field("name").cloned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                Some(Value::Text("main".into())),
+                Some(Value::Text("post".into()))
+            ]
+        );
         assert_eq!(passes[0].field("micros"), Some(&Value::Int(250)));
         assert_eq!(passes[1].field("micros"), Some(&Value::Null));
         assert_eq!(passes[0].field("card_micros"), Some(&Value::Int(7000)));
         assert_eq!(passes[1].field("card_micros"), Some(&Value::Null));
-        assert_eq!(passes[1].field("reads"), Some(&Value::List(vec![Value::Text("scene".into())])));
+        assert_eq!(
+            passes[1].field("reads"),
+            Some(&Value::List(vec![Value::Text("scene".into())]))
+        );
     }
 
     #[test]

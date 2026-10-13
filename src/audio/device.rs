@@ -30,23 +30,42 @@ pub(crate) fn open(mixer: Arc<Mutex<Mixer>>) -> Result<u32, String> {
             }
         })
         .map_err(|err| err.to_string())?;
-    answer.recv().map_err(|_| "the audio thread stopped before it said how it went".to_string())?
+    answer
+        .recv()
+        .map_err(|_| "the audio thread stopped before it said how it went".to_string())?
 }
 
 fn start(mixer: Arc<Mutex<Mixer>>) -> Result<(cpal::Stream, u32), String> {
-    let device = cpal::default_host().default_output_device().ok_or("there is no sound output")?;
-    let supported = device.default_output_config().map_err(|err| err.to_string())?;
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or("there is no sound output")?;
+    let supported = device
+        .default_output_config()
+        .map_err(|err| err.to_string())?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let (channels, rate) = (config.channels as usize, config.sample_rate.0);
-    mixer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).rate = rate;
+    mixer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .rate = rate;
     let failed = |err| log::error!("the sound output failed: {err}");
     // What the device wants its samples as: the mixer makes floats, which are turned into
     // whole numbers where those are wanted.
-    let mix = move |into: &mut [f32]| mixer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).mix(into, channels);
+    let mix = move |into: &mut [f32]| {
+        mixer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .mix(into, channels)
+    };
     let mut floats: Vec<f32> = Vec::new();
     let stream = match format {
-        cpal::SampleFormat::F32 => device.build_output_stream(&config, move |out: &mut [f32], _: &cpal::OutputCallbackInfo| mix(out), failed, None),
+        cpal::SampleFormat::F32 => device.build_output_stream(
+            &config,
+            move |out: &mut [f32], _: &cpal::OutputCallbackInfo| mix(out),
+            failed,
+            None,
+        ),
         cpal::SampleFormat::I16 => device.build_output_stream(
             &config,
             move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
@@ -71,7 +90,11 @@ fn start(mixer: Arc<Mutex<Mixer>>) -> Result<(cpal::Stream, u32), String> {
             failed,
             None,
         ),
-        other => return Err(format!("the sound output wants samples as {other:?}, which is not made here")),
+        other => {
+            return Err(format!(
+                "the sound output wants samples as {other:?}, which is not made here"
+            ))
+        }
     }
     .map_err(|err| err.to_string())?;
     stream.play().map_err(|err| err.to_string())?;

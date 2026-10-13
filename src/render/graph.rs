@@ -65,12 +65,24 @@ pub struct PassContext {
 }
 
 impl PassContext {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, views: HashMap<Slot, wgpu::TextureView>) -> Self {
-        Self { encoder: Self::recorder(device), device: device.clone(), queue: queue.clone(), views, notes: HashSet::new() }
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        views: HashMap<Slot, wgpu::TextureView>,
+    ) -> Self {
+        Self {
+            encoder: Self::recorder(device),
+            device: device.clone(),
+            queue: queue.clone(),
+            views,
+            notes: HashSet::new(),
+        }
     }
 
     fn recorder(device: &wgpu::Device) -> wgpu::CommandEncoder {
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") })
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("frame"),
+        })
     }
 
     /// Sends what has been recorded so far to the graphics card, and starts recording
@@ -89,7 +101,9 @@ impl PassContext {
     /// The view of a target. A pass may ask for what it declared it reads or writes; asking
     /// for one that nothing has provided is a mistake in the graph, and says so.
     pub fn view(&self, slot: Slot) -> &wgpu::TextureView {
-        self.views.get(slot).unwrap_or_else(|| panic!("no pass has provided the target `{slot}`"))
+        self.views
+            .get(slot)
+            .unwrap_or_else(|| panic!("no pass has provided the target `{slot}`"))
     }
 
     /// The view of a target, if there is one this frame.
@@ -126,7 +140,14 @@ pub struct Pass {
 
 impl Pass {
     pub fn new(name: &'static str, run: PassFn) -> Self {
-        Self { name, reads: vec![], writes: vec![], after: vec![], before: vec![], run }
+        Self {
+            name,
+            reads: vec![],
+            writes: vec![],
+            after: vec![],
+            before: vec![],
+            run,
+        }
     }
 
     /// What the pass needs to have been written before it runs.
@@ -230,7 +251,11 @@ pub struct Cycle(pub Vec<&'static str>);
 
 impl std::fmt::Display for Cycle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "render passes wait on each other in a circle: {}", self.0.join(", "))
+        write!(
+            f,
+            "render passes wait on each other in a circle: {}",
+            self.0.join(", ")
+        )
     }
 }
 
@@ -289,7 +314,11 @@ impl RenderGraph {
                 there.desc = desc;
                 there.made.clear();
             }
-            None => self.targets.push(Target { slot, desc, made: vec![] }),
+            None => self.targets.push(Target {
+                slot,
+                desc,
+                made: vec![],
+            }),
         }
         self
     }
@@ -302,18 +331,30 @@ impl RenderGraph {
             .iter()
             .map(|&i| {
                 let pass = &self.passes[i];
-                PassInfo { name: pass.name, reads: pass.reads.clone(), writes: pass.writes.clone(), took: self.took.get(pass.name).copied(), on_card: self.on_card.get(pass.name).copied() }
+                PassInfo {
+                    name: pass.name,
+                    reads: pass.reads.clone(),
+                    writes: pass.writes.clone(),
+                    took: self.took.get(pass.name).copied(),
+                    on_card: self.on_card.get(pass.name).copied(),
+                }
             })
             .collect())
     }
 
     /// Notes how long each pass took, the last time the frame's passes were run.
-    pub(crate) fn timed(&mut self, took: impl IntoIterator<Item = (&'static str, std::time::Duration)>) {
+    pub(crate) fn timed(
+        &mut self,
+        took: impl IntoIterator<Item = (&'static str, std::time::Duration)>,
+    ) {
         self.took = took.into_iter().collect();
     }
 
     /// Notes how long the graphics card took over each pass of a frame it has drawn.
-    pub(crate) fn timed_on_card(&mut self, took: impl IntoIterator<Item = (&'static str, std::time::Duration)>) {
+    pub(crate) fn timed_on_card(
+        &mut self,
+        took: impl IntoIterator<Item = (&'static str, std::time::Duration)>,
+    ) {
         self.on_card = took.into_iter().collect();
     }
 
@@ -325,7 +366,10 @@ impl RenderGraph {
     /// What each pass does, in the order they run.
     pub(crate) fn ordered(&mut self) -> Result<Vec<(&'static str, PassFn)>, Cycle> {
         let order = self.order()?;
-        Ok(order.iter().map(|&i| (self.passes[i].name, self.passes[i].run)).collect())
+        Ok(order
+            .iter()
+            .map(|&i| (self.passes[i].name, self.passes[i].run))
+            .collect())
     }
 
     fn order(&mut self) -> Result<Vec<usize>, Cycle> {
@@ -337,10 +381,19 @@ impl RenderGraph {
 
     /// The views of the graph's own targets for a frame of this size, made where there are
     /// none yet.
-    pub(crate) fn views(&mut self, device: &wgpu::Device, (width, height): (u32, u32), scene: (u32, u32)) -> HashMap<Slot, wgpu::TextureView> {
+    pub(crate) fn views(
+        &mut self,
+        device: &wgpu::Device,
+        (width, height): (u32, u32),
+        scene: (u32, u32),
+    ) -> HashMap<Slot, wgpu::TextureView> {
         let mut views = HashMap::new();
         for target in &mut self.targets {
-            let size = if target.desc.of_scene { target.desc.size(scene.0, scene.1) } else { target.desc.size(width, height) };
+            let size = if target.desc.of_scene {
+                target.desc.size(scene.0, scene.1)
+            } else {
+                target.desc.size(width, height)
+            };
             let view = match target.made.iter().position(|(made, _)| *made == size) {
                 Some(at) => {
                     let found = target.made.remove(at);
@@ -351,7 +404,11 @@ impl RenderGraph {
                     let view = device
                         .create_texture(&wgpu::TextureDescriptor {
                             label: Some(target.slot),
-                            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                            size: wgpu::Extent3d {
+                                width: size.0,
+                                height: size.1,
+                                depth_or_array_layers: 1,
+                            },
                             mip_level_count: 1,
                             sample_count: target.desc.samples,
                             dimension: wgpu::TextureDimension::D2,
@@ -380,11 +437,16 @@ fn sort(passes: &[Pass]) -> Result<Vec<usize>, Cycle> {
     let mut waits: Vec<HashSet<usize>> = vec![HashSet::new(); count];
     let named = |name: &str| passes.iter().position(|p| p.name == name);
 
-    let mut slots: Vec<Slot> = passes.iter().flat_map(|p| p.reads.iter().chain(&p.writes).copied()).collect();
+    let mut slots: Vec<Slot> = passes
+        .iter()
+        .flat_map(|p| p.reads.iter().chain(&p.writes).copied())
+        .collect();
     slots.sort_unstable();
     slots.dedup();
     for slot in slots {
-        let writers: Vec<usize> = (0..count).filter(|&i| passes[i].writes.contains(&slot)).collect();
+        let writers: Vec<usize> = (0..count)
+            .filter(|&i| passes[i].writes.contains(&slot))
+            .collect();
         // Those that write a thing go in the order they were added.
         for pair in writers.windows(2) {
             waits[pair[1]].insert(pair[0]);
@@ -423,11 +485,17 @@ fn sort(passes: &[Pass]) -> Result<Vec<usize>, Cycle> {
 /// A circle among the passes that could not be placed: follow what each waits on until one
 /// comes round again.
 fn circle(passes: &[Pass], waits: &[HashSet<usize>], done: &[bool]) -> Vec<&'static str> {
-    let mut at = (0..passes.len()).find(|&i| !done[i]).expect("a pass was left over");
+    let mut at = (0..passes.len())
+        .find(|&i| !done[i])
+        .expect("a pass was left over");
     let mut seen = vec![];
     while !seen.contains(&at) {
         seen.push(at);
-        at = *waits[at].iter().filter(|&&w| !done[w]).min().expect("a pass left over waits on another");
+        at = *waits[at]
+            .iter()
+            .filter(|&&w| !done[w])
+            .min()
+            .expect("a pass left over waits on another");
     }
     let from = seen.iter().position(|&p| p == at).unwrap();
     seen[from..].iter().rev().map(|&i| passes[i].name).collect()
@@ -440,7 +508,12 @@ mod tests {
     fn nothing(_: &mut World, _: &mut PassContext) {}
 
     fn names(graph: &mut RenderGraph) -> Vec<&'static str> {
-        graph.describe().unwrap().into_iter().map(|pass| pass.name).collect()
+        graph
+            .describe()
+            .unwrap()
+            .into_iter()
+            .map(|pass| pass.name)
+            .collect()
     }
 
     #[test]
@@ -448,9 +521,21 @@ mod tests {
         let mut graph = RenderGraph::default();
         // Added backwards, to show the order is not the order of adding.
         graph
-            .add(Pass::new("post", nothing).reads(&["scene"]).writes(&["frame"]))
-            .add(Pass::new("blend", nothing).reads(&["hdr", "depth"]).writes(&["scene"]))
-            .add(Pass::new("main", nothing).reads(&["shadows"]).writes(&["hdr", "depth"]))
+            .add(
+                Pass::new("post", nothing)
+                    .reads(&["scene"])
+                    .writes(&["frame"]),
+            )
+            .add(
+                Pass::new("blend", nothing)
+                    .reads(&["hdr", "depth"])
+                    .writes(&["scene"]),
+            )
+            .add(
+                Pass::new("main", nothing)
+                    .reads(&["shadows"])
+                    .writes(&["hdr", "depth"]),
+            )
             .add(Pass::new("shadows", nothing).writes(&["shadows"]));
         assert_eq!(names(&mut graph), ["shadows", "main", "blend", "post"]);
     }
@@ -460,8 +545,16 @@ mod tests {
         let mut graph = RenderGraph::default();
         graph
             .add(Pass::new("main", nothing).writes(&["hdr"]))
-            .add(Pass::new("shafts", nothing).reads(&["hdr"]).writes(&["hdr"]))
-            .add(Pass::new("blend", nothing).reads(&["hdr"]).writes(&["scene"]))
+            .add(
+                Pass::new("shafts", nothing)
+                    .reads(&["hdr"])
+                    .writes(&["hdr"]),
+            )
+            .add(
+                Pass::new("blend", nothing)
+                    .reads(&["hdr"])
+                    .writes(&["scene"]),
+            )
             .add(Pass::new("glow", nothing).reads(&["hdr"]).writes(&["hdr"]));
         // The one that only reads the colour waits for everything that writes it, the pass
         // added after it too.
@@ -471,7 +564,10 @@ mod tests {
     #[test]
     fn passes_with_nothing_between_them_run_as_added_unless_told() {
         let mut graph = RenderGraph::default();
-        graph.add(Pass::new("one", nothing)).add(Pass::new("two", nothing)).add(Pass::new("three", nothing));
+        graph
+            .add(Pass::new("one", nothing))
+            .add(Pass::new("two", nothing))
+            .add(Pass::new("three", nothing));
         assert_eq!(names(&mut graph), ["one", "two", "three"]);
         graph.add(Pass::new("three", nothing).before("one"));
         assert_eq!(names(&mut graph), ["two", "three", "one"]);
@@ -485,14 +581,34 @@ mod tests {
     #[test]
     fn a_pass_is_replaced_by_one_of_its_name_and_can_be_taken_out() {
         let mut graph = RenderGraph::default();
-        graph.add(Pass::new("a", nothing).writes(&["x"])).add(Pass::new("b", nothing).reads(&["x"]));
+        graph
+            .add(Pass::new("a", nothing).writes(&["x"]))
+            .add(Pass::new("b", nothing).reads(&["x"]));
         graph.add(Pass::new("a", nothing).reads(&["y"]).writes(&["x"]));
-        assert_eq!(graph.describe().unwrap()[0], PassInfo { name: "a", reads: vec!["y"], writes: vec!["x"], took: None, on_card: None });
+        assert_eq!(
+            graph.describe().unwrap()[0],
+            PassInfo {
+                name: "a",
+                reads: vec!["y"],
+                writes: vec!["x"],
+                took: None,
+                on_card: None
+            }
+        );
         graph.timed([("a", std::time::Duration::from_micros(40))]);
-        assert_eq!(graph.describe().unwrap()[0].took, Some(std::time::Duration::from_micros(40)));
+        assert_eq!(
+            graph.describe().unwrap()[0].took,
+            Some(std::time::Duration::from_micros(40))
+        );
         assert_eq!(graph.on_card(), None);
-        graph.timed_on_card([("a", std::time::Duration::from_micros(900)), ("b", std::time::Duration::from_micros(100))]);
-        assert_eq!(graph.describe().unwrap()[0].on_card, Some(std::time::Duration::from_micros(900)));
+        graph.timed_on_card([
+            ("a", std::time::Duration::from_micros(900)),
+            ("b", std::time::Duration::from_micros(100)),
+        ]);
+        assert_eq!(
+            graph.describe().unwrap()[0].on_card,
+            Some(std::time::Duration::from_micros(900))
+        );
         assert_eq!(graph.on_card(), Some(std::time::Duration::from_millis(1)));
         assert!(graph.remove("a"));
         assert!(!graph.remove("a"));
@@ -506,7 +622,9 @@ mod tests {
             .add(Pass::new("first", nothing).writes(&["a"]))
             .add(Pass::new("there", nothing).reads(&["b"]).writes(&["c"]))
             .add(Pass::new("back", nothing).reads(&["c"]).writes(&["b"]));
-        let Err(Cycle(circle)) = graph.describe() else { panic!("a circle was put in order") };
+        let Err(Cycle(circle)) = graph.describe() else {
+            panic!("a circle was put in order")
+        };
         assert_eq!(circle.len(), 2);
         assert!(circle.contains(&"there") && circle.contains(&"back"));
         // Taken apart, the rest is in order again.
@@ -519,11 +637,27 @@ mod tests {
         let mut graph = super::super::frame_graph();
         assert_eq!(
             names(&mut graph),
-            ["skinning", "ray tracing", "culling", "shadows", "main", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
+            [
+                "skinning",
+                "ray tracing",
+                "culling",
+                "shadows",
+                "main",
+                "light shafts",
+                "motion",
+                "blend over time",
+                "post",
+                "debug lines",
+                "overlays"
+            ]
         );
         // A pass a plugin adds, saying only what it reads and writes, falls between the
         // scene being drawn and the picture being finished.
-        graph.add(Pass::new("outline", nothing).reads(&[slots::DEPTH, slots::SCENE]).writes(&[slots::SCENE]));
+        graph.add(
+            Pass::new("outline", nothing)
+                .reads(&[slots::DEPTH, slots::SCENE])
+                .writes(&[slots::SCENE]),
+        );
         let order = names(&mut graph);
         let at = |name| order.iter().position(|pass| *pass == name).unwrap();
         assert!(at("blend over time") < at("outline") && at("outline") < at("post"));
@@ -534,14 +668,43 @@ mod tests {
         let half = TargetDesc::new(wgpu::TextureFormat::Rgba16Float).scale(0.5);
         assert_eq!(half.size(1920, 1080), (960, 540));
         assert_eq!(half.size(1, 1), (1, 1));
-        assert_eq!(TargetDesc::new(wgpu::TextureFormat::Rgba16Float).size(801, 600), (801, 600));
+        assert_eq!(
+            TargetDesc::new(wgpu::TextureFormat::Rgba16Float).size(801, 600),
+            (801, 600)
+        );
         // The scene may be drawn smaller than the picture: a target of the scene's size is
         // counted from that.
-        let post = crate::render::PostProcess { render_scale: 0.5, ..Default::default() };
+        let post = crate::render::PostProcess {
+            render_scale: 0.5,
+            ..Default::default()
+        };
         assert_eq!(post.scene_size(1920, 1080), (960, 540));
-        assert_eq!(crate::render::PostProcess { render_scale: 0.1, ..Default::default() }.scene_size(1920, 1080), (960, 540), "never less than half");
-        assert_eq!(crate::render::PostProcess { render_scale: f32::NAN, ..Default::default() }.scene_size(1920, 1), (1920, 1));
-        assert_eq!(crate::render::PostProcess::default().scene_size(1921, 1081), (1921, 1081));
-        assert!(TargetDesc::new(wgpu::TextureFormat::Rgba16Float).of_scene().of_scene && !half.of_scene);
+        assert_eq!(
+            crate::render::PostProcess {
+                render_scale: 0.1,
+                ..Default::default()
+            }
+            .scene_size(1920, 1080),
+            (960, 540),
+            "never less than half"
+        );
+        assert_eq!(
+            crate::render::PostProcess {
+                render_scale: f32::NAN,
+                ..Default::default()
+            }
+            .scene_size(1920, 1),
+            (1920, 1)
+        );
+        assert_eq!(
+            crate::render::PostProcess::default().scene_size(1921, 1081),
+            (1921, 1081)
+        );
+        assert!(
+            TargetDesc::new(wgpu::TextureFormat::Rgba16Float)
+                .of_scene()
+                .of_scene
+                && !half.of_scene
+        );
     }
 }

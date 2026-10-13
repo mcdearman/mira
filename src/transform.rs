@@ -2,7 +2,10 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::{
     app::{App, Plugin, Stage},
-    ecs::{Changed, Commands, Component, Entity, EntityCommands, Local, Query, Res, ResMut, With, Without, World},
+    ecs::{
+        Changed, Commands, Component, Entity, EntityCommands, Local, Query, Res, ResMut, With,
+        Without, World,
+    },
     reflect::Reflect,
     relation::{self, Related, Relation},
     time::FixedTime,
@@ -281,7 +284,12 @@ fn propagate_transforms(
     mut pending: Local<Vec<(Entity, Mat4)>>,
 ) {
     pending.clear();
-    pending.extend(roots.iter().chain(alone.iter()).map(|entity| (entity, Mat4::IDENTITY)));
+    pending.extend(
+        roots
+            .iter()
+            .chain(alone.iter())
+            .map(|entity| (entity, Mat4::IDENTITY)),
+    );
     unsettled.0.retain_mut(|(entity, looked)| {
         // One in a tree is reached from its root. One whose matrix is not there yet is looked
         // for once more, and after that is taken to be gone.
@@ -490,12 +498,18 @@ mod tests {
         struct Written(usize);
         let mut app = app();
         app.world.init_resource::<Written>();
-        app.add_systems(Stage::Last, |written: Query<Entity, crate::ecs::Changed<GlobalTransform>>, mut count: ResMut<Written>| {
-            count.0 += written.count();
-        });
+        app.add_systems(
+            Stage::Last,
+            |written: Query<Entity, crate::ecs::Changed<GlobalTransform>>,
+             mut count: ResMut<Written>| {
+                count.0 += written.count();
+            },
+        );
         let alone = app.world.spawn(Transform::from_xyz(3.0, 0.0, 0.0));
         let parent = app.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0));
-        let child = app.world.spawn((Transform::from_xyz(1.0, 0.0, 0.0), Parent(parent)));
+        let child = app
+            .world
+            .spawn((Transform::from_xyz(1.0, 0.0, 0.0), Parent(parent)));
         // Its matrix comes a frame after it does, and is worked out though nothing wrote to it.
         app.update();
         app.update();

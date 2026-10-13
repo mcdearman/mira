@@ -30,7 +30,12 @@ pub struct PhysicsDebug {
 
 impl PhysicsDebug {
     /// Everything shown.
-    pub const ALL: Self = Self { colliders: true, contacts: true, velocities: true, joints: true };
+    pub const ALL: Self = Self {
+        colliders: true,
+        contacts: true,
+        velocities: true,
+        joints: true,
+    };
 
     fn any(&self) -> bool {
         self.colliders || self.contacts || self.velocities || self.joints
@@ -56,13 +61,26 @@ fn placed(at: &GlobalTransform) -> (Vec3, Quat) {
 }
 
 /// The lines of one shape, placed and turned.
-pub(crate) fn outline(lines: &mut DebugLines, shape: &Shape, position: Vec3, rotation: Quat, color: Color) {
+pub(crate) fn outline(
+    lines: &mut DebugLines,
+    shape: &Shape,
+    position: Vec3,
+    rotation: Quat,
+    color: Color,
+) {
     match shape {
         Shape::Sphere { radius } => lines.sphere(position, rotation, *radius, color),
         Shape::Cuboid { half } => {
-            lines.cuboid(Mat4::from_rotation_translation(rotation, position), *half, color);
+            lines.cuboid(
+                Mat4::from_rotation_translation(rotation, position),
+                *half,
+                color,
+            );
         }
-        Shape::Capsule { half_height, radius } => {
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => {
             lines.capsule(position, rotation, *half_height, *radius, color);
         }
         Shape::HalfSpace { normal } => {
@@ -113,7 +131,13 @@ pub(crate) fn draw(
             };
             let (position, rotation) = placed(at);
             for (within, shape) in &collider.shapes {
-                outline(&mut lines, shape, position + rotation * within.position, rotation * within.rotation, color);
+                outline(
+                    &mut lines,
+                    shape,
+                    position + rotation * within.position,
+                    rotation * within.rotation,
+                    color,
+                );
             }
         }
     }
@@ -133,7 +157,9 @@ pub(crate) fn draw(
     }
     if wanted.joints {
         for joint in &joints {
-            let Some(a) = places.get(joint.a) else { continue };
+            let Some(a) = places.get(joint.a) else {
+                continue;
+            };
             let (position, rotation) = placed(a);
             let from = position + rotation * joint.anchor_a;
             // With no second body the other anchor is a place in the world.
@@ -191,7 +217,10 @@ mod tests {
 
     #[test]
     fn a_collider_is_drawn_where_physics_has_it() {
-        let wanted = PhysicsDebug { colliders: true, ..Default::default() };
+        let wanted = PhysicsDebug {
+            colliders: true,
+            ..Default::default()
+        };
         let lines = drawn(wanted, ball);
         assert!(!lines.is_empty());
         // The shape sits a metre above its entity, and every line is on the ball's surface.
@@ -203,7 +232,10 @@ mod tests {
 
     #[test]
     fn a_moving_body_gets_an_arrow_a_tenth_of_a_second_long() {
-        let wanted = PhysicsDebug { velocities: true, ..Default::default() };
+        let wanted = PhysicsDebug {
+            velocities: true,
+            ..Default::default()
+        };
         let lines = drawn(wanted, ball);
         let from = Vec3::new(4.0, 2.0, 0.0);
         assert!(lines.contains(&(from, from + Vec3::X)));

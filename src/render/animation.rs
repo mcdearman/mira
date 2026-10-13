@@ -49,7 +49,12 @@ impl Skeleton {
     pub fn palette(&self, pose: &[(Vec3, Quat, Vec3)], out: &mut Vec<Mat4>) {
         let globals = self.globals(pose);
         out.clear();
-        out.extend(self.joints.iter().zip(&self.inverse_bind).map(|(&j, ib)| globals[j] * *ib));
+        out.extend(
+            self.joints
+                .iter()
+                .zip(&self.inverse_bind)
+                .map(|(&j, ib)| globals[j] * *ib),
+        );
     }
 }
 
@@ -88,8 +93,15 @@ impl AnimationClip {
             Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2])
         };
         let Some(index) = (0..self.channels.len())
-            .filter(|&i| self.channels[i].property == Property::Translation && self.channels[i].values.len() > 1)
-            .max_by(|&a, &b| drift(&self.channels[a]).length().total_cmp(&drift(&self.channels[b]).length()))
+            .filter(|&i| {
+                self.channels[i].property == Property::Translation
+                    && self.channels[i].values.len() > 1
+            })
+            .max_by(|&a, &b| {
+                drift(&self.channels[a])
+                    .length()
+                    .total_cmp(&drift(&self.channels[b]).length())
+            })
         else {
             return 0.0;
         };
@@ -130,22 +142,45 @@ impl AnimationClip {
         AnimationClip {
             name: name.to_string(),
             duration: self.duration,
-            channels: self.channels.iter().filter(|c| !under(c.node)).cloned().collect(),
+            channels: self
+                .channels
+                .iter()
+                .filter(|c| !under(c.node))
+                .cloned()
+                .collect(),
         }
     }
 
     /// Sets the pose's nodes this clip animates to their values at `time` (looped).
     pub fn sample(&self, time: f32, pose: &mut [(Vec3, Quat, Vec3)]) {
-        let t = if self.duration > 0.0 { time.rem_euclid(self.duration) } else { 0.0 };
+        let t = if self.duration > 0.0 {
+            time.rem_euclid(self.duration)
+        } else {
+            0.0
+        };
         for c in &self.channels {
-            let Some(target) = pose.get_mut(c.node) else { continue };
-            let i = c.times.partition_point(|&k| k <= t).clamp(1, c.times.len().max(1)) - 1;
+            let Some(target) = pose.get_mut(c.node) else {
+                continue;
+            };
+            let i = c
+                .times
+                .partition_point(|&k| k <= t)
+                .clamp(1, c.times.len().max(1))
+                - 1;
             let j = (i + 1).min(c.times.len() - 1);
-            let f = if j == i || c.step { 0.0 } else { ((t - c.times[i]) / (c.times[j] - c.times[i])).clamp(0.0, 1.0) };
+            let f = if j == i || c.step {
+                0.0
+            } else {
+                ((t - c.times[i]) / (c.times[j] - c.times[i])).clamp(0.0, 1.0)
+            };
             let (a, b) = (c.values[i], c.values[j]);
             match c.property {
-                Property::Translation => target.0 = Vec3::new(a[0], a[1], a[2]).lerp(Vec3::new(b[0], b[1], b[2]), f),
-                Property::Scale => target.2 = Vec3::new(a[0], a[1], a[2]).lerp(Vec3::new(b[0], b[1], b[2]), f),
+                Property::Translation => {
+                    target.0 = Vec3::new(a[0], a[1], a[2]).lerp(Vec3::new(b[0], b[1], b[2]), f)
+                }
+                Property::Scale => {
+                    target.2 = Vec3::new(a[0], a[1], a[2]).lerp(Vec3::new(b[0], b[1], b[2]), f)
+                }
                 Property::Rotation => {
                     let qa = Quat::from_array(a);
                     let qb = Quat::from_array(b);
@@ -214,10 +249,13 @@ impl Animator {
     /// The clip called `name` (glTF exporters often add a suffix, such as the armature's name,
     /// after an underscore).
     pub fn clip(&self, name: &str) -> Option<usize> {
-        self.clips
-            .iter()
-            .position(|c| c.name == name)
-            .or_else(|| self.clips.iter().position(|c| c.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('_'))))
+        self.clips.iter().position(|c| c.name == name).or_else(|| {
+            self.clips.iter().position(|c| {
+                c.name
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('_'))
+            })
+        })
     }
 
     /// The name of the clip playing, as passed to `play`.
@@ -315,18 +353,26 @@ impl Animator {
     pub fn reach(&mut self, upper: usize, lower: usize, end: usize, target: Vec3, pole: Vec3) {
         self.ensure_pose();
         let g = self.globals();
-        let (a, b, c) = (g[upper].w_axis.truncate(), g[lower].w_axis.truncate(), g[end].w_axis.truncate());
+        let (a, b, c) = (
+            g[upper].w_axis.truncate(),
+            g[lower].w_axis.truncate(),
+            g[end].w_axis.truncate(),
+        );
         let (l1, l2) = ((b - a).length(), (c - b).length());
         if l1 < 1e-6 || l2 < 1e-6 {
             return;
         }
         let to = target - a;
-        let dist = to.length().clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9995);
+        let dist = to
+            .length()
+            .clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9995);
         let dir = to.normalize_or(Vec3::NEG_Y);
         // The middle joint: on the circle where the two lengths meet, turned toward the pole.
         let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
         let bend = (pole - a) - dir * (pole - a).dot(dir);
-        let bend = bend.normalize_or((b - a - dir * (b - a).dot(dir)).normalize_or(dir.any_orthonormal_vector()));
+        let bend = bend.normalize_or(
+            (b - a - dir * (b - a).dot(dir)).normalize_or(dir.any_orthonormal_vector()),
+        );
         let knee = a + dir * l1 * cos_a + bend * l1 * (1.0 - cos_a * cos_a).sqrt();
         let reach = a + dir * dist;
         // Turn the upper bone to the knee, then the lower bone to the target.
@@ -339,12 +385,20 @@ impl Animator {
         };
         let parent_of = |n: usize| self.skeleton.parents[n];
         let upper_parent = parent_of(upper).map_or(Mat4::IDENTITY, |p| g[p]);
-        let upper_new = Mat4::from_translation(a) * Mat4::from_quat(q1) * Mat4::from_translation(-a) * g[upper];
+        let upper_new =
+            Mat4::from_translation(a) * Mat4::from_quat(q1) * Mat4::from_translation(-a) * g[upper];
         set_global(self, upper, upper_new, upper_parent);
-        let lower_moved = Mat4::from_translation(a) * Mat4::from_quat(q1) * Mat4::from_translation(-a) * g[lower];
+        let lower_moved =
+            Mat4::from_translation(a) * Mat4::from_quat(q1) * Mat4::from_translation(-a) * g[lower];
         let c_moved = lower_moved.transform_point3(g[lower].inverse().transform_point3(c));
-        let q2 = Quat::from_rotation_arc((c_moved - knee).normalize_or(dir), (reach - knee).normalize_or(dir));
-        let lower_new = Mat4::from_translation(knee) * Mat4::from_quat(q2) * Mat4::from_translation(-knee) * lower_moved;
+        let q2 = Quat::from_rotation_arc(
+            (c_moved - knee).normalize_or(dir),
+            (reach - knee).normalize_or(dir),
+        );
+        let lower_new = Mat4::from_translation(knee)
+            * Mat4::from_quat(q2)
+            * Mat4::from_translation(-knee)
+            * lower_moved;
         set_global(self, lower, lower_new, upper_new);
         // The end keeps its model-space orientation, at its new place.
         let end_now = lower_new * (g[lower].inverse() * end_global);
@@ -359,7 +413,8 @@ impl Animator {
     pub fn turn(&mut self, node: usize, rotation: Quat) {
         self.ensure_pose();
         let g = self.globals();
-        let parent = self.skeleton.parents[node].map_or(Quat::IDENTITY, |p| g[p].to_scale_rotation_translation().1);
+        let parent = self.skeleton.parents[node]
+            .map_or(Quat::IDENTITY, |p| g[p].to_scale_rotation_translation().1);
         let r = &mut self.pose[node].1;
         *r = (parent.inverse() * rotation * parent * *r).normalize();
     }
@@ -428,13 +483,22 @@ impl Component for Playing {}
 
 impl Default for Playing {
     fn default() -> Self {
-        Self { clip: String::new(), time: 0.0, speed: 1.0, fade: 0.25, started: false }
+        Self {
+            clip: String::new(),
+            time: 0.0,
+            speed: 1.0,
+            fade: 0.25,
+            started: false,
+        }
     }
 }
 
 impl Playing {
     pub fn new(clip: impl Into<String>) -> Self {
-        Self { clip: clip.into(), ..Default::default() }
+        Self {
+            clip: clip.into(),
+            ..Default::default()
+        }
     }
 
     /// Starting this many seconds into the clip.
@@ -465,7 +529,11 @@ pub(crate) fn follow_playing(mut animated: crate::ecs::Query<(&mut Playing, &mut
             }
             animator.seek(playing.time);
             playing.started = true;
-        } else if named && animator.clip(&playing.clip).is_some_and(|clip| clip != animator.current) {
+        } else if named
+            && animator
+                .clip(&playing.clip)
+                .is_some_and(|clip| clip != animator.current)
+        {
             let fade = playing.fade;
             animator.play(&playing.clip, fade, 0.0);
         }
@@ -526,6 +594,9 @@ mod tests {
         let mut a = leg();
         a.reach(0, 1, 2, Vec3::new(3.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 1.0));
         let end = a.globals()[2].w_axis.truncate();
-        assert!((end - Vec3::Y).normalize().dot(Vec3::X) > 0.99, "end at {end}");
+        assert!(
+            (end - Vec3::Y).normalize().dot(Vec3::X) > 0.99,
+            "end at {end}"
+        );
     }
 }

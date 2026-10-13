@@ -51,7 +51,12 @@ pub struct Playback {
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { volume: 1.0, pitch: 1.0, looping: false, pan: 0.0 }
+        Self {
+            volume: 1.0,
+            pitch: 1.0,
+            looping: false,
+            pan: 0.0,
+        }
     }
 }
 
@@ -61,7 +66,10 @@ fn ears(volume: f32, pan: f32) -> [f32; 2] {
     let across = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
     // Both ears alike is each at 0.707 of the whole: brought back up so that a sound not
     // placed anywhere is as loud as it was recorded.
-    [volume * across.cos() * std::f32::consts::SQRT_2, volume * across.sin() * std::f32::consts::SQRT_2]
+    [
+        volume * across.cos() * std::f32::consts::SQRT_2,
+        volume * across.sin() * std::f32::consts::SQRT_2,
+    ]
 }
 
 /// Music being read from its file as it plays.
@@ -85,13 +93,20 @@ pub struct Audio {
 
 impl Default for Audio {
     fn default() -> Self {
-        Self { mixer: Arc::new(Mutex::new(Mixer::new(48_000))), heard: false, music: Vec::new(), scratch: Vec::new() }
+        Self {
+            mixer: Arc::new(Mutex::new(Mixer::new(48_000))),
+            heard: false,
+            music: Vec::new(),
+            scratch: Vec::new(),
+        }
     }
 }
 
 impl Audio {
     fn mixer(&self) -> MutexGuard<'_, Mixer> {
-        self.mixer.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.mixer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Whether anyone can hear: the machine has a sound output and it is open.
@@ -105,25 +120,43 @@ impl Audio {
     }
 
     pub fn play_with(&self, sound: &Sound, how: Playback) -> VoiceId {
-        let source = Source::Memory { samples: sound.samples.clone(), channels: sound.channels as usize, rate: sound.rate };
-        self.mixer().play(source, ears(how.volume, how.pan), how.pitch, how.looping)
+        let source = Source::Memory {
+            samples: sound.samples.clone(),
+            channels: sound.channels as usize,
+            rate: sound.rate,
+        };
+        self.mixer()
+            .play(source, ears(how.volume, how.pan), how.pitch, how.looping)
     }
 
     /// Plays music from an Ogg Vorbis file, reading it as it goes. It may be changed and
     /// stopped as any sound may.
-    pub fn play_music(&mut self, path: impl AsRef<std::path::Path>, how: Playback) -> anyhow::Result<VoiceId> {
+    pub fn play_music(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        how: Playback,
+    ) -> anyhow::Result<VoiceId> {
         use anyhow::Context;
         let path = path.as_ref();
-        let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let reader = lewton::inside_ogg::OggStreamReader::new(std::io::BufReader::new(file)).with_context(|| format!("{} is not Ogg Vorbis", path.display()))?;
+        let file =
+            std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let reader = lewton::inside_ogg::OggStreamReader::new(std::io::BufReader::new(file))
+            .with_context(|| format!("{} is not Ogg Vorbis", path.display()))?;
         let source = Source::Stream {
             queue: VecDeque::new(),
             channels: reader.ident_hdr.audio_channels as usize,
             rate: reader.ident_hdr.audio_sample_rate,
             ended: false,
         };
-        let voice = self.mixer().play(source, ears(how.volume, how.pan), how.pitch, false);
-        self.music.push(Music { voice, reader, looping: how.looping, done: false });
+        let voice = self
+            .mixer()
+            .play(source, ears(how.volume, how.pan), how.pitch, false);
+        self.music.push(Music {
+            voice,
+            reader,
+            looping: how.looping,
+            done: false,
+        });
         self.feed();
         Ok(voice)
     }
@@ -167,13 +200,22 @@ impl Audio {
     /// Reads more of each piece of music, so that a second of it is always ready to play.
     fn feed(&mut self) {
         let mixer = self.mixer.clone();
-        let mut mixer = mixer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut mixer = mixer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.music.retain_mut(|music| {
             let rate = music.reader.ident_hdr.audio_sample_rate as usize;
-            while !music.done && mixer.queued(music.voice).is_some_and(|queued| queued < rate) {
+            while !music.done
+                && mixer
+                    .queued(music.voice)
+                    .is_some_and(|queued| queued < rate)
+            {
                 match music.reader.read_dec_packet_itl() {
                     Ok(Some(packet)) => {
-                        let samples: Vec<f32> = packet.into_iter().map(|sample| sample as f32 / 32_768.0).collect();
+                        let samples: Vec<f32> = packet
+                            .into_iter()
+                            .map(|sample| sample as f32 / 32_768.0)
+                            .collect();
                         mixer.feed(music.voice, &samples, false);
                     }
                     // The end: round again from the beginning, or no more.
@@ -201,7 +243,10 @@ impl Audio {
         let frames = (seconds.clamp(0.0, 0.25) * self.mixer().rate as f32) as usize;
         self.scratch.resize(frames * 2, 0.0);
         let mixer = self.mixer.clone();
-        mixer.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).mix(&mut self.scratch, 2);
+        mixer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .mix(&mut self.scratch, 2);
     }
 }
 
@@ -225,7 +270,15 @@ impl Component for AudioSource {}
 impl AudioSource {
     /// The sound, once, heard the same everywhere.
     pub fn new(sound: Handle<Sound>) -> Self {
-        Self { sound, volume: 1.0, pitch: 1.0, looping: false, range: 0.0, voice: None, begun: false }
+        Self {
+            sound,
+            volume: 1.0,
+            pitch: 1.0,
+            looping: false,
+            range: 0.0,
+            voice: None,
+            begun: false,
+        }
     }
 
     /// Heard from where the entity is, as far off as `range` metres.
@@ -268,7 +321,11 @@ fn heard_from(source: &AudioSource, at: Vec3, from: Vec3, right: Vec3) -> [f32; 
     // Quieter with distance, and brought to nothing at its range.
     let near = (1.0 - away / source.range).clamp(0.0, 1.0);
     // Right beside the listener it is in both ears; further off, in the one on its side.
-    let side = if away > 1e-4 { (to / away).dot(right) * (away / 0.5).min(1.0) } else { 0.0 };
+    let side = if away > 1e-4 {
+        (to / away).dot(right) * (away / 0.5).min(1.0)
+    } else {
+        0.0
+    };
     ears(source.volume * near * near, side * 0.8)
 }
 
@@ -281,8 +338,18 @@ fn play_sources(
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut sources: Query<(&mut AudioSource, Option<&GlobalTransform>)>,
 ) {
-    let listener = listeners.iter().next().or_else(|| cameras.iter().find(|(camera, _)| camera.active).map(|(_, at)| at));
-    let (from, right) = listener.map_or((Vec3::ZERO, Vec3::X), |at| (at.translation(), at.0.transform_vector3(Vec3::X).normalize_or(Vec3::X)));
+    let listener = listeners.iter().next().or_else(|| {
+        cameras
+            .iter()
+            .find(|(camera, _)| camera.active)
+            .map(|(_, at)| at)
+    });
+    let (from, right) = listener.map_or((Vec3::ZERO, Vec3::X), |at| {
+        (
+            at.translation(),
+            at.0.transform_vector3(Vec3::X).normalize_or(Vec3::X),
+        )
+    });
     let mut mixer = audio.mixer();
     for (mut source, at) in &mut sources {
         let gain = heard_from(&source, at.map_or(from, |at| at.translation()), from, right);
@@ -290,7 +357,11 @@ fn play_sources(
             None if !source.begun => {
                 // Not begun until its sound is there to play.
                 if let Some(sound) = sounds.get(source.sound) {
-                    let memory = Source::Memory { samples: sound.samples.clone(), channels: sound.channels as usize, rate: sound.rate };
+                    let memory = Source::Memory {
+                        samples: sound.samples.clone(),
+                        channels: sound.channels as usize,
+                        rate: sound.rate,
+                    };
                     source.voice = Some(mixer.play(memory, gain, source.pitch, source.looping));
                     source.begun = true;
                 }
@@ -313,7 +384,9 @@ fn keep_playing(time: Res<Time>, mut audio: ResMut<Audio>) {
 
 /// A source's sound stops when the source is taken from its entity, or the entity goes.
 fn stop_source(world: &mut World, entity: Entity) {
-    let voice = world.get::<AudioSource>(entity).and_then(|source| source.voice);
+    let voice = world
+        .get::<AudioSource>(entity)
+        .and_then(|source| source.voice);
     if let (Some(voice), Some(audio)) = (voice, world.get_resource_mut::<Audio>()) {
         audio.stop(voice);
     }
@@ -335,7 +408,8 @@ impl Plugin for AudioPlugin {
             }
         }
         app.world.insert_resource(audio);
-        app.init_resource::<Assets<Sound>>().add_systems(Stage::Last, (play_sources, keep_playing));
+        app.init_resource::<Assets<Sound>>()
+            .add_systems(Stage::Last, (play_sources, keep_playing));
         app.world.on_remove::<AudioSource>(stop_source);
     }
 }
@@ -346,11 +420,15 @@ mod tests {
 
     fn quiet_app() -> App {
         let mut app = App::new();
-        app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
+        app.add_plugins(crate::time::TimePlugin)
+            .add_plugins(crate::transform::TransformPlugin);
         app.world.insert_resource(Audio::default());
-        app.init_resource::<Assets<Sound>>().add_systems(Stage::Last, (play_sources, keep_playing));
+        app.init_resource::<Assets<Sound>>()
+            .add_systems(Stage::Last, (play_sources, keep_playing));
         app.world.on_remove::<AudioSource>(stop_source);
-        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(20)));
+        app.world
+            .resource_mut::<Time>()
+            .set_fixed_step(Some(std::time::Duration::from_millis(20)));
         app
     }
 
@@ -372,12 +450,18 @@ mod tests {
         let at = |x: f32, z: f32| heard_from(&source, Vec3::new(x, 0.0, z), Vec3::ZERO, Vec3::X);
         let (near, far, gone) = (at(0.0, -2.0), at(0.0, -10.0), at(0.0, -25.0));
         assert!(near[0] > far[0] && far[0] > 0.0 && gone == [0.0, 0.0]);
-        assert!((near[0] - near[1]).abs() < 1e-6, "ahead is in both ears alike");
+        assert!(
+            (near[0] - near[1]).abs() < 1e-6,
+            "ahead is in both ears alike"
+        );
         let (right, left) = (at(5.0, 0.0), at(-5.0, 0.0));
         assert!(right[1] > right[0] * 2.0 && left[0] > left[1] * 2.0);
         // One with no range is heard the same wherever it is.
         let everywhere = AudioSource::new(Handle::from_id(0)).with_volume(0.5);
-        assert_eq!(heard_from(&everywhere, Vec3::new(900.0, 0.0, 0.0), Vec3::ZERO, Vec3::X), ears(0.5, 0.0));
+        assert_eq!(
+            heard_from(&everywhere, Vec3::new(900.0, 0.0, 0.0), Vec3::ZERO, Vec3::X),
+            ears(0.5, 0.0)
+        );
     }
 
     #[test]
@@ -385,10 +469,16 @@ mod tests {
         let mut app = quiet_app();
         let (short, long) = {
             let sounds = app.world.resource_mut::<Assets<Sound>>();
-            (sounds.add(Sound::tone(440.0, 0.1)), sounds.add(Sound::tone(220.0, 60.0)))
+            (
+                sounds.add(Sound::tone(440.0, 0.1)),
+                sounds.add(Sound::tone(220.0, 60.0)),
+            )
         };
         let once = app.world.spawn(AudioSource::new(short));
-        let humming = app.world.spawn((crate::transform::Transform::from_xyz(3.0, 0.0, 0.0), AudioSource::new(long).looping().heard_within(30.0)));
+        let humming = app.world.spawn((
+            crate::transform::Transform::from_xyz(3.0, 0.0, 0.0),
+            AudioSource::new(long).looping().heard_within(30.0),
+        ));
         app.update();
         assert_eq!(app.world.resource::<Audio>().playing(), 2);
         assert!(!app.world.get::<AudioSource>(once).unwrap().is_finished());
@@ -411,12 +501,18 @@ mod tests {
     fn real_files_are_read_and_music_plays_to_its_end() {
         if let Ok(path) = std::env::var("MIRA_TEST_WAV") {
             let sound = Sound::load(&path).unwrap();
-            assert!(sound.seconds() > 0.05 && sound.samples.iter().any(|sample| sample.abs() > 0.01), "{path}");
+            assert!(
+                sound.seconds() > 0.05 && sound.samples.iter().any(|sample| sample.abs() > 0.01),
+                "{path}"
+            );
             assert!(sound.samples.iter().all(|sample| sample.abs() <= 1.0));
         }
         if let Ok(path) = std::env::var("MIRA_TEST_OGG") {
             let whole = Sound::load(&path).unwrap();
-            assert!(whole.seconds() > 0.05 && whole.samples.iter().any(|sample| sample.abs() > 0.01), "{path}");
+            assert!(
+                whole.seconds() > 0.05 && whole.samples.iter().any(|sample| sample.abs() > 0.01),
+                "{path}"
+            );
             // The same file as music: read as it plays, it lasts as long and then is gone.
             let mut audio = Audio::default();
             audio.mixer().rate = whole.rate;
@@ -427,8 +523,15 @@ mod tests {
                 audio.run_unheard(0.05);
                 played += 0.05;
             }
-            assert!(!audio.is_playing(voice), "music still playing after {played} s");
-            assert!((played - whole.seconds()).abs() < 0.2, "played for {played} s, the file is {} s", whole.seconds());
+            assert!(
+                !audio.is_playing(voice),
+                "music still playing after {played} s"
+            );
+            assert!(
+                (played - whole.seconds()).abs() < 0.2,
+                "played for {played} s, the file is {} s",
+                whole.seconds()
+            );
             // And what was reading it is let go of the next time the music is looked to.
             audio.feed();
             assert!(audio.music.is_empty());
@@ -438,7 +541,13 @@ mod tests {
     #[test]
     fn sounds_played_at_once_can_be_changed_and_stopped() {
         let mut audio = Audio::default();
-        let voice = audio.play_with(&Sound::tone(440.0, 1.0), Playback { looping: true, ..Default::default() });
+        let voice = audio.play_with(
+            &Sound::tone(440.0, 1.0),
+            Playback {
+                looping: true,
+                ..Default::default()
+            },
+        );
         assert!(audio.is_playing(voice) && !audio.is_heard());
         audio.set_paused(voice, true);
         audio.run_unheard(0.2);
@@ -446,6 +555,8 @@ mod tests {
         assert_eq!(audio.master_volume(), 0.25);
         audio.stop(voice);
         assert!(!audio.is_playing(voice));
-        assert!(audio.play_music("no/such/music.ogg", Playback::default()).is_err());
+        assert!(audio
+            .play_music("no/such/music.ogg", Playback::default())
+            .is_err());
     }
 }

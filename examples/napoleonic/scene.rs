@@ -48,10 +48,15 @@ pub fn trampled(p: Vec2) -> f32 {
         let d = (p - center).abs() - half;
         1.0 - terrain::smoothstep(0.0, feather, d.max_element())
     };
-    let circle = |center: Vec2, r: f32| 1.0 - terrain::smoothstep(r * 0.6, r, (p - center).length());
+    let circle =
+        |center: Vec2, r: f32| 1.0 - terrain::smoothstep(r * 0.6, r, (p - center).length());
     [
         rect(LINE + Vec2::new(-4.0, 0.0), Vec2::new(9.0, 20.0), 6.0),
-        rect(BATTERY + Vec2::new(-15.0, -37.5), Vec2::new(28.0, 44.0), 8.0),
+        rect(
+            BATTERY + Vec2::new(-15.0, -37.5),
+            Vec2::new(28.0, 44.0),
+            8.0,
+        ),
         rect(CAVALRY + Vec2::new(-2.0, 0.0), Vec2::new(6.0, 11.0), 6.0),
         rect(CAMP, Vec2::new(28.0, 28.0), 10.0),
         circle(knoll(), 18.0),
@@ -92,12 +97,27 @@ pub fn setup(world: &mut World) {
         for butt in BUTTS {
             b.at(ground(butt), yaw_toward(-EAST));
             // Earth banks with target boards in front.
-            b.cuboid(Vec3::new(0.0, 0.6, 1.5), Vec3::new(24.0, 3.2, 4.0), crate::materials::SOIL, NEUTRAL);
+            b.cuboid(
+                Vec3::new(0.0, 0.6, 1.5),
+                Vec3::new(24.0, 3.2, 4.0),
+                crate::materials::SOIL,
+                NEUTRAL,
+            );
             for i in -3..=3 {
                 let x = i as f32 * 3.0;
-                b.cuboid(Vec3::new(x, 2.0, -0.6), Vec3::new(1.6, 1.8, 0.06), crate::materials::WOOD, tint(Vec3::splat(1.8), 0.0));
+                b.cuboid(
+                    Vec3::new(x, 2.0, -0.6),
+                    Vec3::new(1.6, 1.8, 0.06),
+                    crate::materials::WOOD,
+                    tint(Vec3::splat(1.8), 0.0),
+                );
                 for s in [-0.75, 0.75] {
-                    b.cuboid(Vec3::new(x + s, 1.2, -0.55), Vec3::new(0.1, 3.0, 0.1), crate::materials::WOOD, NEUTRAL);
+                    b.cuboid(
+                        Vec3::new(x + s, 1.2, -0.55),
+                        Vec3::new(0.1, 3.0, 0.1),
+                        crate::materials::WOOD,
+                        NEUTRAL,
+                    );
                 }
             }
         }
@@ -205,9 +225,14 @@ fn village(mesh: &mut WorldMesh) {
     }
 
     // Farmsteads out in the fields, with paddocks fenced in.
-    for (i, at) in [Vec2::new(-220.0, -60.0), Vec2::new(480.0, 260.0), Vec2::new(-150.0, 300.0), Vec2::new(560.0, -300.0)]
-        .into_iter()
-        .enumerate()
+    for (i, at) in [
+        Vec2::new(-220.0, -60.0),
+        Vec2::new(480.0, 260.0),
+        Vec2::new(-150.0, 300.0),
+        Vec2::new(560.0, -300.0),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let r = |k: u32| hash(90 + k, i as f32, 0.0);
         let yaw = r(3) * TAU;
@@ -254,7 +279,11 @@ fn plant(world: &mut World, forest: &Forest) {
             if density <= 0.0 || (density < 0.03 && r < 0.5) {
                 continue;
             }
-            let kind = if hash(34, fi, fj) < 0.6 { Species::Oak } else { Species::Ash };
+            let kind = if hash(34, fi, fj) < 0.6 {
+                Species::Oak
+            } else {
+                Species::Ash
+            };
             tree(world, kind, p, r, 0.75 + r * 0.45);
         }
     }
@@ -283,7 +312,10 @@ fn plant(world: &mut World, forest: &Forest) {
             let r = hash(51, z, side);
             if r < 0.4 {
                 let p = Vec2::new(terrain::river_x(z) + side * (18.0 + r * 12.0), z);
-                if (p - bridge.center).length() > 30.0 && terrain::road_distance(p.x, p.y) > 8.0 && !reserved(p) {
+                if (p - bridge.center).length() > 30.0
+                    && terrain::road_distance(p.x, p.y) > 8.0
+                    && !reserved(p)
+                {
                     tree(world, Species::Ash, p, r, 0.6 + r * 0.5);
                 }
             }
@@ -350,15 +382,39 @@ fn spawn_sails(world: &mut World) {
         let dir = Vec3::new(a.cos(), a.sin(), 0.0);
         let side = Vec3::new(-a.sin(), a.cos(), 0.0);
         let rot = Quat::from_rotation_z(a - TAU / 4.0);
-        sails.append(&wood, hub * Mat4::from_scale_rotation_translation(Vec3::new(0.28, 10.5, 0.28), rot, dir * 5.25));
+        sails.append(
+            &wood,
+            hub * Mat4::from_scale_rotation_translation(
+                Vec3::new(0.28, 10.5, 0.28),
+                rot,
+                dir * 5.25,
+            ),
+        );
         for k in 0..7 {
             let p = dir * (2.4 + k as f32 * 1.3) + side * 0.95;
-            sails.append(&wood, Mat4::from_scale_rotation_translation(Vec3::new(1.9, 0.08, 0.1), rot, p));
+            sails.append(
+                &wood,
+                Mat4::from_scale_rotation_translation(Vec3::new(1.9, 0.08, 0.1), rot, p),
+            );
         }
         for s in [0.05, 1.85] {
-            sails.append(&wood, Mat4::from_scale_rotation_translation(Vec3::new(0.08, 8.2, 0.1), rot, dir * 6.3 + side * s));
+            sails.append(
+                &wood,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.08, 8.2, 0.1),
+                    rot,
+                    dir * 6.3 + side * s,
+                ),
+            );
         }
-        canvas.append(&wood, Mat4::from_scale_rotation_translation(Vec3::new(1.75, 7.8, 0.02), rot, dir * 6.3 + side * 0.95 + Vec3::Z * 0.06));
+        canvas.append(
+            &wood,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(1.75, 7.8, 0.02),
+                rot,
+                dir * 6.3 + side * 0.95 + Vec3::Z * 0.06,
+            ),
+        );
     }
     sails.append(&Mesh::uv_sphere(0.45, 12, 8), Mat4::IDENTITY);
     let yaw = Quat::from_rotation_y(yaw_toward(Vec2::new(-1.0, 0.3)));
@@ -421,10 +477,18 @@ fn camp(b: &mut Build) {
         for k in 0..7 {
             let p = CAMP + Vec2::new(k as f32 * 5.0 - 15.0, row as f32 * 10.0 - 15.0);
             let r = hash(121, row as f32, k as f32);
-            b.at(ground(p), yaw_toward(Vec2::new(0.0, -1.0)) + (r - 0.5) * 0.08);
+            b.at(
+                ground(p),
+                yaw_toward(Vec2::new(0.0, -1.0)) + (r - 0.5) * 0.08,
+            );
             b.roof(2.6, 2.4, 0.02, 1.9, CANVAS, canvas, CANVAS, canvas);
             // The door flap drawn back, and the two poles.
-            b.cuboid(Vec3::new(0.0, 0.75, -1.34), Vec3::new(0.7, 1.5, 0.02), CANVAS, tint(Vec3::splat(0.35), 0.0));
+            b.cuboid(
+                Vec3::new(0.0, 0.75, -1.34),
+                Vec3::new(0.7, 1.5, 0.02),
+                CANVAS,
+                tint(Vec3::splat(0.35), 0.0),
+            );
             for x in [-1.32, 1.32] {
                 b.cylinder(Vec3::new(x, 1.0, 0.0), 0.03, 2.1, WOOD, NEUTRAL);
             }
@@ -434,18 +498,43 @@ fn camp(b: &mut Build) {
         b.at(ground(fire), 0.0);
         for i in 0..9 {
             let a = i as f32 * 0.7;
-            b.cuboid(Vec3::new(a.cos() * 0.8, 0.08, a.sin() * 0.8), Vec3::new(0.25, 0.2, 0.22), STONE, tint(Vec3::splat(0.8), 0.0));
+            b.cuboid(
+                Vec3::new(a.cos() * 0.8, 0.08, a.sin() * 0.8),
+                Vec3::new(0.25, 0.2, 0.22),
+                STONE,
+                tint(Vec3::splat(0.8), 0.0),
+            );
         }
         for i in 0..5 {
             let a = i as f32 * 1.26;
             let d = Vec3::new(a.cos(), 0.0, a.sin());
-            b.beam(d * 0.55 + Vec3::Y * 0.05, Vec3::Y * 0.3 - d * 0.05, 0.1, 0.1, WOOD, tint(Vec3::splat(0.35), 0.1));
+            b.beam(
+                d * 0.55 + Vec3::Y * 0.05,
+                Vec3::Y * 0.3 - d * 0.05,
+                0.1,
+                0.1,
+                WOOD,
+                tint(Vec3::splat(0.35), 0.1),
+            );
         }
         for i in 0..3 {
             let a = i as f32 * 2.09;
-            b.beam(Vec3::new(a.cos() * 0.8, 0.0, a.sin() * 0.8), Vec3::Y * 1.35, 0.04, 0.04, WOOD, NEUTRAL);
+            b.beam(
+                Vec3::new(a.cos() * 0.8, 0.0, a.sin() * 0.8),
+                Vec3::Y * 1.35,
+                0.04,
+                0.04,
+                WOOD,
+                NEUTRAL,
+            );
         }
-        b.cylinder(Vec3::new(0.0, 0.8, 0.0), 0.22, 0.3, STONE, tint(Vec3::splat(0.15), 0.0));
+        b.cylinder(
+            Vec3::new(0.0, 0.8, 0.0),
+            0.22,
+            0.3,
+            STONE,
+            tint(Vec3::splat(0.15), 0.0),
+        );
     }
     b.place = Mat4::IDENTITY;
 }
@@ -455,7 +544,9 @@ impl Component for Flame {}
 
 /// Flames for the campfires: small emissive shapes that flicker.
 pub fn light_fires(world: &mut World) {
-    let flame = world.resource_mut::<Assets<Mesh>>().add(Mesh::cone(0.28, 0.6, 10));
+    let flame = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Mesh::cone(0.28, 0.6, 10));
     for (i, fire) in fires().enumerate() {
         world.spawn((
             Transform::from_translation(ground(fire) + Vec3::Y * 0.35),
@@ -467,7 +558,12 @@ pub fn light_fires(world: &mut World) {
     }
 }
 
-pub fn campfires(time: Res<Time>, mut smoke: ResMut<crate::smoke::Smoke>, mut timer: Local<f32>, mut flames: Query<(&mut Transform, &Flame)>) {
+pub fn campfires(
+    time: Res<Time>,
+    mut smoke: ResMut<crate::smoke::Smoke>,
+    mut timer: Local<f32>,
+    mut flames: Query<(&mut Transform, &Flame)>,
+) {
     let now = time.elapsed_secs();
     for (mut transform, flame) in &mut flames {
         let f = (now * 13.0 + flame.0).sin() * 0.5 + (now * 7.3 + flame.0 * 2.0).sin() * 0.5;

@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use anyhow::Context;
 
-use super::{compose::{self, ShaderLibrary}, Shader};
+use super::{
+    compose::{self, ShaderLibrary},
+    Shader,
+};
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The scene is lit and blended in linear HDR, then tone mapped onto the swapchain.
@@ -38,13 +41,21 @@ pub fn samples() -> u32 {
 
 /// Says whether the scene is multisampled, before anything is made for drawing it.
 pub(crate) fn set_multisampling(on: bool) {
-    SAMPLES.store(if on { MSAA_SAMPLES } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    SAMPLES.store(
+        if on { MSAA_SAMPLES } else { 1 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 /// How far things have moved across the picture in a frame (see `motion.rs`).
 pub const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// What the motion target holds where nothing that moved was drawn: further than anything
 /// can move in a frame.
-pub const MOTION_CLEAR: wgpu::Color = wgpu::Color { r: 4.0, g: 4.0, b: 0.0, a: 0.0 };
+pub const MOTION_CLEAR: wgpu::Color = wgpu::Color {
+    r: 4.0,
+    g: 4.0,
+    b: 0.0,
+    a: 0.0,
+};
 /// Depth is reversed (near = 1, far = 0) for precision far from the camera, so nearer
 /// fragments have *greater* depth. Pipelines drawing into the main pass should use this.
 pub const DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::GreaterEqual;
@@ -90,7 +101,11 @@ pub struct Gpu {
 impl Gpu {
     /// Opens the GPU. With `ray_tracing`, prefers a Vulkan adapter with hardware ray queries,
     /// and quietly falls back to ordinary rendering where there isn't one.
-    pub async fn new(window: Arc<winit::window::Window>, vsync: bool, ray_tracing: bool) -> anyhow::Result<Self> {
+    pub async fn new(
+        window: Arc<winit::window::Window>,
+        vsync: bool,
+        ray_tracing: bool,
+    ) -> anyhow::Result<Self> {
         let size = window.inner_size();
         // Ray queries, and an array of every texture so reflections can show what they hit.
         let rt_features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
@@ -124,7 +139,10 @@ impl Gpu {
                     if adapter.features().contains(rt_features) {
                         chosen = Some((surface, adapter, true));
                     } else {
-                        log::info!("{:?} can't trace rays; using shadow maps only", adapter.get_info().name);
+                        log::info!(
+                            "{:?} can't trace rays; using shadow maps only",
+                            adapter.get_info().name
+                        );
                     }
                 }
             }
@@ -154,19 +172,34 @@ impl Gpu {
                 // compression, for pictures processed ahead of time; the card's clock, to
                 // say how long it takes over each pass; indirect draws that begin at an
                 // instance of our choosing, for the card to decide what is seen.
-                required_features: (if traced { rt_features } else { wgpu::Features::empty() })
-                    | (adapter.features()
-                        & (wgpu::Features::POLYGON_MODE_LINE
-                            | wgpu::Features::TEXTURE_COMPRESSION_BC
-                            | wgpu::Features::INDIRECT_FIRST_INSTANCE
-                            | wgpu::Features::TIMESTAMP_QUERY
-                            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)),
+                required_features: (if traced {
+                    rt_features
+                } else {
+                    wgpu::Features::empty()
+                }) | (adapter.features()
+                    & (wgpu::Features::POLYGON_MODE_LINE
+                        | wgpu::Features::TEXTURE_COMPRESSION_BC
+                        | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                        | wgpu::Features::TIMESTAMP_QUERY
+                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)),
                 required_limits: wgpu::Limits {
                     // Big merged scenery meshes.
                     max_buffer_size: available.max_buffer_size,
-                    max_blas_primitive_count: if traced { available.max_blas_primitive_count } else { 0 },
-                    max_blas_geometry_count: if traced { available.max_blas_geometry_count } else { 0 },
-                    max_tlas_instance_count: if traced { available.max_tlas_instance_count } else { 0 },
+                    max_blas_primitive_count: if traced {
+                        available.max_blas_primitive_count
+                    } else {
+                        0
+                    },
+                    max_blas_geometry_count: if traced {
+                        available.max_blas_geometry_count
+                    } else {
+                        0
+                    },
+                    max_tlas_instance_count: if traced {
+                        available.max_tlas_instance_count
+                    } else {
+                        0
+                    },
                     max_acceleration_structures_per_shader_stage: if traced {
                         available.max_acceleration_structures_per_shader_stage
                     } else {
@@ -284,7 +317,11 @@ impl Gpu {
 impl Gpu {
     /// What is defined for shaders built on this device: `RAY_TRACING` where it traces rays.
     pub fn shader_defines(&self) -> Vec<&'static str> {
-        let mut defines = if self.ray_tracing { vec![compose::RAY_TRACING] } else { vec![] };
+        let mut defines = if self.ray_tracing {
+            vec![compose::RAY_TRACING]
+        } else {
+            vec![]
+        };
         if samples() > 1 {
             defines.push(compose::MSAA);
         }
@@ -296,15 +333,21 @@ impl Gpu {
     /// A mistake in the directives is logged and the text handed back as it came, so that
     /// compiling it fails and says so: at startup loudly, on a reload leaving the old shader.
     pub fn compose(&self, source: &str) -> String {
-        self.shaders.compose(source, &self.shader_defines()).unwrap_or_else(|mistake| {
-            log::error!("shader not put together: {mistake}");
-            source.to_owned()
-        })
+        self.shaders
+            .compose(source, &self.shader_defines())
+            .unwrap_or_else(|mistake| {
+                log::error!("shader not put together: {mistake}");
+                source.to_owned()
+            })
     }
 
     /// Puts a shader together as [`compose`](Self::compose) does, with more defined than
     /// the device itself defines, and says what was wrong where something was.
-    pub fn compose_with(&self, source: &str, also: &[&str]) -> Result<String, compose::ComposeError> {
+    pub fn compose_with(
+        &self,
+        source: &str,
+        also: &[&str],
+    ) -> Result<String, compose::ComposeError> {
         let mut defines = self.shader_defines();
         defines.extend_from_slice(also);
         self.shaders.compose(source, &defines)
@@ -312,10 +355,11 @@ impl Gpu {
 
     /// Compiles a shader file for this device, its imports taken in.
     pub fn shader(&self, shader: Shader) -> wgpu::ShaderModule {
-        self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(shader.name),
-            source: wgpu::ShaderSource::Wgsl(self.compose(&shader.source()).into()),
-        })
+        self.device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(shader.name),
+                source: wgpu::ShaderSource::Wgsl(self.compose(&shader.source()).into()),
+            })
     }
 
     /// The engine's lighting as text, ray traced where the device allows, for a shader built

@@ -84,7 +84,11 @@ impl Taa {
                 texture(1, float, false),
                 // The scene's depth and what moved have as many samples as the scene is drawn with.
                 texture(2, wgpu::TextureSampleType::Depth, super::gpu::samples() > 1),
-                texture(5, wgpu::TextureSampleType::Float { filterable: false }, super::gpu::samples() > 1),
+                texture(
+                    5,
+                    wgpu::TextureSampleType::Float { filterable: false },
+                    super::gpu::samples() > 1,
+                ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -157,8 +161,19 @@ impl Taa {
 
     /// Blends this frame into the history and returns the result, which post-processing reads.
     /// `view_proj` is this frame's camera without the jitter.
-    pub(crate) fn resolve<'a>(&'a mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view_proj: Mat4, of: Drawn<'_>) -> &'a wgpu::TextureView {
-        let Drawn { hdr, depth, motion, moving } = of;
+    pub(crate) fn resolve<'a>(
+        &'a mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        view_proj: Mat4,
+        of: Drawn<'_>,
+    ) -> &'a wgpu::TextureView {
+        let Drawn {
+            hdr,
+            depth,
+            motion,
+            moving,
+        } = of;
         let (w, h) = (gpu.config.width, gpu.config.height);
         if !matches!(&self.history, Some((hw, hh, _)) if *hw == w && *hh == h) {
             let make = || {
@@ -174,7 +189,8 @@ impl Taa {
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: HDR_FORMAT,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
                     })
                     .create_view(&Default::default())
@@ -185,10 +201,16 @@ impl Taa {
         let reproject = self.previous_view_proj * view_proj.inverse();
         let uniform = TaaUniform {
             reproject: reproject.to_cols_array_2d(),
-            params: [if self.valid { 1.0 } else { 0.0 }, 0.1, 1.0 / w as f32, 1.0 / h as f32],
+            params: [
+                if self.valid { 1.0 } else { 0.0 },
+                0.1,
+                1.0 / w as f32,
+                1.0 / h as f32,
+            ],
             motion: [if moving { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
-        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        gpu.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.previous_view_proj = view_proj;
 
         let histories = &self.history.as_ref().unwrap().2;

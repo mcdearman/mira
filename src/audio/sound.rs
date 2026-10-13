@@ -15,7 +15,11 @@ pub struct Sound {
 
 impl Sound {
     pub fn new(rate: u32, channels: u16, samples: Vec<f32>) -> Self {
-        Self { rate: rate.max(1), channels: channels.max(1), samples: samples.into() }
+        Self {
+            rate: rate.max(1),
+            channels: channels.max(1),
+            samples: samples.into(),
+        }
     }
 
     /// How long it lasts, in seconds.
@@ -43,8 +47,15 @@ impl Sound {
     pub fn load(path: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
         let path = path.as_ref();
         let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let ogg = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("ogg"));
-        if ogg { Self::from_ogg(&bytes) } else { Self::from_wav(&bytes) }.with_context(|| format!("in {}", path.display()))
+        let ogg = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ogg"));
+        if ogg {
+            Self::from_ogg(&bytes)
+        } else {
+            Self::from_wav(&bytes)
+        }
+        .with_context(|| format!("in {}", path.display()))
     }
 
     /// Reads a WAV file's bytes: whole numbers of 8, 16, 24 or 32 bits, or 32-bit floats.
@@ -53,8 +64,13 @@ impl Sound {
             bail!("not a WAV file");
         }
         let number = |at: usize, size: usize| -> anyhow::Result<u32> {
-            let part = bytes.get(at..at + size).context("the WAV file ends early")?;
-            Ok(part.iter().rev().fold(0, |sum, byte| sum << 8 | *byte as u32))
+            let part = bytes
+                .get(at..at + size)
+                .context("the WAV file ends early")?;
+            Ok(part
+                .iter()
+                .rev()
+                .fold(0, |sum, byte| sum << 8 | *byte as u32))
         };
         // The file is a run of parts, each a four-letter name, a length, and that much.
         let (mut at, mut format, mut data) = (12, None, None);
@@ -62,25 +78,63 @@ impl Sound {
             let (name, length) = (&bytes[at..at + 4], number(at + 4, 4)? as usize);
             let body = at + 8;
             match name {
-                b"fmt " => format = Some((number(body, 2)?, number(body + 2, 2)?, number(body + 4, 4)?, number(body + 14, 2)?)),
-                b"data" => data = Some(bytes.get(body..(body + length).min(bytes.len())).context("the WAV file ends early")?),
+                b"fmt " => {
+                    format = Some((
+                        number(body, 2)?,
+                        number(body + 2, 2)?,
+                        number(body + 4, 4)?,
+                        number(body + 14, 2)?,
+                    ))
+                }
+                b"data" => {
+                    data = Some(
+                        bytes
+                            .get(body..(body + length).min(bytes.len()))
+                            .context("the WAV file ends early")?,
+                    )
+                }
                 _ => {}
             }
             // Parts begin on even bytes.
             at = body + length + (length & 1);
         }
-        let (Some((kind, channels, rate, bits)), Some(data)) = (format, data) else { bail!("the WAV file has no format or no sound") };
+        let (Some((kind, channels, rate, bits)), Some(data)) = (format, data) else {
+            bail!("the WAV file has no format or no sound")
+        };
         if channels == 0 || rate == 0 {
             bail!("the WAV file says it has no channels or no rate");
         }
         // 1 is whole numbers and 3 floats; 0xFFFE says the kind is told further on, and is
         // nearly always whole numbers.
         let samples: Vec<f32> = match (kind, bits) {
-            (1 | 0xFFFE, 8) => data.iter().map(|byte| (*byte as f32 - 128.0) / 128.0).collect(),
-            (1 | 0xFFFE, 16) => data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32_768.0).collect(),
-            (1 | 0xFFFE, 24) => data.as_chunks::<3>().0.iter().map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0).collect(),
-            (1 | 0xFFFE, 32) => data.as_chunks::<4>().0.iter().map(|b| i32::from_le_bytes(*b) as f32 / 2_147_483_648.0).collect(),
-            (3, 32) => data.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+            (1 | 0xFFFE, 8) => data
+                .iter()
+                .map(|byte| (*byte as f32 - 128.0) / 128.0)
+                .collect(),
+            (1 | 0xFFFE, 16) => data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b) as f32 / 32_768.0)
+                .collect(),
+            (1 | 0xFFFE, 24) => data
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0)
+                .collect(),
+            (1 | 0xFFFE, 32) => data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| i32::from_le_bytes(*b) as f32 / 2_147_483_648.0)
+                .collect(),
+            (3, 32) => data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect(),
             _ => bail!("a WAV file of kind {kind} with {bits} bits a sample is not one this reads"),
         };
         Ok(Self::new(rate, channels as u16, samples))
@@ -89,10 +143,17 @@ impl Sound {
     /// Reads the whole of an Ogg Vorbis file's bytes. For music, which is long, see
     /// [`Audio::play_music`](super::Audio::play_music), which reads it as it plays.
     pub fn from_ogg(bytes: &[u8]) -> anyhow::Result<Self> {
-        let mut reader = lewton::inside_ogg::OggStreamReader::new(std::io::Cursor::new(bytes)).context("not an Ogg Vorbis file")?;
-        let (rate, channels) = (reader.ident_hdr.audio_sample_rate, reader.ident_hdr.audio_channels as u16);
+        let mut reader = lewton::inside_ogg::OggStreamReader::new(std::io::Cursor::new(bytes))
+            .context("not an Ogg Vorbis file")?;
+        let (rate, channels) = (
+            reader.ident_hdr.audio_sample_rate,
+            reader.ident_hdr.audio_channels as u16,
+        );
         let mut samples = Vec::new();
-        while let Some(packet) = reader.read_dec_packet_itl().context("reading the Ogg Vorbis sound")? {
+        while let Some(packet) = reader
+            .read_dec_packet_itl()
+            .context("reading the Ogg Vorbis sound")?
+        {
             samples.extend(packet.into_iter().map(|sample| sample as f32 / 32_768.0));
         }
         Ok(Self::new(rate, channels, samples))
@@ -128,7 +189,10 @@ mod tests {
 
     #[test]
     fn a_wav_file_is_read_whatever_its_samples_are_kept_as() {
-        let sixteen: Vec<u8> = [0i16, 16_384, -32_768, 32_767].iter().flat_map(|sample| sample.to_le_bytes()).collect();
+        let sixteen: Vec<u8> = [0i16, 16_384, -32_768, 32_767]
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
         let sound = Sound::from_wav(&wav(2, 22_050, 16, &sixteen)).unwrap();
         assert_eq!((sound.rate, sound.channels), (22_050, 2));
         assert_eq!(&sound.samples[..3], &[0.0, 0.5, -1.0]);
@@ -144,12 +208,18 @@ mod tests {
     #[test]
     fn what_is_not_a_sound_is_refused_and_says_why() {
         assert!(Sound::from_wav(b"not a sound at all").is_err());
-        assert!(Sound::from_wav(&wav(1, 8_000, 12, &[0, 0])).unwrap_err().to_string().contains("12 bits"));
+        assert!(Sound::from_wav(&wav(1, 8_000, 12, &[0, 0]))
+            .unwrap_err()
+            .to_string()
+            .contains("12 bits"));
         let mut cut = wav(1, 8_000, 16, &[0, 0, 0, 0]);
         cut.truncate(30);
         assert!(Sound::from_wav(&cut).is_err());
         assert!(Sound::from_ogg(b"RIFF....WAVE").is_err());
-        assert!(Sound::load("no/such/file.wav").unwrap_err().to_string().contains("no/such/file.wav"));
+        assert!(Sound::load("no/such/file.wav")
+            .unwrap_err()
+            .to_string()
+            .contains("no/such/file.wav"));
     }
 
     #[test]

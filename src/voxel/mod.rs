@@ -27,9 +27,9 @@ pub use world::{RaycastHit, VoxelWorld};
 use crate::{
     app::{App, Plugin, Stage},
     ecs::{Res, ResMut, World},
-    render::{ShaderReload, 
-        DrawFunctions, Fog, Gpu, RenderFrame, ShadowDrawFunctions, ShadowMaps, TextureArray,
-        ViewBinding,
+    render::{
+        DrawFunctions, Fog, Gpu, RenderFrame, ShaderReload, ShadowDrawFunctions, ShadowMaps,
+        TextureArray, ViewBinding,
     },
     tasks::TaskPool,
 };

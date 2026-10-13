@@ -24,13 +24,27 @@ pub struct RayHit {
 
 impl PhysicsWorld {
     /// The first collider a ray meets within `max_distance`, ignoring sensors and `exclude`.
-    pub fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, exclude: Option<Entity>) -> Option<RayHit> {
-        self.raycast_where(origin, dir, max_distance, |entity, _| Some(entity) != exclude)
+    pub fn raycast(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        exclude: Option<Entity>,
+    ) -> Option<RayHit> {
+        self.raycast_where(origin, dir, max_distance, |entity, _| {
+            Some(entity) != exclude
+        })
     }
 
     /// The first solid collider a ray meets that `keep` accepts, given its entity and
     /// whether it belongs to a moving body (not fixed scenery).
-    pub fn raycast_where(&self, origin: Vec3, dir: Vec3, max_distance: f32, keep: impl Fn(Entity, bool) -> bool) -> Option<RayHit> {
+    pub fn raycast_where(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_distance: f32,
+        keep: impl Fn(Entity, bool) -> bool,
+    ) -> Option<RayHit> {
         let dir = dir.normalize_or(Vec3::NEG_Y);
         let inv = dir.recip();
         let mut best: Option<RayHit> = None;
@@ -39,11 +53,18 @@ impl PhysicsWorld {
                 continue;
             }
             let limit = best.map_or(max_distance, |b| b.distance);
-            if !matches!(c.shape, Shape::HalfSpace { .. }) && c.aabb.ray(origin, inv, limit).is_none() {
+            if !matches!(c.shape, Shape::HalfSpace { .. })
+                && c.aabb.ray(origin, inv, limit).is_none()
+            {
                 continue;
             }
             if let Some((t, n)) = c.shape.ray(&c.iso, origin, dir, limit) {
-                best = Some(RayHit { entity: c.entity, point: origin + dir * t, normal: n, distance: t });
+                best = Some(RayHit {
+                    entity: c.entity,
+                    point: origin + dir * t,
+                    normal: n,
+                    distance: t,
+                });
             }
         }
         best
@@ -51,7 +72,8 @@ impl PhysicsWorld {
 
     /// The height of the ground below `p` (the first surface a ray straight down meets).
     pub fn ground_height(&self, p: Vec3, exclude: Option<Entity>) -> Option<f32> {
-        self.raycast(p + Vec3::Y * 2.0, Vec3::NEG_Y, 50.0, exclude).map(|h| h.point.y)
+        self.raycast(p + Vec3::Y * 2.0, Vec3::NEG_Y, 50.0, exclude)
+            .map(|h| h.point.y)
     }
 
     /// Every entity whose collider overlaps `shape` placed at `iso`.
@@ -75,7 +97,14 @@ impl PhysicsWorld {
     /// Moves `shape` from `iso` by `motion`, sliding along whatever it runs into, and returns
     /// where it ends up and the steepest ground normal it stood on (if any). Solid colliders
     /// that `ignore` returns true for are passed through.
-    pub fn slide(&self, shape: &Shape, iso: Iso, motion: Vec3, exclude: Option<Entity>, ignore: impl Fn(Entity) -> bool) -> (Vec3, Option<Vec3>) {
+    pub fn slide(
+        &self,
+        shape: &Shape,
+        iso: Iso,
+        motion: Vec3,
+        exclude: Option<Entity>,
+        ignore: impl Fn(Entity) -> bool,
+    ) -> (Vec3, Option<Vec3>) {
         let mut position = iso.position;
         let mut ground: Option<Vec3> = None;
         // Move in small enough pieces not to pass through thin things.
@@ -94,7 +123,11 @@ impl PhysicsWorld {
                 let bounds: Aabb = shape.aabb(&here).expand(0.01);
                 let mut pushed = false;
                 for c in &self.colliders {
-                    if c.sensor || Some(c.entity) == exclude || ignore(c.entity) || !c.aabb.overlaps(&bounds) {
+                    if c.sensor
+                        || Some(c.entity) == exclude
+                        || ignore(c.entity)
+                        || !c.aabb.overlaps(&bounds)
+                    {
                         continue;
                     }
                     scratch.clear();
@@ -160,7 +193,11 @@ impl CharacterController {
     }
 }
 
-pub(super) fn move_characters(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut characters: Query<(Entity, &mut Transform, &mut CharacterController)>) {
+pub(super) fn move_characters(
+    fixed: Res<FixedTime>,
+    world: Res<PhysicsWorld>,
+    mut characters: Query<(Entity, &mut Transform, &mut CharacterController)>,
+) {
     let dt = fixed.timestep_secs();
     for (entity, mut transform, mut c) in &mut characters {
         let shape = c.shape();
@@ -175,7 +212,13 @@ pub(super) fn move_characters(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, m
         // takes it, and stops rising if something is overhead.
         if c.vertical_velocity > 0.0 {
             let rise = c.vertical_velocity * dt;
-            let (free, _) = world.slide(&shape, iso, horizontal + Vec3::Y * rise, Some(entity), |_| false);
+            let (free, _) = world.slide(
+                &shape,
+                iso,
+                horizontal + Vec3::Y * rise,
+                Some(entity),
+                |_| false,
+            );
             if free.y - iso.position.y < rise * 0.5 {
                 c.vertical_velocity = 0.0;
             }
@@ -187,14 +230,26 @@ pub(super) fn move_characters(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, m
         let lifted = Iso::new(iso.position + Vec3::Y * c.step_height, Quat::IDENTITY);
         let (across, _) = world.slide(&shape, lifted, horizontal, Some(entity), |_| false);
         let fall = (c.vertical_velocity * dt - c.step_height).min(-c.step_height);
-        let (settled, ground) = world.slide(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false);
+        let (settled, ground) = world.slide(
+            &shape,
+            Iso::new(across, Quat::IDENTITY),
+            Vec3::Y * fall,
+            Some(entity),
+            |_| false,
+        );
         let grounded = ground.is_some() && c.vertical_velocity <= 0.0;
         // Only snap down onto ground within a step; otherwise fall freely from where we were.
         let dropped = across.y - settled.y;
         transform.translation = if grounded || dropped <= c.step_height + 1e-3 {
             settled
         } else {
-            let (free, _) = world.slide(&shape, iso, horizontal + Vec3::Y * c.vertical_velocity * dt, Some(entity), |_| false);
+            let (free, _) = world.slide(
+                &shape,
+                iso,
+                horizontal + Vec3::Y * c.vertical_velocity * dt,
+                Some(entity),
+                |_| false,
+            );
             free
         };
         c.grounded = grounded;

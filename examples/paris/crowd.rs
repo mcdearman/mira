@@ -18,7 +18,9 @@ pub enum Role {
     Stroller,
     Guard,
     /// Keeps near a stall.
-    Vendor { home: Vec2 },
+    Vendor {
+        home: Vec2,
+    },
     /// Carries water from the fountain to the shops.
     Carrier,
     /// Runs about and plays tag with the other children.
@@ -27,13 +29,25 @@ pub enum Role {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mind {
-    Walk { to: Vec2 },
+    Walk {
+        to: Vec2,
+    },
     /// Walking over to someone to talk.
-    Approach { partner: Entity },
-    Idle { until: f32 },
-    Talk { partner: Entity, until: f32 },
+    Approach {
+        partner: Entity,
+    },
+    Idle {
+        until: f32,
+    },
+    Talk {
+        partner: Entity,
+        until: f32,
+    },
     /// Running after another child to tag them.
-    Chase { target: Entity, until: f32 },
+    Chase {
+        target: Entity,
+        until: f32,
+    },
 }
 
 pub struct Person {
@@ -61,7 +75,16 @@ impl Component for Person {}
 
 impl Person {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(role: Role, position: Vec2, facing: Vec2, seed: u32, walking: bool, stroll: bool, clip_pace: f32, run_pace: f32) -> Self {
+    pub fn new(
+        role: Role,
+        position: Vec2,
+        facing: Vec2,
+        seed: u32,
+        walking: bool,
+        stroll: bool,
+        clip_pace: f32,
+        run_pace: f32,
+    ) -> Self {
         let mut person = Self {
             role,
             mind: Mind::Idle { until: 0.0 },
@@ -82,9 +105,13 @@ impl Person {
         person.pace = clip_pace * (0.95 + person.random() * 0.15);
         person.run_speed = run_pace * (0.9 + person.random() * 0.2);
         person.mind = if walking {
-            Mind::Walk { to: person.destination() }
+            Mind::Walk {
+                to: person.destination(),
+            }
         } else {
-            Mind::Idle { until: 2.0 + person.random() * 10.0 }
+            Mind::Idle {
+                until: 2.0 + person.random() * 10.0,
+            }
         };
         person
     }
@@ -104,14 +131,24 @@ impl Person {
     /// Somewhere to go next.
     fn destination(&mut self) -> Vec2 {
         match self.role {
-            Role::Vendor { home } => home + Vec2::new(self.random() - 0.5, self.random() - 0.5) * 5.0,
+            Role::Vendor { home } => {
+                home + Vec2::new(self.random() - 0.5, self.random() - 0.5) * 5.0
+            }
             Role::Child => {
                 // Somewhere near: children dart about rather than cross the square.
                 for _ in 0..20 {
                     let a = self.random() * TAU;
-                    let p = self.position + Vec2::new(a.cos(), a.sin()) * (3.0 + self.random() * 8.0);
-                    let inside = p.x > square::WALK_MIN.x + 1.0 && p.x < square::WALK_MAX.x - 1.0 && p.y > square::WALK_MIN.y + 1.0 && p.y < square::WALK_MAX.y - 1.0;
-                    if inside && square::obstacles().iter().all(|(c, r)| p.distance(*c) > r + 0.8) {
+                    let p =
+                        self.position + Vec2::new(a.cos(), a.sin()) * (3.0 + self.random() * 8.0);
+                    let inside = p.x > square::WALK_MIN.x + 1.0
+                        && p.x < square::WALK_MAX.x - 1.0
+                        && p.y > square::WALK_MIN.y + 1.0
+                        && p.y < square::WALK_MAX.y - 1.0;
+                    if inside
+                        && square::obstacles()
+                            .iter()
+                            .all(|(c, r)| p.distance(*c) > r + 0.8)
+                    {
                         return p;
                     }
                 }
@@ -121,18 +158,31 @@ impl Person {
                 if self.position.distance(square::fountain_center()) > 10.0 {
                     // Back to the basin to fill up, at a random point round its rim.
                     let a = self.random() * TAU;
-                    square::fountain_center() + Vec2::new(a.cos(), a.sin()) * (square::FOUNTAIN_RADIUS + 0.6)
+                    square::fountain_center()
+                        + Vec2::new(a.cos(), a.sin()) * (square::FOUNTAIN_RADIUS + 0.6)
                 } else {
                     // Off to a shop on one side or the other.
                     let right = self.random() < 0.5;
-                    Vec2::new(if right { 28.4 } else { -18.4 }, -40.0 + self.random() * 75.0)
+                    Vec2::new(
+                        if right { 28.4 } else { -18.4 },
+                        -40.0 + self.random() * 75.0,
+                    )
                 }
             }
             _ => {
-                let (lo, hi) = (square::WALK_MIN + Vec2::splat(1.5), square::WALK_MAX - Vec2::splat(1.5));
+                let (lo, hi) = (
+                    square::WALK_MIN + Vec2::splat(1.5),
+                    square::WALK_MAX - Vec2::splat(1.5),
+                );
                 loop {
-                    let p = Vec2::new(lo.x + self.random() * (hi.x - lo.x), lo.y + self.random() * (hi.y - lo.y));
-                    if square::obstacles().iter().all(|(c, r)| p.distance(*c) > r + 0.8) {
+                    let p = Vec2::new(
+                        lo.x + self.random() * (hi.x - lo.x),
+                        lo.y + self.random() * (hi.y - lo.y),
+                    );
+                    if square::obstacles()
+                        .iter()
+                        .all(|(c, r)| p.distance(*c) > r + 0.8)
+                    {
                         return p;
                     }
                 }
@@ -150,7 +200,11 @@ struct Glimpse {
 }
 
 /// Decides and moves: runs every frame.
-pub fn think(time: Res<Time>, traffic: Option<Res<Traffic>>, mut people: Query<(Entity, &mut Person, &mut Transform, &mut Animator)>) {
+pub fn think(
+    time: Res<Time>,
+    traffic: Option<Res<Traffic>>,
+    mut people: Query<(Entity, &mut Person, &mut Transform, &mut Animator)>,
+) {
     let dt = time.delta_secs().min(0.1);
     let now = time.elapsed_secs();
     let crowd: Vec<Glimpse> = people
@@ -188,7 +242,10 @@ pub fn think(time: Res<Time>, traffic: Option<Res<Traffic>>, mut people: Query<(
                 Some(p) if here.distance(p) > 1.4 => target = Some(p),
                 Some(_) => {
                     let length = 12.0 + person.random() * 20.0;
-                    person.mind = Mind::Talk { partner, until: now + length };
+                    person.mind = Mind::Talk {
+                        partner,
+                        until: now + length,
+                    };
                     invitations.push((partner, entity));
                 }
                 None => person.mind = Mind::Idle { until: now + 2.0 },
@@ -198,13 +255,18 @@ pub fn think(time: Res<Time>, traffic: Option<Res<Traffic>>, mut people: Query<(
                     decide(&mut person, entity, &crowd, now);
                 }
             }
-            Mind::Chase { target: quarry, until } => match where_is(quarry) {
+            Mind::Chase {
+                target: quarry,
+                until,
+            } => match where_is(quarry) {
                 Some(p) if now < until => {
                     if here.distance(p) < 0.9 {
                         // Tag! Stop for breath; the one caught gives chase.
                         tagged.push((quarry, entity));
                         person.running = false;
-                        person.mind = Mind::Idle { until: now + 1.5 + person.random() * 2.0 };
+                        person.mind = Mind::Idle {
+                            until: now + 1.5 + person.random() * 2.0,
+                        };
                     } else {
                         target = Some(p);
                     }
@@ -217,7 +279,9 @@ pub fn think(time: Res<Time>, traffic: Option<Res<Traffic>>, mut people: Query<(
             Mind::Talk { partner, until } => {
                 face = where_is(partner);
                 if now > until {
-                    person.mind = Mind::Walk { to: person.destination() };
+                    person.mind = Mind::Walk {
+                        to: person.destination(),
+                    };
                 } else if now > person.next_turn {
                     // Take turns: talk a while, then listen a while.
                     person.speaking = !person.speaking;
@@ -256,11 +320,19 @@ pub fn think(time: Res<Time>, traffic: Option<Res<Traffic>>, mut people: Query<(
                 turn_toward(&mut person.heading, desired, 3.0 * dt);
                 // Slow down while turning hard.
                 let off = angle_between(person.heading, desired).abs();
-                let pace = if person.running { person.run_speed } else { person.pace };
+                let pace = if person.running {
+                    person.run_speed
+                } else {
+                    person.pace
+                };
                 let speed = pace * (1.0 - (off / PI).min(1.0) * 0.8);
                 let step = person.facing() * speed * dt;
                 let next = here + step;
-                if next.x > square::WALK_MIN.x && next.x < square::WALK_MAX.x && next.y > square::WALK_MIN.y && next.y < square::WALK_MAX.y {
+                if next.x > square::WALK_MIN.x
+                    && next.x < square::WALK_MAX.x
+                    && next.y > square::WALK_MIN.y
+                    && next.y < square::WALK_MAX.y
+                {
                     person.position = next;
                 }
                 moving = true;
@@ -308,7 +380,10 @@ pub fn think(time: Res<Time>, traffic: Option<Res<Traffic>>, mut people: Query<(
         if let Some((_, mut person, ..)) = people.get_mut(invited) {
             if matches!(person.mind, Mind::Walk { .. } | Mind::Idle { .. }) {
                 let length = 12.0 + person.random() * 20.0;
-                person.mind = Mind::Talk { partner: by, until: now + length };
+                person.mind = Mind::Talk {
+                    partner: by,
+                    until: now + length,
+                };
                 person.speaking = true;
             }
         }
@@ -323,42 +398,75 @@ fn decide(person: &mut Person, me: Entity, crowd: &[Glimpse], now: f32) {
         Role::Carrier => {
             // A pause at each end: filling the buckets, or handing the water over.
             if matches!(person.mind, Mind::Walk { .. }) {
-                person.mind = Mind::Idle { until: now + 4.0 + roll * 4.0 };
+                person.mind = Mind::Idle {
+                    until: now + 4.0 + roll * 4.0,
+                };
             } else {
-                person.mind = Mind::Walk { to: person.destination() };
+                person.mind = Mind::Walk {
+                    to: person.destination(),
+                };
             }
         }
         Role::Child => {
             let other = crowd
                 .iter()
-                .filter(|g| g.entity != me && g.role == Role::Child && g.position.distance(person.position) < 15.0)
-                .min_by(|a, b| a.position.distance(person.position).total_cmp(&b.position.distance(person.position)));
+                .filter(|g| {
+                    g.entity != me
+                        && g.role == Role::Child
+                        && g.position.distance(person.position) < 15.0
+                })
+                .min_by(|a, b| {
+                    a.position
+                        .distance(person.position)
+                        .total_cmp(&b.position.distance(person.position))
+                });
             if let (Some(other), true) = (other, roll < 0.4) {
                 person.running = true;
-                person.mind = Mind::Chase { target: other.entity, until: now + 5.0 + person.random() * 5.0 };
+                person.mind = Mind::Chase {
+                    target: other.entity,
+                    until: now + 5.0 + person.random() * 5.0,
+                };
             } else if roll < 0.75 {
                 person.running = person.random() < 0.6;
-                person.mind = Mind::Walk { to: person.destination() };
+                person.mind = Mind::Walk {
+                    to: person.destination(),
+                };
             } else {
                 person.running = false;
-                person.mind = Mind::Idle { until: now + 1.0 + person.random() * 3.0 };
+                person.mind = Mind::Idle {
+                    until: now + 1.0 + person.random() * 3.0,
+                };
             }
         }
         Role::Vendor { .. } | Role::Stroller => {
-            let reach = if matches!(person.role, Role::Vendor { .. }) { 4.0 } else { 8.0 };
+            let reach = if matches!(person.role, Role::Vendor { .. }) {
+                4.0
+            } else {
+                8.0
+            };
             let company = crowd.iter().find(|g| {
-                g.entity != me && g.free && g.role != Role::Guard && g.role != Role::Child && g.position.distance(person.position) < reach
+                g.entity != me
+                    && g.free
+                    && g.role != Role::Guard
+                    && g.role != Role::Child
+                    && g.position.distance(person.position) < reach
             });
             if roll < 0.35 {
                 if let Some(other) = company {
-                    person.mind = Mind::Approach { partner: other.entity };
+                    person.mind = Mind::Approach {
+                        partner: other.entity,
+                    };
                     return;
                 }
             }
             person.mind = if roll < 0.6 {
-                Mind::Idle { until: now + 3.0 + person.random() * 8.0 }
+                Mind::Idle {
+                    until: now + 3.0 + person.random() * 8.0,
+                }
             } else {
-                Mind::Walk { to: person.destination() }
+                Mind::Walk {
+                    to: person.destination(),
+                }
             };
         }
     }

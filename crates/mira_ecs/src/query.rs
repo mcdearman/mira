@@ -530,7 +530,9 @@ impl<'w, D: QueryData, F: QueryFilter> Query<'w, D, F> {
         let share = (len / (threads * 4)).max(PAR_LEAST);
         if threads == 1 || len <= share {
             for at in 0..len {
-                let Some(entity) = entities.get(at) else { break };
+                let Some(entity) = entities.get(at) else {
+                    break;
+                };
                 if let Some(item) = self.fetch_item(entity, at) {
                     each(item);
                 }
@@ -551,7 +553,9 @@ impl<'w, D: QueryData, F: QueryFilter> Query<'w, D, F> {
                     break;
                 }
                 for at in start..(start + share).min(len) {
-                    let Some(entity) = entities.get(at) else { break };
+                    let Some(entity) = entities.get(at) else {
+                        break;
+                    };
                     if let Some(item) = query.fetch_item(entity, at) {
                         each(item);
                     }

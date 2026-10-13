@@ -32,21 +32,61 @@ pub fn contact(a: &Shape, ia: &Iso, b: &Shape, ib: &Iso, out: &mut Vec<Manifold>
         }
     };
     match (a, b) {
-        (Sphere { radius: ra }, Sphere { radius: rb }) => one(sphere_sphere(ia.position, *ra, ib.position, *rb), out),
-        (Sphere { radius }, Capsule { half_height, radius: rb }) => {
+        (Sphere { radius: ra }, Sphere { radius: rb }) => {
+            one(sphere_sphere(ia.position, *ra, ib.position, *rb), out)
+        }
+        (
+            Sphere { radius },
+            Capsule {
+                half_height,
+                radius: rb,
+            },
+        ) => {
             let (p, q) = segment(ib, *half_height);
-            one(sphere_sphere(ia.position, *radius, closest_on_segment(ia.position, p, q), *rb), out)
+            one(
+                sphere_sphere(
+                    ia.position,
+                    *radius,
+                    closest_on_segment(ia.position, p, q),
+                    *rb,
+                ),
+                out,
+            )
         }
         (Capsule { .. }, Sphere { .. }) => contact_flipped(a, ia, b, ib, out),
-        (Capsule { half_height: ha, radius: ra }, Capsule { half_height: hb, radius: rb }) => {
-            one(capsule_capsule(segment(ia, *ha), *ra, segment(ib, *hb), *rb), out)
+        (
+            Capsule {
+                half_height: ha,
+                radius: ra,
+            },
+            Capsule {
+                half_height: hb,
+                radius: rb,
+            },
+        ) => one(
+            capsule_capsule(segment(ia, *ha), *ra, segment(ib, *hb), *rb),
+            out,
+        ),
+        (Sphere { radius }, Cuboid { half }) => {
+            one(sphere_box(ia.position, *radius, ib, *half), out)
         }
-        (Sphere { radius }, Cuboid { half }) => one(sphere_box(ia.position, *radius, ib, *half), out),
         (Cuboid { .. }, Sphere { .. }) => contact_flipped(a, ia, b, ib, out),
-        (Capsule { half_height, radius }, Cuboid { half }) => one(capsule_box(segment(ia, *half_height), *radius, ib, *half), out),
+        (
+            Capsule {
+                half_height,
+                radius,
+            },
+            Cuboid { half },
+        ) => one(
+            capsule_box(segment(ia, *half_height), *radius, ib, *half),
+            out,
+        ),
         (Cuboid { .. }, Capsule { .. }) => contact_flipped(a, ia, b, ib, out),
         (Cuboid { half: ha }, Cuboid { half: hb }) => one(box_box(ia, *ha, ib, *hb), out),
-        (_, HalfSpace { normal }) => one(against_plane(a, ia, ib.rotation * *normal, ib.position), out),
+        (_, HalfSpace { normal }) => one(
+            against_plane(a, ia, ib.rotation * *normal, ib.position),
+            out,
+        ),
         (HalfSpace { .. }, _) => contact_flipped(a, ia, b, ib, out),
         (_, TriMesh(mesh)) => against_mesh(a, ia, mesh, ib, out),
         (TriMesh(_), _) => contact_flipped(a, ia, b, ib, out),
@@ -91,7 +131,11 @@ pub fn closest_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) 
         } else {
             let b = d1.dot(d2);
             let denom = a * e - b * b;
-            let mut ss = if denom > 1e-9 { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let mut ss = if denom > 1e-9 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let mut tt = (b * ss + f) / e;
             if tt < 0.0 {
                 tt = 0.0;
@@ -115,21 +159,38 @@ fn sphere_sphere(a: Vec3, ra: f32, b: Vec3, rb: f32) -> Option<Manifold> {
         return None;
     }
     let n = if dist > 1e-6 { d / dist } else { Vec3::Y };
-    Some(Manifold { normal: n, points: vec![(a + n * (ra - depth * 0.5), depth)] })
+    Some(Manifold {
+        normal: n,
+        points: vec![(a + n * (ra - depth * 0.5), depth)],
+    })
 }
 
-fn capsule_capsule((p1, q1): (Vec3, Vec3), ra: f32, (p2, q2): (Vec3, Vec3), rb: f32) -> Option<Manifold> {
+fn capsule_capsule(
+    (p1, q1): (Vec3, Vec3),
+    ra: f32,
+    (p2, q2): (Vec3, Vec3),
+    rb: f32,
+) -> Option<Manifold> {
     let (a, b) = closest_segments(p1, q1, p2, q2);
     let mut m = sphere_sphere(a, ra, b, rb)?;
     // Lying side by side: touch along the whole overlap, not at one point.
-    let (da, db) = ((q1 - p1).normalize_or(Vec3::Y), (q2 - p2).normalize_or(Vec3::Y));
+    let (da, db) = (
+        (q1 - p1).normalize_or(Vec3::Y),
+        (q2 - p2).normalize_or(Vec3::Y),
+    );
     if da.dot(db).abs() > 0.98 {
         let n = m.normal;
         let depth = m.points[0].1;
         let project = |p: Vec3| (p - p1).dot(da);
-        let (lo, hi) = (project(p2).min(project(q2)).max(0.0), project(p2).max(project(q2)).min((q1 - p1).length()));
+        let (lo, hi) = (
+            project(p2).min(project(q2)).max(0.0),
+            project(p2).max(project(q2)).min((q1 - p1).length()),
+        );
         if hi > lo + 0.01 {
-            m.points = [lo, hi].iter().map(|&t| (p1 + da * t + n * (ra - depth * 0.5), depth)).collect();
+            m.points = [lo, hi]
+                .iter()
+                .map(|&t| (p1 + da * t + n * (ra - depth * 0.5), depth))
+                .collect();
         }
     }
     Some(m)
@@ -148,15 +209,27 @@ fn sphere_box(c: Vec3, r: f32, ib: &Iso, half: Vec3) -> Option<Manifold> {
         }
         let n = -(ib.rotation * (delta / dist));
         let surface = ib.transform_point(clamped);
-        return Some(Manifold { normal: n, points: vec![(surface, depth)] });
+        return Some(Manifold {
+            normal: n,
+            points: vec![(surface, depth)],
+        });
     }
     // The centre is inside: push out through the nearest face.
     let gaps = half - local.abs();
-    let axis = if gaps.x <= gaps.y && gaps.x <= gaps.z { 0 } else if gaps.y <= gaps.z { 1 } else { 2 };
+    let axis = if gaps.x <= gaps.y && gaps.x <= gaps.z {
+        0
+    } else if gaps.y <= gaps.z {
+        1
+    } else {
+        2
+    };
     let mut out = Vec3::ZERO;
     out[axis] = local[axis].signum();
     let n = -(ib.rotation * out);
-    Some(Manifold { normal: n, points: vec![(c, r + gaps[axis])] })
+    Some(Manifold {
+        normal: n,
+        points: vec![(c, r + gaps[axis])],
+    })
 }
 
 fn capsule_box((p, q): (Vec3, Vec3), r: f32, ib: &Iso, half: Vec3) -> Option<Manifold> {
@@ -196,7 +269,9 @@ fn box_axes(iso: &Iso) -> [Vec3; 3] {
 fn box_box(ia: &Iso, ha: Vec3, ib: &Iso, hb: Vec3) -> Option<Manifold> {
     let (a, b) = (box_axes(ia), box_axes(ib));
     let d = ib.position - ia.position;
-    let radius = |axes: &[Vec3; 3], h: Vec3, l: Vec3| axes[0].dot(l).abs() * h.x + axes[1].dot(l).abs() * h.y + axes[2].dot(l).abs() * h.z;
+    let radius = |axes: &[Vec3; 3], h: Vec3, l: Vec3| {
+        axes[0].dot(l).abs() * h.x + axes[1].dot(l).abs() * h.y + axes[2].dot(l).abs() * h.z
+    };
     // (separation, axis, kind): kind 0..3 a face of A, 3..6 a face of B, 6.. an edge pair.
     let mut best = (f32::MIN, Vec3::ZERO, 0usize);
     let mut face_best = f32::MIN;
@@ -248,10 +323,14 @@ fn box_box(ia: &Iso, ha: Vec3, ib: &Iso, hb: Vec3) -> Option<Manifold> {
         let (pa, qa) = edge(ia, &a, ha, i, n);
         let (pb, qb) = edge(ib, &b, hb, j, -n);
         let (x, y) = closest_segments(pa, qa, pb, qb);
-        return Some(Manifold { normal: n, points: vec![((x + y) * 0.5, depth)] });
+        return Some(Manifold {
+            normal: n,
+            points: vec![((x + y) * 0.5, depth)],
+        });
     }
     // Face: clip the other box's most opposed face against this one.
-    let (reference, ref_axes, ref_half, incident, inc_axes, inc_half, normal, flipped) = if kind < 3 {
+    let (reference, ref_axes, ref_half, incident, inc_axes, inc_half, normal, flipped) = if kind < 3
+    {
         (ia, a, ha, ib, b, hb, n, false)
     } else {
         (ib, b, hb, ia, a, ha, -n, true)
@@ -272,7 +351,12 @@ fn box_box(ia: &Iso, ha: Vec3, ib: &Iso, hb: Vec3) -> Option<Manifold> {
     let inc_center = incident.position + inc_normal * inc_half[ik];
     let (iu, iv) = ((ik + 1) % 3, (ik + 2) % 3);
     let (eu, ev) = (inc_axes[iu] * inc_half[iu], inc_axes[iv] * inc_half[iv]);
-    let mut poly = vec![inc_center + eu + ev, inc_center - eu + ev, inc_center - eu - ev, inc_center + eu - ev];
+    let mut poly = vec![
+        inc_center + eu + ev,
+        inc_center - eu + ev,
+        inc_center - eu - ev,
+        inc_center + eu - ev,
+    ];
     for (axis, extent) in [(ref_axes[u], ref_half[u]), (ref_axes[v], ref_half[v])] {
         for sign in [1.0f32, -1.0] {
             let plane_n = axis * sign;
@@ -314,15 +398,23 @@ fn reduce(points: &mut Vec<(Vec3, f32)>) {
         return;
     }
     let mut keep = Vec::with_capacity(4);
-    let deepest = (0..points.len()).max_by(|&a, &b| points[a].1.total_cmp(&points[b].1)).unwrap();
+    let deepest = (0..points.len())
+        .max_by(|&a, &b| points[a].1.total_cmp(&points[b].1))
+        .unwrap();
     keep.push(points[deepest]);
     while keep.len() < 4 {
         let next = points
             .iter()
             .copied()
             .max_by(|x, y| {
-                let dx = keep.iter().map(|k: &(Vec3, f32)| k.0.distance_squared(x.0)).fold(f32::MAX, f32::min);
-                let dy = keep.iter().map(|k: &(Vec3, f32)| k.0.distance_squared(y.0)).fold(f32::MAX, f32::min);
+                let dx = keep
+                    .iter()
+                    .map(|k: &(Vec3, f32)| k.0.distance_squared(x.0))
+                    .fold(f32::MAX, f32::min);
+                let dy = keep
+                    .iter()
+                    .map(|k: &(Vec3, f32)| k.0.distance_squared(y.0))
+                    .fold(f32::MAX, f32::min);
                 dx.total_cmp(&dy)
             })
             .unwrap();
@@ -336,8 +428,13 @@ fn against_plane(shape: &Shape, iso: &Iso, n: Vec3, point: Vec3) -> Option<Manif
     let height = |p: Vec3| (p - point).dot(n);
     let mut points = Vec::new();
     match shape {
-        Shape::Sphere { radius } => points.push((iso.position - n * *radius, radius - height(iso.position))),
-        Shape::Capsule { half_height, radius } => {
+        Shape::Sphere { radius } => {
+            points.push((iso.position - n * *radius, radius - height(iso.position)))
+        }
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => {
             let (p, q) = segment(iso, *half_height);
             for e in [p, q] {
                 points.push((e - n * *radius, radius - height(e)));
@@ -404,21 +501,31 @@ fn against_mesh(shape: &Shape, iso: &Iso, mesh: &TriMesh, mesh_iso: &Iso, out: &
     mesh.overlapping(&bounds, &mut tris);
     let to_world = |m: Manifold| Manifold {
         normal: mesh_iso.rotation * m.normal,
-        points: m.points.into_iter().map(|(p, d)| (mesh_iso.transform_point(p), d)).collect(),
+        points: m
+            .points
+            .into_iter()
+            .map(|(p, d)| (mesh_iso.transform_point(p), d))
+            .collect(),
     };
     let start = out.len();
     for t in tris {
         let [a, b, c] = mesh.triangle(t);
         let m = match shape {
             Shape::Sphere { radius } => sphere_triangle(local, *radius, a, b, c),
-            Shape::Capsule { half_height, radius } => {
+            Shape::Capsule {
+                half_height,
+                radius,
+            } => {
                 let (p, q) = segment(&liso, *half_height);
                 // The segment point closest to the triangle, then its two ends.
                 let mut best: Option<Manifold> = None;
                 for s in [p, q, closest_segment_triangle(p, q, a, b, c)] {
                     if let Some(m) = sphere_triangle(s, *radius, a, b, c) {
                         match &mut best {
-                            Some(bm) if bm.normal.dot(m.normal) > 0.95 && m.points[0].0.distance(bm.points[0].0) > 0.02 => {
+                            Some(bm)
+                                if bm.normal.dot(m.normal) > 0.95
+                                    && m.points[0].0.distance(bm.points[0].0) > 0.02 =>
+                            {
                                 bm.points.push(m.points[0]);
                             }
                             None => best = Some(m),
@@ -433,7 +540,10 @@ fn against_mesh(shape: &Shape, iso: &Iso, mesh: &TriMesh, mesh_iso: &Iso, out: &
         };
         if let Some(m) = m.filter(|m| !m.points.is_empty()) {
             // Merge with a manifold of the same facing (flat ground made of many triangles).
-            if let Some(existing) = out[start..].iter_mut().find(|e| e.normal.dot(mesh_iso.rotation * m.normal) > 0.99) {
+            if let Some(existing) = out[start..]
+                .iter_mut()
+                .find(|e| e.normal.dot(mesh_iso.rotation * m.normal) > 0.99)
+            {
                 let w = to_world(m);
                 for p in w.points {
                     if existing.points.iter().all(|e| e.0.distance(p.0) > 0.02) {
@@ -475,8 +585,17 @@ fn sphere_triangle(c: Vec3, r: f32, a: Vec3, b: Vec3, t: Vec3) -> Option<Manifol
         return None;
     }
     let face = (b - a).cross(t - a).normalize_or(Vec3::Y);
-    let out = if dist > 1e-6 { delta / dist } else if face.dot(c - a) >= 0.0 { face } else { -face };
-    Some(Manifold { normal: -out, points: vec![(closest, depth)] })
+    let out = if dist > 1e-6 {
+        delta / dist
+    } else if face.dot(c - a) >= 0.0 {
+        face
+    } else {
+        -face
+    };
+    Some(Manifold {
+        normal: -out,
+        points: vec![(closest, depth)],
+    })
 }
 
 /// A box against a triangle by separating axes; normal from the box toward the triangle.
@@ -495,9 +614,14 @@ fn box_triangle(iso: &Iso, half: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<Mani
     }
     let mut best = (f32::MIN, Vec3::ZERO, 0usize);
     for (i, l) in candidates.iter().enumerate() {
-        let r = axes[0].dot(*l).abs() * half.x + axes[1].dot(*l).abs() * half.y + axes[2].dot(*l).abs() * half.z;
+        let r = axes[0].dot(*l).abs() * half.x
+            + axes[1].dot(*l).abs() * half.y
+            + axes[2].dot(*l).abs() * half.z;
         let proj: Vec<f32> = tri.iter().map(|p| (*p - iso.position).dot(*l)).collect();
-        let (lo, hi) = (proj.iter().cloned().fold(f32::MAX, f32::min), proj.iter().cloned().fold(f32::MIN, f32::max));
+        let (lo, hi) = (
+            proj.iter().cloned().fold(f32::MAX, f32::min),
+            proj.iter().cloned().fold(f32::MIN, f32::max),
+        );
         let s = (lo - r).max(-r - hi);
         if s > MARGIN {
             return None;
@@ -537,6 +661,13 @@ fn box_triangle(iso: &Iso, half: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<Mani
         }
     }
     // Otherwise the triangle's point that reaches deepest into the box.
-    let deepest = tri.iter().copied().min_by(|p, q| p.dot(n).total_cmp(&q.dot(n))).unwrap();
-    Some(Manifold { normal: n, points: vec![(deepest, -s)] })
+    let deepest = tri
+        .iter()
+        .copied()
+        .min_by(|p, q| p.dot(n).total_cmp(&q.dot(n)))
+        .unwrap();
+    Some(Manifold {
+        normal: n,
+        points: vec![(deepest, -s)],
+    })
 }

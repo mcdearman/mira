@@ -5,8 +5,8 @@ use mira::{
     glam::{Vec2, Vec3},
     prelude::*,
     render::{
-        main_depth_state, main_multisample, shadow_depth_state, DrawFunctions, Gpu,
-        HitMaterial, RayTracing, ShadowDrawFunctions, ShadowMaps, TextureArray, ViewBinding, HDR_FORMAT,
+        main_depth_state, main_multisample, shadow_depth_state, DrawFunctions, Gpu, HitMaterial,
+        RayTracing, ShadowDrawFunctions, ShadowMaps, TextureArray, ViewBinding, HDR_FORMAT,
     },
 };
 use wgpu::util::DeviceExt;
@@ -48,7 +48,12 @@ impl WorldVertex {
 /// Packs a colour multiplier (1 is neutral, up to 2) and an occlusion amount.
 pub fn tint(color: Vec3, occlusion: f32) -> [u8; 4] {
     let c = |v: f32| (v * 127.5).round().clamp(0.0, 255.0) as u8;
-    [c(color.x), c(color.y), c(color.z), (occlusion * 255.0).clamp(0.0, 255.0) as u8]
+    [
+        c(color.x),
+        c(color.y),
+        c(color.z),
+        (occlusion * 255.0).clamp(0.0, 255.0) as u8,
+    ]
 }
 
 pub const NEUTRAL: [u8; 4] = [128, 128, 128, 0];
@@ -81,7 +86,9 @@ impl WorldMesh {
             };
             self.vertices.push(WorldVertex {
                 position: world.transform_point3(Vec3::from(v.position)).into(),
-                normal: (world_normals * Vec3::from(v.normal)).normalize_or_zero().into(),
+                normal: (world_normals * Vec3::from(v.normal))
+                    .normalize_or_zero()
+                    .into(),
                 uv: uv.into(),
                 weights: [0; 8],
                 tint,
@@ -91,7 +98,8 @@ impl WorldMesh {
         let mirrored = world.determinant() < 0.0;
         for t in shape.indices.as_chunks::<3>().0 {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| base + i);
-            self.indices.extend(if mirrored { [a, c, b] } else { [a, b, c] });
+            self.indices
+                .extend(if mirrored { [a, c, b] } else { [a, b, c] });
         }
     }
 }
@@ -126,7 +134,10 @@ pub struct WorldRenderer {
 
 pub fn plugin(app: &mut App) {
     app.world.resource_mut::<DrawFunctions>().0.push(draw);
-    app.world.resource_mut::<ShadowDrawFunctions>().0.push(draw_shadows);
+    app.world
+        .resource_mut::<ShadowDrawFunctions>()
+        .0
+        .push(draw_shadows);
 }
 
 /// Uploads the materials and the geometry. Runs once, after the scene is laid out.
@@ -221,7 +232,9 @@ impl WorldRenderer {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world shader"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", gpu.pbr_wgsl(), include_str!("world.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{}\n{}", gpu.pbr_wgsl(), include_str!("world.wgsl")).into(),
+            ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world layout"),
@@ -325,7 +338,11 @@ fn draw(world: &World, pass: &mut wgpu::RenderPass<'_>) {
     };
     pass.set_bind_group(1, &r.bind_group, &[]);
     for d in &r.draws {
-        pass.set_pipeline(if d.kind == Kind::Water { &r.water } else { &r.pipeline });
+        pass.set_pipeline(if d.kind == Kind::Water {
+            &r.water
+        } else {
+            &r.pipeline
+        });
         pass.set_vertex_buffer(0, d.vertices.slice(..));
         pass.set_index_buffer(d.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..d.count, 0, 0..1);

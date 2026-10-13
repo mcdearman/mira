@@ -6,8 +6,8 @@
 //! it stamps the time as it comes to the start of the frame's work and to the end of each
 //! pass, and the stamps are read back a few frames later, when it has got there.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::Gpu;
@@ -42,18 +42,40 @@ pub(crate) struct CardClock {
 
 impl CardClock {
     pub(crate) fn new(gpu: &Gpu) -> Self {
-        let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let wanted =
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let stamps = gpu.device.features().contains(wanted).then(|| {
             let size = (MOST as u64 + 1) * STAMP;
-            let buffer = |label, usage| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
+            let buffer = |label, usage| {
+                gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
             Stamps {
-                set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass times"), ty: wgpu::QueryType::Timestamp, count: MOST + 1 }),
-                resolved: buffer("pass times", wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-                read: buffer("pass times read back", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+                set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("pass times"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: MOST + 1,
+                }),
+                resolved: buffer(
+                    "pass times",
+                    wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                ),
+                read: buffer(
+                    "pass times read back",
+                    wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                ),
                 period: gpu.queue.get_timestamp_period() as f64,
             }
         });
-        Self { stamps, stamping: None, asked: None }
+        Self {
+            stamps,
+            stamping: None,
+            asked: None,
+        }
     }
 
     /// What the card took over each pass of the last frame it has answered for, once, when
@@ -71,7 +93,14 @@ impl CardClock {
                 .iter()
                 .enumerate()
                 // A clock that went backwards says nothing of the pass.
-                .map(|(i, name)| (*name, Duration::from_nanos((ticks[i + 1].saturating_sub(ticks[i]) as f64 * stamps.period) as u64)))
+                .map(|(i, name)| {
+                    (
+                        *name,
+                        Duration::from_nanos(
+                            (ticks[i + 1].saturating_sub(ticks[i]) as f64 * stamps.period) as u64,
+                        ),
+                    )
+                })
                 .collect()
         });
         stamps.read.unmap();
@@ -81,14 +110,18 @@ impl CardClock {
     /// Before the first pass records: stamps the start of the frame, unless the last frame
     /// stamped is still to be answered for.
     pub(crate) fn begin(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let Some(stamps) = self.stamps.as_ref().filter(|_| self.asked.is_none()) else { return };
+        let Some(stamps) = self.stamps.as_ref().filter(|_| self.asked.is_none()) else {
+            return;
+        };
         encoder.write_timestamp(&stamps.set, 0);
         self.stamping = Some(Vec::new());
     }
 
     /// After a pass has recorded: stamps its end.
     pub(crate) fn passed(&mut self, encoder: &mut wgpu::CommandEncoder, pass: &'static str) {
-        let (Some(stamps), Some(passes)) = (&self.stamps, &mut self.stamping) else { return };
+        let (Some(stamps), Some(passes)) = (&self.stamps, &mut self.stamping) else {
+            return;
+        };
         if passes.len() < MOST as usize {
             passes.push(pass);
             encoder.write_timestamp(&stamps.set, passes.len() as u32);
@@ -98,7 +131,9 @@ impl CardClock {
     /// After the last pass: records the reading of the stamps, in work that reaches the card
     /// after the passes'.
     pub(crate) fn read_back(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let (Some(stamps), Some(passes)) = (&self.stamps, &self.stamping) else { return };
+        let (Some(stamps), Some(passes)) = (&self.stamps, &self.stamping) else {
+            return;
+        };
         let count = passes.len() as u32 + 1;
         encoder.resolve_query_set(&stamps.set, 0..count, &stamps.resolved, 0);
         encoder.copy_buffer_to_buffer(&stamps.resolved, 0, &stamps.read, 0, count as u64 * STAMP);
@@ -106,14 +141,19 @@ impl CardClock {
 
     /// Once that work is sent: asks for the stamps, which come when the card has done it.
     pub(crate) fn sent(&mut self) {
-        let (Some(stamps), Some(passes)) = (&self.stamps, self.stamping.take()) else { return };
+        let (Some(stamps), Some(passes)) = (&self.stamps, self.stamping.take()) else {
+            return;
+        };
         let given = Arc::new(AtomicBool::new(false));
         let told = given.clone();
-        stamps.read.slice(..).map_async(wgpu::MapMode::Read, move |read| {
-            if read.is_ok() {
-                told.store(true, Ordering::Release);
-            }
-        });
+        stamps
+            .read
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |read| {
+                if read.is_ok() {
+                    told.store(true, Ordering::Release);
+                }
+            });
         self.asked = Some(Asked { passes, given });
     }
 }

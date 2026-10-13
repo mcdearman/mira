@@ -215,7 +215,11 @@ fn covered(mesh: &ChunkMesh) -> [f32; 6] {
     let mut area = [0.0; 6];
     for tri in mesh.indices.chunks(3) {
         let [a, b, c] = [0, 1, 2].map(|i| mesh.vertices[tri[i] as usize]);
-        let (pa, pb, pc) = (Vec3::from(a.position), Vec3::from(b.position), Vec3::from(c.position));
+        let (pa, pb, pc) = (
+            Vec3::from(a.position),
+            Vec3::from(b.position),
+            Vec3::from(c.position),
+        );
         let face = (a.packed & 7) as usize;
         // Wound the way its face looks, which a triangle turned over would take away from.
         area[face] += (pb - pa).cross(pc - pa).dot(FACES[face].0.as_vec3()) * 0.5;
@@ -230,9 +234,15 @@ fn shown(world: &VoxelWorld, registry: &BlockRegistry, chunk: IVec3) -> [f32; 6]
         for y in 0..CHUNK_SIZE {
             for x in 0..CHUNK_SIZE {
                 let at = chunk * CHUNK_SIZE + IVec3::new(x, y, z);
-                if world.get_block(at).is_some_and(|block| registry.is_solid(block)) {
+                if world
+                    .get_block(at)
+                    .is_some_and(|block| registry.is_solid(block))
+                {
                     for (face, (normal, _, _)) in FACES.iter().enumerate() {
-                        if !world.get_block(at + *normal).is_some_and(|block| registry.is_solid(block)) {
+                        if !world
+                            .get_block(at + *normal)
+                            .is_some_and(|block| registry.is_solid(block))
+                        {
                             count[face] += 1.0;
                         }
                     }
@@ -275,11 +285,18 @@ fn flat_faces_are_joined_into_large_quads_that_cover_the_same() {
     let built = mesh(&world, &registry, IVec3::ZERO);
     let faces: f32 = shown(&world, &registry, IVec3::ZERO).iter().sum();
     assert_eq!(covered(&built), shown(&world, &registry, IVec3::ZERO));
-    assert!((built.indices.len() / 6) as f32 * 4.0 < faces, "{} quads for {faces} faces", built.indices.len() / 6);
+    assert!(
+        (built.indices.len() / 6) as f32 * 4.0 < faces,
+        "{} quads for {faces} faces",
+        built.indices.len() / 6
+    );
     // A face lit unevenly, as beside the wall's foot, is left a face of its own.
     for quad in built.vertices.chunks(4) {
         let ao: Vec<u32> = quad.iter().map(|vertex| vertex.packed >> 3 & 3).collect();
-        let (wide, high) = (quad.iter().map(|vertex| vertex.uv[0]).fold(0.0, f32::max), quad.iter().map(|vertex| vertex.uv[1]).fold(0.0, f32::max));
+        let (wide, high) = (
+            quad.iter().map(|vertex| vertex.uv[0]).fold(0.0, f32::max),
+            quad.iter().map(|vertex| vertex.uv[1]).fold(0.0, f32::max),
+        );
         assert!(ao.iter().all(|corner| *corner == ao[0]) || (wide, high) == (1.0, 1.0));
     }
 }

@@ -272,7 +272,10 @@ impl App {
                 schedule.resume();
             }
         } else if live.is_paused_by_failure()
-            && self.schedules.values().all(|schedule| schedule.suspended() == 0)
+            && self
+                .schedules
+                .values()
+                .all(|schedule| schedule.suspended() == 0)
         {
             // Every system that failed has been replaced by new code.
             live.failures_repaired();
@@ -330,7 +333,9 @@ impl App {
                 .world
                 .get_resource::<Time>()
                 .map_or(0, Time::frame_count);
-            self.world.resource_mut::<Live>().record(stage, frame, failures);
+            self.world
+                .resource_mut::<Live>()
+                .record(stage, frame, failures);
         }
     }
 

@@ -98,13 +98,23 @@ impl Skinner {
             sources: HashMap::new(),
             palette: Self::buffer(device, "skin palette", 64 * 64, wgpu::BufferUsages::STORAGE),
             palette_capacity: 64,
-            params: Self::buffer(device, "skin params", PARAMS_STRIDE * 64, wgpu::BufferUsages::UNIFORM),
+            params: Self::buffer(
+                device,
+                "skin params",
+                PARAMS_STRIDE * 64,
+                wgpu::BufferUsages::UNIFORM,
+            ),
             params_capacity: 64,
             dispatches: Vec::new(),
         }
     }
 
-    fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    fn buffer(
+        device: &wgpu::Device,
+        label: &str,
+        size: u64,
+        usage: wgpu::BufferUsages,
+    ) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
@@ -115,7 +125,13 @@ impl Skinner {
 
     /// Uploads this frame's palettes and prepares a dispatch for every job whose meshes are on
     /// the GPU.
-    pub(crate) fn prepare(&mut self, gpu: &Gpu, renderer: &MeshRenderer, meshes: &Assets<Mesh>, jobs: &[SkinJob]) {
+    pub(crate) fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &MeshRenderer,
+        meshes: &Assets<Mesh>,
+        jobs: &[SkinJob],
+    ) {
         self.dispatches.clear();
         if jobs.is_empty() {
             return;
@@ -125,9 +141,15 @@ impl Skinner {
             if self.sources.contains_key(&job.source) {
                 continue;
             }
-            let Some(mesh) = meshes.get_by_id(job.source) else { continue };
+            let Some(mesh) = meshes.get_by_id(job.source) else {
+                continue;
+            };
             if mesh.vertices.len() != job.weights.joints.len() {
-                log::warn!("skin weights don't match the mesh ({} vertices, {} weights)", mesh.vertices.len(), job.weights.joints.len());
+                log::warn!(
+                    "skin weights don't match the mesh ({} vertices, {} weights)",
+                    mesh.vertices.len(),
+                    job.weights.joints.len()
+                );
                 continue;
             }
             // Per vertex: four joint indices, then four weights (as bits).
@@ -136,7 +158,18 @@ impl Skinner {
                 .joints
                 .iter()
                 .zip(&job.weights.weights)
-                .flat_map(|(j, w)| [j[0] as u32, j[1] as u32, j[2] as u32, j[3] as u32, w[0].to_bits(), w[1].to_bits(), w[2].to_bits(), w[3].to_bits()])
+                .flat_map(|(j, w)| {
+                    [
+                        j[0] as u32,
+                        j[1] as u32,
+                        j[2] as u32,
+                        j[3] as u32,
+                        w[0].to_bits(),
+                        w[1].to_bits(),
+                        w[2].to_bits(),
+                        w[3].to_bits(),
+                    ]
+                })
                 .collect();
             let make = |label, contents: &[u8]| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -158,16 +191,29 @@ impl Skinner {
         let joints: usize = jobs.iter().map(|j| j.palette.len()).sum();
         if joints > self.palette_capacity {
             self.palette_capacity = joints.next_power_of_two();
-            self.palette = Self::buffer(device, "skin palette", self.palette_capacity as u64 * 64, wgpu::BufferUsages::STORAGE);
+            self.palette = Self::buffer(
+                device,
+                "skin palette",
+                self.palette_capacity as u64 * 64,
+                wgpu::BufferUsages::STORAGE,
+            );
         }
         if jobs.len() > self.params_capacity {
             self.params_capacity = jobs.len().next_power_of_two();
-            self.params = Self::buffer(device, "skin params", PARAMS_STRIDE * self.params_capacity as u64, wgpu::BufferUsages::UNIFORM);
+            self.params = Self::buffer(
+                device,
+                "skin params",
+                PARAMS_STRIDE * self.params_capacity as u64,
+                wgpu::BufferUsages::UNIFORM,
+            );
         }
         let mut palette: Vec<Mat4> = Vec::with_capacity(joints);
         let mut params = vec![0u8; PARAMS_STRIDE as usize * jobs.len()];
         for (i, job) in jobs.iter().enumerate() {
-            let (Some(source), Some(target)) = (self.sources.get(&job.source), renderer.vertex_buffer(job.mesh)) else {
+            let (Some(source), Some(target)) = (
+                self.sources.get(&job.source),
+                renderer.vertex_buffer(job.mesh),
+            ) else {
                 palette.extend_from_slice(&job.palette);
                 continue;
             };
@@ -205,9 +251,11 @@ impl Skinner {
                     },
                 ],
             });
-            self.dispatches.push((bind_group, source.vertices.div_ceil(64)));
+            self.dispatches
+                .push((bind_group, source.vertices.div_ceil(64)));
         }
-        gpu.queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
+        gpu.queue
+            .write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
         gpu.queue.write_buffer(&self.params, 0, &params);
     }
 

@@ -60,7 +60,10 @@ impl Component for Reach {}
 
 impl Reach {
     pub fn new() -> Self {
-        Self { limbs: Vec::new(), ease: 0.25 }
+        Self {
+            limbs: Vec::new(),
+            ease: 0.25,
+        }
     }
 
     pub fn with_limb(mut self, limb: Option<Limb>) -> Self {
@@ -71,13 +74,29 @@ impl Reach {
     /// Both arms of a 3ds Max biped- or Rocketbox-style rig (`L UpperArm`, `L Forearm`,
     /// `L Hand` under a prefix such as `"Bip01 "`), left then right.
     pub fn arms(skeleton: &Skeleton, prefix: &str) -> Self {
-        let arm = |side: &str| Limb::new(skeleton, &format!("{prefix}{side} UpperArm"), &format!("{prefix}{side} Forearm"), &format!("{prefix}{side} Hand"));
+        let arm = |side: &str| {
+            Limb::new(
+                skeleton,
+                &format!("{prefix}{side} UpperArm"),
+                &format!("{prefix}{side} Forearm"),
+                &format!("{prefix}{side} Hand"),
+            )
+        };
         Self::new().with_limb(arm("L")).with_limb(arm("R"))
     }
 }
 
 #[allow(clippy::type_complexity)]
-pub(super) fn reach(time: Res<Time>, mut reachers: Query<(&Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Reach, &mut Animator)>) {
+pub(super) fn reach(
+    time: Res<Time>,
+    mut reachers: Query<(
+        &Transform,
+        Option<&GlobalTransform>,
+        Option<&Parent>,
+        &mut Reach,
+        &mut Animator,
+    )>,
+) {
     let dt = time.delta_secs().clamp(0.0, 0.1);
     for (transform, global, parent, mut reach, mut animator) in &mut reachers {
         let reach = &mut *reach;
@@ -89,11 +108,19 @@ pub(super) fn reach(time: Res<Time>, mut reachers: Query<(&Transform, Option<&Gl
         let rate = 1.0 - (-dt / reach.ease.max(1e-3) * 3.0).exp();
         let mut changed = false;
         for limb in &mut reach.limbs {
-            let goal = if limb.target.is_some() { limb.weight.clamp(0.0, 1.0) } else { 0.0 };
+            let goal = if limb.target.is_some() {
+                limb.weight.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             limb.blend += (goal - limb.blend) * rate;
             if let Some(t) = limb.target {
                 // Follow a moving target closely, but ease onto a new one.
-                limb.last = if limb.blend < 0.02 { t } else { limb.last.lerp(t, rate.max(0.5)) };
+                limb.last = if limb.blend < 0.02 {
+                    t
+                } else {
+                    limb.last.lerp(t, rate.max(0.5))
+                };
             }
             if limb.blend < 1e-3 {
                 continue;
@@ -125,7 +152,12 @@ mod tests {
     fn a_hand_eases_onto_its_target_and_lets_go() {
         // A shoulder 1.5 m up with an arm hanging down; the figure stands at x = 2.
         let skeleton = Arc::new(Skeleton {
-            names: vec!["root".into(), "Bip01 R UpperArm".into(), "Bip01 R Forearm".into(), "Bip01 R Hand".into()],
+            names: vec![
+                "root".into(),
+                "Bip01 R UpperArm".into(),
+                "Bip01 R Forearm".into(),
+                "Bip01 R Hand".into(),
+            ],
             parents: vec![None, Some(0), Some(1), Some(2)],
             rest: vec![
                 (Vec3::Y * 1.5, Quat::IDENTITY, Vec3::ONE),
@@ -143,23 +175,57 @@ mod tests {
         assert_eq!(reach.limbs.len(), 1);
         let target = Vec3::new(1.6, 1.3, -0.35);
         reach.limbs[0].reach(Some(target));
-        let e = world.spawn((Transform::from_xyz(2.0, 0.0, 0.0), reach, Animator::new(skeleton.clone(), Vec::new())));
+        let e = world.spawn((
+            Transform::from_xyz(2.0, 0.0, 0.0),
+            reach,
+            Animator::new(skeleton.clone(), Vec::new()),
+        ));
         let mut schedule = Schedule::default();
-        schedule.add_systems((|mut a: Query<&mut Animator>| for mut a in &mut a { a.update(1.0 / 60.0) }, super::reach));
+        schedule.add_systems((
+            |mut a: Query<&mut Animator>| {
+                for mut a in &mut a {
+                    a.update(1.0 / 60.0)
+                }
+            },
+            super::reach,
+        ));
         schedule.initialize(&mut world);
-        let hand = |world: &World| world.get::<Transform>(e).unwrap().matrix().transform_point3(world.get::<Animator>(e).unwrap().globals()[3].w_axis.truncate());
+        let hand = |world: &World| {
+            world
+                .get::<Transform>(e)
+                .unwrap()
+                .matrix()
+                .transform_point3(
+                    world.get::<Animator>(e).unwrap().globals()[3]
+                        .w_axis
+                        .truncate(),
+                )
+        };
         let mut run = |world: &mut World, frames: usize| {
             for _ in 0..frames {
-                world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_secs_f32(1.0 / 60.0));
                 schedule.run(world);
             }
         };
         run(&mut world, 2);
-        assert!(hand(&world).distance(target) > 0.1, "should ease in, not snap");
+        assert!(
+            hand(&world).distance(target) > 0.1,
+            "should ease in, not snap"
+        );
         run(&mut world, 60);
-        assert!(hand(&world).distance(target) < 0.01, "hand at {}", hand(&world));
+        assert!(
+            hand(&world).distance(target) < 0.01,
+            "hand at {}",
+            hand(&world)
+        );
         world.get_mut::<Reach>(e).unwrap().limbs[0].reach(None);
         run(&mut world, 60);
-        assert!(hand(&world).distance(Vec3::new(1.8, 0.92, 0.0)) < 0.02, "should hang again, at {}", hand(&world));
+        assert!(
+            hand(&world).distance(Vec3::new(1.8, 0.92, 0.0)) < 0.02,
+            "should hang again, at {}",
+            hand(&world)
+        );
     }
 }

@@ -21,13 +21,21 @@ const MAGIC: &[u8; 8] = b"MIRAIMG1";
 pub fn key(bytes: &[u8], how: &str) -> String {
     let hash = |seed: u64| {
         let mut hash = seed;
-        for byte in how.bytes().chain(VERSION.to_le_bytes()).chain(bytes.iter().copied()) {
+        for byte in how
+            .bytes()
+            .chain(VERSION.to_le_bytes())
+            .chain(bytes.iter().copied())
+        {
             hash ^= byte as u64;
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
         hash
     };
-    format!("{:016x}{:016x}", hash(0xcbf2_9ce4_8422_2325), hash(0x8422_2325_cbf2_9ce4))
+    format!(
+        "{:016x}{:016x}",
+        hash(0xcbf2_9ce4_8422_2325),
+        hash(0x8422_2325_cbf2_9ce4)
+    )
 }
 
 fn file(dir: &Path, key: &str) -> PathBuf {
@@ -92,7 +100,13 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Processed> {
         let (w, h, len) = (number(&mut rest)?, number(&mut rest)?, number(&mut rest)?);
         levels.push((w, h, take(&mut rest, len as usize)?.to_vec()));
     }
-    (levels.len() == count as usize).then_some(Processed { format, width, height, average, levels })
+    (levels.len() == count as usize).then_some(Processed {
+        format,
+        width,
+        height,
+        average,
+        levels,
+    })
 }
 
 /// What the cache holds under `key`, if anything whole.

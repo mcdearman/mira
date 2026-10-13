@@ -11,7 +11,11 @@ pub fn picture(rows: &[&str], colours: &[(char, [u8; 3])]) -> Image {
     let (wide, high) = (rows[0].len() as u32, rows.len() as u32);
     let mut data = Vec::with_capacity((wide * high * 4) as usize);
     for row in rows {
-        assert_eq!(row.len() as u32, wide, "every row of a picture is as wide as the first: {row}");
+        assert_eq!(
+            row.len() as u32,
+            wide,
+            "every row of a picture is as wide as the first: {row}"
+        );
         for letter in row.chars() {
             match colours.iter().find(|(known, _)| *known == letter) {
                 Some((_, [r, g, b])) => data.extend([*r, *g, *b, 255]),
@@ -27,7 +31,9 @@ pub fn picture(rows: &[&str], colours: &[(char, [u8; 3])]) -> Image {
 /// A number from nought up to one that is always the same for the same two numbers: what
 /// scatters the specks on a tile.
 fn scatter(a: u32, b: u32) -> f32 {
-    let mut n = a.wrapping_mul(374_761_393).wrapping_add(b.wrapping_mul(668_265_263));
+    let mut n = a
+        .wrapping_mul(374_761_393)
+        .wrapping_add(b.wrapping_mul(668_265_263));
     n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
     ((n ^ (n >> 16)) & 0xffff) as f32 / 65_536.0
 }
@@ -55,7 +61,15 @@ pub fn tile(kind: u32, ground: [u8; 3], dark: [u8; 3], light: [u8; 3], dash: boo
         })
         .collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    picture(&rows, &[('g', ground), ('d', dark), ('l', light), ('w', [226, 222, 204])])
+    picture(
+        &rows,
+        &[
+            ('g', ground),
+            ('d', dark),
+            ('l', light),
+            ('w', [226, 222, 204]),
+        ],
+    )
 }
 
 const FUR: [u8; 3] = [150, 84, 38];
@@ -66,7 +80,16 @@ const INK: [u8; 3] = [24, 18, 16];
 const BLOOD: [u8; 3] = [150, 22, 22];
 const BLOOD_DARK: [u8; 3] = [96, 12, 16];
 
-const SQUIRREL: &[(char, [u8; 3])] = &[('H', FUR), ('B', FUR), ('p', FUR_DARK), ('e', FUR_DARK), ('T', TAIL), ('t', CREAM), ('k', INK), ('n', [70, 40, 30])];
+const SQUIRREL: &[(char, [u8; 3])] = &[
+    ('H', FUR),
+    ('B', FUR),
+    ('p', FUR_DARK),
+    ('e', FUR_DARK),
+    ('T', TAIL),
+    ('t', CREAM),
+    ('k', INK),
+    ('n', [70, 40, 30]),
+];
 
 /// The squirrel from above, nose to the top: sitting, and stretched out in a hop.
 pub fn squirrel() -> [Image; 2] {
@@ -111,7 +134,14 @@ pub fn squirrel() -> [Image; 2] {
 
 /// What is left of it, a moment at a time: the splat spreading, and then lying there.
 pub fn splat() -> [Image; 4] {
-    let colours: &[(char, [u8; 3])] = &[('R', BLOOD), ('r', BLOOD_DARK), ('T', TAIL), ('t', CREAM), ('B', FUR), ('k', INK)];
+    let colours: &[(char, [u8; 3])] = &[
+        ('R', BLOOD),
+        ('r', BLOOD_DARK),
+        ('T', TAIL),
+        ('t', CREAM),
+        ('B', FUR),
+        ('k', INK),
+    ];
     let frames: [[&str; 16]; 4] = [
         [
             "................",
@@ -207,7 +237,18 @@ pub fn car(paint: [u8; 3]) -> Image {
         "...kkk...........kkk....",
         "........................",
     ];
-    picture(&rows, &[('C', paint), ('c', roof), ('s', shade), ('G', [44, 62, 82]), ('k', INK), ('Y', [255, 236, 150]), ('r', [200, 30, 30])])
+    picture(
+        &rows,
+        &[
+            ('C', paint),
+            ('c', roof),
+            ('s', shade),
+            ('G', [44, 62, 82]),
+            ('k', INK),
+            ('Y', [255, 236, 150]),
+            ('r', [200, 30, 30]),
+        ],
+    )
 }
 
 /// A lorry from above, driving to the right: a cab in its paint and a pale box behind.
@@ -230,7 +271,17 @@ pub fn lorry(paint: [u8; 3]) -> Image {
     let roof = paint.map(|part| (part as u16 * 5 / 4).min(255) as u8);
     picture(
         &rows,
-        &[('C', paint), ('c', roof), ('s', shade), ('B', [222, 220, 210]), ('b', [168, 166, 158]), ('G', [44, 62, 82]), ('k', INK), ('Y', [255, 236, 150]), ('r', [200, 30, 30])],
+        &[
+            ('C', paint),
+            ('c', roof),
+            ('s', shade),
+            ('B', [222, 220, 210]),
+            ('b', [168, 166, 158]),
+            ('G', [44, 62, 82]),
+            ('k', INK),
+            ('Y', [255, 236, 150]),
+            ('r', [200, 30, 30]),
+        ],
     )
 }
 
@@ -254,35 +305,54 @@ pub fn tree() -> Image {
         "....ddDDDDdd....",
         "......dddd......",
     ];
-    picture(&rows, &[('L', [62, 140, 62]), ('l', [120, 188, 96]), ('D', [40, 104, 52]), ('d', [26, 70, 40])])
+    picture(
+        &rows,
+        &[
+            ('L', [62, 140, 62]),
+            ('l', [120, 188, 96]),
+            ('D', [40, 104, 52]),
+            ('d', [26, 70, 40]),
+        ],
+    )
 }
 
 /// An acorn.
 pub fn acorn() -> Image {
     let rows = [
-        "...ss...",
-        "..cccc..",
-        ".cccccc.",
-        ".nNNNNn.",
-        ".nNNlNn.",
-        ".nNNNNn.",
-        "..nNNn..",
+        "...ss...", "..cccc..", ".cccccc.", ".nNNNNn.", ".nNNlNn.", ".nNNNNn.", "..nNNn..",
         "...nn...",
     ];
-    picture(&rows, &[('s', [70, 44, 22]), ('c', [104, 66, 30]), ('N', [200, 140, 60]), ('n', [150, 98, 40]), ('l', [240, 200, 130])])
+    picture(
+        &rows,
+        &[
+            ('s', [70, 44, 22]),
+            ('c', [104, 66, 30]),
+            ('N', [200, 140, 60]),
+            ('n', [150, 98, 40]),
+            ('l', [240, 200, 130]),
+        ],
+    )
 }
 
 /// A sound made from a sum: `of` gives the wave at a moment, from nought to `seconds`.
 fn made(seconds: f32, of: impl Fn(f32) -> f32) -> Sound {
     let rate = 44_100;
-    Sound::new(rate, 1, (0..(seconds * rate as f32) as usize).map(|frame| of(frame as f32 / rate as f32).clamp(-1.0, 1.0)).collect())
+    Sound::new(
+        rate,
+        1,
+        (0..(seconds * rate as f32) as usize)
+            .map(|frame| of(frame as f32 / rate as f32).clamp(-1.0, 1.0))
+            .collect(),
+    )
 }
 
 /// A quick rising chirp: a hop.
 pub fn hop_sound() -> Sound {
     made(0.07, |t| {
         let pitch = 520.0 + t / 0.07 * 420.0;
-        (t * pitch * std::f32::consts::TAU).sin() * 0.4 * (1.0 - t / 0.07).min(t / 0.004).clamp(0.0, 1.0)
+        (t * pitch * std::f32::consts::TAU).sin()
+            * 0.4
+            * (1.0 - t / 0.07).min(t / 0.004).clamp(0.0, 1.0)
     })
 }
 
@@ -291,8 +361,15 @@ pub fn across_sound() -> Sound {
     made(0.5, |t| {
         let (note, into) = ((t / 0.14).min(2.0).floor(), t % 0.14);
         let hertz = [523.25, 659.25, 783.99][note as usize];
-        let fade = if note >= 2.0 { (1.0 - (t - 0.28) / 0.22).clamp(0.0, 1.0) } else { (1.0 - into / 0.14).clamp(0.2, 1.0) };
-        ((t * hertz * std::f32::consts::TAU).sin() + 0.3 * (t * hertz * 2.0 * std::f32::consts::TAU).sin()) * 0.3 * fade
+        let fade = if note >= 2.0 {
+            (1.0 - (t - 0.28) / 0.22).clamp(0.0, 1.0)
+        } else {
+            (1.0 - into / 0.14).clamp(0.2, 1.0)
+        };
+        ((t * hertz * std::f32::consts::TAU).sin()
+            + 0.3 * (t * hertz * 2.0 * std::f32::consts::TAU).sin())
+            * 0.3
+            * fade
     })
 }
 
@@ -312,9 +389,14 @@ pub fn splat_sound() -> Sound {
         dulled += (noise - dulled) * through;
         let wet = dulled * (-t * 9.0).exp() * 1.6;
         // The thump falls in pitch as it fades.
-        let thump = (t * (120.0 - t * 160.0).max(45.0) * std::f32::consts::TAU).sin() * (-t * 16.0).exp() * 0.9;
+        let thump = (t * (120.0 - t * 160.0).max(45.0) * std::f32::consts::TAU).sin()
+            * (-t * 16.0).exp()
+            * 0.9;
         // The squelch: the dulled noise again, opening and closing thirty times a second.
-        let squelch = dulled * (0.5 + 0.5 * (t * 30.0 * std::f32::consts::TAU).sin()) * (-(t - 0.08).abs() * 12.0).exp() * 1.2;
+        let squelch = dulled
+            * (0.5 + 0.5 * (t * 30.0 * std::f32::consts::TAU).sin())
+            * (-(t - 0.08).abs() * 12.0).exp()
+            * 1.2;
         samples.push((wet + thump + squelch).clamp(-1.0, 1.0) * 0.8);
     }
     Sound::new(rate as u32, 1, samples)
@@ -324,7 +406,9 @@ pub fn splat_sound() -> Sound {
 pub fn engine_sound() -> Sound {
     made(1.0, |t| {
         let turn = t * std::f32::consts::TAU;
-        ((turn * 64.0).sin() * 0.5 + (turn * 128.0).sin() * 0.25 + (turn * 192.0).sin() * 0.12) * (0.8 + 0.2 * (turn * 16.0).sin()) * 0.5
+        ((turn * 64.0).sin() * 0.5 + (turn * 128.0).sin() * 0.25 + (turn * 192.0).sin() * 0.12)
+            * (0.8 + 0.2 * (turn * 16.0).sin())
+            * 0.5
     })
 }
 
@@ -357,10 +441,29 @@ pub fn letter(of: char) -> Option<Image> {
 /// The board the score is written on: dark, with a pale edge.
 pub fn board() -> Image {
     let rows: Vec<String> = (0..12)
-        .map(|y| (0..24).map(|x| if x == 0 || y == 0 || x == 23 || y == 11 { 'e' } else if (x + y) % 9 == 0 { 'd' } else { 'b' }).collect())
+        .map(|y| {
+            (0..24)
+                .map(|x| {
+                    if x == 0 || y == 0 || x == 23 || y == 11 {
+                        'e'
+                    } else if (x + y) % 9 == 0 {
+                        'd'
+                    } else {
+                        'b'
+                    }
+                })
+                .collect()
+        })
         .collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    picture(&rows, &[('b', [30, 34, 48]), ('d', [38, 44, 62]), ('e', [236, 206, 150])])
+    picture(
+        &rows,
+        &[
+            ('b', [30, 34, 48]),
+            ('d', [38, 44, 62]),
+            ('e', [236, 206, 150]),
+        ],
+    )
 }
 
 /// The tune that plays behind the game: eight bars that go round, a plucked melody skipping
@@ -402,13 +505,24 @@ pub fn tune() -> Sound {
             // Plucked: bright at once and soon gone, with a little wobble as it rings.
             sound((bar * 8 + place) as f32 * beat * 0.5, 0.45, &|t| {
                 let wobble = 1.0 + 0.004 * (t * 6.0 * turn).sin();
-                let ring = (t * pitch * wobble * turn).sin() + 0.4 * (t * pitch * 2.0 * turn).sin() + 0.18 * (t * pitch * 3.0 * turn).sin();
+                let ring = (t * pitch * wobble * turn).sin()
+                    + 0.4 * (t * pitch * 2.0 * turn).sin()
+                    + 0.18 * (t * pitch * 3.0 * turn).sin();
                 ring * (-t * 9.0).exp() * (t / 0.004).min(1.0) * 0.2
             });
         }
     }
     // The bass, four to a bar: from foot to foot.
-    let bass: [[i32; 4]; 8] = [[48, 55, 48, 55], [43, 50, 43, 50], [48, 55, 45, 52], [43, 50, 43, 47], [41, 48, 41, 48], [40, 47, 43, 50], [41, 48, 43, 50], [48, 43, 48, 0]];
+    let bass: [[i32; 4]; 8] = [
+        [48, 55, 48, 55],
+        [43, 50, 43, 50],
+        [48, 55, 45, 52],
+        [43, 50, 43, 47],
+        [41, 48, 41, 48],
+        [40, 47, 43, 50],
+        [41, 48, 43, 50],
+        [48, 43, 48, 0],
+    ];
     for (bar, notes) in bass.iter().enumerate() {
         for (place, note) in notes.iter().enumerate() {
             if *note == 0 {
@@ -433,5 +547,12 @@ pub fn tune() -> Sound {
             (grit * 0.6 + (t * 1800.0 * turn).sin() * 0.4) * (-t * 90.0).exp() * loud
         });
     }
-    Sound::new(RATE as u32, 1, samples.into_iter().map(|sample| sample.clamp(-1.0, 1.0)).collect())
+    Sound::new(
+        RATE as u32,
+        1,
+        samples
+            .into_iter()
+            .map(|sample| sample.clamp(-1.0, 1.0))
+            .collect(),
+    )
 }

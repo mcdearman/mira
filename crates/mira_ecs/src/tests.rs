@@ -629,8 +629,14 @@ mod batches {
         assert_eq!(plan((spawns, reads_pos, reads_count)), [0, 1, 1]);
         // Told the commands can wait, it shares a batch with what it has nothing in common
         // with, and still not with what it clashes with.
-        assert_eq!(plan((spawns.commands_can_wait(), reads_pos, reads_count)), [0, 0, 0]);
-        assert_eq!(plan((spawns.commands_can_wait(), writes_vel, reads_pos)), [0, 1, 1]);
+        assert_eq!(
+            plan((spawns.commands_can_wait(), reads_pos, reads_count)),
+            [0, 0, 0]
+        );
+        assert_eq!(
+            plan((spawns.commands_can_wait(), writes_vel, reads_pos)),
+            [0, 1, 1]
+        );
 
         // They are applied all the same, when the batch has run.
         let mut world = World::new();
@@ -792,7 +798,11 @@ mod together {
         // on the calling thread before a worker had woken, and nothing "ran elsewhere".
         fn took(name: &'static str, threads: &Threads) {
             std::thread::sleep(std::time::Duration::from_millis(2));
-            threads.0.lock().unwrap().push((name, std::thread::current().id()));
+            threads
+                .0
+                .lock()
+                .unwrap()
+                .push((name, std::thread::current().id()));
         }
         fn draws(_: Res<Screen>, threads: Res<Threads>) {
             took("draws", &threads);
@@ -1053,10 +1063,24 @@ fn a_querys_work_is_shared_between_threads_and_all_of_it_is_done() {
         moving.par_for_each_mut(|(mut pos, vel)| pos.0 += vel.0);
     }
     run(&mut world, step);
-    let moved: Vec<i32> = world.query::<(&Pos, &Vel)>().iter().map(|(pos, _)| pos.0).collect();
+    let moved: Vec<i32> = world
+        .query::<(&Pos, &Vel)>()
+        .iter()
+        .map(|(pos, _)| pos.0)
+        .collect();
     assert_eq!(moved.len(), count as usize);
-    assert!(moved.iter().enumerate().all(|(i, pos)| *pos == i as i32 + 2));
-    assert_eq!(world.query::<&Pos>().iter().filter(|pos| pos.0 == -1).count(), 10);
+    assert!(moved
+        .iter()
+        .enumerate()
+        .all(|(i, pos)| *pos == i as i32 + 2));
+    assert_eq!(
+        world
+            .query::<&Pos>()
+            .iter()
+            .filter(|pos| pos.0 == -1)
+            .count(),
+        10
+    );
 
     // Read only, with a filter, each match met exactly once.
     static SUM: AtomicI64 = AtomicI64::new(0);
@@ -1070,7 +1094,10 @@ fn a_querys_work_is_shared_between_threads_and_all_of_it_is_done() {
     run(&mut world, add_up);
     let marked = (0..count as i64).filter(|i| i % 3 == 0);
     assert_eq!(MET.load(Ordering::Relaxed), marked.clone().count());
-    assert_eq!(SUM.load(Ordering::Relaxed), marked.map(|i| i + 2).sum::<i64>());
+    assert_eq!(
+        SUM.load(Ordering::Relaxed),
+        marked.map(|i| i + 2).sum::<i64>()
+    );
 
     // Too few to hand out: done where they stand, and still done.
     let mut small = World::new();
@@ -1078,7 +1105,10 @@ fn a_querys_work_is_shared_between_threads_and_all_of_it_is_done() {
         small.spawn((Pos(i), Vel(1)));
     }
     run(&mut small, step);
-    assert_eq!(small.query::<&Pos>().iter().map(|pos| pos.0).sum::<i32>(), 15);
+    assert_eq!(
+        small.query::<&Pos>().iter().map(|pos| pos.0).sum::<i32>(),
+        15
+    );
 }
 
 /// Systems that run side by side may each share out a query of their own.
@@ -1100,8 +1130,15 @@ fn systems_running_side_by_side_each_share_out_their_own_query() {
     for _ in 0..3 {
         schedule.run(&mut world);
     }
-    let after: Vec<(i32, i32)> = world.query::<(&Pos, &Vel)>().iter().map(|(p, v)| (p.0, v.0)).collect();
-    assert!(after.iter().enumerate().all(|(i, (p, v))| *p == i as i32 + 3 && *v == i as i32 * 8));
+    let after: Vec<(i32, i32)> = world
+        .query::<(&Pos, &Vel)>()
+        .iter()
+        .map(|(p, v)| (p.0, v.0))
+        .collect();
+    assert!(after
+        .iter()
+        .enumerate()
+        .all(|(i, (p, v))| *p == i as i32 + 3 && *v == i as i32 * 8));
 }
 
 /// An event aimed at an entity is heard at once by what observes it, anywhere or there.
@@ -1114,7 +1151,10 @@ fn an_event_aimed_at_an_entity_is_heard_by_its_observers() {
     world.insert_resource(Heard::default());
     let (wall, door) = (world.spawn(Pos(10)), world.spawn(Pos(5)));
     world.observe::<Hit>(|world, entity, hit| {
-        world.resource_mut::<Heard>().0.push((entity, "anywhere", hit.0));
+        world
+            .resource_mut::<Heard>()
+            .0
+            .push((entity, "anywhere", hit.0));
         // Every hit wears the thing down; one that finishes it takes it away.
         let left = world.get_mut::<Pos>(entity).map(|pos| {
             pos.0 -= hit.0;
@@ -1125,7 +1165,10 @@ fn an_event_aimed_at_an_entity_is_heard_by_its_observers() {
         }
     });
     world.observe_entity::<Hit>(door, |world, entity, hit| {
-        world.resource_mut::<Heard>().0.push((entity, "the door", hit.0));
+        world
+            .resource_mut::<Heard>()
+            .0
+            .push((entity, "the door", hit.0));
     });
 
     assert_eq!(world.trigger(wall, Hit(3)), 1);
@@ -1139,7 +1182,12 @@ fn an_event_aimed_at_an_entity_is_heard_by_its_observers() {
     assert_eq!(world.trigger(wall, "a word"), 0);
     assert_eq!(
         world.resource::<Heard>().0,
-        [(wall, "anywhere", 3), (door, "anywhere", 2), (door, "the door", 2), (door, "anywhere", 9)]
+        [
+            (wall, "anywhere", 3),
+            (door, "anywhere", 2),
+            (door, "the door", 2),
+            (door, "anywhere", 9)
+        ]
     );
 
     // From a system, through commands: heard when they are applied.
@@ -1180,7 +1228,10 @@ fn a_component_that_was_written_is_told_of_when_the_stage_has_run() {
     }
     run(&mut world, move_first);
     assert_eq!(world.resource::<Counter>().0, 1);
-    assert_eq!((world.get::<Vel>(a), world.get::<Vel>(b)), (Some(&Vel(70)), Some(&Vel(0))));
+    assert_eq!(
+        (world.get::<Vel>(a), world.get::<Vel>(b)),
+        (Some(&Vel(70)), Some(&Vel(0)))
+    );
     // Run again with nothing to write: nothing is told, the hook's own writing included.
     run(&mut world, move_first);
     assert_eq!(world.resource::<Counter>().0, 1);

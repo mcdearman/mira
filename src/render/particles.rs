@@ -14,7 +14,10 @@
 
 use glam::{Quat, Vec2, Vec3};
 
-use super::{main_depth_state, main_multisample, Gpu, Image, RenderFrame, TextureArray, ViewBinding, HDR_FORMAT};
+use super::{
+    main_depth_state, main_multisample, Gpu, Image, RenderFrame, TextureArray, ViewBinding,
+    HDR_FORMAT,
+};
 use crate::{
     ecs::{Component, Query, Res, ResMut, World},
     time::Time,
@@ -84,7 +87,11 @@ pub struct Particles {
 
 impl Default for Particles {
     fn default() -> Self {
-        Self { particles: Vec::new(), seed: 0, wind: Vec3::ZERO }
+        Self {
+            particles: Vec::new(),
+            seed: 0,
+            wind: Vec3::ZERO,
+        }
     }
 }
 
@@ -92,7 +99,10 @@ impl Particles {
     /// A number from nought up to one, different each time: for making particles that
     /// differ a little from each other.
     pub fn random(&mut self) -> f32 {
-        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        self.seed = self
+            .seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
         (self.seed >> 8) as f32 / (1u32 << 24) as f32
     }
 
@@ -108,7 +118,14 @@ impl Particles {
         let rotation = self.random() * std::f32::consts::TAU;
         let layer = ((self.random() * PUFF_LAYERS as f32) as u32).min(PUFF_LAYERS - 1);
         let spin = (self.random() - 0.5) * 0.2;
-        Particle { position, velocity, rotation, layer, spin, ..Default::default() }
+        Particle {
+            position,
+            velocity,
+            rotation,
+            layer,
+            spin,
+            ..Default::default()
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -156,7 +173,12 @@ impl Component for ParticleEmitter {}
 
 impl ParticleEmitter {
     pub fn new(rate: f32, particle: Particle) -> Self {
-        Self { rate, particle, scatter: 0.0, owed: 0.0 }
+        Self {
+            rate,
+            particle,
+            scatter: 0.0,
+            owed: 0.0,
+        }
     }
 
     pub fn with_scatter(mut self, scatter: f32) -> Self {
@@ -166,17 +188,34 @@ impl ParticleEmitter {
 }
 
 /// Lets out what each emitter owes, and moves every particle on.
-pub(crate) fn simulate(time: Res<Time>, mut particles: ResMut<Particles>, mut emitters: Query<(&mut ParticleEmitter, &GlobalTransform)>) {
+pub(crate) fn simulate(
+    time: Res<Time>,
+    mut particles: ResMut<Particles>,
+    mut emitters: Query<(&mut ParticleEmitter, &GlobalTransform)>,
+) {
     let dt = time.delta_secs();
     for (mut emitter, at) in &mut emitters {
         emitter.owed += emitter.rate.max(0.0) * dt;
         let (_, turn, position) = at.0.to_scale_rotation_translation();
         while emitter.owed >= 1.0 {
             emitter.owed -= 1.0;
-            let aside = Vec3::new(particles.random() - 0.5, particles.random() - 0.5, particles.random() - 0.5) * 2.0 * emitter.scatter;
+            let aside = Vec3::new(
+                particles.random() - 0.5,
+                particles.random() - 0.5,
+                particles.random() - 0.5,
+            ) * 2.0
+                * emitter.scatter;
             let like = emitter.particle;
             let born = particles.puff(position, turn_by(turn, like.velocity) + aside);
-            particles.emit(Particle { position, velocity: born.velocity, rotation: born.rotation, layer: born.layer, spin: born.spin, age: 0.0, ..like });
+            particles.emit(Particle {
+                position,
+                velocity: born.velocity,
+                rotation: born.rotation,
+                layer: born.layer,
+                spin: born.spin,
+                age: 0.0,
+                ..like
+            });
         }
     }
     particles.step(dt);
@@ -206,7 +245,12 @@ impl Instance {
         Self {
             position: [p.position.x, p.position.y, p.position.z, radius],
             color: [p.color.x, p.color.y, p.color.z, opacity],
-            params: [p.rotation, p.layer as f32, if p.flash { 1.0 } else { 0.0 }, 0.6],
+            params: [
+                p.rotation,
+                p.layer as f32,
+                if p.flash { 1.0 } else { 0.0 },
+                0.6,
+            ],
         }
     }
 }
@@ -270,8 +314,14 @@ impl ParticleRenderer {
             label: Some("particles"),
             layout: &layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&puffs.view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&puffs.sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&puffs.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&puffs.sampler),
+                },
             ],
         });
         let shader = gpu.shader(crate::shader!("particles.wgsl"));
@@ -322,15 +372,26 @@ impl ParticleRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, bind_group, buffer, count: 0 }
+        Self {
+            pipeline,
+            bind_group,
+            buffer,
+            count: 0,
+        }
     }
 }
 
 /// The particles as the view sees them, furthest first, so that nearer smoke covers farther.
 fn in_order(particles: &[Particle], camera: Vec3) -> Vec<Instance> {
-    let mut far_first: Vec<(f32, Instance)> = particles.iter().map(|p| (p.position.distance_squared(camera), Instance::of(p))).collect();
+    let mut far_first: Vec<(f32, Instance)> = particles
+        .iter()
+        .map(|p| (p.position.distance_squared(camera), Instance::of(p)))
+        .collect();
     far_first.sort_by(|a, b| b.0.total_cmp(&a.0));
-    far_first.into_iter().map(|(_, instance)| instance).collect()
+    far_first
+        .into_iter()
+        .map(|(_, instance)| instance)
+        .collect()
 }
 
 /// Sends the card the particles for the view being drawn. The renderer is made the first
@@ -344,18 +405,31 @@ pub(crate) fn prepare(world: &mut World) {
         if !any {
             return;
         }
-        let renderer = ParticleRenderer::new(world.resource::<Gpu>(), world.resource::<ViewBinding>());
+        let renderer =
+            ParticleRenderer::new(world.resource::<Gpu>(), world.resource::<ViewBinding>());
         world.insert_resource(renderer);
     }
-    let data = in_order(&world.resource::<Particles>().particles, world.resource::<RenderFrame>().camera_position);
+    let data = in_order(
+        &world.resource::<Particles>().particles,
+        world.resource::<RenderFrame>().camera_position,
+    );
     if !data.is_empty() {
-        world.resource::<Gpu>().queue.write_buffer(&world.resource::<ParticleRenderer>().buffer, 0, bytemuck::cast_slice(&data));
+        world.resource::<Gpu>().queue.write_buffer(
+            &world.resource::<ParticleRenderer>().buffer,
+            0,
+            bytemuck::cast_slice(&data),
+        );
     }
     world.resource_mut::<ParticleRenderer>().count = data.len() as u32;
 }
 
 pub(crate) fn draw(world: &World, pass: &mut wgpu::RenderPass<'_>) {
-    let Some(renderer) = world.get_resource::<ParticleRenderer>().filter(|renderer| renderer.count > 0) else { return };
+    let Some(renderer) = world
+        .get_resource::<ParticleRenderer>()
+        .filter(|renderer| renderer.count > 0)
+    else {
+        return;
+    };
     pass.set_pipeline(&renderer.pipeline);
     pass.set_bind_group(1, &renderer.bind_group, &[]);
     pass.set_vertex_buffer(0, renderer.buffer.slice(..));
@@ -368,9 +442,17 @@ mod tests {
 
     #[test]
     fn a_particle_slows_rises_is_carried_and_goes() {
-        let mut particles = Particles { wind: Vec3::new(2.0, 0.0, 0.0), ..Default::default() };
+        let mut particles = Particles {
+            wind: Vec3::new(2.0, 0.0, 0.0),
+            ..Default::default()
+        };
         let puff = particles.puff(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0));
-        particles.emit(Particle { life: 2.0, rise: 1.0, drag: 3.0, ..puff });
+        particles.emit(Particle {
+            life: 2.0,
+            rise: 1.0,
+            drag: 3.0,
+            ..puff
+        });
         for _ in 0..60 {
             particles.step(1.0 / 60.0);
         }
@@ -390,7 +472,10 @@ mod tests {
     #[test]
     fn no_more_are_kept_than_there_may_be_and_puffs_differ() {
         let mut particles = Particles::default();
-        let (a, b) = (particles.puff(Vec3::ZERO, Vec3::ZERO), particles.puff(Vec3::ZERO, Vec3::ZERO));
+        let (a, b) = (
+            particles.puff(Vec3::ZERO, Vec3::ZERO),
+            particles.puff(Vec3::ZERO, Vec3::ZERO),
+        );
         assert!(a.rotation != b.rotation && a.layer < PUFF_LAYERS && b.layer < PUFF_LAYERS);
         for _ in 0..MAX_PARTICLES + 10 {
             particles.emit(a);
@@ -400,31 +485,56 @@ mod tests {
 
     #[test]
     fn particles_are_drawn_furthest_first_growing_and_thinning() {
-        let near = Particle { position: Vec3::new(0.0, 0.0, -2.0), age: 5.0, ..Default::default() };
-        let far = Particle { position: Vec3::new(0.0, 0.0, -20.0), age: 0.5, ..Default::default() };
+        let near = Particle {
+            position: Vec3::new(0.0, 0.0, -2.0),
+            age: 5.0,
+            ..Default::default()
+        };
+        let far = Particle {
+            position: Vec3::new(0.0, 0.0, -20.0),
+            age: 0.5,
+            ..Default::default()
+        };
         let drawn = in_order(&[near, far], Vec3::ZERO);
         assert_eq!(drawn[0].position[2], -20.0);
         // The older one has spread further and thinned more.
-        assert!(drawn[1].position[3] > drawn[0].position[3] && drawn[1].color[3] < drawn[0].color[3]);
+        assert!(
+            drawn[1].position[3] > drawn[0].position[3] && drawn[1].color[3] < drawn[0].color[3]
+        );
     }
 
     #[test]
     fn an_emitter_lets_out_so_many_a_second_from_where_it_is() {
         use crate::app::{App, Stage};
         let mut app = App::new();
-        app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
-        app.init_resource::<Particles>().add_systems(Stage::Last, simulate);
-        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(20)));
-        let like = Particle { velocity: Vec3::new(0.0, 0.0, -3.0), life: 100.0, ..Default::default() };
+        app.add_plugins(crate::time::TimePlugin)
+            .add_plugins(crate::transform::TransformPlugin);
+        app.init_resource::<Particles>()
+            .add_systems(Stage::Last, simulate);
+        app.world
+            .resource_mut::<Time>()
+            .set_fixed_step(Some(std::time::Duration::from_millis(20)));
+        let like = Particle {
+            velocity: Vec3::new(0.0, 0.0, -3.0),
+            life: 100.0,
+            ..Default::default()
+        };
         // Turned a quarter round, so that what it throws forward goes along -x.
-        let turned = crate::transform::Transform::from_xyz(4.0, 1.0, 0.0).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let turned = crate::transform::Transform::from_xyz(4.0, 1.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
         app.world.spawn((turned, ParticleEmitter::new(10.0, like)));
         for _ in 0..101 {
             app.update();
         }
         // Two seconds at ten a second, less the frame before the entity had a place.
         let particles = app.world.resource::<Particles>();
-        assert!((19..=20).contains(&particles.len()), "{} let out", particles.len());
-        assert!(particles.particles.iter().all(|p| p.position.x < 4.0 && (p.position.y - 1.0).abs() < 25.0 && p.velocity.x <= 0.0));
+        assert!(
+            (19..=20).contains(&particles.len()),
+            "{} let out",
+            particles.len()
+        );
+        assert!(particles.particles.iter().all(|p| p.position.x < 4.0
+            && (p.position.y - 1.0).abs() < 25.0
+            && p.velocity.x <= 0.0));
     }
 }

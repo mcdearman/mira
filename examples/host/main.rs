@@ -17,7 +17,9 @@ use mira::{plugin::cargo_library_path, prelude::*, render::Screenshot};
 fn main() -> anyhow::Result<()> {
     let plugins: Vec<String> = std::env::args().skip(1).collect();
     if plugins.is_empty() {
-        anyhow::bail!("name at least one plugin, e.g. `cargo run --example host -- chase scoreboard`");
+        anyhow::bail!(
+            "name at least one plugin, e.g. `cargo run --example host -- chase scoreboard`"
+        );
     }
 
     let mut app = App::new();

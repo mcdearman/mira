@@ -4,9 +4,9 @@ extern crate self as mira;
 pub mod actions;
 pub mod app;
 pub mod asset_cache;
-pub mod audio;
 pub mod asset_server;
 pub mod assets;
+pub mod audio;
 /// The entity component system, which is a crate of its own: `mira_ecs`.
 pub use mira_ecs as ecs;
 pub mod input;
@@ -19,13 +19,14 @@ pub mod plugin;
 pub mod prefab;
 pub mod reflect;
 pub mod relation;
-pub mod save;
 pub mod remote;
 pub mod render;
+pub mod save;
 pub mod signal;
 pub mod state;
 pub mod tasks;
 pub mod time;
+pub mod touch;
 pub mod transform;
 pub mod voxel;
 pub mod window;
@@ -50,20 +51,22 @@ pub mod prelude {
         },
         prefab::{PrefabInstance, PrefabPlugin, Prefabs},
         reflect::{NotSaved, Reflect, Scene, TypeRegistry},
-        save::{SaveGames, SaveInfo},
-        render::{
-            AmbientLight, Animator, Camera, Color, DebugLines, DirectionalLight, Environment, Fog, Gait,
-            GltfScene, Image, Leg, Limb, LodLevel, Lods, Material, Mesh, Mesh3d, NotShadowCaster,
-            Multisampling, Particle, ParticleEmitter, Particles, Pattern, Playing, PointLight, PostProcess, RayTracingSettings, Reach, ShadowSettings, SpotLight, Surface, ViewMode, ViewTarget,
-            VolumetricLight,
-        },
         relation::{Related, Relation, WhenTargetGoes},
+        render::{
+            AmbientLight, Animator, Camera, Color, DebugLines, DirectionalLight, Environment, Fog,
+            Gait, GltfScene, Image, Leg, Limb, LodLevel, Lods, Material, Mesh, Mesh3d,
+            Multisampling, NotShadowCaster, Particle, ParticleEmitter, Particles, Pattern, Playing,
+            PointLight, PostProcess, RayTracingSettings, Reach, ShadowSettings, SpotLight, Surface,
+            ViewMode, ViewTarget, VolumetricLight,
+        },
+        save::{SaveGames, SaveInfo},
         signal::{
             signal, signal_became_false, signal_became_true, Compare, Op, Signal, SignalChanged,
             SignalPlugin, Signals,
         },
         state::{in_state, NextState, State, States},
         time::{FixedTime, Time},
+        touch::{Gesture, Swipe, Touches},
         transform::{
             Children, GlobalTransform, HierarchyCommands, Interpolate, Name, Parent, Transform,
         },

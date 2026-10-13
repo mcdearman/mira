@@ -15,8 +15,8 @@ mod commands;
 mod condition;
 mod entity;
 mod event;
-mod pool;
 pub mod guard;
+mod pool;
 mod query;
 mod resource;
 mod schedule;
@@ -33,9 +33,10 @@ pub use change::Mut;
 pub use commands::{CommandQueue, Commands, EntityCommands};
 pub use condition::{not, resource_exists, BoxedCondition, Condition, IntoCondition};
 pub use entity::Entity;
-pub use pool::Pool;
 pub use event::event_update_system;
 pub use event::{EventReader, EventWriter, Events};
+pub use mira_derive::Component;
+pub use pool::Pool;
 pub use query::{
     Added, Changed, Query, QueryData, QueryFilter, QueryIter, ReadOnlyQueryData, SystemTicks, With,
     Without,
@@ -47,14 +48,13 @@ pub use schedule::{
 };
 pub use storage::ErasedStorage;
 pub use storage::{Component, ComponentKey, ComponentTicks, DropFn, Tick};
-pub use mira_derive::Component;
 pub use system::{BoxedSystem, IntoSystem, System, SystemMeta, SystemParam, SystemParamFunction};
 pub use world::{NamedComponent, World};
 
 pub mod prelude {
     pub use super::{
-        Added, Bundle, Changed, Commands, Component, Entity, EventReader, EventWriter, Events,
-        not, resource_exists, IntoSystems, Local, Mut, Query, Res, ResMut, Schedule, With,
-        Without, World,
+        not, resource_exists, Added, Bundle, Changed, Commands, Component, Entity, EventReader,
+        EventWriter, Events, IntoSystems, Local, Mut, Query, Res, ResMut, Schedule, With, Without,
+        World,
     };
 }

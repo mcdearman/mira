@@ -52,7 +52,14 @@ pub struct Pattern {
 
 impl Pattern {
     pub fn new(from_speed: f32, stride: f32, duty: f32, phases: &[f32], lift: f32) -> Self {
-        Self { from_speed, stride, duty, phases: phases.to_vec(), lift, cadence: 0.8 }
+        Self {
+            from_speed,
+            stride,
+            duty,
+            phases: phases.to_vec(),
+            lift,
+            cadence: 0.8,
+        }
     }
 }
 
@@ -81,7 +88,13 @@ pub struct Leg {
 
 impl Leg {
     /// A leg by node names; `None` if any is missing.
-    pub fn new(skeleton: &Skeleton, upper: &str, lower: &str, end: &str, tip: &str) -> Option<Self> {
+    pub fn new(
+        skeleton: &Skeleton,
+        upper: &str,
+        lower: &str,
+        end: &str,
+        tip: &str,
+    ) -> Option<Self> {
         let rest = skeleton.globals(&skeleton.rest);
         let tip = skeleton.find(tip)?;
         Some(Self {
@@ -166,7 +179,8 @@ impl Gait {
 
     pub fn with_pattern(mut self, pattern: Pattern) -> Self {
         self.patterns.push(pattern);
-        self.patterns.sort_by(|a, b| a.from_speed.total_cmp(&b.from_speed));
+        self.patterns
+            .sort_by(|a, b| a.from_speed.total_cmp(&b.from_speed));
         self
     }
 
@@ -184,10 +198,34 @@ impl Gait {
     /// Four legs, Rocketbox- or 3ds Max biped-style names under a prefix (`"horse "`): hind
     /// legs `L Thigh`/`L Calf`/`L Foot`, fore legs `L UpperArm`/`L Forearm`/`L Hand`, feet
     /// ending at the named tips. Legs are added left hind, left fore, right hind, right fore.
-    pub fn quadruped(skeleton: &Skeleton, prefix: &str, hind_tip: &str, fore_tip: &str, walk: Pattern) -> Self {
+    pub fn quadruped(
+        skeleton: &Skeleton,
+        prefix: &str,
+        hind_tip: &str,
+        fore_tip: &str,
+        walk: Pattern,
+    ) -> Self {
         let n = |s: &str, side: &str| format!("{prefix}{side} {s}");
-        let hind = |side: &str| Leg::new(skeleton, &n("Thigh", side), &n("Calf", side), &n("Foot", side), &n(hind_tip, side)).map(|l| l.with_curl(0.5));
-        let fore = |side: &str| Leg::new(skeleton, &n("UpperArm", side), &n("Forearm", side), &n("Hand", side), &n(fore_tip, side)).map(|l| l.with_curl(1.1));
+        let hind = |side: &str| {
+            Leg::new(
+                skeleton,
+                &n("Thigh", side),
+                &n("Calf", side),
+                &n("Foot", side),
+                &n(hind_tip, side),
+            )
+            .map(|l| l.with_curl(0.5))
+        };
+        let fore = |side: &str| {
+            Leg::new(
+                skeleton,
+                &n("UpperArm", side),
+                &n("Forearm", side),
+                &n("Hand", side),
+                &n(fore_tip, side),
+            )
+            .map(|l| l.with_curl(1.1))
+        };
         Gait::new(walk)
             .with_leg(hind("L"))
             .with_leg(fore("L"))
@@ -199,8 +237,20 @@ impl Gait {
     /// Two legs (`L Thigh`/`L Calf`/`L Foot` to the named tip), left then right.
     pub fn biped(skeleton: &Skeleton, prefix: &str, tip: &str, walk: Pattern) -> Self {
         let n = |s: &str, side: &str| format!("{prefix}{side} {s}");
-        let leg = |side: &str| Leg::new(skeleton, &n("Thigh", side), &n("Calf", side), &n("Foot", side), &n(tip, side)).map(|l| l.with_curl(0.4));
-        Gait::new(walk).with_leg(leg("L")).with_leg(leg("R")).with_body(skeleton, &format!("{prefix}Pelvis"))
+        let leg = |side: &str| {
+            Leg::new(
+                skeleton,
+                &n("Thigh", side),
+                &n("Calf", side),
+                &n("Foot", side),
+                &n(tip, side),
+            )
+            .map(|l| l.with_curl(0.4))
+        };
+        Gait::new(walk)
+            .with_leg(leg("L"))
+            .with_leg(leg("R"))
+            .with_body(skeleton, &format!("{prefix}Pelvis"))
     }
 
     /// How fast the entity was last measured to move over the ground.
@@ -218,14 +268,25 @@ impl Gait {
     }
 
     fn pattern(&self) -> &Pattern {
-        self.patterns.iter().rev().find(|p| self.speed >= p.from_speed).unwrap_or(&self.patterns[0])
+        self.patterns
+            .iter()
+            .rev()
+            .find(|p| self.speed >= p.from_speed)
+            .unwrap_or(&self.patterns[0])
     }
 }
 
 fn ground(physics: Option<&PhysicsWorld>, p: Vec3, level: f32) -> f32 {
     physics
         // Only fixed scenery is ground: not the walker's own collider, nor anyone else's.
-        .and_then(|w| w.raycast_where(Vec3::new(p.x, level + 1.0, p.z), Vec3::NEG_Y, 3.0, |_, moving| !moving))
+        .and_then(|w| {
+            w.raycast_where(
+                Vec3::new(p.x, level + 1.0, p.z),
+                Vec3::NEG_Y,
+                3.0,
+                |_, moving| !moving,
+            )
+        })
         .filter(|hit| hit.normal.y > 0.3)
         .map_or(level, |hit| hit.point.y)
 }
@@ -238,7 +299,13 @@ fn smooth(t: f32) -> f32 {
 pub(super) fn walk(
     time: Res<Time>,
     physics: Option<Res<PhysicsWorld>>,
-    mut walkers: Query<(&Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator)>,
+    mut walkers: Query<(
+        &Transform,
+        Option<&GlobalTransform>,
+        Option<&Parent>,
+        &mut Gait,
+        &mut Animator,
+    )>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.1);
     let physics = physics.as_deref();
@@ -263,7 +330,11 @@ pub(super) fn walk(
         let velocity = gait.last.map_or(Vec3::ZERO, |last| (root - last) / dt);
         gait.last = Some(root);
         let flat = Vec3::new(velocity.x, 0.0, velocity.z);
-        let measured = if flat.length() > 20.0 { 0.0 } else { flat.length() };
+        let measured = if flat.length() > 20.0 {
+            0.0
+        } else {
+            flat.length()
+        };
         gait.speed += (measured - gait.speed) * (1.0 - (-dt * 10.0).exp());
         let pattern = gait.pattern().clone();
         let moving = gait.speed > 0.05;
@@ -274,7 +345,8 @@ pub(super) fn walk(
         if moving {
             gait.phase = (gait.phase + cadence * dt).fract();
         }
-        let heading = flat.normalize_or(Vec3::new(model.z_axis.x, 0.0, model.z_axis.z).normalize_or(Vec3::Z));
+        let heading =
+            flat.normalize_or(Vec3::new(model.z_axis.x, 0.0, model.z_axis.z).normalize_or(Vec3::Z));
         let swing_ahead = heading * stride * pattern.duty * 0.5;
         let swinging = gait.legs.iter().filter(|l| !l.planted).count();
         let mut lift_budget = (gait.legs.len() / 2).max(1).saturating_sub(swinging);
@@ -290,7 +362,11 @@ pub(super) fn walk(
         for (i, leg) in gait.legs.iter_mut().enumerate() {
             // Its resting place on the ground now, and where it would land from a swing.
             // Standing where the clip stands it (foot locking), or where the rest pose does.
-            let rest = model.transform_point3(if gait.follow_clip { clip[leg.tip].w_axis.truncate() } else { leg.rest });
+            let rest = model.transform_point3(if gait.follow_clip {
+                clip[leg.tip].w_axis.truncate()
+            } else {
+                leg.rest
+            });
             let lift_above = rest.y - root.y;
             let rest_ground = Vec3::new(rest.x, ground(physics, rest, root.y) + lift_above, rest.z);
             if !leg.ready {
@@ -299,12 +375,29 @@ pub(super) fn walk(
                 leg.planted = true;
                 leg.ready = true;
             }
-            let landing = if moving { rest_ground + swing_ahead } else { rest_ground };
-            let landing = Vec3::new(landing.x, ground(physics, landing, root.y) + lift_above, landing.z);
-            let phase = (gait.phase + pattern.phases.get(i).copied().unwrap_or(i as f32 / count as f32)).fract();
+            let landing = if moving {
+                rest_ground + swing_ahead
+            } else {
+                rest_ground
+            };
+            let landing = Vec3::new(
+                landing.x,
+                ground(physics, landing, root.y) + lift_above,
+                landing.z,
+            );
+            let phase = (gait.phase
+                + pattern
+                    .phases
+                    .get(i)
+                    .copied()
+                    .unwrap_or(i as f32 / count as f32))
+            .fract();
             // A foot left far behind (the walker was shoved, or teleported) can't be reached:
             // put it back under the body rather than stretch the leg after it.
-            if leg.planted && Vec2::new(leg.foot.x - rest_ground.x, leg.foot.z - rest_ground.z).length() > pattern.stride.min(stride.max(0.3) * 1.5).max(0.2) {
+            if leg.planted
+                && Vec2::new(leg.foot.x - rest_ground.x, leg.foot.z - rest_ground.z).length()
+                    > pattern.stride.min(stride.max(0.3) * 1.5).max(0.2)
+            {
                 leg.foot = landing;
             }
             if moving {
@@ -318,11 +411,13 @@ pub(super) fn walk(
                     leg.foot = landing;
                 }
                 if in_swing {
-                    leg.swing = ((phase - pattern.duty) / (1.0 - pattern.duty).max(1e-3)).clamp(0.0, 1.0);
+                    leg.swing =
+                        ((phase - pattern.duty) / (1.0 - pattern.duty).max(1e-3)).clamp(0.0, 1.0);
                 }
             } else if leg.planted {
                 // Standing: step back under the body when turned or pushed out of place.
-                let off = Vec3::new(leg.foot.x - rest_ground.x, 0.0, leg.foot.z - rest_ground.z).length();
+                let off =
+                    Vec3::new(leg.foot.x - rest_ground.x, 0.0, leg.foot.z - rest_ground.z).length();
                 if off > pattern.stride * gait.tolerance && lift_budget > 0 {
                     lift_budget -= 1;
                     leg.planted = false;
@@ -340,7 +435,11 @@ pub(super) fn walk(
             if !leg.planted {
                 let s = leg.swing;
                 let arc = (s * std::f32::consts::PI).sin();
-                let height = if moving { pattern.lift } else { pattern.lift * 0.6 };
+                let height = if moving {
+                    pattern.lift
+                } else {
+                    pattern.lift * 0.6
+                };
                 leg.foot = leg.from.lerp(landing, smooth(s)) + Vec3::Y * height * arc;
                 curl = leg.curl * arc;
             } else {
@@ -350,23 +449,33 @@ pub(super) fn walk(
             ground_sum += rest_ground.y - lift_above;
             leg.bend = curl;
             {
-                let hip = model.transform_point3(clip[leg.upper].w_axis.truncate()) + Vec3::Y * start;
+                let hip =
+                    model.transform_point3(clip[leg.upper].w_axis.truncate()) + Vec3::Y * start;
                 let point = |n: usize| model.transform_point3(clip[n].w_axis.truncate());
-                let length = point(leg.upper).distance(point(leg.lower)) + point(leg.lower).distance(point(leg.end));
+                let length = point(leg.upper).distance(point(leg.lower))
+                    + point(leg.lower).distance(point(leg.end));
                 let ankle = leg.foot + (point(leg.end) - point(leg.tip));
                 let across = Vec2::new(ankle.x - hip.x, ankle.z - hip.z).length();
                 // As straight as the clip holds it, if straighter than a comfortable stride.
                 let reach = (length * 0.97).max(point(leg.upper).distance(point(leg.end)));
                 if across < reach {
                     // Crouch a little for a long reach, never a lot: past that the foot steps.
-                    reach_drop = reach_drop.max(((hip.y - ankle.y) - (reach * reach - across * across).sqrt()).min(length * 0.06));
+                    reach_drop = reach_drop.max(
+                        ((hip.y - ankle.y) - (reach * reach - across * across).sqrt())
+                            .min(length * 0.06),
+                    );
                 }
             }
         }
 
         // The body follows the ground beneath the feet, and dips as weight comes onto a foot.
         let mean_ground = ground_sum / count as f32;
-        let settle = (mean_ground - root.y) - if moving { pattern.lift * gait.bob * dip } else { 0.0 };
+        let settle = (mean_ground - root.y)
+            - if moving {
+                pattern.lift * gait.bob * dip
+            } else {
+                0.0
+            };
         gait.body_offset += (settle - gait.body_offset) * (1.0 - (-dt * 12.0).exp());
         // Coming down for a long reach can't wait for smoothing, or the foot would slip.
         if reach_drop.is_finite() {
@@ -389,7 +498,13 @@ pub(super) fn walk(
             let want_tip = clip_tip.lerp(foot_model, gait.weight);
             let want_end = want_tip - bend * (tip - end);
             let knee = g[leg.lower].w_axis.truncate();
-            animator.reach(leg.upper, leg.lower, leg.end, want_end, knee + (want_end - end) * 0.5 + leg.pole);
+            animator.reach(
+                leg.upper,
+                leg.lower,
+                leg.end,
+                want_end,
+                knee + (want_end - end) * 0.5 + leg.pole,
+            );
             if curl != 0.0 {
                 animator.turn(leg.end, bend);
             }
@@ -430,7 +545,14 @@ mod tests {
             }
         }
         let n = names.len();
-        Arc::new(Skeleton { names, parents, rest, order: (0..n).collect(), joints: (0..n).collect(), inverse_bind: vec![Mat4::IDENTITY; n] })
+        Arc::new(Skeleton {
+            names,
+            parents,
+            rest,
+            order: (0..n).collect(),
+            joints: (0..n).collect(),
+            inverse_bind: vec![Mat4::IDENTITY; n],
+        })
     }
 
     #[test]
@@ -438,18 +560,32 @@ mod tests {
         let skeleton = walker();
         let mut world = World::new();
         world.insert_resource(Time::default());
-        let gait = Gait::biped(&skeleton, "", "Toe0", Pattern::new(0.0, 1.2, 0.6, &BIPED, 0.1));
+        let gait = Gait::biped(
+            &skeleton,
+            "",
+            "Toe0",
+            Pattern::new(0.0, 1.2, 0.6, &BIPED, 0.1),
+        );
         assert_eq!(gait.legs.len(), 2);
-        let entity = world.spawn((Transform::IDENTITY, gait, Animator::new(skeleton.clone(), Vec::new())));
+        let entity = world.spawn((
+            Transform::IDENTITY,
+            gait,
+            Animator::new(skeleton.clone(), Vec::new()),
+        ));
         let mut schedule = Schedule::default();
-        schedule.add_systems((|mut a: Query<&mut Animator>| {
-            for mut a in &mut a {
-                a.update(1.0 / 60.0);
-            }
-        }, walk));
+        schedule.add_systems((
+            |mut a: Query<&mut Animator>| {
+                for mut a in &mut a {
+                    a.update(1.0 / 60.0);
+                }
+            },
+            walk,
+        ));
         schedule.initialize(&mut world);
         let frame = |world: &mut World, schedule: &mut Schedule| {
-            world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+            world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs_f32(1.0 / 60.0));
             schedule.run(world);
         };
         // Stand still: the feet settle on the ground under the hips.
@@ -463,7 +599,11 @@ mod tests {
             t.transform_point3(a.globals()[tip].w_axis.truncate())
         };
         // The toe stands as high above the ground as it does in the rest pose.
-        assert!((toe(&world, 0).y - 0.02).abs() < 0.01, "left toe at {}", toe(&world, 0));
+        assert!(
+            (toe(&world, 0).y - 0.02).abs() < 0.01,
+            "left toe at {}",
+            toe(&world, 0)
+        );
 
         // Walk forward at 1.2 m/s for three seconds, watching the feet.
         let mut planted_drift: f32 = 0.0;
@@ -485,13 +625,20 @@ mod tests {
                 *last = Some(planted.then_some(p));
             }
         }
-        assert!(planted_drift < 0.01, "a planted foot slid {planted_drift} m");
+        assert!(
+            planted_drift < 0.01,
+            "a planted foot slid {planted_drift} m"
+        );
         assert!(swings >= 4, "only {swings} steps in 3 s");
         assert!(highest > 0.05 && highest < 0.2, "feet lifted {highest} m");
         // And it kept up: the feet are near the body, not left behind.
         let body = world.get::<Transform>(entity).unwrap().translation;
         for leg in 0..2 {
-            assert!((toe(&world, leg).z - body.z).abs() < 0.8, "foot {leg} at {} with the body at {body}", toe(&world, leg));
+            assert!(
+                (toe(&world, leg).z - body.z).abs() < 0.8,
+                "foot {leg} at {} with the body at {body}",
+                toe(&world, leg)
+            );
         }
     }
 }

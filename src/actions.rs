@@ -28,13 +28,24 @@ use glam::Vec2;
 use crate::{
     ecs::{Res, ResMut},
     input::{key_named, ButtonInput, KeyCode, MouseButton},
+    touch::{Swipe, Touches},
 };
 
-/// A key or a mouse button: what an action can be bound to.
+/// What an action can be bound to: a key, a mouse button, or what a finger does on a
+/// screen. A swipe or a tap is over in the frame it happens: it presses its action for that
+/// frame, as a key struck and let go at once would.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Binding {
     Key(KeyCode),
     Mouse(MouseButton),
+    Swipe(Swipe),
+    Tap,
+}
+
+impl From<Swipe> for Binding {
+    fn from(way: Swipe) -> Self {
+        Self::Swipe(way)
+    }
 }
 
 impl From<KeyCode> for Binding {
@@ -61,13 +72,26 @@ impl Binding {
             Self::Mouse(MouseButton::Back) => "MouseBack".into(),
             Self::Mouse(MouseButton::Forward) => "MouseForward".into(),
             Self::Mouse(MouseButton::Other(number)) => format!("Mouse{number}"),
+            Self::Swipe(way) => format!("Swipe{way:?}"),
+            Self::Tap => "Tap".into(),
         }
     }
 
     /// The binding with that name, if there is one.
     pub fn named(name: &str) -> Option<Self> {
         let name = name.trim();
-        if let Some(button) = name.strip_prefix("Mouse").or_else(|| name.strip_prefix("mouse")) {
+        match name.to_ascii_lowercase().as_str() {
+            "tap" => return Some(Self::Tap),
+            "swipeup" => return Some(Self::Swipe(Swipe::Up)),
+            "swipedown" => return Some(Self::Swipe(Swipe::Down)),
+            "swipeleft" => return Some(Self::Swipe(Swipe::Left)),
+            "swiperight" => return Some(Self::Swipe(Swipe::Right)),
+            _ => {}
+        }
+        if let Some(button) = name
+            .strip_prefix("Mouse")
+            .or_else(|| name.strip_prefix("mouse"))
+        {
             return Some(Self::Mouse(match button.to_ascii_lowercase().as_str() {
                 "left" => MouseButton::Left,
                 "right" => MouseButton::Right,
@@ -80,10 +104,17 @@ impl Binding {
         key_named(name).map(Self::Key)
     }
 
-    fn down(&self, keys: &ButtonInput<KeyCode>, buttons: &ButtonInput<MouseButton>) -> bool {
+    fn down(
+        &self,
+        keys: &ButtonInput<KeyCode>,
+        buttons: &ButtonInput<MouseButton>,
+        touches: Option<&Touches>,
+    ) -> bool {
         match self {
             Self::Key(key) => keys.pressed(*key),
             Self::Mouse(button) => buttons.pressed(*button),
+            Self::Swipe(way) => touches.is_some_and(|touches| touches.swiped() == Some(*way)),
+            Self::Tap => touches.is_some_and(|touches| touches.tapped().is_some()),
         }
     }
 }
@@ -106,7 +137,10 @@ pub struct Actions {
 impl Actions {
     /// Binds an action to a key or a mouse button, besides whatever it is bound to already.
     pub fn bind(&mut self, action: &str, to: impl Into<Binding>) -> &mut Self {
-        let (bindings, to) = (self.buttons.entry(action.to_owned()).or_default(), to.into());
+        let (bindings, to) = (
+            self.buttons.entry(action.to_owned()).or_default(),
+            to.into(),
+        );
         if !bindings.contains(&to) {
             bindings.push(to);
         }
@@ -115,8 +149,16 @@ impl Actions {
 
     /// Binds an axis to a pair: `toward_less` pulls it to -1, `toward_more` to 1, and both
     /// or neither leave it at nought. An axis may have several pairs.
-    pub fn bind_axis(&mut self, axis: &str, toward_less: impl Into<Binding>, toward_more: impl Into<Binding>) -> &mut Self {
-        let (pairs, pair) = (self.axes.entry(axis.to_owned()).or_default(), (toward_less.into(), toward_more.into()));
+    pub fn bind_axis(
+        &mut self,
+        axis: &str,
+        toward_less: impl Into<Binding>,
+        toward_more: impl Into<Binding>,
+    ) -> &mut Self {
+        let (pairs, pair) = (
+            self.axes.entry(axis.to_owned()).or_default(),
+            (toward_less.into(), toward_more.into()),
+        );
         if !pairs.contains(&pair) {
             pairs.push(pair);
         }
@@ -142,7 +184,10 @@ impl Actions {
 
     /// The actions there are, and the axes, in the order of their names.
     pub fn names(&self) -> (Vec<&str>, Vec<&str>) {
-        (self.buttons.keys().map(String::as_str).collect(), self.axes.keys().map(String::as_str).collect())
+        (
+            self.buttons.keys().map(String::as_str).collect(),
+            self.axes.keys().map(String::as_str).collect(),
+        )
     }
 
     /// Whether the action is held down.
@@ -190,11 +235,30 @@ impl Actions {
 
     /// Brings what is pressed up to date with the keys and buttons, once a frame.
     pub fn update(&mut self, keys: &ButtonInput<KeyCode>, buttons: &ButtonInput<MouseButton>) {
+        self.update_with(keys, buttons, None);
+    }
+
+    /// The same, with what fingers have done on a screen as well.
+    pub fn update_with(
+        &mut self,
+        keys: &ButtonInput<KeyCode>,
+        buttons: &ButtonInput<MouseButton>,
+        touches: Option<&Touches>,
+    ) {
         self.went_down.clear();
         self.went_up.clear();
         if let Some(action) = self.hearing.clone() {
             // The first thing newly pressed is the action's from now on.
-            let pressed = keys.get_just_pressed().next().map(|key| Binding::Key(*key)).or_else(|| buttons.get_just_pressed().next().map(|button| Binding::Mouse(*button)));
+            let pressed = keys
+                .get_just_pressed()
+                .next()
+                .map(|key| Binding::Key(*key))
+                .or_else(|| {
+                    buttons
+                        .get_just_pressed()
+                        .next()
+                        .map(|button| Binding::Mouse(*button))
+                });
             if let Some(binding) = pressed {
                 self.buttons.insert(action, vec![binding]);
                 self.hearing = None;
@@ -205,7 +269,9 @@ impl Actions {
             return;
         }
         for (action, bindings) in &self.buttons {
-            let now = bindings.iter().any(|binding| binding.down(keys, buttons));
+            let now = bindings
+                .iter()
+                .any(|binding| binding.down(keys, buttons, touches));
             match (now, self.down.contains(action)) {
                 (true, false) => {
                     self.down.insert(action.clone());
@@ -219,14 +285,25 @@ impl Actions {
             }
         }
         // An action unbound while it was held is let go.
-        let gone: Vec<String> = self.down.iter().filter(|action| !self.buttons.contains_key(*action)).cloned().collect();
+        let gone: Vec<String> = self
+            .down
+            .iter()
+            .filter(|action| !self.buttons.contains_key(*action))
+            .cloned()
+            .collect();
         for action in gone {
             self.down.remove(&action);
             self.went_up.insert(action);
         }
         self.values.clear();
         for (axis, pairs) in &self.axes {
-            let pull: f32 = pairs.iter().map(|(less, more)| more.down(keys, buttons) as i32 as f32 - less.down(keys, buttons) as i32 as f32).sum();
+            let pull: f32 = pairs
+                .iter()
+                .map(|(less, more)| {
+                    more.down(keys, buttons, touches) as i32 as f32
+                        - less.down(keys, buttons, touches) as i32 as f32
+                })
+                .sum();
             self.values.insert(axis.clone(), pull.clamp(-1.0, 1.0));
         }
     }
@@ -240,7 +317,10 @@ impl Actions {
             text += &format!("{action} = {}\n", names.join(", "));
         }
         for (axis, pairs) in &self.axes {
-            let names: Vec<String> = pairs.iter().map(|(less, more)| format!("{}/{}", less.name(), more.name())).collect();
+            let names: Vec<String> = pairs
+                .iter()
+                .map(|(less, more)| format!("{}/{}", less.name(), more.name()))
+                .collect();
             text += &format!("{axis} = {}\n", names.join(", "));
         }
         text
@@ -262,17 +342,33 @@ impl Actions {
             if name.is_empty() {
                 return Err(wrong("no name before `=`"));
             }
-            let known = |part: &str| Binding::named(part).ok_or_else(|| wrong(&format!("`{}` is not a key or a mouse button", part.trim())));
-            let parts: Vec<&str> = bound.split(',').map(str::trim).filter(|part| !part.is_empty()).collect();
+            let known = |part: &str| {
+                Binding::named(part).ok_or_else(|| {
+                    wrong(&format!("`{}` is not a key or a mouse button", part.trim()))
+                })
+            };
+            let parts: Vec<&str> = bound
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
             if parts.iter().any(|part| part.contains('/')) {
                 let mut pairs = Vec::new();
                 for part in parts {
-                    let (less, more) = part.split_once('/').ok_or_else(|| wrong("an axis is pairs, each `Less/More`"))?;
+                    let (less, more) = part
+                        .split_once('/')
+                        .ok_or_else(|| wrong("an axis is pairs, each `Less/More`"))?;
                     pairs.push((known(less)?, known(more)?));
                 }
                 axes.push((name.to_owned(), pairs));
             } else {
-                buttons.push((name.to_owned(), parts.into_iter().map(known).collect::<Result<Vec<_>, _>>()?));
+                buttons.push((
+                    name.to_owned(),
+                    parts
+                        .into_iter()
+                        .map(known)
+                        .collect::<Result<Vec<_>, _>>()?,
+                ));
             }
         }
         for (name, bindings) in buttons {
@@ -295,7 +391,9 @@ impl Actions {
     /// leaves things as they are and is no error: the player has chosen nothing yet.
     pub fn load(&mut self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
         match std::fs::read_to_string(&path) {
-            Ok(text) => self.read_text(&text).map_err(|why| format!("{}: {why}", path.as_ref().display())),
+            Ok(text) => self
+                .read_text(&text)
+                .map_err(|why| format!("{}: {why}", path.as_ref().display())),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(format!("{}: {err}", path.as_ref().display())),
         }
@@ -304,8 +402,13 @@ impl Actions {
 
 /// Brings the actions up to date with the frame's keys and buttons, before the game reads
 /// them.
-pub(crate) fn update_actions(mut actions: ResMut<Actions>, keys: Res<ButtonInput<KeyCode>>, buttons: Res<ButtonInput<MouseButton>>) {
-    actions.update(&keys, &buttons);
+pub(crate) fn update_actions(
+    mut actions: ResMut<Actions>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    touches: Option<Res<Touches>>,
+) {
+    actions.update_with(&keys, &buttons, touches.as_deref());
 }
 
 #[cfg(test)]
@@ -320,8 +423,15 @@ mod tests {
     fn an_action_is_pressed_by_any_of_what_it_is_bound_to() {
         let (mut keys, mut buttons) = inputs();
         let mut actions = Actions::default();
-        actions.bind("fire", KeyCode::Space).bind("fire", MouseButton::Left).bind("fire", KeyCode::Space);
-        assert_eq!(actions.bindings("fire").len(), 2, "the same key twice is once");
+        actions
+            .bind("fire", KeyCode::Space)
+            .bind("fire", MouseButton::Left)
+            .bind("fire", KeyCode::Space);
+        assert_eq!(
+            actions.bindings("fire").len(),
+            2,
+            "the same key twice is once"
+        );
         actions.update(&keys, &buttons);
         assert!(!actions.pressed("fire") && !actions.pressed("nothing of the name"));
 
@@ -334,7 +444,11 @@ mod tests {
         actions.update(&keys, &buttons);
         keys.release(KeyCode::Space);
         actions.update(&keys, &buttons);
-        assert!(actions.pressed("fire") && !actions.just_pressed("fire") && !actions.just_released("fire"));
+        assert!(
+            actions.pressed("fire")
+                && !actions.just_pressed("fire")
+                && !actions.just_released("fire")
+        );
         buttons.release(MouseButton::Left);
         actions.update(&keys, &buttons);
         assert!(!actions.pressed("fire") && actions.just_released("fire"));
@@ -346,11 +460,20 @@ mod tests {
     fn an_axis_is_pulled_each_way_and_two_make_a_direction_no_longer_than_one() {
         let (mut keys, buttons) = inputs();
         let mut actions = Actions::default();
-        actions.bind_axis("across", KeyCode::KeyA, KeyCode::KeyD).bind_axis("across", KeyCode::ArrowLeft, KeyCode::ArrowRight);
+        actions
+            .bind_axis("across", KeyCode::KeyA, KeyCode::KeyD)
+            .bind_axis("across", KeyCode::ArrowLeft, KeyCode::ArrowRight);
         actions.bind_axis("along", KeyCode::KeyS, KeyCode::KeyW);
         keys.press(KeyCode::KeyD);
         actions.update(&keys, &buttons);
-        assert_eq!((actions.value("across"), actions.value("along"), actions.value("no such")), (1.0, 0.0, 0.0));
+        assert_eq!(
+            (
+                actions.value("across"),
+                actions.value("along"),
+                actions.value("no such")
+            ),
+            (1.0, 0.0, 0.0)
+        );
         // Both of a pair is neither; two pairs the same way are still one.
         keys.press(KeyCode::KeyA);
         actions.update(&keys, &buttons);
@@ -368,7 +491,9 @@ mod tests {
     fn an_action_is_given_the_next_key_pressed() {
         let (mut keys, mut buttons) = inputs();
         let mut actions = Actions::default();
-        actions.bind("jump", KeyCode::Space).bind("fire", MouseButton::Left);
+        actions
+            .bind("jump", KeyCode::Space)
+            .bind("fire", MouseButton::Left);
         keys.press(KeyCode::Space);
         actions.update(&keys, &buttons);
         keys.clear();
@@ -382,7 +507,10 @@ mod tests {
         // The key chosen is the action's, and does not press it in the frame it is chosen.
         keys.press(KeyCode::KeyJ);
         actions.update(&keys, &buttons);
-        assert_eq!((actions.bindings("jump"), actions.rebinding()), (&[Binding::Key(KeyCode::KeyJ)][..], None));
+        assert_eq!(
+            (actions.bindings("jump"), actions.rebinding()),
+            (&[Binding::Key(KeyCode::KeyJ)][..], None)
+        );
         assert!(!actions.pressed("jump"));
         keys.clear();
         actions.update(&keys, &buttons);
@@ -391,10 +519,16 @@ mod tests {
         actions.rebind("jump");
         buttons.press(MouseButton::Right);
         actions.update(&keys, &buttons);
-        assert_eq!(actions.bindings("jump"), [Binding::Mouse(MouseButton::Right)]);
+        assert_eq!(
+            actions.bindings("jump"),
+            [Binding::Mouse(MouseButton::Right)]
+        );
         actions.rebind("fire");
         actions.cancel_rebind();
-        assert_eq!(actions.bindings("fire"), [Binding::Mouse(MouseButton::Left)]);
+        assert_eq!(
+            actions.bindings("fire"),
+            [Binding::Mouse(MouseButton::Left)]
+        );
     }
 
     #[test]
@@ -403,12 +537,20 @@ mod tests {
         #[derive(Default)]
         struct Jumps(u32);
         let mut app = App::new();
-        app.add_plugins(crate::time::TimePlugin).add_plugins(crate::input::InputPlugin);
-        app.init_resource::<Jumps>().add_systems(Stage::Update, |actions: Res<Actions>, mut jumps: ResMut<Jumps>| {
-            jumps.0 += actions.just_pressed("jump") as u32;
-        });
-        app.world.resource_mut::<Actions>().bind("jump", KeyCode::Space);
-        app.world.resource_mut::<crate::input::InjectedInput>().tap(KeyCode::Space, 3);
+        app.add_plugins(crate::time::TimePlugin)
+            .add_plugins(crate::input::InputPlugin);
+        app.init_resource::<Jumps>().add_systems(
+            Stage::Update,
+            |actions: Res<Actions>, mut jumps: ResMut<Jumps>| {
+                jumps.0 += actions.just_pressed("jump") as u32;
+            },
+        );
+        app.world
+            .resource_mut::<Actions>()
+            .bind("jump", KeyCode::Space);
+        app.world
+            .resource_mut::<crate::input::InjectedInput>()
+            .tap(KeyCode::Space, 3);
         for _ in 0..6 {
             app.update();
         }
@@ -418,23 +560,101 @@ mod tests {
     }
 
     #[test]
+    fn a_finger_presses_an_action_as_a_key_does() {
+        use crate::app::{App, Stage};
+        #[derive(Default)]
+        struct Did(Vec<&'static str>);
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin)
+            .add_plugins(crate::input::InputPlugin);
+        app.init_resource::<Did>().add_systems(
+            Stage::Update,
+            |actions: Res<Actions>, mut did: ResMut<Did>| {
+                did.0.extend(
+                    ["up", "left", "fire"]
+                        .into_iter()
+                        .filter(|action| actions.just_pressed(action)),
+                );
+            },
+        );
+        {
+            let mut actions = app.world.resource_mut::<Actions>();
+            actions
+                .bind("up", KeyCode::KeyW)
+                .bind("up", Swipe::Up)
+                .bind("left", Swipe::Left)
+                .bind("fire", Binding::Tap);
+        }
+        // A finger drawn up the screen over three frames, then one put down and lifted, then
+        // one drawn to the left.
+        let mut fingers = app.world.resource_mut::<crate::input::InjectedInput>();
+        fingers.swipe(Vec2::new(300.0, 500.0), Vec2::new(305.0, 380.0), 3);
+        for _ in 0..5 {
+            app.update();
+        }
+        app.world
+            .resource_mut::<crate::input::InjectedInput>()
+            .swipe(Vec2::new(100.0, 100.0), Vec2::new(100.0, 100.0), 1);
+        for _ in 0..3 {
+            app.update();
+        }
+        app.world
+            .resource_mut::<crate::input::InjectedInput>()
+            .swipe(Vec2::new(400.0, 300.0), Vec2::new(300.0, 310.0), 2);
+        for _ in 0..4 {
+            app.update();
+        }
+        // Each pressed its action once, for the frame it happened, and no longer.
+        assert_eq!(app.world.resource::<Did>().0, ["up", "fire", "left"]);
+        assert!(!app.world.resource::<Actions>().pressed("up"));
+        // And they are written down and read back as keys are.
+        let text = app.world.resource::<Actions>().to_text();
+        assert_eq!(text, "fire = Tap\nleft = SwipeLeft\nup = KeyW, SwipeUp\n");
+        let mut read = Actions::default();
+        read.read_text(&text).unwrap();
+        assert_eq!(read.to_text(), text);
+    }
+
+    #[test]
     fn bindings_are_written_out_and_read_back() {
         let mut actions = Actions::default();
-        actions.bind("jump", KeyCode::Space).bind("jump", MouseButton::Other(7)).bind("fire", MouseButton::Left);
-        actions.bind_axis("strafe", KeyCode::KeyA, KeyCode::KeyD).bind_axis("strafe", KeyCode::ArrowLeft, KeyCode::ArrowRight);
+        actions
+            .bind("jump", KeyCode::Space)
+            .bind("jump", MouseButton::Other(7))
+            .bind("fire", MouseButton::Left);
+        actions
+            .bind_axis("strafe", KeyCode::KeyA, KeyCode::KeyD)
+            .bind_axis("strafe", KeyCode::ArrowLeft, KeyCode::ArrowRight);
         let text = actions.to_text();
-        assert_eq!(text, "fire = MouseLeft\njump = Space, Mouse7\nstrafe = KeyA/KeyD, ArrowLeft/ArrowRight\n");
+        assert_eq!(
+            text,
+            "fire = MouseLeft\njump = Space, Mouse7\nstrafe = KeyA/KeyD, ArrowLeft/ArrowRight\n"
+        );
         let mut read = Actions::default();
         read.bind("crouch", KeyCode::KeyC);
-        read.read_text(&format!("# the player's own\n\n{text}")).unwrap();
-        assert_eq!(read.to_text(), format!("crouch = KeyC\n{text}"), "what the text does not name is left");
+        read.read_text(&format!("# the player's own\n\n{text}"))
+            .unwrap();
+        assert_eq!(
+            read.to_text(),
+            format!("crouch = KeyC\n{text}"),
+            "what the text does not name is left"
+        );
         // A player's file with a mistake in it is told of and changes nothing.
         let wrong = read.read_text("jump = KeyJ\nfire = Trigger").unwrap_err();
-        assert!(wrong.contains("line 2") && wrong.contains("Trigger"), "{wrong}");
+        assert!(
+            wrong.contains("line 2") && wrong.contains("Trigger"),
+            "{wrong}"
+        );
         assert_eq!(read.bindings("jump").len(), 2);
-        assert!(read.read_text("no equals sign").is_err() && read.read_text("strafe = KeyA/KeyD, KeyQ").is_err());
+        assert!(
+            read.read_text("no equals sign").is_err()
+                && read.read_text("strafe = KeyA/KeyD, KeyQ").is_err()
+        );
         // A file that is not there is a player who has chosen nothing.
         assert!(read.load("no/such/bindings.txt").is_ok());
-        assert!(Binding::named("mouseleft") == Some(Binding::Mouse(MouseButton::Left)) && Binding::named("space") == Some(Binding::Key(KeyCode::Space)));
+        assert!(
+            Binding::named("mouseleft") == Some(Binding::Mouse(MouseButton::Left))
+                && Binding::named("space") == Some(Binding::Key(KeyCode::Space))
+        );
     }
 }

@@ -10,12 +10,7 @@
 
 use std::collections::HashMap;
 
-use super::{
-    gpu::Gpu,
-    post::PostRenderer,
-    taa::Taa,
-    Camera, Offscreen, RenderFrame,
-};
+use super::{gpu::Gpu, post::PostRenderer, taa::Taa, Camera, Offscreen, RenderFrame};
 use crate::{
     app::{App, Stage},
     ecs::{Component, Entity, World},
@@ -75,7 +70,9 @@ impl ViewState {
         std::mem::swap(&mut gpu.surface, &mut self.surface);
         std::mem::swap(world.resource_mut::<Taa>(), &mut self.taa);
         std::mem::swap(world.resource_mut::<RenderFrame>(), &mut self.frame);
-        world.resource_mut::<PostRenderer>().swap_bloom(&mut self.bloom);
+        world
+            .resource_mut::<PostRenderer>()
+            .swap_bloom(&mut self.bloom);
         let theirs = world.remove_resource::<Offscreen>();
         if let Some(mine) = self.offscreen.take() {
             world.insert_resource(mine);

@@ -42,8 +42,11 @@ fn halve(image: &Image) -> Image {
     for y in 0..nh {
         for x in 0..nw {
             for c in 0..4 {
-                let at = |dx: usize, dy: usize| image.data[((y * 2 + dy) * w + x * 2 + dx) * 4 + c] as u32;
-                data[(y * nw + x) * 4 + c] = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                let at = |dx: usize, dy: usize| {
+                    image.data[((y * 2 + dy) * w + x * 2 + dx) * 4 + c] as u32
+                };
+                data[(y * nw + x) * 4 + c] =
+                    ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
             }
         }
     }
@@ -77,8 +80,6 @@ fn scan(name: &str, with_height: bool) -> anyhow::Result<Scan> {
     })
 }
 
-
-
 /// Rounds each sett into a dome. The scan's stones are nearly flat-topped; street setts are
 /// worn into rounded crowns between deep joints. The joints are found in the height map, each
 /// texel's distance to the nearest joint is measured, the height becomes a rounded profile over
@@ -93,23 +94,38 @@ fn dome(scan: &mut Scan, tile: f32, height_scale: f32) {
     let mut sorted: Vec<u8> = (0..w * h).map(|i| height.data[i * 4]).collect();
     sorted.sort_unstable();
     let joint = sorted[sorted.len() / 3] as f32 / 255.0;
-    let original: Vec<f32> = (0..w * h).map(|i| height.data[i * 4] as f32 / 255.0).collect();
+    let original: Vec<f32> = (0..w * h)
+        .map(|i| height.data[i * 4] as f32 / 255.0)
+        .collect();
 
     // Chamfer distance to the nearest joint, in texels, wrapping round (the texture tiles).
     let far = 1e6f32;
-    let mut d: Vec<f32> = original.iter().map(|&v| if v <= joint { 0.0 } else { far }).collect();
-    let idx = |x: isize, y: isize| (y.rem_euclid(h as isize) as usize) * w + x.rem_euclid(w as isize) as usize;
+    let mut d: Vec<f32> = original
+        .iter()
+        .map(|&v| if v <= joint { 0.0 } else { far })
+        .collect();
+    let idx = |x: isize, y: isize| {
+        (y.rem_euclid(h as isize) as usize) * w + x.rem_euclid(w as isize) as usize
+    };
     let (a, b) = (1.0f32, std::f32::consts::SQRT_2);
     for _ in 0..2 {
         for y in 0..h as isize {
             for x in 0..w as isize {
-                let v = d[idx(x, y)].min(d[idx(x - 1, y)] + a).min(d[idx(x, y - 1)] + a).min(d[idx(x - 1, y - 1)] + b).min(d[idx(x + 1, y - 1)] + b);
+                let v = d[idx(x, y)]
+                    .min(d[idx(x - 1, y)] + a)
+                    .min(d[idx(x, y - 1)] + a)
+                    .min(d[idx(x - 1, y - 1)] + b)
+                    .min(d[idx(x + 1, y - 1)] + b);
                 d[idx(x, y)] = v;
             }
         }
         for y in (0..h as isize).rev() {
             for x in (0..w as isize).rev() {
-                let v = d[idx(x, y)].min(d[idx(x + 1, y)] + a).min(d[idx(x, y + 1)] + a).min(d[idx(x + 1, y + 1)] + b).min(d[idx(x - 1, y + 1)] + b);
+                let v = d[idx(x, y)]
+                    .min(d[idx(x + 1, y)] + a)
+                    .min(d[idx(x, y + 1)] + a)
+                    .min(d[idx(x + 1, y + 1)] + b)
+                    .min(d[idx(x - 1, y + 1)] + b);
                 d[idx(x, y)] = v;
             }
         }
@@ -143,7 +159,11 @@ fn dome(scan: &mut Scan, tile: f32, height_scale: f32) {
             }
         }
     }
-    let domed: Vec<f32> = smooth.iter().zip(&original).map(|(&c, &o)| (c * 0.8 + o * 0.2).clamp(0.0, 1.0)).collect();
+    let domed: Vec<f32> = smooth
+        .iter()
+        .zip(&original)
+        .map(|(&c, &o)| (c * 0.8 + o * 0.2).clamp(0.0, 1.0))
+        .collect();
     for (i, v) in domed.iter().enumerate() {
         let byte = (v * 255.0 + 0.5) as u8;
         height.data[i * 4..i * 4 + 3].copy_from_slice(&[byte, byte, byte]);
@@ -158,8 +178,14 @@ fn dome(scan: &mut Scan, tile: f32, height_scale: f32) {
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            let dx = (domed[idx(x as isize + 1, y as isize)] - domed[idx(x as isize - 1, y as isize)]) * 0.5 * slope;
-            let dy = (domed[idx(x as isize, y as isize + 1)] - domed[idx(x as isize, y as isize - 1)]) * 0.5 * slope;
+            let dx = (domed[idx(x as isize + 1, y as isize)]
+                - domed[idx(x as isize - 1, y as isize)])
+                * 0.5
+                * slope;
+            let dy = (domed[idx(x as isize, y as isize + 1)]
+                - domed[idx(x as isize, y as isize - 1)])
+                * 0.5
+                * slope;
             let px = &mut normal.data[i * 4..i * 4 + 3];
             // Stored as OpenGL maps are: red along +u, green up the image (against rows).
             let nx = px[0] as f32 / 127.5 - 1.0 - dx;
@@ -237,7 +263,10 @@ pub fn load_all(images: &mut Assets<Image>) -> anyhow::Result<Palette> {
     ];
     // Decoding 4K scans is the slow part; do them side by side.
     let mut scans: Vec<Scan> = std::thread::scope(|s| {
-        let jobs: Vec<_> = names.iter().map(|(n, h)| s.spawn(move || scan(n, *h))).collect();
+        let jobs: Vec<_> = names
+            .iter()
+            .map(|(n, h)| s.spawn(move || scan(n, *h)))
+            .collect();
         jobs.into_iter()
             .map(|j| j.join().expect("texture loader panicked"))
             .collect::<anyhow::Result<_>>()
@@ -261,9 +290,15 @@ pub fn load_all(images: &mut Assets<Image>) -> anyhow::Result<Palette> {
     wet(&mut scans[0]);
     let mut scans = scans.drain(..);
     // Years of soot, rain and street mud on everything, some surfaces more than others.
-    let weathered = |m: Material, amount: f32| Material { weathering: amount, ..m };
+    let weathered = |m: Material, amount: f32| Material {
+        weathering: amount,
+        ..m
+    };
     // Setts stand proud of deep joints; after the morning's rain, water still lies in the hollows.
-    let cobbles = Material { puddles: 0.8, ..weathered(textured(scans.next().unwrap(), 0.05), 0.9) };
+    let cobbles = Material {
+        puddles: 0.8,
+        ..weathered(textured(scans.next().unwrap(), 0.05), 0.9)
+    };
     let ashlar = weathered(textured(scans.next().unwrap(), 0.04), 1.4);
     let plaster = weathered(textured(scans.next().unwrap(), 0.012), 1.6);
     let wood = weathered(textured(scans.next().unwrap(), 0.0), 0.5);
@@ -271,8 +306,15 @@ pub fn load_all(images: &mut Assets<Image>) -> anyhow::Result<Palette> {
     let slate = weathered(textured(scans.next().unwrap(), 0.03), 0.6);
     let brick = weathered(textured(scans.next().unwrap(), 0.0), 1.2);
     // Canvas for awnings: linen, faded and sooty.
-    let canvas = Material { roughness: 1.0, double_sided: true, ..weathered(textured(scans.next().unwrap(), 0.0), 1.3) };
-    let cobbles = Material { color: Color::rgb(1.08, 1.0, 0.9), ..cobbles };
+    let canvas = Material {
+        roughness: 1.0,
+        double_sided: true,
+        ..weathered(textured(scans.next().unwrap(), 0.0), 1.3)
+    };
+    let cobbles = Material {
+        color: Color::rgb(1.08, 1.0, 0.9),
+        ..cobbles
+    };
     let decals = crate::decals::make(images);
     Ok(Palette {
         decals,
@@ -298,7 +340,10 @@ pub fn load_all(images: &mut Assets<Image>) -> anyhow::Result<Palette> {
         brick,
         canvas,
         // Blue-grey slate, darkened by weather.
-        slate: Material { color: Color::rgb(0.36, 0.38, 0.43), ..slate },
+        slate: Material {
+            color: Color::rgb(0.36, 0.38, 0.43),
+            ..slate
+        },
         // Old crown glass: nearly black straight on, a mirror at a glance.
         glass: Material {
             color: Color::rgb(0.012, 0.014, 0.016),

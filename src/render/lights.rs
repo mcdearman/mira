@@ -33,7 +33,12 @@ impl crate::ecs::Component for PointLight {}
 
 impl Default for PointLight {
     fn default() -> Self {
-        Self { color: Color::WHITE, intensity: 4.0, range: 8.0, shadows: false }
+        Self {
+            color: Color::WHITE,
+            intensity: 4.0,
+            range: 8.0,
+            shadows: false,
+        }
     }
 }
 
@@ -59,7 +64,14 @@ impl crate::ecs::Component for SpotLight {}
 
 impl Default for SpotLight {
     fn default() -> Self {
-        Self { color: Color::WHITE, intensity: 8.0, range: 12.0, inner: 0.35, outer: 0.5, shadows: false }
+        Self {
+            color: Color::WHITE,
+            intensity: 8.0,
+            range: 12.0,
+            inner: 0.35,
+            outer: 0.5,
+            shadows: false,
+        }
     }
 }
 
@@ -149,7 +161,14 @@ pub(crate) fn slice(depth: f32) -> u32 {
 pub(crate) const SHADOWED: usize = 16;
 /// The six ways a point light's maps look, in the order the shader takes them in: along x and
 /// against it, then y, then z. With each, which way is up in it.
-const FACES: [(Vec3, Vec3); 6] = [(Vec3::X, Vec3::Y), (Vec3::NEG_X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::NEG_Y, Vec3::Z), (Vec3::Z, Vec3::Y), (Vec3::NEG_Z, Vec3::Y)];
+const FACES: [(Vec3, Vec3); 6] = [
+    (Vec3::X, Vec3::Y),
+    (Vec3::NEG_X, Vec3::Y),
+    (Vec3::Y, Vec3::Z),
+    (Vec3::NEG_Y, Vec3::Z),
+    (Vec3::Z, Vec3::Y),
+    (Vec3::NEG_Z, Vec3::Y),
+];
 
 /// Which of a point light's six maps a direction from it falls in: the one that looks along
 /// the axis the direction is longest on. The same sum as in `light_visibility` in `pbr.wgsl`.
@@ -157,9 +176,17 @@ const FACES: [(Vec3, Vec3); 6] = [(Vec3::X, Vec3::Y), (Vec3::NEG_X, Vec3::Y), (V
 fn face(direction: Vec3) -> usize {
     let size = direction.abs();
     if size.x >= size.y && size.x >= size.z {
-        if direction.x >= 0.0 { 0 } else { 1 }
+        if direction.x >= 0.0 {
+            0
+        } else {
+            1
+        }
     } else if size.y >= size.z {
-        if direction.y >= 0.0 { 2 } else { 3 }
+        if direction.y >= 0.0 {
+            2
+        } else {
+            3
+        }
     } else if direction.z >= 0.0 {
         4
     } else {
@@ -184,15 +211,25 @@ pub(crate) fn shadowed(lights: &mut [LocalLight], camera: Vec3) -> Vec<Mat4> {
     let mut maps = Vec::new();
     for (_, at) in casting {
         let light = &mut lights[at];
-        let looks = |toward: Vec3, up: Vec3, across: f32| Mat4::perspective_rh(across, 1.0, 0.05, light.range) * Mat4::look_at_rh(light.position, light.position + toward, up);
+        let looks = |toward: Vec3, up: Vec3, across: f32| {
+            Mat4::perspective_rh(across, 1.0, 0.05, light.range)
+                * Mat4::look_at_rh(light.position, light.position + toward, up)
+        };
         // A point light shines every way, and has a map for each of six; a little wider than
         // the quarter turn each has to take in, so that their edges overlap.
         let its: Vec<Mat4> = if light.cos_outer < -1.0 {
-            FACES.iter().map(|(toward, up)| looks(*toward, *up, std::f32::consts::FRAC_PI_2 + 0.04)).collect()
+            FACES
+                .iter()
+                .map(|(toward, up)| looks(*toward, *up, std::f32::consts::FRAC_PI_2 + 0.04))
+                .collect()
         } else {
             // A little wider than the cone, so that its edge is not the map's.
             let across = (2.0 * light.cos_outer.clamp(-1.0, 1.0).acos() + 0.1).min(3.0);
-            let up = if light.direction.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+            let up = if light.direction.y.abs() > 0.99 {
+                Vec3::Z
+            } else {
+                Vec3::Y
+            };
             vec![looks(light.direction, up, across)]
         };
         // One that there is no room left for goes without; a smaller one after it may fit.
@@ -225,7 +262,12 @@ impl LightGrid {
     /// The cells and then the numbers, end to end, as the shader reads them: one buffer,
     /// since a shader may read only so many.
     fn together(&self) -> Vec<u32> {
-        self.cells.iter().flatten().chain(&self.indices).copied().collect()
+        self.cells
+            .iter()
+            .flatten()
+            .chain(&self.indices)
+            .copied()
+            .collect()
     }
 }
 
@@ -248,14 +290,20 @@ impl LightGrid {
                 position: light.position.extend(light.range).to_array(),
                 light: light.light.extend(light.cos_outer).to_array(),
                 direction: light.direction.extend(light.cos_inner).to_array(),
-                shadow: [light.shadow.map_or(-1.0, |map| map as f32), if light.cos_outer < -1.0 { 1.0 } else { 0.0 }, 0.0, 0.0],
+                shadow: [
+                    light.shadow.map_or(-1.0, |map| map as f32),
+                    if light.cos_outer < -1.0 { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
             });
             let slices = slice(depth - reach)..=slice(depth + reach);
             // Across and down: the box about the sphere, as the picture shows it. A sphere the
             // camera stands in, or beside, may be anywhere in the picture.
             let (mut low, mut high) = ((0, 0), (across - 1, down - 1));
             if depth - reach > 1e-3 {
-                let (mut least, mut most) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN));
+                let (mut least, mut most) =
+                    (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN));
                 let mut behind = false;
                 for corner in 0..8 {
                     let offset = Vec3::new(
@@ -277,7 +325,9 @@ impl LightGrid {
                         // Wholly off to one side: in no cell, though it stays in the list.
                         continue;
                     }
-                    let cell = |place: f32, cells: u32| ((place.clamp(0.0, 0.999_999) * cells as f32) as u32).min(cells - 1);
+                    let cell = |place: f32, cells: u32| {
+                        ((place.clamp(0.0, 0.999_999) * cells as f32) as u32).min(cells - 1)
+                    };
                     low = (cell(least.x, across), cell(least.y, down));
                     high = (cell(most.x, across), cell(most.y, down));
                 }
@@ -307,7 +357,11 @@ impl LightGrid {
             indices[(cell[0] + cell[1]) as usize] = number;
             cell[1] += 1;
         }
-        Self { lights: kept, cells, indices }
+        Self {
+            lights: kept,
+            cells,
+            indices,
+        }
     }
 
     /// The numbers of the lights in the cell a point of the world falls in: what a fragment
@@ -316,8 +370,12 @@ impl LightGrid {
     fn at(&self, point: Vec3, from: &Lookout) -> &[u32] {
         let (across, down, _) = CELLS;
         let clip = from.view_proj * point.extend(1.0);
-        let place = (glam::Vec2::new(clip.x, clip.y) / clip.w.max(1e-6) * 0.5 + 0.5).clamp(glam::Vec2::ZERO, glam::Vec2::splat(0.999_999));
-        let (x, y) = ((place.x * across as f32) as u32, (place.y * down as f32) as u32);
+        let place = (glam::Vec2::new(clip.x, clip.y) / clip.w.max(1e-6) * 0.5 + 0.5)
+            .clamp(glam::Vec2::ZERO, glam::Vec2::splat(0.999_999));
+        let (x, y) = (
+            (place.x * across as f32) as u32,
+            (place.y * down as f32) as u32,
+        );
         let z = slice((point - from.camera).dot(from.forward));
         let [first, count] = self.cells[((z * down + y) * across + x) as usize];
         &self.indices[first as usize..(first + count) as usize]
@@ -336,7 +394,11 @@ pub(crate) struct LightBuffers {
 impl LightBuffers {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
-            lights: Self::make(device, "lights", 64 * std::mem::size_of::<LightRaw>() as u64),
+            lights: Self::make(
+                device,
+                "lights",
+                64 * std::mem::size_of::<LightRaw>() as u64,
+            ),
             grid: Self::make(device, "lights by cell", Self::grid_size(1024)),
             room: (64, 1024),
         }
@@ -362,7 +424,11 @@ impl LightBuffers {
         let mut fresh = false;
         if grid.lights.len() > self.room.0 {
             self.room.0 = grid.lights.len().next_power_of_two();
-            self.lights = Self::make(device, "lights", (self.room.0 * std::mem::size_of::<LightRaw>()) as u64);
+            self.lights = Self::make(
+                device,
+                "lights",
+                (self.room.0 * std::mem::size_of::<LightRaw>()) as u64,
+            );
             fresh = true;
         }
         if grid.indices.len() > self.room.1 {
@@ -382,29 +448,63 @@ mod tests {
 
     /// At the origin, looking down -z.
     fn lookout() -> Lookout {
-        Lookout { view_proj: Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.1), camera: Vec3::ZERO, forward: Vec3::NEG_Z }
+        Lookout {
+            view_proj: Mat4::perspective_infinite_reverse_rh(1.0, 16.0 / 9.0, 0.1),
+            camera: Vec3::ZERO,
+            forward: Vec3::NEG_Z,
+        }
     }
 
     fn lamp(position: Vec3, range: f32) -> LocalLight {
-        LocalLight::point(position, &PointLight { range, ..Default::default() })
+        LocalLight::point(
+            position,
+            &PointLight {
+                range,
+                ..Default::default()
+            },
+        )
     }
 
     #[test]
     fn a_light_is_found_where_it_shines_and_not_far_from_it() {
         let from = lookout();
-        let grid = LightGrid::build(&[lamp(Vec3::new(0.0, 0.0, -20.0), 3.0), lamp(Vec3::new(30.0, 0.0, -60.0), 4.0)], &from);
+        let grid = LightGrid::build(
+            &[
+                lamp(Vec3::new(0.0, 0.0, -20.0), 3.0),
+                lamp(Vec3::new(30.0, 0.0, -60.0), 4.0),
+            ],
+            &from,
+        );
         assert_eq!(grid.lights.len(), 2);
         // Anywhere inside a light's sphere, a fragment finds it.
-        for offset in [Vec3::ZERO, Vec3::new(2.9, 0.0, 0.0), Vec3::new(0.0, -2.9, 0.0), Vec3::new(0.0, 0.0, 2.9), Vec3::new(1.6, 1.6, -1.6)] {
-            assert!(grid.at(Vec3::new(0.0, 0.0, -20.0) + offset, &from).contains(&0), "at {offset}");
-            assert!(grid.at(Vec3::new(30.0, 0.0, -60.0) + offset, &from).contains(&1), "at {offset}");
+        for offset in [
+            Vec3::ZERO,
+            Vec3::new(2.9, 0.0, 0.0),
+            Vec3::new(0.0, -2.9, 0.0),
+            Vec3::new(0.0, 0.0, 2.9),
+            Vec3::new(1.6, 1.6, -1.6),
+        ] {
+            assert!(
+                grid.at(Vec3::new(0.0, 0.0, -20.0) + offset, &from)
+                    .contains(&0),
+                "at {offset}"
+            );
+            assert!(
+                grid.at(Vec3::new(30.0, 0.0, -60.0) + offset, &from)
+                    .contains(&1),
+                "at {offset}"
+            );
         }
         // Well away from both, it finds neither.
         assert!(grid.at(Vec3::new(-25.0, 0.0, -40.0), &from).is_empty());
         assert!(grid.at(Vec3::new(0.0, 0.0, -150.0), &from).is_empty());
         // And most cells hold nothing: the lights are small in a wide view.
         let empty = grid.cells.iter().filter(|cell| cell[1] == 0).count();
-        assert!(empty * 10 > grid.cells.len() * 9, "{empty} of {} cells are empty", grid.cells.len());
+        assert!(
+            empty * 10 > grid.cells.len() * 9,
+            "{empty} of {} cells are empty",
+            grid.cells.len()
+        );
     }
 
     #[test]
@@ -425,7 +525,11 @@ mod tests {
         let from = lookout();
         let grid = LightGrid::build(&[lamp(Vec3::new(0.0, 0.0, 1.0), 6.0)], &from);
         // Every cell across and down, in the slices it reaches.
-        for point in [Vec3::new(0.0, 0.0, -2.0), Vec3::new(-3.0, 1.5, -2.0), Vec3::new(3.0, -1.5, -2.0)] {
+        for point in [
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(-3.0, 1.5, -2.0),
+            Vec3::new(3.0, -1.5, -2.0),
+        ] {
             assert_eq!(grid.at(point, &from), [0]);
         }
         assert!(grid.at(Vec3::new(0.0, 0.0, -30.0), &from).is_empty());
@@ -447,9 +551,23 @@ mod tests {
 
     #[test]
     fn the_nearest_lights_that_ask_are_given_the_shadow_maps() {
-        let down = |at: Vec3, shadows: bool| LocalLight::spot(at, Vec3::NEG_Y, &SpotLight { range: 10.0, outer: 0.5, shadows, ..Default::default() });
+        let down = |at: Vec3, shadows: bool| {
+            LocalLight::spot(
+                at,
+                Vec3::NEG_Y,
+                &SpotLight {
+                    range: 10.0,
+                    outer: 0.5,
+                    shadows,
+                    ..Default::default()
+                },
+            )
+        };
         // Twenty that ask, further and further off, one that does not ask, and a point light.
-        let mut lights: Vec<LocalLight> = (0..20).rev().map(|i| down(Vec3::new(0.0, 5.0, -5.0 * i as f32), true)).collect();
+        let mut lights: Vec<LocalLight> = (0..20)
+            .rev()
+            .map(|i| down(Vec3::new(0.0, 5.0, -5.0 * i as f32), true))
+            .collect();
         lights.push(down(Vec3::new(1.0, 5.0, 0.0), false));
         lights.push(lamp(Vec3::ZERO, 5.0));
         let maps = shadowed(&mut lights, Vec3::ZERO);
@@ -458,39 +576,118 @@ mod tests {
         // not ask.
         assert_eq!(lights[19].shadow, Some(0));
         assert_eq!(lights[18].shadow, Some(1));
-        assert!(lights[0].shadow.is_none() && lights[1].shadow.is_none() && lights[20].shadow.is_none() && lights[21].shadow.is_none());
+        assert!(
+            lights[0].shadow.is_none()
+                && lights[1].shadow.is_none()
+                && lights[20].shadow.is_none()
+                && lights[21].shadow.is_none()
+        );
         // Its map takes in what is in its cone, within its reach, and not what is behind it
         // or beyond.
         let seen = |point: Vec3| {
             let clip = maps[0] * point.extend(1.0);
-            clip.w > 0.0 && clip.x.abs() <= clip.w && clip.y.abs() <= clip.w && (0.0..=clip.w).contains(&clip.z)
+            clip.w > 0.0
+                && clip.x.abs() <= clip.w
+                && clip.y.abs() <= clip.w
+                && (0.0..=clip.w).contains(&clip.z)
         };
-        assert!(seen(Vec3::new(0.0, 0.0, 0.0)) && seen(Vec3::new(2.0, 0.0, 0.0)) && seen(Vec3::new(0.0, 0.0, -2.0)));
-        assert!(!seen(Vec3::new(0.0, 8.0, 0.0)) && !seen(Vec3::new(0.0, -6.0, 0.0)) && !seen(Vec3::new(9.0, 0.0, 0.0)));
+        assert!(
+            seen(Vec3::new(0.0, 0.0, 0.0))
+                && seen(Vec3::new(2.0, 0.0, 0.0))
+                && seen(Vec3::new(0.0, 0.0, -2.0))
+        );
+        assert!(
+            !seen(Vec3::new(0.0, 8.0, 0.0))
+                && !seen(Vec3::new(0.0, -6.0, 0.0))
+                && !seen(Vec3::new(9.0, 0.0, 0.0))
+        );
         // A point light that asks has six, one for each way: whichever way a thing is from it,
         // the map chosen for that way takes the thing in.
-        let mut lantern = [LocalLight::point(Vec3::new(1.0, 2.0, 3.0), &PointLight { range: 9.0, shadows: true, ..Default::default() }), down(Vec3::new(0.0, 5.0, -4.0), true)];
+        let mut lantern = [
+            LocalLight::point(
+                Vec3::new(1.0, 2.0, 3.0),
+                &PointLight {
+                    range: 9.0,
+                    shadows: true,
+                    ..Default::default()
+                },
+            ),
+            down(Vec3::new(0.0, 5.0, -4.0), true),
+        ];
         let maps = shadowed(&mut lantern, Vec3::ZERO);
-        assert_eq!((maps.len(), lantern[0].shadow, lantern[1].shadow), (7, Some(0), Some(6)));
-        for toward in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z, Vec3::new(1.0, 0.98, 0.97), Vec3::new(-0.3, -0.9, 0.89), Vec3::new(0.2, 0.1, -0.21)] {
-            let clip = maps[face(toward)] * (lantern[0].position + toward.normalize() * 4.0).extend(1.0);
-            assert!(clip.w > 0.0 && clip.x.abs() <= clip.w && clip.y.abs() <= clip.w && (0.0..=clip.w).contains(&clip.z), "toward {toward}");
+        assert_eq!(
+            (maps.len(), lantern[0].shadow, lantern[1].shadow),
+            (7, Some(0), Some(6))
+        );
+        for toward in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+            Vec3::new(1.0, 0.98, 0.97),
+            Vec3::new(-0.3, -0.9, 0.89),
+            Vec3::new(0.2, 0.1, -0.21),
+        ] {
+            let clip =
+                maps[face(toward)] * (lantern[0].position + toward.normalize() * 4.0).extend(1.0);
+            assert!(
+                clip.w > 0.0
+                    && clip.x.abs() <= clip.w
+                    && clip.y.abs() <= clip.w
+                    && (0.0..=clip.w).contains(&clip.z),
+                "toward {toward}"
+            );
         }
         // Three of them would want eighteen maps: two are given theirs and the third is not.
-        let mut three: Vec<LocalLight> = (0..3).map(|i| LocalLight::point(Vec3::new(0.0, 0.0, -5.0 * i as f32), &PointLight { shadows: true, ..Default::default() })).collect();
+        let mut three: Vec<LocalLight> = (0..3)
+            .map(|i| {
+                LocalLight::point(
+                    Vec3::new(0.0, 0.0, -5.0 * i as f32),
+                    &PointLight {
+                        shadows: true,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
         assert_eq!(shadowed(&mut three, Vec3::ZERO).len(), 12);
         assert!(three[2].shadow.is_none());
         // And is told to the shader with the light.
-        let grid = LightGrid::build(&lights, &Lookout { camera: Vec3::new(0.0, 2.0, 30.0), ..lookout() });
-        assert!(grid.lights.iter().any(|light| light.shadow[0] == 0.0) && grid.lights.iter().any(|light| light.shadow[0] < 0.0));
+        let grid = LightGrid::build(
+            &lights,
+            &Lookout {
+                camera: Vec3::new(0.0, 2.0, 30.0),
+                ..lookout()
+            },
+        );
+        assert!(
+            grid.lights.iter().any(|light| light.shadow[0] == 0.0)
+                && grid.lights.iter().any(|light| light.shadow[0] < 0.0)
+        );
     }
 
     #[test]
     fn a_spot_lights_cone_is_kept_in_order() {
-        let spot = LocalLight::spot(Vec3::ZERO, Vec3::new(0.0, -2.0, 0.0), &SpotLight { inner: 0.9, outer: 0.4, ..Default::default() });
-        assert!(spot.cos_inner > spot.cos_outer, "the inner angle is the smaller");
+        let spot = LocalLight::spot(
+            Vec3::ZERO,
+            Vec3::new(0.0, -2.0, 0.0),
+            &SpotLight {
+                inner: 0.9,
+                outer: 0.4,
+                ..Default::default()
+            },
+        );
+        assert!(
+            spot.cos_inner > spot.cos_outer,
+            "the inner angle is the smaller"
+        );
         assert!((spot.direction.length() - 1.0).abs() < 1e-6);
         let point = lamp(Vec3::ZERO, 1.0);
-        assert!(point.cos_outer < -1.0, "every direction is inside a point light");
+        assert!(
+            point.cos_outer < -1.0,
+            "every direction is inside a point light"
+        );
     }
 }

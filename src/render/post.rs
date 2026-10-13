@@ -44,7 +44,11 @@ pub struct PostProcess {
 impl PostProcess {
     /// The size the scene is drawn at for a picture of this size: see `render_scale`.
     pub fn scene_size(&self, width: u32, height: u32) -> (u32, u32) {
-        let scale = if self.render_scale.is_finite() { self.render_scale.clamp(0.5, 1.0) } else { 1.0 };
+        let scale = if self.render_scale.is_finite() {
+            self.render_scale.clamp(0.5, 1.0)
+        } else {
+            1.0
+        };
         let of = |length: u32| ((length as f32 * scale).round() as u32).max(1);
         (of(width), of(height))
     }
@@ -174,10 +178,38 @@ impl PostRenderer {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            downsample_first: pipeline("bloom first", &source_layout, &bloom_shader, "fs_downsample_first", HDR_FORMAT, None),
-            downsample: pipeline("bloom down", &source_layout, &bloom_shader, "fs_downsample", HDR_FORMAT, None),
-            upsample: pipeline("bloom up", &source_layout, &bloom_shader, "fs_upsample", HDR_FORMAT, Some(additive)),
-            tonemap: pipeline("tonemap", &tonemap_layout, &tonemap_shader, "fs_main", gpu.config.format, None),
+            downsample_first: pipeline(
+                "bloom first",
+                &source_layout,
+                &bloom_shader,
+                "fs_downsample_first",
+                HDR_FORMAT,
+                None,
+            ),
+            downsample: pipeline(
+                "bloom down",
+                &source_layout,
+                &bloom_shader,
+                "fs_downsample",
+                HDR_FORMAT,
+                None,
+            ),
+            upsample: pipeline(
+                "bloom up",
+                &source_layout,
+                &bloom_shader,
+                "fs_upsample",
+                HDR_FORMAT,
+                Some(additive),
+            ),
+            tonemap: pipeline(
+                "tonemap",
+                &tonemap_layout,
+                &tonemap_shader,
+                "fs_main",
+                gpu.config.format,
+                None,
+            ),
             uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("post uniform"),
                 size: 80,
@@ -204,7 +236,8 @@ impl PostRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: HDR_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let views = (0..BLOOM_LEVELS)
@@ -317,7 +350,13 @@ impl PostRenderer {
         }
         for level in (0..views.len() - 1).rev() {
             let bind = source(&views[level + 1]);
-            pass(encoder, &views[level], &self.upsample, &bind, wgpu::LoadOp::Load);
+            pass(
+                encoder,
+                &views[level],
+                &self.upsample,
+                &bind,
+                wgpu::LoadOp::Load,
+            );
         }
 
         let tonemap = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {

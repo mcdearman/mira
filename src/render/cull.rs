@@ -38,7 +38,10 @@ struct ViewsRaw {
 /// Whether the card can decide what is seen: it must be able to begin an indirect draw's
 /// instances at a number of our choosing. `MIRA_CULL=cpu` keeps the processor's way.
 pub(crate) fn supported(gpu: &Gpu) -> bool {
-    gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) && std::env::var("MIRA_CULL").as_deref() != Ok("cpu")
+    gpu.device
+        .features()
+        .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        && std::env::var("MIRA_CULL").as_deref() != Ok("cpu")
 }
 
 pub(crate) struct Culler {
@@ -61,13 +64,26 @@ impl Culler {
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
             count: None,
         };
-        let (read, written) = (wgpu::BufferBindingType::Storage { read_only: true }, wgpu::BufferBindingType::Storage { read_only: false });
+        let (read, written) = (
+            wgpu::BufferBindingType::Storage { read_only: true },
+            wgpu::BufferBindingType::Storage { read_only: false },
+        );
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("culling layout"),
-            entries: &[buffer(0, read), buffer(1, read), buffer(2, wgpu::BufferBindingType::Uniform), buffer(3, written), buffer(4, written)],
+            entries: &[
+                buffer(0, read),
+                buffer(1, read),
+                buffer(2, wgpu::BufferBindingType::Uniform),
+                buffer(3, written),
+                buffer(4, written),
+            ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("culling pipeline layout"),
@@ -89,14 +105,24 @@ impl Culler {
             mapped_at_creation: false,
         });
         let room = 64;
-        Self { pipeline, layout, views, draws: Self::draws(device, room), room, bound: None, numbers: AtomicU32::new(0) }
+        Self {
+            pipeline,
+            layout,
+            views,
+            draws: Self::draws(device, room),
+            room,
+            bound: None,
+            numbers: AtomicU32::new(0),
+        }
     }
 
     fn draws(device: &wgpu::Device, room: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("draws by batch"),
             size: (VIEWS * room) as u64 * DRAW,
-            usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     }
@@ -109,9 +135,22 @@ impl Culler {
     /// The views a frame has, each with its place among them: the frame's, the cascades',
     /// and the shadow-casting lights'.
     fn views(from: &Viewpoint) -> Vec<(usize, glam::Mat4)> {
-        let cascades = from.cascades.iter().take(LIGHTS - 1).enumerate().map(|(i, matrix)| (1 + i, *matrix));
-        let lights = from.lights.iter().take(VIEWS - LIGHTS).enumerate().map(|(i, matrix)| (LIGHTS + i, *matrix));
-        std::iter::once((0, from.view_proj)).chain(cascades).chain(lights).collect()
+        let cascades = from
+            .cascades
+            .iter()
+            .take(LIGHTS - 1)
+            .enumerate()
+            .map(|(i, matrix)| (1 + i, *matrix));
+        let lights = from
+            .lights
+            .iter()
+            .take(VIEWS - LIGHTS)
+            .enumerate()
+            .map(|(i, matrix)| (LIGHTS + i, *matrix));
+        std::iter::once((0, from.view_proj))
+            .chain(cascades)
+            .chain(lights)
+            .collect()
     }
 
     /// How many numbers the list of what is seen must have room for: every view may see
@@ -124,7 +163,14 @@ impl Culler {
     /// them, each told where its stretch of the list begins, and the pass is told the
     /// view. `seen` is the list it writes, and `indices` says how many indices a mesh has
     /// once it is on the card.
-    pub(crate) fn prepare(&mut self, gpu: &Gpu, scene: &Instances, from: &Viewpoint, seen: &wgpu::Buffer, indices: impl Fn(u32) -> Option<u32>) {
+    pub(crate) fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        scene: &Instances,
+        from: &Viewpoint,
+        seen: &wgpu::Buffer,
+        indices: impl Fn(u32) -> Option<u32>,
+    ) {
         if scene.batch_numbers() > self.room {
             self.room = scene.batch_numbers().next_power_of_two();
             self.draws = Self::draws(&gpu.device, self.room);
@@ -136,16 +182,23 @@ impl Culler {
         let views = Self::views(from);
         for (view, _) in &views {
             for (key, batch, instances) in scene.batches() {
-                draws[view * self.room + batch as usize] = [indices(key.mesh()).unwrap_or(0), 0, 0, 0, first];
+                draws[view * self.room + batch as usize] =
+                    [indices(key.mesh()).unwrap_or(0), 0, 0, 0, first];
                 first += instances;
             }
         }
-        gpu.queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(&draws));
+        gpu.queue
+            .write_buffer(&self.draws, 0, bytemuck::cast_slice(&draws));
 
         let mut raw = ViewsRaw {
             camera: from.camera.extend(from.shadow_reach).to_array(),
             // Which of the views there are this frame, a bit for each.
-            counts: [LIGHTS as u32, self.room as u32, scene.numbers() as u32, views.iter().fold(0, |mask, (view, _)| mask | 1 << view)],
+            counts: [
+                LIGHTS as u32,
+                self.room as u32,
+                scene.numbers() as u32,
+                views.iter().fold(0, |mask, (view, _)| mask | 1 << view),
+            ],
             planes: [[0.0; 4]; VIEWS * 5],
         };
         for (view, matrix) in views {
@@ -153,18 +206,29 @@ impl Culler {
                 raw.planes[view * 5 + at] = normal.extend(distance).to_array();
             }
         }
-        gpu.queue.write_buffer(&self.views, 0, bytemuck::bytes_of(&raw));
-        self.numbers.store(scene.numbers() as u32, Ordering::Relaxed);
+        gpu.queue
+            .write_buffer(&self.views, 0, bytemuck::bytes_of(&raw));
+        self.numbers
+            .store(scene.numbers() as u32, Ordering::Relaxed);
 
         let made_for = (scene.generation, self.draws.size(), seen.size());
         if self.bound.as_ref().is_none_or(|(was, _)| *was != made_for) {
             fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-                wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+                wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                }
             }
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("culling"),
                 layout: &self.layout,
-                entries: &[entry(0, scene.buffer()), entry(1, scene.sights()), entry(2, &self.views), entry(3, &self.draws), entry(4, seen)],
+                entries: &[
+                    entry(0, scene.buffer()),
+                    entry(1, scene.sights()),
+                    entry(2, &self.views),
+                    entry(3, &self.draws),
+                    entry(4, seen),
+                ],
             });
             self.bound = Some((made_for, group));
         }
@@ -172,11 +236,17 @@ impl Culler {
 
     /// Records the pass.
     pub(crate) fn run(&self, encoder: &mut wgpu::CommandEncoder) {
-        let (Some((_, group)), numbers) = (&self.bound, self.numbers.load(Ordering::Relaxed)) else { return };
+        let (Some((_, group)), numbers) = (&self.bound, self.numbers.load(Ordering::Relaxed))
+        else {
+            return;
+        };
         if numbers == 0 {
             return;
         }
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("culling"), timestamp_writes: None });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("culling"),
+            timestamp_writes: None,
+        });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(numbers.div_ceil(64), 1, 1);

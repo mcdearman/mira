@@ -1,12 +1,11 @@
 mod animation;
 mod card_clock;
-mod cull;
 pub mod compose;
+mod cull;
 mod debug_lines;
 mod environment;
 pub mod frame_diff;
 pub mod gait;
-pub mod reach;
 mod gltf_scene;
 mod gpu;
 pub mod graph;
@@ -19,6 +18,7 @@ mod particles;
 mod post;
 mod probes;
 mod raytrace;
+pub mod reach;
 mod renderer;
 mod screenshot;
 mod shaders;
@@ -32,39 +32,38 @@ mod volumetric;
 
 use glam::{Mat4, Vec2, Vec3};
 
+#[cfg(test)]
+pub(crate) use animation::follow_playing;
+pub use animation::{AnimationClip, Animator, Palette, Playing, Skeleton, SkinWeights, Skinned};
+use card_clock::CardClock;
+pub use compose::{ComposeError, ShaderLibrary};
 pub use debug_lines::DebugLines;
 pub use environment::{direction_to_uv, uv_to_direction, Environment};
+pub use gait::{Gait, Leg, Pattern};
 pub use gltf_scene::{GltfPart, GltfScene, Imported};
 pub use gpu::{
-    samples,
-    main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
-    HDR_FORMAT, Multisampling, MSAA_SAMPLES,
+    main_depth_state, main_multisample, samples, Gpu, Multisampling, DEPTH_CLEAR, DEPTH_COMPARE,
+    DEPTH_FORMAT, HDR_FORMAT, MSAA_SAMPLES,
 };
-pub use compose::{ComposeError, ShaderLibrary};
-use card_clock::CardClock;
 pub use graph::{slots, Pass, PassContext, PassInfo, RenderGraph, TargetDesc};
 pub use image::{Image, Processed};
 pub use lights::{PointLight, SpotLight};
 pub use mesh::{Mesh, Mesh3d, Vertex};
 pub use particles::{Particle, ParticleEmitter, Particles, MAX_PARTICLES};
 pub use post::PostProcess;
-pub use shaders::{Install, Rebuild, Shader, ShaderReload};
-pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
-pub use animation::{AnimationClip, Animator, Palette, Playing, SkinWeights, Skeleton, Skinned};
-#[cfg(test)]
-pub(crate) use animation::follow_playing;
-pub use gait::{Gait, Leg, Pattern};
-pub use reach::{Limb, Reach};
+use probes::ProbeBaker;
 pub use probes::ProbeGrid;
-pub use volumetric::VolumetricLight;
+pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
+pub use reach::{Limb, Reach};
 pub use renderer::MeshRenderer;
 pub use screenshot::Screenshot;
+pub use shaders::{Install, Rebuild, Shader, ShaderReload};
 pub use shadow::{shadow_depth_state, CascadeData, ShadowMaps, ShadowSettings, CASCADES};
 pub use texture::TextureArray;
 pub use view::{ViewBinding, ViewMode};
 pub(crate) use views::draw as draw_extra_views;
 pub use views::{view_texture, ViewTarget};
-use probes::ProbeBaker;
+pub use volumetric::VolumetricLight;
 
 use crate::{
     app::{App, Plugin, Stage},
@@ -79,7 +78,6 @@ use crate::{
 use environment::GpuEnvironment;
 use post::PostRenderer;
 use renderer::BatchKey;
-
 
 /// Linear RGBA color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
@@ -192,7 +190,9 @@ impl Component for Surface {}
 
 impl Surface {
     pub fn new(shader: impl Into<String>) -> Self {
-        Self { shader: shader.into() }
+        Self {
+            shader: shader.into(),
+        }
     }
 }
 
@@ -520,18 +520,33 @@ struct SkyRenderer {
 }
 
 fn init_gpu(world: &mut World) {
-    let rt_settings = world.get_resource::<RayTracingSettings>().copied().unwrap_or_default();
+    let rt_settings = world
+        .get_resource::<RayTracingSettings>()
+        .copied()
+        .unwrap_or_default();
     // Whether the scene is multisampled is settled before anything is made to draw it.
     let multisampled = match std::env::var("MIRA_MSAA").as_deref() {
         Ok("0") => false,
         Ok(_) => true,
-        Err(_) => world.get_resource::<Multisampling>().copied().unwrap_or_default().0,
+        Err(_) => {
+            world
+                .get_resource::<Multisampling>()
+                .copied()
+                .unwrap_or_default()
+                .0
+        }
     };
     gpu::set_multisampling(multisampled);
     scene_targets(world.resource_mut::<RenderGraph>());
     let gpu = match world.remove_resource::<Host>() {
         // A host's device, and no window: frames go to a texture the host shows.
-        Some(host) => Gpu::hosted(host.device, host.queue, host.format, host.width, host.height),
+        Some(host) => Gpu::hosted(
+            host.device,
+            host.queue,
+            host.format,
+            host.width,
+            host.height,
+        ),
         None => {
             let window = world.resource::<Window>().handle().clone();
             let vsync = world
@@ -547,7 +562,8 @@ fn init_gpu(world: &mut World) {
     });
     // Pictures loaded by name are compressed for the card, where it can hold them so.
     // `MIRA_COMPRESS=0` leaves them as plain pixels.
-    let compress = Processed::supported(&gpu.device) && std::env::var("MIRA_COMPRESS").map_or(true, |v| v != "0");
+    let compress = Processed::supported(&gpu.device)
+        && std::env::var("MIRA_COMPRESS").map_or(true, |v| v != "0");
     if let Some(server) = world.get_resource_mut::<AssetServer>() {
         server.compress = compress;
     }
@@ -556,7 +572,8 @@ fn init_gpu(world: &mut World) {
     }
     let resolution = world.resource::<ShadowSettings>().resolution;
     let shadows = ShadowMaps::new(&gpu, resolution);
-    let gpu_environment = GpuEnvironment::new(&gpu.device, &gpu.queue, world.resource::<Environment>());
+    let gpu_environment =
+        GpuEnvironment::new(&gpu.device, &gpu.queue, world.resource::<Environment>());
     let view = ViewBinding::new(&gpu, &shadows, &gpu_environment, rt.as_ref());
     let renderer = MeshRenderer::new(&gpu, &view, &shadows);
     if rt.is_some() {
@@ -566,7 +583,10 @@ fn init_gpu(world: &mut World) {
         pipeline: sky_pipeline(&gpu, &view),
         gpu_environment,
     };
-    world.resource_mut::<ShaderReload>().0.push(rebuild_pipelines);
+    world
+        .resource_mut::<ShaderReload>()
+        .0
+        .push(rebuild_pipelines);
     world.insert_resource(PostRenderer::new(&gpu));
     world.insert_resource(taa::Taa::new(&gpu));
     world.insert_resource(skin::Skinner::new(&gpu));
@@ -594,7 +614,9 @@ fn rebuild_pipelines(world: &World) -> Option<shaders::Install> {
     Some(Box::new(move |world: &mut World| {
         world.resource_mut::<MeshRenderer>().adopt_pipelines(meshes);
         world.resource_mut::<SkyRenderer>().pipeline = sky;
-        world.resource_mut::<skin::Skinner>().adopt_pipeline(skinner);
+        world
+            .resource_mut::<skin::Skinner>()
+            .adopt_pipeline(skinner);
         // These keep nothing that can't be made again; the frame history just starts over.
         world.insert_resource(post);
         world.insert_resource(taa);
@@ -684,7 +706,9 @@ fn extract(
     // that has no such view.
     let camera = match frame.through {
         Some(camera) => cameras.get(camera),
-        None => cameras.iter().find(|(camera, _, target)| camera.active && target.is_none()),
+        None => cameras
+            .iter()
+            .find(|(camera, _, target)| camera.active && target.is_none()),
     };
     frame.has_camera = camera.is_some();
     if let Some((camera, transform, _)) = camera {
@@ -694,12 +718,17 @@ fn extract(
         frame.unjittered_view_proj = projection * view;
         frame.temporal = post.taa;
         frame.frame_index = frame.frame_index.wrapping_add(1);
-        frame.jitter = if post.taa { taa::jitter(frame.frame_index) } else { Vec2::ZERO };
+        frame.jitter = if post.taa {
+            taa::jitter(frame.frame_index)
+        } else {
+            Vec2::ZERO
+        };
         // A shift of the whole image by the jitter, in clip space.
         frame.scene_size = post.scene_size(gpu.config.width, gpu.config.height);
         let size = Vec2::new(frame.scene_size.0 as f32, frame.scene_size.1 as f32);
         let shift = frame.jitter * 2.0 / size;
-        frame.view_proj = Mat4::from_translation(Vec3::new(shift.x, -shift.y, 0.0)) * projection * view;
+        frame.view_proj =
+            Mat4::from_translation(Vec3::new(shift.x, -shift.y, 0.0)) * projection * view;
         frame.camera_position = transform.translation();
         frame.camera_forward = transform.forward();
         frame.cascades = CascadeData::compute(
@@ -713,8 +742,16 @@ fn extract(
     }
 
     frame.lights.clear();
-    frame.lights.extend(lamps.iter().map(|(lamp, at)| lights::LocalLight::point(at.translation(), lamp)));
-    frame.lights.extend(spots.iter().map(|(spot, at)| lights::LocalLight::spot(at.translation(), at.forward(), spot)));
+    frame.lights.extend(
+        lamps
+            .iter()
+            .map(|(lamp, at)| lights::LocalLight::point(at.translation(), lamp)),
+    );
+    frame.lights.extend(
+        spots
+            .iter()
+            .map(|(spot, at)| lights::LocalLight::spot(at.translation(), at.forward(), spot)),
+    );
     frame.moved.clear();
     // Casters beyond this can't shadow anything the cascades cover.
     frame.shadow_reach = shadow_settings.max_distance * 1.2 + 40.0;
@@ -761,14 +798,23 @@ fn sync_instances(
     // In order, and each once: an entity's parts lie near its neighbours' in the card's
     // copy, which is then written through from end to end.
     let mut touched: Vec<crate::ecs::Entity> = std::mem::take(&mut undrawn.0);
-    touched.extend(painted.iter().chain(meshed.iter()).chain(levelled.iter()).chain(surfaced.iter()).chain(unshadowed.iter()));
+    touched.extend(
+        painted
+            .iter()
+            .chain(meshed.iter())
+            .chain(levelled.iter())
+            .chain(surfaced.iter())
+            .chain(unshadowed.iter()),
+    );
     touched.sort_unstable();
     // Most of what changes in a frame has only moved, and of that only where it is is
     // brought up to date. What has changed otherwise, or draws nothing yet, is gone through
     // whole.
     let otherwise = touched.len();
     for (entity, transform) in &moved {
-        if touched[..otherwise].binary_search(&entity).is_ok() || !renderer.scene.moved(entity, transform.0) {
+        if touched[..otherwise].binary_search(&entity).is_ok()
+            || !renderer.scene.moved(entity, transform.0)
+        {
             touched.push(entity);
         }
     }
@@ -777,7 +823,8 @@ fn sync_instances(
     let mut parts: Vec<instances::Part> = Vec::new();
     for entity in touched {
         // Gone, or with nothing left to draw it by.
-        let Some((mesh, lods, transform, material, no_shadow, surface)) = drawables.get(entity) else {
+        let Some((mesh, lods, transform, material, no_shadow, surface)) = drawables.get(entity)
+        else {
             renderer.scene.forget(entity);
             continue;
         };
@@ -799,7 +846,11 @@ fn sync_instances(
                     from = level.max_distance.max(from);
                 }
             }
-            (None, Some(mesh)) => parts.push(part(mesh.0, material.copied().unwrap_or_default(), (0.0, f32::INFINITY))),
+            (None, Some(mesh)) => parts.push(part(
+                mesh.0,
+                material.copied().unwrap_or_default(),
+                (0.0, f32::INFINITY),
+            )),
             (None, None) => {}
         }
         renderer.scene.set(entity, &parts);
@@ -807,7 +858,8 @@ fn sync_instances(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prepare(    gpu: Res<Gpu>,
+fn prepare(
+    gpu: Res<Gpu>,
     mut view: ResMut<ViewBinding>,
     mut sky: ResMut<SkyRenderer>,
     environment: Res<Environment>,
@@ -826,17 +878,36 @@ fn prepare(    gpu: Res<Gpu>,
         view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
     }
     // The lights with a place, sorted into the cells of this view.
-    let lookout = lights::Lookout { view_proj: frame.view_proj, camera: frame.camera_position, forward: frame.camera_forward };
+    let lookout = lights::Lookout {
+        view_proj: frame.view_proj,
+        camera: frame.camera_position,
+        forward: frame.camera_forward,
+    };
     // Those that cast shadows are given their maps first, so that each is told which is its
     // own. What a light's map takes in is decided on the card, so only where it can.
     let camera = frame.camera_position;
-    frame.light_shadows = if renderer.decides_on_card() { lights::shadowed(&mut frame.lights, camera) } else { Vec::new() };
+    frame.light_shadows = if renderer.decides_on_card() {
+        lights::shadowed(&mut frame.lights, camera)
+    } else {
+        Vec::new()
+    };
     shadows.write_lights(&gpu, &frame.light_shadows);
     if view.write_lights(&gpu, &lights::LightGrid::build(&frame.lights, &lookout)) {
         view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
     }
-    let probes = rt.as_deref().map_or([[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 0.0]], |rt| rt.probes.uniform());
-    view.write(&gpu, &frame, *mode, sky.gpu_environment.mip_count, &shadows, probes);
+    let probes = rt
+        .as_deref()
+        .map_or([[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 0.0]], |rt| {
+            rt.probes.uniform()
+        });
+    view.write(
+        &gpu,
+        &frame,
+        *mode,
+        sky.gpu_environment.mip_count,
+        &shadows,
+        probes,
+    );
     renderer.wireframe = *mode == ViewMode::Wireframe;
     shadows.write(&gpu, &frame.cascades);
     renderer.sync_meshes(&gpu, &mut meshes);
@@ -844,7 +915,11 @@ fn prepare(    gpu: Res<Gpu>,
     let from = instances::Viewpoint {
         view_proj: frame.view_proj,
         camera: frame.camera_position,
-        cascades: if frame.shadows { frame.cascades.matrices.to_vec() } else { vec![] },
+        cascades: if frame.shadows {
+            frame.cascades.matrices.to_vec()
+        } else {
+            vec![]
+        },
         shadow_reach: frame.shadow_reach,
         blended: frame.temporal,
         lights: frame.light_shadows.clone(),
@@ -860,24 +935,43 @@ fn prepare(    gpu: Res<Gpu>,
         let (camera, reach) = (frame.camera_position, rt.settings.max_distance);
         let mut touched = renderer.scene.take_traced_changes();
         touched.append(&mut rt.again);
-        touched.extend(renderer.scene.within(camera, reach).filter(|(number, within)| *within != rt.known(*number)).map(|(number, _)| number));
+        touched.extend(
+            renderer
+                .scene
+                .within(camera, reach)
+                .filter(|(number, within)| *within != rt.known(*number))
+                .map(|(number, _)| number),
+        );
         touched.sort_unstable();
         touched.dedup();
         for number in touched {
-            let Some(object) = renderer.scene.traced(number).filter(|_| renderer.scene.is_within(number, camera, reach)) else {
+            let Some(object) = renderer
+                .scene
+                .traced(number)
+                .filter(|_| renderer.scene.is_within(number, camera, reach))
+            else {
                 rt.leave_out(number, false);
                 continue;
             };
             // Cut-out and decal surfaces are not for rays. Moving water stays out too: its
             // traced copy would be frozen flat while the surface ripples through it.
-            if object.material.alpha_cutoff.is_some() || object.material.decal || object.material.waves > 0.0 {
+            if object.material.alpha_cutoff.is_some()
+                || object.material.decal
+                || object.material.waves > 0.0
+            {
                 rt.leave_out(number, true);
                 continue;
             }
             let id = object.mesh;
             let geometry = if frame.skinned.iter().any(|job| job.mesh == id) {
-                match (meshes.get_by_id(id), renderer.vertex_buffer(id), renderer.index_buffer(id)) {
-                    (Some(mesh), Some(vertices), Some(indices)) => Some(rt.skinned_geometry(&gpu, id, mesh, vertices, indices)),
+                match (
+                    meshes.get_by_id(id),
+                    renderer.vertex_buffer(id),
+                    renderer.index_buffer(id),
+                ) {
+                    (Some(mesh), Some(vertices), Some(indices)) => {
+                        Some(rt.skinned_geometry(&gpu, id, mesh, vertices, indices))
+                    }
                     _ => None,
                 }
             } else {
@@ -887,15 +981,22 @@ fn prepare(    gpu: Res<Gpu>,
                 rt.leave_out(number, true);
                 // A mesh that is not there yet may come: looked for again next frame. One
                 // with no triangles never will.
-                if meshes.get_by_id(id).is_none_or(|mesh| !mesh.indices.is_empty()) {
+                if meshes
+                    .get_by_id(id)
+                    .is_none_or(|mesh| !mesh.indices.is_empty())
+                {
                     rt.again.push(number);
                 }
                 continue;
             };
             let m = object.material;
-            let texture = m.base_color_texture.map_or(0, |t| rt.texture_slot(t.id(), renderer.image_view(t.id())));
+            let texture = m
+                .base_color_texture
+                .map_or(0, |t| rt.texture_slot(t.id(), renderer.image_view(t.id())));
             // Shown plain until its texture is on the card, and looked at again then.
-            if m.base_color_texture.is_some_and(|t| renderer.image_view(t.id()).is_none()) {
+            if m.base_color_texture
+                .is_some_and(|t| renderer.image_view(t.id()).is_none())
+            {
                 rt.again.push(number);
             }
             let material = raytrace::HitMaterial {
@@ -921,7 +1022,11 @@ fn prepare(    gpu: Res<Gpu>,
 fn extract_skins(mut frame: ResMut<RenderFrame>, skinned: Query<(&Mesh3d, &Skinned)>) {
     frame.skinned.clear();
     for (mesh, skin) in &skinned {
-        let palette = skin.palette.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let palette = skin
+            .palette
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         frame.skinned.push(skin::SkinJob {
             mesh: mesh.0.id(),
             source: skin.source.id(),
@@ -962,7 +1067,10 @@ fn render(world: &mut World) {
     let (passes, mut views) = world.resource_scope(|world, graph: &mut RenderGraph| {
         let gpu = world.resource::<Gpu>();
         let scene = world.resource::<RenderFrame>().scene_size;
-        (graph.ordered(), graph.views(&gpu.device, (gpu.config.width, gpu.config.height), scene))
+        (
+            graph.ordered(),
+            graph.views(&gpu.device, (gpu.config.width, gpu.config.height), scene),
+        )
     });
     let passes = match passes {
         Ok(passes) => passes,
@@ -975,7 +1083,11 @@ fn render(world: &mut World) {
     // Without a frame to draw in (the window hidden, or the screen locked), draw off screen
     // instead, so the world still renders and screenshots can still be taken.
     use wgpu::CurrentSurfaceTexture as Frame;
-    let output = match gpu.surface.as_ref().map(|surface| surface.get_current_texture()) {
+    let output = match gpu
+        .surface
+        .as_ref()
+        .map(|surface| surface.get_current_texture())
+    {
         // No window at all: a host shows what is drawn off screen.
         None => None,
         Some(Frame::Success(output) | Frame::Suboptimal(output)) => Some(output),
@@ -993,11 +1105,17 @@ fn render(world: &mut World) {
     };
     if output.is_none() {
         let (w, h) = (gpu.config.width, gpu.config.height);
-        let stale = world.get_resource::<Offscreen>().is_none_or(|o| o.0.width() != w || o.0.height() != h);
+        let stale = world
+            .get_resource::<Offscreen>()
+            .is_none_or(|o| o.0.width() != w || o.0.height() != h);
         if stale {
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("offscreen frame"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1021,7 +1139,10 @@ fn render(world: &mut World) {
     };
     // The frame is its passes, each given the targets by name: the graph has made them all
     // but the picture that is shown.
-    views.insert(slots::FRAME, frame_texture.create_view(&wgpu::TextureViewDescriptor::default()));
+    views.insert(
+        slots::FRAME,
+        frame_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+    );
     let mut context = PassContext::new(&gpu.device, &gpu.queue, views);
     // What the passes take is timed twice over: here, recording their work, and on the card,
     // which says a few frames later how long it took to do it.
@@ -1079,11 +1200,25 @@ fn scene_targets(graph: &mut RenderGraph) {
     use slots::*;
     let samples = gpu::samples();
     graph
-        .target(DEPTH, TargetDesc::new(DEPTH_FORMAT).samples(samples).of_scene())
+        .target(
+            DEPTH,
+            TargetDesc::new(DEPTH_FORMAT).samples(samples).of_scene(),
+        )
         .target(HDR, TargetDesc::new(HDR_FORMAT).of_scene())
-        .target(MOTION, TargetDesc::new(gpu::MOTION_FORMAT).samples(samples).of_scene());
+        .target(
+            MOTION,
+            TargetDesc::new(gpu::MOTION_FORMAT)
+                .samples(samples)
+                .of_scene(),
+        );
     if samples > 1 {
-        graph.target(HDR_MSAA, TargetDesc::new(HDR_FORMAT).samples(samples).usage(wgpu::TextureUsages::RENDER_ATTACHMENT).of_scene());
+        graph.target(
+            HDR_MSAA,
+            TargetDesc::new(HDR_FORMAT)
+                .samples(samples)
+                .usage(wgpu::TextureUsages::RENDER_ATTACHMENT)
+                .of_scene(),
+        );
     }
 }
 
@@ -1097,16 +1232,52 @@ fn frame_graph() -> RenderGraph {
         // The targets the scene is drawn into are made once the renderer starts, when it is
         // known how many samples a pixel of them has: see `scene_targets`.
         .add(Pass::new("skinning", pose_skins).writes(&[SKINNED]))
-        .add(Pass::new("ray tracing", build_traced_scene).reads(&[SKINNED]).writes(&[TRACED_SCENE]))
+        .add(
+            Pass::new("ray tracing", build_traced_scene)
+                .reads(&[SKINNED])
+                .writes(&[TRACED_SCENE]),
+        )
         .add(Pass::new("culling", cull_scene).writes(&[SEEN]))
-        .add(Pass::new("shadows", draw_shadows).reads(&[SKINNED, SEEN]).writes(&[SHADOW_MAPS]))
-        .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
-        .add(Pass::new("light shafts", draw_shafts).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))
-        .add(Pass::new("motion", draw_motion).reads(&[DEPTH]).writes(&[MOTION]))
-        .add(Pass::new("blend over time", blend_over_time).reads(&[HDR, DEPTH, MOTION]).writes(&[SCENE]))
-        .add(Pass::new("post", finish_picture).reads(&[SCENE]).writes(&[FRAME]))
-        .add(Pass::new("debug lines", debug_lines::draw).reads(&[DEPTH, FRAME]).writes(&[FRAME]))
-        .add(Pass::new("overlays", draw_overlays).reads(&[FRAME]).writes(&[FRAME]));
+        .add(
+            Pass::new("shadows", draw_shadows)
+                .reads(&[SKINNED, SEEN])
+                .writes(&[SHADOW_MAPS]),
+        )
+        .add(
+            Pass::new("main", draw_scene)
+                .reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE])
+                .writes(&[HDR_MSAA, HDR, DEPTH]),
+        )
+        .add(
+            Pass::new("light shafts", draw_shafts)
+                .reads(&[HDR, DEPTH, SHADOW_MAPS])
+                .writes(&[HDR]),
+        )
+        .add(
+            Pass::new("motion", draw_motion)
+                .reads(&[DEPTH])
+                .writes(&[MOTION]),
+        )
+        .add(
+            Pass::new("blend over time", blend_over_time)
+                .reads(&[HDR, DEPTH, MOTION])
+                .writes(&[SCENE]),
+        )
+        .add(
+            Pass::new("post", finish_picture)
+                .reads(&[SCENE])
+                .writes(&[FRAME]),
+        )
+        .add(
+            Pass::new("debug lines", debug_lines::draw)
+                .reads(&[DEPTH, FRAME])
+                .writes(&[FRAME]),
+        )
+        .add(
+            Pass::new("overlays", draw_overlays)
+                .reads(&[FRAME])
+                .writes(&[FRAME]),
+        );
     graph
 }
 
@@ -1126,9 +1297,12 @@ fn build_traced_scene(world: &mut World, cx: &mut PassContext) {
         let scene = rt.scene_key();
         if rt.ready() && rt.probes.wants_bake(scene) {
             let view = &world.resource::<ViewBinding>().bind_group;
-            world
-                .resource::<ProbeBaker>()
-                .bake(world.resource::<Gpu>(), &mut cx.encoder, view, &mut rt.probes);
+            world.resource::<ProbeBaker>().bake(
+                world.resource::<Gpu>(),
+                &mut cx.encoder,
+                view,
+                &mut rt.probes,
+            );
         }
     });
 }
@@ -1144,9 +1318,18 @@ fn draw_shadows(world: &mut World, cx: &mut PassContext) {
     let shadows = world.resource::<ShadowMaps>();
     // The sun's cascades where it casts shadows, and then a map for each light with a place
     // that does. A light's map is spoken of as a cascade after the sun's.
-    let cascades = if frame.shadows { shadows.layer_views.len() } else { 0 };
+    let cascades = if frame.shadows {
+        shadows.layer_views.len()
+    } else {
+        0
+    };
     let maps = shadows.layer_views.iter().take(cascades).enumerate();
-    let lights = shadows.light_views.iter().take(frame.light_shadows.len()).enumerate().map(|(light, layer)| (shadow::CASCADES + light, layer));
+    let lights = shadows
+        .light_views
+        .iter()
+        .take(frame.light_shadows.len())
+        .enumerate()
+        .map(|(light, layer)| (shadow::CASCADES + light, layer));
     for (cascade, layer) in maps.chain(lights) {
         let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow pass"),
@@ -1178,7 +1361,11 @@ fn draw_scene(world: &mut World, cx: &mut PassContext) {
     // into `HDR`; with one, straight into `HDR`.
     let multisampled = gpu::samples() > 1;
     let (resolved, depth) = (cx.view(slots::HDR).clone(), cx.view(slots::DEPTH).clone());
-    let colour = if multisampled { cx.view(slots::HDR_MSAA).clone() } else { resolved.clone() };
+    let colour = if multisampled {
+        cx.view(slots::HDR_MSAA).clone()
+    } else {
+        resolved.clone()
+    };
     let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("main pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1187,7 +1374,11 @@ fn draw_scene(world: &mut World, cx: &mut PassContext) {
             depth_slice: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: if multisampled { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                store: if multisampled {
+                    wgpu::StoreOp::Discard
+                } else {
+                    wgpu::StoreOp::Store
+                },
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1218,7 +1409,14 @@ fn draw_shafts(world: &mut World, cx: &mut PassContext) {
     if air.enabled && world.resource::<RenderFrame>().shadows {
         let (hdr, depth) = (cx.view(slots::HDR).clone(), cx.view(slots::DEPTH).clone());
         world.resource_scope(|world, shafts: &mut volumetric::Shafts| {
-            shafts.render(world.resource::<Gpu>(), &mut cx.encoder, &world.resource::<ViewBinding>().bind_group, &air, &hdr, &depth);
+            shafts.render(
+                world.resource::<Gpu>(),
+                &mut cx.encoder,
+                &world.resource::<ViewBinding>().bind_group,
+                &air,
+                &hdr,
+                &depth,
+            );
         });
     }
 }
@@ -1232,9 +1430,19 @@ fn draw_motion(world: &mut World, cx: &mut PassContext) {
         let renderer = motion::MotionRenderer::new(world.resource::<Gpu>());
         world.insert_resource(renderer);
     }
-    let (target, depth) = (cx.view(slots::MOTION).clone(), cx.view(slots::DEPTH).clone());
+    let (target, depth) = (
+        cx.view(slots::MOTION).clone(),
+        cx.view(slots::DEPTH).clone(),
+    );
     let moving = world.resource_scope(|world, motion: &mut motion::MotionRenderer| {
-        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), world.resource::<RenderFrame>())
+        motion.render(
+            world.resource::<Gpu>(),
+            &mut cx.encoder,
+            &target,
+            &depth,
+            world.resource::<MeshRenderer>(),
+            world.resource::<RenderFrame>(),
+        )
     });
     if moving {
         cx.note(MOVING);
@@ -1254,7 +1462,18 @@ fn blend_over_time(world: &mut World, cx: &mut PassContext) {
     let scene = world.resource_scope(|world, taa: &mut taa::Taa| {
         let gpu = world.resource::<Gpu>();
         if blended {
-            taa.resolve(gpu, &mut cx.encoder, unjittered, taa::Drawn { hdr: &hdr, depth: &depth, motion: &motion, moving }).clone()
+            taa.resolve(
+                gpu,
+                &mut cx.encoder,
+                unjittered,
+                taa::Drawn {
+                    hdr: &hdr,
+                    depth: &depth,
+                    motion: &motion,
+                    moving,
+                },
+            )
+            .clone()
         } else {
             taa.reset();
             hdr.clone()
@@ -1270,7 +1489,15 @@ fn finish_picture(world: &mut World, cx: &mut PassContext) {
     let (scene, target) = (cx.view(slots::SCENE).clone(), cx.view(slots::FRAME).clone());
     world.resource_scope(|world, post: &mut PostRenderer| {
         let plain = world.resource::<ViewMode>().is_plain();
-        post.render(world.resource::<Gpu>(), &mut cx.encoder, &scene, &target, &settings, time, plain);
+        post.render(
+            world.resource::<Gpu>(),
+            &mut cx.encoder,
+            &scene,
+            &target,
+            &settings,
+            time,
+            plain,
+        );
     });
 }
 
@@ -1393,7 +1620,10 @@ impl Plugin for RenderPlugin {
             .init_resource::<VolumetricLight>()
             .add_systems(Stage::PreStartup, init_gpu)
             .add_systems(Stage::PreUpdate, resize)
-            .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, gait::walk, reach::reach))
+            .add_systems(
+                Stage::PostUpdate,
+                (animation::follow_playing, animate, gait::walk, reach::reach),
+            )
             .init_resource::<Particles>()
             .add_systems(Stage::Last, particles::simulate)
             .add_systems(Stage::Last, follow_sun)
@@ -1414,7 +1644,10 @@ impl Plugin for RenderPlugin {
         app.world.init_resource::<DebugLines>();
         app.world.init_resource::<DrawFunctions>();
         app.world.init_resource::<TransparentDrawFunctions>();
-        app.world.resource_mut::<TransparentDrawFunctions>().0.push(particles::draw);
+        app.world
+            .resource_mut::<TransparentDrawFunctions>()
+            .0
+            .push(particles::draw);
         app.world.init_resource::<ShadowDrawFunctions>();
         app.world
             .resource_mut::<DrawFunctions>()

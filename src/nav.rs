@@ -38,7 +38,11 @@ pub struct Walker {
 
 impl Default for Walker {
     fn default() -> Self {
-        Self { height: 1.8, step: 0.45, slope: 0.8 }
+        Self {
+            height: 1.8,
+            step: 0.45,
+            slope: 0.8,
+        }
     }
 }
 
@@ -63,12 +67,22 @@ pub type Cell = (usize, usize);
 impl NavGrid {
     /// A grid with nowhere to stand yet. `origin` is the corner of the first cell.
     pub fn new(origin: Vec2, cell: f32, across: usize, along: usize) -> Self {
-        Self { origin, cell: cell.max(0.01), across, along, heights: vec![f32::NAN; across * along], step: Walker::default().step }
+        Self {
+            origin,
+            cell: cell.max(0.01),
+            across,
+            along,
+            heights: vec![f32::NAN; across * along],
+            step: Walker::default().step,
+        }
     }
 
     /// Level ground everywhere, at a height: to cut holes in, or for a game on a plain.
     pub fn flat(origin: Vec2, cell: f32, across: usize, along: usize, height: f32) -> Self {
-        Self { heights: vec![height; across * along], ..Self::new(origin, cell, across, along) }
+        Self {
+            heights: vec![height; across * along],
+            ..Self::new(origin, cell, across, along)
+        }
     }
 
     /// The tallest step between one cell and the next that a path will take.
@@ -94,13 +108,19 @@ impl NavGrid {
 
     /// The height of the ground in a cell, if there is standing there.
     pub fn height(&self, (x, z): Cell) -> Option<f32> {
-        (x < self.across && z < self.along).then(|| self.heights[z * self.across + x]).filter(|height| !height.is_nan())
+        (x < self.across && z < self.along)
+            .then(|| self.heights[z * self.across + x])
+            .filter(|height| !height.is_nan())
     }
 
     /// The cell a place is over, if it is over the grid.
     pub fn cell_at(&self, place: Vec3) -> Option<Cell> {
         let at = (Vec2::new(place.x, place.z) - self.origin) / self.cell;
-        (at.x >= 0.0 && at.y >= 0.0 && (at.x as usize) < self.across && (at.y as usize) < self.along).then_some((at.x as usize, at.y as usize))
+        (at.x >= 0.0
+            && at.y >= 0.0
+            && (at.x as usize) < self.across
+            && (at.y as usize) < self.along)
+            .then_some((at.x as usize, at.y as usize))
     }
 
     /// The middle of a cell, on its ground; at nought where there is none.
@@ -113,20 +133,44 @@ impl NavGrid {
     /// middle of each cell from the upper corner's height, and there is standing where it
     /// meets ground no steeper than the walker stands on, with the walker's height clear
     /// above it. Things that move are not ground.
-    pub fn from_physics(physics: &PhysicsWorld, low: Vec3, high: Vec3, cell: f32, walker: Walker) -> Self {
+    pub fn from_physics(
+        physics: &PhysicsWorld,
+        low: Vec3,
+        high: Vec3,
+        cell: f32,
+        walker: Walker,
+    ) -> Self {
         let cell = cell.max(0.01);
-        let (across, along) = ((((high.x - low.x) / cell).ceil().max(0.0)) as usize, (((high.z - low.z) / cell).ceil().max(0.0)) as usize);
-        let mut grid = Self::new(Vec2::new(low.x, low.z), cell, across, along).with_step(walker.step);
+        let (across, along) = (
+            (((high.x - low.x) / cell).ceil().max(0.0)) as usize,
+            (((high.z - low.z) / cell).ceil().max(0.0)) as usize,
+        );
+        let mut grid =
+            Self::new(Vec2::new(low.x, low.z), cell, across, along).with_step(walker.step);
         let scenery = |_, moving: bool| !moving;
         for z in 0..along {
             for x in 0..across {
                 let over = grid.middle((x, z));
-                let Some(ground) = physics.raycast_where(Vec3::new(over.x, high.y, over.z), Vec3::NEG_Y, high.y - low.y, scenery) else { continue };
+                let Some(ground) = physics.raycast_where(
+                    Vec3::new(over.x, high.y, over.z),
+                    Vec3::NEG_Y,
+                    high.y - low.y,
+                    scenery,
+                ) else {
+                    continue;
+                };
                 if ground.normal.y < walker.slope.cos() {
                     continue;
                 }
                 // Room to stand: nothing between a little above the ground and head height.
-                let clear = physics.raycast_where(ground.point + Vec3::Y * 0.1, Vec3::Y, walker.height - 0.1, scenery).is_none();
+                let clear = physics
+                    .raycast_where(
+                        ground.point + Vec3::Y * 0.1,
+                        Vec3::Y,
+                        walker.height - 0.1,
+                        scenery,
+                    )
+                    .is_none();
                 if clear {
                     grid.set((x, z), Some(ground.point.y));
                 }
@@ -138,15 +182,26 @@ impl NavGrid {
     /// The ground of a world of blocks, between two corners in blocks, a cell to a block:
     /// in each column, the highest block that is solid with `clear` blocks of air above it
     /// (two, for a walker two blocks tall). A step is one block.
-    pub fn from_voxels(world: &VoxelWorld, registry: &BlockRegistry, low: IVec3, high: IVec3, clear: i32) -> Self {
-        let (across, along) = ((high.x - low.x + 1).max(0) as usize, (high.z - low.z + 1).max(0) as usize);
-        let mut grid = Self::new(Vec2::new(low.x as f32, low.z as f32), 1.0, across, along).with_step(1.05);
+    pub fn from_voxels(
+        world: &VoxelWorld,
+        registry: &BlockRegistry,
+        low: IVec3,
+        high: IVec3,
+        clear: i32,
+    ) -> Self {
+        let (across, along) = (
+            (high.x - low.x + 1).max(0) as usize,
+            (high.z - low.z + 1).max(0) as usize,
+        );
+        let mut grid =
+            Self::new(Vec2::new(low.x as f32, low.z as f32), 1.0, across, along).with_step(1.05);
         for z in 0..along {
             for x in 0..across {
                 let column = IVec3::new(low.x + x as i32, 0, low.z + z as i32);
                 let standing = (low.y..=high.y).rev().find(|y| {
                     let at = column.with_y(*y);
-                    world.is_solid(registry, at) && (1..=clear).all(|up| !world.is_solid(registry, at + IVec3::Y * up))
+                    world.is_solid(registry, at)
+                        && (1..=clear).all(|up| !world.is_solid(registry, at + IVec3::Y * up))
                 });
                 if let Some(y) = standing {
                     grid.set((x, z), Some(y as f32 + 1.0));
@@ -160,23 +215,46 @@ impl NavGrid {
     /// ground, with no more than a step between them, and going cornerwise the two cells it
     /// passes between must be ground as well, so that a corner is not cut.
     fn passable(&self, from: Cell, to: Cell) -> bool {
-        let (Some(a), Some(b)) = (self.height(from), self.height(to)) else { return false };
+        let (Some(a), Some(b)) = (self.height(from), self.height(to)) else {
+            return false;
+        };
         if (a - b).abs() > self.step {
             return false;
         }
         if from.0 != to.0 && from.1 != to.1 {
-            let reachable = |beside: Cell| self.height(beside).is_some_and(|h| (h - a).abs() <= self.step && (h - b).abs() <= self.step);
+            let reachable = |beside: Cell| {
+                self.height(beside)
+                    .is_some_and(|h| (h - a).abs() <= self.step && (h - b).abs() <= self.step)
+            };
             return reachable((to.0, from.1)) && reachable((from.0, to.1));
         }
         true
     }
 
     fn neighbours(&self, (x, z): Cell) -> impl Iterator<Item = (Cell, f32)> + '_ {
-        const AROUND: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+        const AROUND: [(i32, i32); 8] = [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ];
         AROUND.iter().filter_map(move |(dx, dz)| {
             let (nx, nz) = (x as i32 + dx, z as i32 + dz);
-            let to = (nx >= 0 && nz >= 0 && (nx as usize) < self.across && (nz as usize) < self.along).then_some((nx as usize, nz as usize))?;
-            self.passable((x, z), to).then_some((to, if *dx != 0 && *dz != 0 { std::f32::consts::SQRT_2 } else { 1.0 }))
+            let to =
+                (nx >= 0 && nz >= 0 && (nx as usize) < self.across && (nz as usize) < self.along)
+                    .then_some((nx as usize, nz as usize))?;
+            self.passable((x, z), to).then_some((
+                to,
+                if *dx != 0 && *dz != 0 {
+                    std::f32::consts::SQRT_2
+                } else {
+                    1.0
+                },
+            ))
         })
     }
 
@@ -184,7 +262,13 @@ impl NavGrid {
     /// cells off. A goal inside a wall is taken to mean beside it.
     fn standing_near(&self, (x, z): Cell, reach: i32) -> Option<Cell> {
         (0..=reach)
-            .flat_map(|ring| (-ring..=ring).flat_map(move |dz| (-ring..=ring).filter(move |dx| dx.abs().max(dz.abs()) == ring).map(move |dx| (dx, dz))))
+            .flat_map(|ring| {
+                (-ring..=ring).flat_map(move |dz| {
+                    (-ring..=ring)
+                        .filter(move |dx| dx.abs().max(dz.abs()) == ring)
+                        .map(move |dx| (dx, dz))
+                })
+            })
             .map(|(dx, dz)| (x as i32 + dx, z as i32 + dz))
             .filter(|(nx, nz)| *nx >= 0 && *nz >= 0)
             .map(|(nx, nz)| (nx as usize, nz as usize))
@@ -194,7 +278,10 @@ impl NavGrid {
     /// Whether one may walk straight from the middle of one cell to the middle of another:
     /// every cell the line passes over is gone through in turn.
     fn straight(&self, from: Cell, to: Cell) -> bool {
-        let (a, b) = (Vec2::new(from.0 as f32, from.1 as f32), Vec2::new(to.0 as f32, to.1 as f32));
+        let (a, b) = (
+            Vec2::new(from.0 as f32, from.1 as f32),
+            Vec2::new(to.0 as f32, to.1 as f32),
+        );
         let steps = ((b - a).abs().max_element() * 3.0).ceil().max(1.0) as usize;
         let mut last = from;
         for step in 1..=steps {
@@ -224,7 +311,10 @@ impl NavGrid {
         impl Ord for Reached {
             // The least guess first out of a heap that gives the greatest.
             fn cmp(&self, other: &Self) -> Ordering {
-                other.guess.total_cmp(&self.guess).then_with(|| self.cell.cmp(&other.cell))
+                other
+                    .guess
+                    .total_cmp(&self.guess)
+                    .then_with(|| self.cell.cmp(&other.cell))
             }
         }
         impl PartialOrd for Reached {
@@ -242,7 +332,10 @@ impl NavGrid {
         let mut came: Vec<Option<Cell>> = vec![None; self.heights.len()];
         let mut open = BinaryHeap::new();
         cost[index(from)] = 0.0;
-        open.push(Reached { guess: at_least(from), cell: from });
+        open.push(Reached {
+            guess: at_least(from),
+            cell: from,
+        });
         while let Some(Reached { guess, cell }) = open.pop() {
             if cell == to {
                 let mut way = vec![to];
@@ -261,7 +354,10 @@ impl NavGrid {
                 if reached < cost[index(next)] {
                     cost[index(next)] = reached;
                     came[index(next)] = Some(cell);
-                    open.push(Reached { guess: reached + at_least(next), cell: next });
+                    open.push(Reached {
+                        guess: reached + at_least(next),
+                        cell: next,
+                    });
                 }
             }
         }
@@ -291,7 +387,11 @@ impl NavGrid {
             kept.push(cells[furthest]);
             at = furthest;
         }
-        let mut way: Vec<Vec3> = kept.into_iter().skip(1).map(|cell| self.middle(cell)).collect();
+        let mut way: Vec<Vec3> = kept
+            .into_iter()
+            .skip(1)
+            .map(|cell| self.middle(cell))
+            .collect();
         // The goal itself, and not the middle of its cell, where it is on the ground.
         if goal == goal_cell {
             let ground = self.height(goal).unwrap_or(to.y);
@@ -332,7 +432,17 @@ impl Component for Navigator {}
 
 impl Navigator {
     pub fn new(speed: f32) -> Self {
-        Self { goal: None, speed, near: 0.25, arrived: false, stuck: false, turns: true, way: Vec::new(), next: 0, found_for: None }
+        Self {
+            goal: None,
+            speed,
+            near: 0.25,
+            arrived: false,
+            stuck: false,
+            turns: true,
+            way: Vec::new(),
+            next: 0,
+            found_for: None,
+        }
     }
 
     /// Sends it somewhere.
@@ -363,7 +473,15 @@ impl crate::app::Plugin for NavPlugin {
 
 /// Finds the way for each navigator whose goal has changed, and moves every one along its
 /// way.
-pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers: Query<(&mut Navigator, &mut Transform, Option<&mut CharacterController>)>) {
+pub(crate) fn navigate(
+    time: Res<Time>,
+    grid: Option<Res<NavGrid>>,
+    mut walkers: Query<(
+        &mut Navigator,
+        &mut Transform,
+        Option<&mut CharacterController>,
+    )>,
+) {
     let Some(grid) = grid else { return };
     let dt = time.delta_secs();
     for (mut nav, mut at, mut controller) in &mut walkers {
@@ -381,7 +499,10 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
                 nav.next += 1;
             }
             match nav.way.get(nav.next) {
-                Some(point) => toward = Vec3::new(point.x - at.translation.x, 0.0, point.z - at.translation.z).normalize_or_zero(),
+                Some(point) => {
+                    toward = Vec3::new(point.x - at.translation.x, 0.0, point.z - at.translation.z)
+                        .normalize_or_zero()
+                }
                 None => nav.arrived = true,
             }
         }
@@ -390,9 +511,13 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
             None if toward != Vec3::ZERO => {
                 // No further than the point it is making for, so that it does not overshoot.
                 let point = nav.way[nav.next];
-                let left = Vec2::new(point.x - at.translation.x, point.z - at.translation.z).length();
+                let left =
+                    Vec2::new(point.x - at.translation.x, point.z - at.translation.z).length();
                 at.translation += toward * (nav.speed * dt).min(left);
-                if let Some(ground) = grid.cell_at(at.translation).and_then(|cell| grid.height(cell)) {
+                if let Some(ground) = grid
+                    .cell_at(at.translation)
+                    .and_then(|cell| grid.height(cell))
+                {
                     at.translation.y = ground;
                 }
             }
@@ -419,7 +544,11 @@ mod tests {
     }
 
     fn length(way: &[Vec3], from: Vec3) -> f32 {
-        std::iter::once(&from).chain(way).zip(way).map(|(a, b)| a.distance(*b)).sum()
+        std::iter::once(&from)
+            .chain(way)
+            .zip(way)
+            .map(|(a, b)| a.distance(*b))
+            .sum()
     }
 
     #[test]
@@ -436,13 +565,23 @@ mod tests {
         for point in &way {
             for step in 0..=20 {
                 let on = at.lerp(*point, step as f32 / 20.0);
-                assert!(grid.cell_at(on).and_then(|cell| grid.height(cell)).is_some(), "over the wall at {on}");
+                assert!(
+                    grid.cell_at(on)
+                        .and_then(|cell| grid.height(cell))
+                        .is_some(),
+                    "over the wall at {on}"
+                );
             }
             at = *point;
         }
         // And it is near the shortest there is: to the wall's end and back.
-        let shortest = from.distance(Vec3::new(9.5, 0.0, 6.0)) + Vec3::new(9.5, 0.0, 6.0).distance(to);
-        assert!(length(&way, from) < shortest * 1.15, "{} against {shortest}", length(&way, from));
+        let shortest =
+            from.distance(Vec3::new(9.5, 0.0, 6.0)) + Vec3::new(9.5, 0.0, 6.0).distance(to);
+        assert!(
+            length(&way, from) < shortest * 1.15,
+            "{} against {shortest}",
+            length(&way, from)
+        );
         // Across open ground the way is the one straight leg.
         assert_eq!(grid.path(from, Vec3::new(10.5, 0.0, 3.5)).unwrap().len(), 1);
     }
@@ -454,14 +593,24 @@ mod tests {
             grid.set((x, 6), None);
         }
         let (from, beyond) = (Vec3::new(2.5, 0.0, 2.5), Vec3::new(2.5, 0.0, 10.5));
-        assert!(grid.path(from, beyond).is_none(), "the wall goes right across");
-        assert!(grid.path(from, Vec3::new(50.0, 0.0, 2.0)).is_none(), "off the grid");
+        assert!(
+            grid.path(from, beyond).is_none(),
+            "the wall goes right across"
+        );
+        assert!(
+            grid.path(from, Vec3::new(50.0, 0.0, 2.0)).is_none(),
+            "off the grid"
+        );
         // Into the wall itself: as near as there is standing, on this side.
         let way = grid.path(from, Vec3::new(4.5, 0.0, 6.5)).unwrap();
         let end = *way.last().unwrap();
         assert!(end.z < 6.0 && (end.x - 4.5).abs() <= 1.0, "{end}");
         // Standing where one is: there, with nothing to walk.
-        assert!(grid.path(from, from).unwrap().iter().all(|point| point.distance(from) < 1e-4));
+        assert!(grid
+            .path(from, from)
+            .unwrap()
+            .iter()
+            .all(|point| point.distance(from) < 1e-4));
     }
 
     #[test]
@@ -476,12 +625,19 @@ mod tests {
         for (z, height) in [(1, 0.4), (2, 0.8), (3, 1.2), (4, 1.6)] {
             grid.set((7, z), Some(height));
         }
-        let way = grid.path(Vec3::new(1.5, 0.0, 3.5), Vec3::new(1.5, 2.0, 6.5)).unwrap();
-        assert!(way.iter().any(|point| point.x > 7.0), "up the stairs, not up the face: {way:?}");
+        let way = grid
+            .path(Vec3::new(1.5, 0.0, 3.5), Vec3::new(1.5, 2.0, 6.5))
+            .unwrap();
+        assert!(
+            way.iter().any(|point| point.x > 7.0),
+            "up the stairs, not up the face: {way:?}"
+        );
         assert!((way.last().unwrap().y - 2.0).abs() < 1e-5);
         // Without the stairs there is no way up.
         grid.set((7, 3), None);
-        assert!(grid.path(Vec3::new(1.5, 0.0, 3.5), Vec3::new(1.5, 2.0, 6.5)).is_none());
+        assert!(grid
+            .path(Vec3::new(1.5, 0.0, 3.5), Vec3::new(1.5, 2.0, 6.5))
+            .is_none());
         // A corner is not cut: between two cells that touch only at a corner there is no way.
         let mut corner = NavGrid::new(Vec2::ZERO, 1.0, 2, 2);
         corner.set((0, 0), Some(0.0));
@@ -507,25 +663,53 @@ mod tests {
         world.set_block(IVec3::new(3, 3, 3), stone);
         world.set_block(IVec3::new(6, 2, 6), stone);
         world.set_block(IVec3::new(1, 0, 6), BlockId::AIR);
-        let grid = NavGrid::from_voxels(&world, &registry, IVec3::new(0, 0, 0), IVec3::new(7, 6, 7), 2);
+        let grid = NavGrid::from_voxels(
+            &world,
+            &registry,
+            IVec3::new(0, 0, 0),
+            IVec3::new(7, 6, 7),
+            2,
+        );
         assert_eq!(grid.size(), (8, 8));
         assert_eq!(grid.height((0, 0)), Some(1.0), "on top of the floor");
-        assert_eq!(grid.height((3, 3)), Some(4.0), "on top of the pillar, which is too high to step onto");
-        assert_eq!(grid.height((6, 6)), Some(3.0), "on the roof: under it there is not room to stand");
-        assert_eq!(grid.height((1, 6)), None, "nothing to stand on over the hole");
-        let way = grid.path(Vec3::new(1.5, 1.0, 3.5), Vec3::new(5.5, 1.0, 3.5)).unwrap();
-        assert!(way.iter().all(|point| (point.y - 1.0).abs() < 1e-5) && way.len() >= 2, "round the pillar: {way:?}");
+        assert_eq!(
+            grid.height((3, 3)),
+            Some(4.0),
+            "on top of the pillar, which is too high to step onto"
+        );
+        assert_eq!(
+            grid.height((6, 6)),
+            Some(3.0),
+            "on the roof: under it there is not room to stand"
+        );
+        assert_eq!(
+            grid.height((1, 6)),
+            None,
+            "nothing to stand on over the hole"
+        );
+        let way = grid
+            .path(Vec3::new(1.5, 1.0, 3.5), Vec3::new(5.5, 1.0, 3.5))
+            .unwrap();
+        assert!(
+            way.iter().all(|point| (point.y - 1.0).abs() < 1e-5) && way.len() >= 2,
+            "round the pillar: {way:?}"
+        );
     }
 
     #[test]
     fn a_navigator_walks_its_entity_there_and_says_when_it_cannot() {
         use crate::app::{App, Stage};
         let mut app = App::new();
-        app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
+        app.add_plugins(crate::time::TimePlugin)
+            .add_plugins(crate::transform::TransformPlugin);
         app.world.insert_resource(walled());
         app.add_systems(Stage::Update, navigate);
-        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(50)));
-        let walker = app.world.spawn((Transform::from_xyz(2.5, 0.0, 2.5), Navigator::new(4.0)));
+        app.world
+            .resource_mut::<Time>()
+            .set_fixed_step(Some(std::time::Duration::from_millis(50)));
+        let walker = app
+            .world
+            .spawn((Transform::from_xyz(2.5, 0.0, 2.5), Navigator::new(4.0)));
         let goal = Vec3::new(2.5, 0.0, 10.5);
         app.world.get_mut::<Navigator>(walker).unwrap().go_to(goal);
         let mut frames = 0;
@@ -533,10 +717,20 @@ mod tests {
             app.update();
             frames += 1;
             let at = app.world.get::<Transform>(walker).unwrap().translation;
-            assert!(app.world.resource::<NavGrid>().cell_at(at).and_then(|cell| app.world.resource::<NavGrid>().height(cell)).is_some(), "walked into the wall at {at}");
+            assert!(
+                app.world
+                    .resource::<NavGrid>()
+                    .cell_at(at)
+                    .and_then(|cell| app.world.resource::<NavGrid>().height(cell))
+                    .is_some(),
+                "walked into the wall at {at}"
+            );
         }
         let at = app.world.get::<Transform>(walker).unwrap().translation;
-        assert!(at.distance(goal) < 0.3, "ended at {at} after {frames} frames");
+        assert!(
+            at.distance(goal) < 0.3,
+            "ended at {at} after {frames} frames"
+        );
         // About as long as the way is at its speed, and not a frame at a cell.
         assert!(frames < 120, "{frames} frames");
         // Sent where there is no way, it stands and says so.
@@ -545,6 +739,13 @@ mod tests {
         app.update();
         let nav = app.world.get::<Navigator>(walker).unwrap();
         assert!(nav.stuck && !nav.arrived && nav.way().is_empty());
-        assert!(app.world.get::<Transform>(walker).unwrap().translation.distance(at) < 1e-4);
+        assert!(
+            app.world
+                .get::<Transform>(walker)
+                .unwrap()
+                .translation
+                .distance(at)
+                < 1e-4
+        );
     }
 }

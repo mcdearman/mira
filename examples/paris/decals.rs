@@ -46,7 +46,10 @@ fn paint(f: impl Fn(f32, f32) -> ([f32; 3], f32) + Sync) -> Image {
                     let mut out = Vec::with_capacity(SIZE * SIZE / 8 * 4);
                     for y in part * SIZE / 8..(part + 1) * SIZE / 8 {
                         for x in 0..SIZE {
-                            let (c, a) = f((x as f32 + 0.5) / SIZE as f32, (y as f32 + 0.5) / SIZE as f32);
+                            let (c, a) = f(
+                                (x as f32 + 0.5) / SIZE as f32,
+                                (y as f32 + 0.5) / SIZE as f32,
+                            );
                             for v in c {
                                 out.push((v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8);
                             }
@@ -96,7 +99,8 @@ pub fn make(images: &mut Assets<Image>) -> Decals {
         let lines = fbm(11, u * 22.0, v * 1.5, 4);
         let side = smoothstep(0.0, 0.25, u) * smoothstep(0.0, 0.25, 1.0 - u);
         let fall = (1.0 - v).powf(1.6);
-        let a = smoothstep(0.35, 0.75, lines) * side * (1.0 - v).max(0.0) * 0.8 + fall * side * 0.15;
+        let a =
+            smoothstep(0.35, 0.75, lines) * side * (1.0 - v).max(0.0) * 0.8 + fall * side * 0.15;
         ([0.04, 0.035, 0.03], a.min(0.85))
     });
     // Cracks: dark branching hairlines where the plaster has given way.
@@ -108,7 +112,11 @@ pub fn make(images: &mut Assets<Image>) -> Decals {
             let x = 0.5 + (fbm(19 + branch, v * 3.0, b, 4) - 0.5) * 0.9 + (b - 1.0) * 0.12 * v;
             let width = 0.004 + 0.004 * (1.0 - v);
             let d = (u - x).abs();
-            darkest = darkest.max((1.0 - smoothstep(width * 0.3, width, d)) * smoothstep(0.0, 0.1, v) * (1.0 - smoothstep(0.7 + b * 0.1, 1.0, v)));
+            darkest = darkest.max(
+                (1.0 - smoothstep(width * 0.3, width, d))
+                    * smoothstep(0.0, 0.1, v)
+                    * (1.0 - smoothstep(0.7 + b * 0.1, 1.0, v)),
+            );
         }
         ([0.03, 0.028, 0.025], darkest * 0.9)
     });
@@ -135,7 +143,14 @@ pub fn make(images: &mut Assets<Image>) -> Decals {
                 c = ink;
             }
             let wear = smoothstep(0.55, 0.8, fbm(seed + 7, u * 7.0, v * 7.0, 4));
-            ([c[0] * (1.0 - wear * 0.3), c[1] * (1.0 - wear * 0.3), c[2] * (1.0 - wear * 0.3)], 1.0 - wear * 0.6)
+            (
+                [
+                    c[0] * (1.0 - wear * 0.3),
+                    c[1] * (1.0 - wear * 0.3),
+                    c[2] * (1.0 - wear * 0.3),
+                ],
+                1.0 - wear * 0.6,
+            )
         })
     };
     // Horse dung: a few dark lumps in a trodden smear.
@@ -148,8 +163,16 @@ pub fn make(images: &mut Assets<Image>) -> Decals {
             let d = ((u - cx).powi(2) + (v - cy).powi(2)).sqrt();
             lump = lump.max(1.0 - smoothstep(r * 0.7, r, d));
         }
-        let smear = smoothstep(0.45, 0.65, fbm(51, u * 5.0, v * 5.0, 4) * vignette(u, v) * 1.3) * 0.5;
-        let c = if lump > 0.5 { [0.07, 0.055, 0.03] } else { [0.09, 0.075, 0.045] };
+        let smear = smoothstep(
+            0.45,
+            0.65,
+            fbm(51, u * 5.0, v * 5.0, 4) * vignette(u, v) * 1.3,
+        ) * 0.5;
+        let c = if lump > 0.5 {
+            [0.07, 0.055, 0.03]
+        } else {
+            [0.09, 0.075, 0.045]
+        };
         (c, lump.max(smear))
     });
     // Loose straw: thin golden strokes lying every which way.
@@ -169,7 +192,10 @@ pub fn make(images: &mut Assets<Image>) -> Decals {
                 shade = r(4);
             }
         }
-        ([0.26 + 0.12 * shade, 0.2 + 0.08 * shade, 0.08], a * vignette(u, v).sqrt() * 0.85)
+        (
+            [0.26 + 0.12 * shade, 0.2 + 0.08 * shade, 0.08],
+            a * vignette(u, v).sqrt() * 0.85,
+        )
     });
 
     Decals {
@@ -178,9 +204,21 @@ pub fn make(images: &mut Assets<Image>) -> Decals {
         streak: decal(images, streak, 0.9),
         crack: decal(images, crack, 0.9),
         posters: [
-            decal(images, poster(71, [0.8, 0.75, 0.6], [0.05, 0.04, 0.04]), 0.9),
-            decal(images, poster(83, [0.75, 0.62, 0.45], [0.35, 0.05, 0.03]), 0.9),
-            decal(images, poster(97, [0.62, 0.66, 0.72], [0.04, 0.05, 0.12]), 0.9),
+            decal(
+                images,
+                poster(71, [0.8, 0.75, 0.6], [0.05, 0.04, 0.04]),
+                0.9,
+            ),
+            decal(
+                images,
+                poster(83, [0.75, 0.62, 0.45], [0.35, 0.05, 0.03]),
+                0.9,
+            ),
+            decal(
+                images,
+                poster(97, [0.62, 0.66, 0.72], [0.04, 0.05, 0.12]),
+                0.9,
+            ),
         ],
         dung: decal(images, dung, 0.5),
         straw: decal(images, straw, 0.95),

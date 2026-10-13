@@ -50,11 +50,20 @@ impl Image {
         let image = image::load_from_memory(bytes)
             .context("unsupported image")?
             .to_rgba8();
-        Ok(Self::from_rgba(image.width(), image.height(), image.into_raw(), srgb))
+        Ok(Self::from_rgba(
+            image.width(),
+            image.height(),
+            image.into_raw(),
+            srgb,
+        ))
     }
 
     pub fn from_rgba(width: u32, height: u32, data: Vec<u8>, srgb: bool) -> Self {
-        assert_eq!(data.len(), (width * height * 4) as usize, "image data has the wrong size");
+        assert_eq!(
+            data.len(),
+            (width * height * 4) as usize,
+            "image data has the wrong size"
+        );
         Self {
             width,
             height,
@@ -89,7 +98,12 @@ impl Image {
         if !self.has_pixels() || !self.width.is_multiple_of(4) || !self.height.is_multiple_of(4) {
             return None;
         }
-        let opaque = self.data.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255);
+        let opaque = self
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255);
         let settings = if opaque {
             intel_tex_2::bc7::opaque_very_fast_settings()
         } else {
@@ -113,12 +127,25 @@ impl Image {
                     }
                     padded
                 };
-                let surface = intel_tex_2::RgbaSurface { data: &padded, width: wide, height: tall, stride: wide * 4 };
-                (wide, tall, intel_tex_2::bc7::compress_blocks(&settings, &surface))
+                let surface = intel_tex_2::RgbaSurface {
+                    data: &padded,
+                    width: wide,
+                    height: tall,
+                    stride: wide * 4,
+                };
+                (
+                    wide,
+                    tall,
+                    intel_tex_2::bc7::compress_blocks(&settings, &surface),
+                )
             })
             .collect();
         Some(Processed {
-            format: if self.srgb { wgpu::TextureFormat::Bc7RgbaUnormSrgb } else { wgpu::TextureFormat::Bc7RgbaUnorm },
+            format: if self.srgb {
+                wgpu::TextureFormat::Bc7RgbaUnormSrgb
+            } else {
+                wgpu::TextureFormat::Bc7RgbaUnorm
+            },
             width: self.width,
             height: self.height,
             average: self.average().to_array(),
@@ -198,7 +225,11 @@ impl Image {
                             sum += if c == 3 { v as f32 / 255.0 } else { decode(v) };
                         }
                         let avg = sum / 4.0;
-                        next.push(if c == 3 { (avg * 255.0 + 0.5) as u8 } else { encode(avg) });
+                        next.push(if c == 3 {
+                            (avg * 255.0 + 0.5) as u8
+                        } else {
+                            encode(avg)
+                        });
                     }
                 }
             }
@@ -215,7 +246,12 @@ impl Image {
     }
 
     /// Uploads a mip chain made earlier by [`Self::mip_chain`].
-    pub(crate) fn upload_levels(&self, device: &wgpu::Device, queue: &wgpu::Queue, levels: &[(u32, u32, Vec<u8>)]) -> wgpu::TextureView {
+    pub(crate) fn upload_levels(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        levels: &[(u32, u32, Vec<u8>)],
+    ) -> wgpu::TextureView {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("image"),
             size: wgpu::Extent3d {
@@ -258,13 +294,19 @@ impl Image {
 impl Processed {
     /// Whether this device can hold pictures processed this way.
     pub fn supported(device: &wgpu::Device) -> bool {
-        device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
     }
 
     pub(crate) fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("processed image"),
-            size: wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: self.levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -287,7 +329,11 @@ impl Processed {
                     bytes_per_row: Some(wide / 4 * 16),
                     rows_per_image: Some(tall / 4),
                 },
-                wgpu::Extent3d { width: *wide, height: *tall, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: *wide,
+                    height: *tall,
+                    depth_or_array_layers: 1,
+                },
             );
         }
         texture.create_view(&Default::default())
@@ -300,21 +346,31 @@ mod tests {
 
     #[test]
     fn a_picture_is_compressed_level_by_level_into_blocks() {
-        let pixels: Vec<u8> = (0..16 * 8).flat_map(|at| [(at * 2) as u8, 90, 200, 255]).collect();
+        let pixels: Vec<u8> = (0..16 * 8)
+            .flat_map(|at| [(at * 2) as u8, 90, 200, 255])
+            .collect();
         let image = Image::from_rgba(16, 8, pixels, true);
         let processed = image.process().unwrap();
         assert_eq!(processed.format, wgpu::TextureFormat::Bc7RgbaUnormSrgb);
         // 16x8, 8x4, 4x2, 2x1, 1x1: each in whole blocks of sixteen bytes.
-        let sizes: Vec<(u32, u32, usize)> =
-            processed.levels.iter().map(|(w, h, blocks)| (*w, *h, blocks.len())).collect();
-        assert_eq!(sizes, [(16, 8, 128), (8, 4, 32), (4, 4, 16), (4, 4, 16), (4, 4, 16)]);
+        let sizes: Vec<(u32, u32, usize)> = processed
+            .levels
+            .iter()
+            .map(|(w, h, blocks)| (*w, *h, blocks.len()))
+            .collect();
+        assert_eq!(
+            sizes,
+            [(16, 8, 128), (8, 4, 32), (4, 4, 16), (4, 4, 16), (4, 4, 16)]
+        );
         // A picture kept only as processed still knows its size and its colour.
         let kept = Image::from_processed(processed);
         assert!(!kept.has_pixels() && kept.srgb);
         assert_eq!((kept.width, kept.height), (16, 8));
         assert!((kept.average() - image.average()).length() < 1e-6);
         // Sides that are not multiples of four can't be held in blocks.
-        assert!(Image::from_rgba(6, 4, vec![0; 96], false).process().is_none());
+        assert!(Image::from_rgba(6, 4, vec![0; 96], false)
+            .process()
+            .is_none());
     }
 
     #[test]

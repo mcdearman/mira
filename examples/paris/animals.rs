@@ -79,7 +79,9 @@ impl Beast {
         };
         beast.heading = beast.random() * TAU;
         beast.pace = clip_pace * (0.9 + beast.random() * 0.2);
-        beast.mind = Mind::Idle { until: beast.random() * 4.0 };
+        beast.mind = Mind::Idle {
+            until: beast.random() * 4.0,
+        };
         beast
     }
 
@@ -95,8 +97,15 @@ impl Beast {
             let a = self.random() * TAU;
             let r = self.random().sqrt() * self.range;
             let p = self.home + Vec2::new(a.cos(), a.sin()) * r;
-            let inside = p.x > square::WALK_MIN.x + 0.5 && p.x < square::WALK_MAX.x - 0.5 && p.y > square::WALK_MIN.y + 0.5 && p.y < square::WALK_MAX.y - 0.5;
-            if inside && square::obstacles().iter().all(|(c, r)| p.distance(*c) > r + 0.5) {
+            let inside = p.x > square::WALK_MIN.x + 0.5
+                && p.x < square::WALK_MAX.x - 0.5
+                && p.y > square::WALK_MIN.y + 0.5
+                && p.y < square::WALK_MAX.y - 0.5;
+            if inside
+                && square::obstacles()
+                    .iter()
+                    .all(|(c, r)| p.distance(*c) > r + 0.5)
+            {
                 return p;
             }
         }
@@ -125,9 +134,17 @@ pub fn think(
             .min_by(|a, b| a.2.total_cmp(&b.2));
         // Birds scatter from anyone coming too close, and from carts.
         if beast.kind == Kind::Bird && !matches!(beast.mind, Mind::Flee { .. }) {
-            let threat = nearest.filter(|n| n.2 < 1.4).map(|n| n.1).or_else(|| obstacles.iter().find(|(c, r)| c.distance(here) < r + 1.0).map(|o| o.0));
+            let threat = nearest.filter(|n| n.2 < 1.4).map(|n| n.1).or_else(|| {
+                obstacles
+                    .iter()
+                    .find(|(c, r)| c.distance(here) < r + 1.0)
+                    .map(|o| o.0)
+            });
             if let Some(from) = threat {
-                beast.mind = Mind::Flee { from, until: now + 0.9 + beast.random() * 0.5 };
+                beast.mind = Mind::Flee {
+                    from,
+                    until: now + 0.9 + beast.random() * 0.5,
+                };
             }
         }
         let mut target: Option<Vec2> = None;
@@ -135,7 +152,9 @@ pub fn think(
         match beast.mind {
             Mind::Wander { to } => {
                 if here.distance(to) < 0.4 {
-                    beast.mind = Mind::Idle { until: now + idle_time(&mut beast) };
+                    beast.mind = Mind::Idle {
+                        until: now + idle_time(&mut beast),
+                    };
                 } else {
                     target = Some(to);
                 }
@@ -145,8 +164,13 @@ pub fn think(
                     let roll = beast.random();
                     let company = nearest.filter(|n| n.2 < 10.0);
                     beast.mind = match (beast.kind, company) {
-                        (Kind::Dog, Some((who, _, _))) if roll < 0.35 => Mind::Follow { who, until: now + 10.0 + beast.random() * 15.0 },
-                        _ => Mind::Wander { to: beast.somewhere() },
+                        (Kind::Dog, Some((who, _, _))) if roll < 0.35 => Mind::Follow {
+                            who,
+                            until: now + 10.0 + beast.random() * 15.0,
+                        },
+                        _ => Mind::Wander {
+                            to: beast.somewhere(),
+                        },
                     };
                 }
             }
@@ -164,7 +188,9 @@ pub fn think(
             }
             Mind::Flee { from, until } => {
                 if now > until {
-                    beast.mind = Mind::Idle { until: now + 2.0 + beast.random() * 3.0 };
+                    beast.mind = Mind::Idle {
+                        until: now + 2.0 + beast.random() * 3.0,
+                    };
                 } else {
                     target = Some(here + (here - from).normalize_or(Vec2::X) * 2.0);
                     speed = beast.pace * 2.4;
@@ -187,9 +213,16 @@ pub fn think(
                 let desired = want.x.atan2(want.y);
                 let off = (desired - beast.heading + PI).rem_euclid(TAU) - PI;
                 beast.heading += off.clamp(-4.0 * dt, 4.0 * dt);
-                let step = Vec2::new(beast.heading.sin(), beast.heading.cos()) * speed * (1.0 - (off.abs() / PI) * 0.7) * dt;
+                let step = Vec2::new(beast.heading.sin(), beast.heading.cos())
+                    * speed
+                    * (1.0 - (off.abs() / PI) * 0.7)
+                    * dt;
                 let next = here + step;
-                if next.x > square::WALK_MIN.x && next.x < square::WALK_MAX.x && next.y > square::WALK_MIN.y && next.y < square::WALK_MAX.y {
+                if next.x > square::WALK_MIN.x
+                    && next.x < square::WALK_MAX.x
+                    && next.y > square::WALK_MIN.y
+                    && next.y < square::WALK_MAX.y
+                {
                     beast.position = next;
                 }
                 moving = true;
@@ -198,7 +231,8 @@ pub fn think(
             // Waiting at heel: face the person.
             if let Some((_, p)) = crowd.iter().find(|(e, _)| *e == who) {
                 let to = *p - here;
-                beast.heading += ((to.x.atan2(to.y) - beast.heading + PI).rem_euclid(TAU) - PI).clamp(-2.0 * dt, 2.0 * dt);
+                beast.heading += ((to.x.atan2(to.y) - beast.heading + PI).rem_euclid(TAU) - PI)
+                    .clamp(-2.0 * dt, 2.0 * dt);
             }
         }
         if moving {
@@ -226,7 +260,11 @@ fn idle_time(beast: &mut Beast) -> f32 {
 
 /// The clip to walk with: the walk without its legs when the gait moves them.
 pub fn walk_clip(animator: &Animator) -> &'static str {
-    if animator.clip("walk_body").is_some() { "walk_body" } else { "walk" }
+    if animator.clip("walk_body").is_some() {
+        "walk_body"
+    } else {
+        "walk"
+    }
 }
 
 /// What each rig calls its bones: the animal's name, then the bone's.
@@ -242,24 +280,49 @@ pub fn prefix(model: &str) -> String {
 /// Gives an animal procedural legs: a `Gait` suited to it, with strides as long as its walk
 /// clip's (so the head still nods in time), and that clip with the legs taken out.
 pub fn give_legs(world: &mut World, root: Entity, model: &str, pace: f32) {
-    let Some(animator) = world.get::<Animator>(root) else { return };
+    let Some(animator) = world.get::<Animator>(root) else {
+        return;
+    };
     let skeleton = animator.skeleton.clone();
-    let Some(walk) = animator.clip("walk").map(|i| animator.clips[i].clone()) else { return };
+    let Some(walk) = animator.clip("walk").map(|i| animator.clips[i].clone()) else {
+        return;
+    };
     let stride = pace * walk.duration;
     let p = prefix(model);
     let gait = if p == "chicken " || p == "rooster " || p == "goose " {
         // A strut, and a scurry when frightened.
-        Gait::biped(&skeleton, &p, "Toe0", Pattern::new(0.0, stride, 0.6, &BIPED, 0.035))
-            .with_pattern(Pattern::new(pace * 1.6, stride * 1.6, 0.42, &BIPED, 0.05))
+        Gait::biped(
+            &skeleton,
+            &p,
+            "Toe0",
+            Pattern::new(0.0, stride, 0.6, &BIPED, 0.035),
+        )
+        .with_pattern(Pattern::new(pace * 1.6, stride * 1.6, 0.42, &BIPED, 0.05))
     } else {
         let (hind, fore, lift) = match p.as_str() {
             "horse " => ("Toe01", "Finger01", 0.13),
             "pig " => ("Toe0", "Finger0", 0.05),
             _ => ("Toe0", "Finger0", 0.07),
         };
-        let gait = Gait::quadruped(&skeleton, &p, hind, fore, Pattern::new(0.0, stride, 0.62, &WALK, lift));
+        let gait = Gait::quadruped(
+            &skeleton,
+            &p,
+            hind,
+            fore,
+            Pattern::new(0.0, stride, 0.62, &WALK, lift),
+        );
         // Dogs break into a trot to keep up with someone.
-        if Kind::of(model) == Kind::Dog { gait.with_pattern(Pattern::new(pace * 1.25, stride * 1.35, 0.45, &TROT, lift * 1.3)) } else { gait }
+        if Kind::of(model) == Kind::Dog {
+            gait.with_pattern(Pattern::new(
+                pace * 1.25,
+                stride * 1.35,
+                0.45,
+                &TROT,
+                lift * 1.3,
+            ))
+        } else {
+            gait
+        }
     };
     if gait.legs.is_empty() {
         log::warn!("{model}: no legs found for its gait");
@@ -279,7 +342,9 @@ pub fn collider(kind: Kind, model: &str) -> Collider {
         Kind::Bird => Collider::sphere(0.15).at(Vec3::Y * 0.22),
         Kind::Pig => Collider::cuboid(Vec3::new(0.24, 0.26, 0.5)).at(Vec3::Y * 0.4),
         Kind::Dog => Collider::cuboid(Vec3::new(0.14, 0.22, 0.38)).at(Vec3::Y * 0.38),
-        Kind::Tethered if model.starts_with("horse") => Collider::cuboid(Vec3::new(0.32, 0.45, 1.05)).at(Vec3::Y * 1.2),
+        Kind::Tethered if model.starts_with("horse") => {
+            Collider::cuboid(Vec3::new(0.32, 0.45, 1.05)).at(Vec3::Y * 1.2)
+        }
         Kind::Tethered => Collider::sphere(0.4).at(Vec3::Y * 0.5),
     }
 }

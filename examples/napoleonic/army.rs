@@ -12,8 +12,8 @@ use mira::{
 
 use crate::{
     materials::asset,
-    smoke::Smoke,
     scene::{ground, knoll, yaw_toward, BATTERY, CAVALRY, EAST, LINE},
+    smoke::Smoke,
     terrain,
 };
 
@@ -76,8 +76,16 @@ pub struct Figure {
 }
 
 impl Figure {
-    fn load(kind: Kind, meshes: &mut Assets<Mesh>, images: &mut Assets<Image>) -> anyhow::Result<Self> {
-        let scene = GltfScene::load(asset(&format!("models/army/{}.glb", kind.file())), meshes, images)?;
+    fn load(
+        kind: Kind,
+        meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
+    ) -> anyhow::Result<Self> {
+        let scene = GltfScene::load(
+            asset(&format!("models/army/{}.glb", kind.file())),
+            meshes,
+            images,
+        )?;
         let mut poses: Vec<(String, Vec<Part>)> = Vec::new();
         for part in scene.parts {
             let look = match part.material_name.as_str() {
@@ -196,7 +204,13 @@ const ROUTE: (f32, f32) = (-300.0, 700.0);
 const MARCH_SPEED: f32 = 1.1;
 const STRIDE_SECONDS: f32 = 1.2;
 
-fn spawn(world: &mut World, figures: &Figures, kind: Kind, pose: &str, transform: Transform) -> Entity {
+fn spawn(
+    world: &mut World,
+    figures: &Figures,
+    kind: Kind,
+    pose: &str,
+    transform: Transform,
+) -> Entity {
     let figure = figures.get(kind);
     let pose = figure.index(pose);
     // Where a man stands decides which face he has.
@@ -223,7 +237,8 @@ fn spawn(world: &mut World, figures: &Figures, kind: Kind, pose: &str, transform
 }
 
 fn facing(p: Vec2, direction: Vec2) -> Transform {
-    Transform::from_translation(ground(p)).with_rotation(Quat::from_rotation_y(yaw_toward(direction)))
+    Transform::from_translation(ground(p))
+        .with_rotation(Quat::from_rotation_y(yaw_toward(direction)))
 }
 
 /// Spawns the battalion in line, the column on the road, and the battery's gunners.
@@ -244,25 +259,52 @@ pub fn setup(world: &mut World) {
     let across = EAST.perp();
     for rank in 0..3 {
         for file in 0..files {
-            let p = LINE - EAST * rank as f32 * 0.7 + across * (file as f32 - files as f32 * 0.5) * 0.56;
-            let jitter = Vec2::new(terrain::hash(3, rank as f32, file as f32) - 0.5, terrain::hash(4, rank as f32, file as f32) - 0.5) * 0.06;
-            let kind = if file >= files - 8 { Kind::Grenadier } else { Kind::Fusilier };
+            let p = LINE - EAST * rank as f32 * 0.7
+                + across * (file as f32 - files as f32 * 0.5) * 0.56;
+            let jitter = Vec2::new(
+                terrain::hash(3, rank as f32, file as f32) - 0.5,
+                terrain::hash(4, rank as f32, file as f32) - 0.5,
+            ) * 0.06;
+            let kind = if file >= files - 8 {
+                Kind::Grenadier
+            } else {
+                Kind::Fusilier
+            };
             let seed = terrain::hash(5, rank as f32, file as f32);
-            let soldier = spawn(world, &figures, kind, "order", varied(facing(p + jitter, EAST), seed));
+            let soldier = spawn(
+                world,
+                &figures,
+                kind,
+                "order",
+                varied(facing(p + jitter, EAST), seed),
+            );
             if rank < 2 {
                 world.insert(soldier, Musketeer);
             }
         }
     }
     for k in [-18.0, 0.0, 18.0] {
-        spawn(world, &figures, Kind::Officer, "attention", facing(LINE + EAST * 3.0 + across * k, -EAST));
+        spawn(
+            world,
+            &figures,
+            Kind::Officer,
+            "attention",
+            facing(LINE + EAST * 3.0 + across * k, -EAST),
+        );
     }
 
     // The column, four abreast, marching east along the road.
     spawn_marcher(world, &figures, Kind::Officer, "attention", 0.0, 0.0);
     for rank in 0..30 {
         for file in 0..4 {
-            spawn_marcher(world, &figures, Kind::Fusilier, "march0", 3.0 + rank as f32 * 1.3, (file as f32 - 1.5) * 0.75);
+            spawn_marcher(
+                world,
+                &figures,
+                Kind::Fusilier,
+                "march0",
+                3.0 + rank as f32 * 1.3,
+                (file as f32 - 1.5) * 0.75,
+            );
         }
     }
     world.insert_resource(Column { head: 60.0 });
@@ -271,15 +313,26 @@ pub fn setup(world: &mut World) {
     // (see artillery.rs).
     for i in 0..6 {
         let home = BATTERY + EAST.perp() * -(i as f32) * 15.0;
-        spawn(world, &figures, Kind::Gunner, "attention", facing(home + Vec2::new(-4.2, 0.3), EAST));
+        spawn(
+            world,
+            &figures,
+            Kind::Gunner,
+            "attention",
+            facing(home + Vec2::new(-4.2, 0.3), EAST),
+        );
     }
 
     // Men of the camp standing round their fires.
     for (i, fire) in crate::scene::fires().enumerate() {
         for k in 0..5 {
             let a = k as f32 * 1.3 + i as f32;
-            let p = fire + Vec2::from_angle(a) * (1.9 + terrain::hash(131, i as f32, k as f32) * 0.5);
-            let kind = if k % 3 == 0 { Kind::Grenadier } else { Kind::Fusilier };
+            let p =
+                fire + Vec2::from_angle(a) * (1.9 + terrain::hash(131, i as f32, k as f32) * 0.5);
+            let kind = if k % 3 == 0 {
+                Kind::Grenadier
+            } else {
+                Kind::Fusilier
+            };
             let t = varied(facing(p, fire - p), terrain::hash(132, i as f32, k as f32));
             spawn(world, &figures, kind, "order", t);
         }
@@ -291,8 +344,14 @@ pub fn setup(world: &mut World) {
         for file in 0..16 {
             let p = CAVALRY - EAST * rank as f32 * 3.6 + EAST.perp() * (file as f32 - 8.0) * 1.2;
             let r = terrain::hash(101, rank as f32, file as f32);
-            let t = varied(facing(p, EAST), r) .with_scale(Vec3::splat(0.9));
-            spawn(world, &figures, Kind::Cuirassier, coats[(r * 3.0) as usize % 3], t);
+            let t = varied(facing(p, EAST), r).with_scale(Vec3::splat(0.9));
+            spawn(
+                world,
+                &figures,
+                Kind::Cuirassier,
+                coats[(r * 3.0) as usize % 3],
+                t,
+            );
         }
     }
 
@@ -300,10 +359,30 @@ pub fn setup(world: &mut World) {
     let hill = knoll();
     log::info!("the Emperor watches from {hill}");
     let view = Vec2::new(1.0, 0.25).normalize();
-    spawn(world, &figures, Kind::Emperor, "mounted_grey", facing(hill, view).with_scale(Vec3::splat(0.88)));
-    for (i, offset) in [Vec2::new(-3.5, -3.0), Vec2::new(-4.0, 2.8), Vec2::new(-7.0, -0.5), Vec2::new(-6.5, 4.8)].into_iter().enumerate() {
+    spawn(
+        world,
+        &figures,
+        Kind::Emperor,
+        "mounted_grey",
+        facing(hill, view).with_scale(Vec3::splat(0.88)),
+    );
+    for (i, offset) in [
+        Vec2::new(-3.5, -3.0),
+        Vec2::new(-4.0, 2.8),
+        Vec2::new(-7.0, -0.5),
+        Vec2::new(-6.5, 4.8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let t = varied(facing(hill + offset, view), i as f32 * 0.31).with_scale(Vec3::splat(0.9));
-        spawn(world, &figures, Kind::Staff, coats[i % 3].replace("black", "bay").as_str(), t);
+        spawn(
+            world,
+            &figures,
+            Kind::Staff,
+            coats[i % 3].replace("black", "bay").as_str(),
+            t,
+        );
     }
 
     // Each gun's team waits behind it, facing the rear, ready to limber up.
@@ -315,7 +394,17 @@ pub fn setup(world: &mut World) {
                 let r = terrain::hash(111, i as f32, (pair * 2) as f32 + side);
                 let t = facing(p, -EAST).with_scale(Vec3::splat(0.92));
                 if driven {
-                    spawn(world, &figures, Kind::Driver, if r < 0.5 { "mounted_bay" } else { "mounted_chestnut" }, t);
+                    spawn(
+                        world,
+                        &figures,
+                        Kind::Driver,
+                        if r < 0.5 {
+                            "mounted_bay"
+                        } else {
+                            "mounted_chestnut"
+                        },
+                        t,
+                    );
                 } else {
                     let coat = ["team_bay", "team_chestnut", "team_black"][(r * 3.0) as usize % 3];
                     spawn(world, &figures, Kind::Team, coat, t);
@@ -326,13 +415,24 @@ pub fn setup(world: &mut World) {
     world.insert_resource(figures);
 }
 
-fn spawn_marcher(world: &mut World, figures: &Figures, kind: Kind, pose: &str, behind: f32, across: f32) {
+fn spawn_marcher(
+    world: &mut World,
+    figures: &Figures,
+    kind: Kind,
+    pose: &str,
+    behind: f32,
+    across: f32,
+) {
     let soldier = spawn(world, figures, kind, pose, Transform::IDENTITY);
     world.insert(soldier, Marcher { behind, across });
 }
 
 /// Shows each soldier's current pose.
-pub fn show_poses(figures: Option<Res<Figures>>, mut soldiers: Query<&mut Soldier>, mut parts: Query<(&mut Mesh3d, &mut Material)>) {
+pub fn show_poses(
+    figures: Option<Res<Figures>>,
+    mut soldiers: Query<&mut Soldier>,
+    mut parts: Query<(&mut Mesh3d, &mut Material)>,
+) {
     let Some(figures) = figures else {
         return;
     };

@@ -21,17 +21,31 @@ impl Sim {
         world.insert_resource(FixedTime::default());
         world.insert_resource(PhysicsWorld::default());
         let mut schedule = Schedule::default();
-        schedule.add_systems((step, super::query::move_characters, super::fluid::step_water, super::fluid::step_particles));
+        schedule.add_systems((
+            step,
+            super::query::move_characters,
+            super::fluid::step_water,
+            super::fluid::step_particles,
+        ));
         schedule.initialize(&mut world);
         Self { world, schedule }
     }
 
     fn ground(&mut self) -> Entity {
-        self.world.spawn((Transform::IDENTITY, GlobalTransform::default(), Collider::ground()))
+        self.world.spawn((
+            Transform::IDENTITY,
+            GlobalTransform::default(),
+            Collider::ground(),
+        ))
     }
 
     fn body(&mut self, at: Vec3, collider: Collider, body: RigidBody) -> Entity {
-        self.world.spawn((Transform::from_translation(at), GlobalTransform::default(), collider, body))
+        self.world.spawn((
+            Transform::from_translation(at),
+            GlobalTransform::default(),
+            collider,
+            body,
+        ))
     }
 
     fn run(&mut self, seconds: f32) {
@@ -49,10 +63,17 @@ impl Sim {
 fn a_ball_falls_and_rests_on_the_ground() {
     let mut sim = Sim::new();
     sim.ground();
-    let ball = sim.body(Vec3::new(0.0, 5.0, 0.0), Collider::sphere(0.5), RigidBody::dynamic());
+    let ball = sim.body(
+        Vec3::new(0.0, 5.0, 0.0),
+        Collider::sphere(0.5),
+        RigidBody::dynamic(),
+    );
     sim.run(0.5);
     let falling = sim.at(ball).y;
-    assert!(falling < 4.0 && falling > 0.5, "should be falling freely, at {falling}");
+    assert!(
+        falling < 4.0 && falling > 0.5,
+        "should be falling freely, at {falling}"
+    );
     sim.run(4.0);
     let y = sim.at(ball).y;
     assert!((y - 0.5).abs() < 0.03, "should rest on the ground, at {y}");
@@ -62,7 +83,11 @@ fn a_ball_falls_and_rests_on_the_ground() {
 fn a_bouncy_ball_bounces() {
     let mut sim = Sim::new();
     sim.ground();
-    let ball = sim.body(Vec3::new(0.0, 3.0, 0.0), Collider::sphere(0.2).with_restitution(0.8), RigidBody::dynamic());
+    let ball = sim.body(
+        Vec3::new(0.0, 3.0, 0.0),
+        Collider::sphere(0.2).with_restitution(0.8),
+        RigidBody::dynamic(),
+    );
     let mut peak_after = 0.0f32;
     let mut touched = false;
     for _ in 0..240 {
@@ -75,7 +100,10 @@ fn a_bouncy_ball_bounces() {
             peak_after = peak_after.max(y);
         }
     }
-    assert!(touched && peak_after > 1.2, "should bounce well up again, peaked at {peak_after}");
+    assert!(
+        touched && peak_after > 1.2,
+        "should bounce well up again, peaked at {peak_after}"
+    );
 }
 
 #[test]
@@ -83,13 +111,25 @@ fn boxes_stack_and_stay_stacked() {
     let mut sim = Sim::new();
     sim.ground();
     let boxes: Vec<Entity> = (0..5)
-        .map(|i| sim.body(Vec3::new(0.0, 0.25 + i as f32 * 0.52, 0.0), Collider::cuboid(Vec3::splat(0.25)), RigidBody::dynamic()))
+        .map(|i| {
+            sim.body(
+                Vec3::new(0.0, 0.25 + i as f32 * 0.52, 0.0),
+                Collider::cuboid(Vec3::splat(0.25)),
+                RigidBody::dynamic(),
+            )
+        })
         .collect();
     sim.run(4.0);
     for (i, b) in boxes.iter().enumerate() {
         let p = sim.at(*b);
-        assert!((p.y - (0.25 + i as f32 * 0.5)).abs() < 0.06, "box {i} should be in the stack, at {p}");
-        assert!(p.x.abs() < 0.05 && p.z.abs() < 0.05, "box {i} should not have slid off, at {p}");
+        assert!(
+            (p.y - (0.25 + i as f32 * 0.5)).abs() < 0.06,
+            "box {i} should be in the stack, at {p}"
+        );
+        assert!(
+            p.x.abs() < 0.05 && p.z.abs() < 0.05,
+            "box {i} should not have slid off, at {p}"
+        );
     }
 }
 
@@ -97,11 +137,19 @@ fn boxes_stack_and_stay_stacked() {
 fn a_box_slides_to_a_stop_with_friction() {
     let mut sim = Sim::new();
     sim.ground();
-    let b = sim.body(Vec3::new(0.0, 0.25, 0.0), Collider::cuboid(Vec3::splat(0.25)).with_friction(0.5), RigidBody::dynamic().with_velocity(Vec3::X * 4.0));
+    let b = sim.body(
+        Vec3::new(0.0, 0.25, 0.0),
+        Collider::cuboid(Vec3::splat(0.25)).with_friction(0.5),
+        RigidBody::dynamic().with_velocity(Vec3::X * 4.0),
+    );
     sim.run(3.0);
     let p = sim.at(b);
     // v² / (2 μ g) ≈ 16 / 9.8 ≈ 1.6 m.
-    assert!(p.x > 1.0 && p.x < 2.4, "should slide about 1.6 m, went {}", p.x);
+    assert!(
+        p.x > 1.0 && p.x < 2.4,
+        "should slide about 1.6 m, went {}",
+        p.x
+    );
     let v = sim.world.get::<RigidBody>(b).unwrap().linear_velocity;
     assert!(v.length() < 0.05, "should have stopped, at {v}");
 }
@@ -110,38 +158,74 @@ fn a_box_slides_to_a_stop_with_friction() {
 fn a_rolling_sphere_meets_a_wall() {
     let mut sim = Sim::new();
     sim.ground();
-    sim.world.spawn((Transform::from_xyz(3.0, 1.0, 0.0), GlobalTransform::default(), Collider::cuboid(Vec3::new(0.2, 1.0, 2.0))));
-    let ball = sim.body(Vec3::new(0.0, 0.3, 0.0), Collider::sphere(0.3), RigidBody::dynamic().with_velocity(Vec3::X * 6.0));
+    sim.world.spawn((
+        Transform::from_xyz(3.0, 1.0, 0.0),
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.2, 1.0, 2.0)),
+    ));
+    let ball = sim.body(
+        Vec3::new(0.0, 0.3, 0.0),
+        Collider::sphere(0.3),
+        RigidBody::dynamic().with_velocity(Vec3::X * 6.0),
+    );
     sim.run(3.0);
-    assert!(sim.at(ball).x < 2.5, "the wall should stop it, at {}", sim.at(ball));
+    assert!(
+        sim.at(ball).x < 2.5,
+        "the wall should stop it, at {}",
+        sim.at(ball)
+    );
 }
 
 #[test]
 fn a_pendulum_swings_on_a_rope() {
     let mut sim = Sim::new();
-    let bob = sim.body(Vec3::new(2.0, 5.0, 0.0), Collider::sphere(0.1), RigidBody::dynamic());
-    sim.world.spawn(Joint { a: bob, b: None, anchor_a: Vec3::ZERO, anchor_b: Vec3::new(0.0, 5.0, 0.0), kind: JointKind::Distance { min: 2.0, max: 2.0 } });
+    let bob = sim.body(
+        Vec3::new(2.0, 5.0, 0.0),
+        Collider::sphere(0.1),
+        RigidBody::dynamic(),
+    );
+    sim.world.spawn(Joint {
+        a: bob,
+        b: None,
+        anchor_a: Vec3::ZERO,
+        anchor_b: Vec3::new(0.0, 5.0, 0.0),
+        kind: JointKind::Distance { min: 2.0, max: 2.0 },
+    });
     let mut lowest = f32::MAX;
     for _ in 0..90 {
         sim.run(1.0 / 60.0);
         let p = sim.at(bob);
         lowest = lowest.min(p.y);
         let length = (p - Vec3::new(0.0, 5.0, 0.0)).length();
-        assert!((length - 2.0).abs() < 0.1, "the rope should keep its length, is {length}");
+        assert!(
+            (length - 2.0).abs() < 0.1,
+            "the rope should keep its length, is {length}"
+        );
     }
-    assert!(lowest < 3.2, "it should swing down to the bottom, lowest {lowest}");
+    assert!(
+        lowest < 3.2,
+        "it should swing down to the bottom, lowest {lowest}"
+    );
 }
 
 #[test]
 fn a_hinged_door_turns_only_about_its_hinge() {
     let mut sim = Sim::new();
-    let door = sim.body(Vec3::new(0.5, 1.0, 0.0), Collider::cuboid(Vec3::new(0.5, 1.0, 0.05)), RigidBody::dynamic());
+    let door = sim.body(
+        Vec3::new(0.5, 1.0, 0.0),
+        Collider::cuboid(Vec3::new(0.5, 1.0, 0.05)),
+        RigidBody::dynamic(),
+    );
     sim.world.spawn(Joint {
         a: door,
         b: None,
         anchor_a: Vec3::new(-0.5, 0.0, 0.0),
         anchor_b: Vec3::new(0.0, 1.0, 0.0),
-        kind: JointKind::Hinge { axis_a: Vec3::Y, axis_b: Vec3::Y, limits: None },
+        kind: JointKind::Hinge {
+            axis_a: Vec3::Y,
+            axis_b: Vec3::Y,
+            limits: None,
+        },
     });
     // Swinging about the hinge: spinning, with the centre moving round it.
     let body = sim.world.get_mut::<RigidBody>(door).unwrap();
@@ -152,21 +236,35 @@ fn a_hinged_door_turns_only_about_its_hinge() {
     let up = t.rotation * Vec3::Y;
     assert!(up.dot(Vec3::Y) > 0.99, "it should stay upright, up is {up}");
     let hinge = t.translation + t.rotation * Vec3::new(-0.5, 0.0, 0.0);
-    assert!(hinge.distance(Vec3::new(0.0, 1.0, 0.0)) < 0.05, "it should stay on its hinge, at {hinge}");
-    assert!(t.rotation.angle_between(Quat::IDENTITY) > 0.5, "it should have swung");
+    assert!(
+        hinge.distance(Vec3::new(0.0, 1.0, 0.0)) < 0.05,
+        "it should stay on its hinge, at {hinge}"
+    );
+    assert!(
+        t.rotation.angle_between(Quat::IDENTITY) > 0.5,
+        "it should have swung"
+    );
 }
 
 #[test]
 fn rays_hit_the_nearest_collider() {
     let mut sim = Sim::new();
     sim.ground();
-    let b = sim.body(Vec3::new(0.0, 1.0, 0.0), Collider::cuboid(Vec3::splat(0.5)), RigidBody::kinematic());
+    let b = sim.body(
+        Vec3::new(0.0, 1.0, 0.0),
+        Collider::cuboid(Vec3::splat(0.5)),
+        RigidBody::kinematic(),
+    );
     sim.run(1.0 / 60.0);
     let physics = sim.world.resource::<PhysicsWorld>();
-    let hit = physics.raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 20.0, None).unwrap();
+    let hit = physics
+        .raycast(Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Y, 20.0, None)
+        .unwrap();
     assert_eq!(hit.entity, b);
     assert!((hit.point.y - 1.5).abs() < 1e-3 && hit.normal.y > 0.99);
-    let ground = physics.raycast(Vec3::new(3.0, 5.0, 0.0), Vec3::NEG_Y, 20.0, None).unwrap();
+    let ground = physics
+        .raycast(Vec3::new(3.0, 5.0, 0.0), Vec3::NEG_Y, 20.0, None)
+        .unwrap();
     assert!(ground.point.y.abs() < 1e-3);
 }
 
@@ -174,12 +272,26 @@ fn rays_hit_the_nearest_collider() {
 fn a_kinematic_body_pushes_a_dynamic_one() {
     let mut sim = Sim::new();
     sim.ground();
-    let pusher = sim.body(Vec3::new(-1.0, 0.5, 0.0), Collider::cuboid(Vec3::splat(0.5)), RigidBody::kinematic().with_velocity(Vec3::X * 1.0));
-    let crate_ = sim.body(Vec3::new(0.6, 0.25, 0.0), Collider::cuboid(Vec3::splat(0.25)), RigidBody::dynamic());
+    let pusher = sim.body(
+        Vec3::new(-1.0, 0.5, 0.0),
+        Collider::cuboid(Vec3::splat(0.5)),
+        RigidBody::kinematic().with_velocity(Vec3::X * 1.0),
+    );
+    let crate_ = sim.body(
+        Vec3::new(0.6, 0.25, 0.0),
+        Collider::cuboid(Vec3::splat(0.25)),
+        RigidBody::dynamic(),
+    );
     sim.run(2.0);
     assert!(sim.at(pusher).x > 0.9);
-    assert!(sim.at(crate_).x > sim.at(pusher).x + 0.7, "the crate should be pushed ahead");
-    assert_eq!(sim.world.get::<RigidBody>(pusher).unwrap().kind, BodyKind::Kinematic);
+    assert!(
+        sim.at(crate_).x > sim.at(pusher).x + 0.7,
+        "the crate should be pushed ahead"
+    );
+    assert_eq!(
+        sim.world.get::<RigidBody>(pusher).unwrap().kind,
+        BodyKind::Kinematic
+    );
 }
 
 #[test]
@@ -187,31 +299,66 @@ fn a_body_moved_by_the_game_kicks_a_ball() {
     let mut sim = Sim::new();
     sim.ground();
     // A walker the game moves by hand, 3 m/s, into a resting ball.
-    let walker = sim.body(Vec3::new(-2.0, 0.9, 0.0), Collider::capsule(1.8, 0.3), RigidBody::animated());
-    let ball = sim.body(Vec3::new(0.0, 0.11, 0.0), Collider::sphere(0.11), RigidBody::dynamic().with_density(80.0));
+    let walker = sim.body(
+        Vec3::new(-2.0, 0.9, 0.0),
+        Collider::capsule(1.8, 0.3),
+        RigidBody::animated(),
+    );
+    let ball = sim.body(
+        Vec3::new(0.0, 0.11, 0.0),
+        Collider::sphere(0.11),
+        RigidBody::dynamic().with_density(80.0),
+    );
     for _ in 0..60 {
-        sim.world.get_mut::<Transform>(walker).unwrap().translation.x += 3.0 / 60.0;
+        sim.world
+            .get_mut::<Transform>(walker)
+            .unwrap()
+            .translation
+            .x += 3.0 / 60.0;
         sim.run(1.0 / 60.0);
     }
     // The walker went where it was put, and the ball flew ahead faster than it walked.
-    assert!((sim.at(walker).x - 1.0).abs() < 1e-3, "walker at {}", sim.at(walker));
+    assert!(
+        (sim.at(walker).x - 1.0).abs() < 1e-3,
+        "walker at {}",
+        sim.at(walker)
+    );
     let v = sim.world.get::<RigidBody>(ball).unwrap().linear_velocity;
-    assert!(sim.at(ball).x > 1.4 && v.x > 2.0, "ball at {} going {v}", sim.at(ball));
+    assert!(
+        sim.at(ball).x > 1.4 && v.x > 2.0,
+        "ball at {} going {v}",
+        sim.at(ball)
+    );
 }
 
 #[test]
 fn a_character_walks_up_a_step_and_stops_at_a_wall() {
     let mut sim = Sim::new();
     sim.ground();
-    sim.world.spawn((Transform::from_xyz(2.0, 0.1, 0.0), GlobalTransform::default(), Collider::cuboid(Vec3::new(0.5, 0.1, 2.0))));
-    sim.world.spawn((Transform::from_xyz(5.0, 1.5, 0.0), GlobalTransform::default(), Collider::cuboid(Vec3::new(0.2, 1.5, 2.0))));
+    sim.world.spawn((
+        Transform::from_xyz(2.0, 0.1, 0.0),
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.5, 0.1, 2.0)),
+    ));
+    sim.world.spawn((
+        Transform::from_xyz(5.0, 1.5, 0.0),
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.2, 1.5, 2.0)),
+    ));
     sim.run(1.0 / 60.0);
     let mut c = CharacterController::new(1.8, 0.3);
     c.desired_velocity = Vec3::X * 2.0;
-    let walker = sim.world.spawn((Transform::from_xyz(0.0, 0.9, 0.0), GlobalTransform::default(), c));
+    let walker = sim.world.spawn((
+        Transform::from_xyz(0.0, 0.9, 0.0),
+        GlobalTransform::default(),
+        c,
+    ));
     sim.run(1.0);
     let on_step = sim.at(walker);
-    assert!(on_step.x > 1.2 && on_step.x < 2.4 && (on_step.y - 1.1).abs() < 0.08, "should be up on the step, at {on_step}");
+    assert!(
+        on_step.x > 1.2 && on_step.x < 2.4 && (on_step.y - 1.1).abs() < 0.08,
+        "should be up on the step, at {on_step}"
+    );
     sim.run(3.0);
     let p = sim.at(walker);
     assert!(p.x < 4.52 && p.x > 4.3, "the wall should stop it, at {p}");
@@ -223,18 +370,36 @@ fn wood_floats_and_ripples_spread() {
     let mut water = WaterSurface::new(10.0, 10.0, 0.2);
     water.wave_speed = 2.0;
     let pool = sim.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), water));
-    let log = sim.body(Vec3::new(0.0, 1.0, 0.0), Collider::cuboid(Vec3::new(0.4, 0.1, 0.1)), RigidBody::dynamic().with_density(500.0));
+    let log = sim.body(
+        Vec3::new(0.0, 1.0, 0.0),
+        Collider::cuboid(Vec3::new(0.4, 0.1, 0.1)),
+        RigidBody::dynamic().with_density(500.0),
+    );
     sim.run(6.0);
     let y = sim.at(log).y;
-    let level = sim.world.get::<WaterSurface>(pool).unwrap().height_at(sim.at(log));
-    assert!((y - level).abs() < 0.08, "a half-dense log should float half under, at {y} with the water at {level}");
+    let level = sim
+        .world
+        .get::<WaterSurface>(pool)
+        .unwrap()
+        .height_at(sim.at(log));
+    assert!(
+        (y - level).abs() < 0.08,
+        "a half-dense log should float half under, at {y} with the water at {level}"
+    );
     // Something dropped in: the ring moves outward.
-    sim.world.get_mut::<WaterSurface>(pool).unwrap().disturb(Vec3::new(2.0, 0.0, 2.0), 0.3, -3.0);
+    sim.world
+        .get_mut::<WaterSurface>(pool)
+        .unwrap()
+        .disturb(Vec3::new(2.0, 0.0, 2.0), 0.3, -3.0);
     sim.run(0.5);
     let w = sim.world.get::<WaterSurface>(pool).unwrap();
-    let near = w.height_at(Vec3::new(2.0, 0.0, 2.0)).abs() + w.height_at(Vec3::new(2.8, 0.0, 2.0)).abs();
+    let near =
+        w.height_at(Vec3::new(2.0, 0.0, 2.0)).abs() + w.height_at(Vec3::new(2.8, 0.0, 2.0)).abs();
     let far = w.height_at(Vec3::new(-4.0, 0.0, -4.0)).abs();
-    assert!(near > far, "the ripple should be near where it fell, not across the pool");
+    assert!(
+        near > far,
+        "the ripple should be near where it fell, not across the pool"
+    );
 }
 
 #[test]
@@ -252,12 +417,20 @@ fn a_jet_falls_in_an_arc_and_pools() {
     let e = sim.world.spawn(fluid);
     sim.run(1.5);
     let f = sim.world.get::<ParticleFluid>(e).unwrap();
-    assert!(f.positions.len() > 200, "the jet should have made particles");
-    assert!(f.positions.iter().all(|p| p.y > -0.05), "none should fall through the ground");
+    assert!(
+        f.positions.len() > 200,
+        "the jet should have made particles"
+    );
+    assert!(
+        f.positions.iter().all(|p| p.y > -0.05),
+        "none should fall through the ground"
+    );
     let reach = f.positions.iter().map(|p| p.x).fold(0.0f32, f32::max);
-    assert!(reach > 0.8, "the jet should carry out along its arc, reached {reach}");
+    assert!(
+        reach > 0.8,
+        "the jet should carry out along its arc, reached {reach}"
+    );
 }
-
 
 #[test]
 fn droplets_are_closed_little_spheres() {
@@ -273,10 +446,18 @@ fn droplets_are_closed_little_spheres() {
         let center = if k * 3 < per { Vec3::ZERO } else { Vec3::X };
         let p = |i: u32| Vec3::from(mesh.vertices[i as usize].position);
         let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
-        assert!((b - a).cross(c - a).dot((a + b + c) / 3.0 - center) > 0.0, "face {k} points inward");
+        assert!(
+            (b - a).cross(c - a).dot((a + b + c) / 3.0 - center) > 0.0,
+            "face {k} points inward"
+        );
     }
     // The moving one is drawn out along its motion.
-    let xs = |range: std::ops::Range<usize>| mesh.vertices[range].iter().map(|v| v.position[0]).fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let xs = |range: std::ops::Range<usize>| {
+        mesh.vertices[range]
+            .iter()
+            .map(|v| v.position[0])
+            .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)))
+    };
     let n = mesh.vertices.len() / 2;
     let (still, moving) = (xs(0..n), xs(n..2 * n));
     assert!(moving.1 - moving.0 > 2.0 * (still.1 - still.0));
@@ -290,17 +471,32 @@ fn surface_tension_keeps_a_jet_together() {
         fluid.cohesion = cohesion;
         let (radius, velocity) = (0.028, Vec3::X * 3.0);
         let rate = std::f32::consts::PI * radius * radius * 3.0 / fluid.spacing.powi(3);
-        fluid = fluid.with_emitter(Emitter { origin: Vec3::Y * 2.0, velocity, rate, spread: 0.03, radius, pulse: 0.0 });
+        fluid = fluid.with_emitter(Emitter {
+            origin: Vec3::Y * 2.0,
+            velocity,
+            rate,
+            spread: 0.03,
+            radius,
+            pulse: 0.0,
+        });
         for _ in 0..40 {
             fluid.step(1.0 / 60.0, Vec3::new(0.0, -9.81, 0.0), None, &mut []);
         }
-        let band: Vec<f32> = fluid.positions.iter().filter(|p| p.y < 1.6 && p.y > 1.4).map(|p| p.z).collect();
+        let band: Vec<f32> = fluid
+            .positions
+            .iter()
+            .filter(|p| p.y < 1.6 && p.y > 1.4)
+            .map(|p| p.z)
+            .collect();
         assert!(band.len() > 10);
         let mean = band.iter().sum::<f32>() / band.len() as f32;
         (band.iter().map(|z| (z - mean) * (z - mean)).sum::<f32>() / band.len() as f32).sqrt()
     };
     let (loose, held) = (spread(0.0), spread(0.35));
-    assert!(held < loose * 0.8, "with cohesion {held} m wide, without {loose} m");
+    assert!(
+        held < loose * 0.8,
+        "with cohesion {held} m wide, without {loose} m"
+    );
 }
 
 #[test]
@@ -425,17 +621,38 @@ fn a_character_jumps_and_comes_down_again() {
     sim.run(0.3);
     let height = |sim: &Sim| sim.world.get::<Transform>(walker).unwrap().translation.y;
     let standing = height(&sim);
-    assert!(sim.world.get::<CharacterController>(walker).unwrap().grounded);
+    assert!(
+        sim.world
+            .get::<CharacterController>(walker)
+            .unwrap()
+            .grounded
+    );
 
-    sim.world.get_mut::<CharacterController>(walker).unwrap().jump = true;
+    sim.world
+        .get_mut::<CharacterController>(walker)
+        .unwrap()
+        .jump = true;
     // At 4.5 m/s it is at the top, about a metre up, after some 0.46 s.
     sim.run(0.45);
     let top = height(&sim);
-    assert!(top > standing + 0.8 && top < standing + 1.3, "the top of the jump was {top}");
-    assert!(!sim.world.get::<CharacterController>(walker).unwrap().grounded);
+    assert!(
+        top > standing + 0.8 && top < standing + 1.3,
+        "the top of the jump was {top}"
+    );
+    assert!(
+        !sim.world
+            .get::<CharacterController>(walker)
+            .unwrap()
+            .grounded
+    );
     sim.run(1.0);
     assert!((height(&sim) - standing).abs() < 0.02);
-    assert!(sim.world.get::<CharacterController>(walker).unwrap().grounded);
+    assert!(
+        sim.world
+            .get::<CharacterController>(walker)
+            .unwrap()
+            .grounded
+    );
 
     // Under a low roof it rises only as far as the roof.
     sim.world.spawn((
@@ -444,13 +661,19 @@ fn a_character_jumps_and_comes_down_again() {
         Collider::cuboid(Vec3::new(2.0, 0.2, 2.0)),
     ));
     sim.run(0.1);
-    sim.world.get_mut::<CharacterController>(walker).unwrap().jump = true;
+    sim.world
+        .get_mut::<CharacterController>(walker)
+        .unwrap()
+        .jump = true;
     let mut highest = standing;
     for _ in 0..40 {
         sim.run(1.0 / 60.0);
         highest = highest.max(height(&sim));
     }
-    assert!(highest < standing + 0.45, "it went through the roof, to {highest}");
+    assert!(
+        highest < standing + 0.45,
+        "it went through the roof, to {highest}"
+    );
 }
 
 #[test]
@@ -460,23 +683,65 @@ fn a_level_of_colliders_is_made_into_somewhere_to_walk() {
     sim.ground();
     // A wall across the middle with a gap at one end, a beam at chest height, a block
     // low enough to step onto, and a crate that can be pushed about.
-    sim.world.spawn((Transform::from_xyz(5.0, 1.5, -1.0), GlobalTransform::default(), Collider::cuboid(Vec3::new(0.5, 1.5, 3.0))));
-    sim.world.spawn((Transform::from_xyz(2.5, 1.2, 0.5), GlobalTransform::default(), Collider::cuboid(Vec3::new(0.5, 0.2, 0.5))));
-    sim.world.spawn((Transform::from_xyz(8.5, 0.15, 0.5), GlobalTransform::default(), Collider::cuboid(Vec3::new(0.5, 0.15, 0.5))));
-    sim.body(Vec3::new(7.5, 0.5, -2.5), Collider::cuboid(Vec3::splat(0.5)), RigidBody::dynamic());
+    sim.world.spawn((
+        Transform::from_xyz(5.0, 1.5, -1.0),
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.5, 1.5, 3.0)),
+    ));
+    sim.world.spawn((
+        Transform::from_xyz(2.5, 1.2, 0.5),
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.5, 0.2, 0.5)),
+    ));
+    sim.world.spawn((
+        Transform::from_xyz(8.5, 0.15, 0.5),
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.5, 0.15, 0.5)),
+    ));
+    sim.body(
+        Vec3::new(7.5, 0.5, -2.5),
+        Collider::cuboid(Vec3::splat(0.5)),
+        RigidBody::dynamic(),
+    );
     sim.run(0.5);
     let physics = sim.world.resource::<PhysicsWorld>();
-    let grid = NavGrid::from_physics(physics, Vec3::new(0.0, -1.0, -4.0), Vec3::new(10.0, 6.0, 4.0), 1.0, Walker::default());
+    let grid = NavGrid::from_physics(
+        physics,
+        Vec3::new(0.0, -1.0, -4.0),
+        Vec3::new(10.0, 6.0, 4.0),
+        1.0,
+        Walker::default(),
+    );
     assert_eq!(grid.size(), (10, 8));
-    let ground = |x: f32, z: f32| grid.cell_at(Vec3::new(x, 0.0, z)).and_then(|cell| grid.height(cell));
-    assert!(ground(0.5, 0.5).is_some_and(|height| height.abs() < 1e-3), "open ground");
-    assert!(ground(5.0, -1.5).is_some_and(|height| (height - 3.0).abs() < 1e-3), "the top of the wall is ground of its own");
-    assert!(ground(2.5, 0.5).is_some_and(|height| (height - 1.4).abs() < 1e-3), "the beam's top is the ground there, too high to step onto: there is no walking under it");
-    assert!(ground(8.5, 0.5).is_some_and(|height| (height - 0.3).abs() < 1e-3), "onto the low block");
-    assert!(ground(7.5, -2.5).is_some_and(|height| height.abs() < 1e-3), "a crate that moves is not ground, nor in the way");
+    let ground = |x: f32, z: f32| {
+        grid.cell_at(Vec3::new(x, 0.0, z))
+            .and_then(|cell| grid.height(cell))
+    };
+    assert!(
+        ground(0.5, 0.5).is_some_and(|height| height.abs() < 1e-3),
+        "open ground"
+    );
+    assert!(
+        ground(5.0, -1.5).is_some_and(|height| (height - 3.0).abs() < 1e-3),
+        "the top of the wall is ground of its own"
+    );
+    assert!(
+        ground(2.5, 0.5).is_some_and(|height| (height - 1.4).abs() < 1e-3),
+        "the beam's top is the ground there, too high to step onto: there is no walking under it"
+    );
+    assert!(
+        ground(8.5, 0.5).is_some_and(|height| (height - 0.3).abs() < 1e-3),
+        "onto the low block"
+    );
+    assert!(
+        ground(7.5, -2.5).is_some_and(|height| height.abs() < 1e-3),
+        "a crate that moves is not ground, nor in the way"
+    );
     // From one side of the wall to the other is by the gap, since its top is too high to
     // step onto.
-    let way = grid.path(Vec3::new(1.5, 0.0, -2.5), Vec3::new(8.5, 0.0, -2.5)).unwrap();
+    let way = grid
+        .path(Vec3::new(1.5, 0.0, -2.5), Vec3::new(8.5, 0.0, -2.5))
+        .unwrap();
     assert!(way.iter().any(|point| point.z > 2.0), "{way:?}");
     assert!(way.iter().all(|point| point.y < 0.5), "{way:?}");
 }

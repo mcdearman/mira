@@ -42,7 +42,10 @@ pub struct Environment {
 }
 
 pub fn direction_to_uv(d: Vec3) -> Vec2 {
-    Vec2::new(0.5 + d.x.atan2(-d.z) / TAU, d.y.clamp(-1.0, 1.0).acos() / PI)
+    Vec2::new(
+        0.5 + d.x.atan2(-d.z) / TAU,
+        d.y.clamp(-1.0, 1.0).acos() / PI,
+    )
 }
 
 pub fn uv_to_direction(uv: Vec2) -> Vec3 {
@@ -105,7 +108,10 @@ fn sky_radiance(d: Vec3, sun: Vec3) -> Vec3 {
     // Toward the horizon the light has been scattered many times over: brighter than once
     // would make it, and nearly white.
     let low = (1.0 - d.y.clamp(0.0, 1.0)).powi(5);
-    day = day.lerp(Vec3::splat(luminance(day)) * Vec3::new(0.95, 1.0, 1.08), low * 0.6) * (1.0 + low * 0.9);
+    day = day.lerp(
+        Vec3::splat(luminance(day)) * Vec3::new(0.95, 1.0, 1.08),
+        low * 0.6,
+    ) * (1.0 + low * 0.9);
     // What is left when the sun has gone.
     day + Vec3::new(0.002, 0.003, 0.006)
 }
@@ -172,7 +178,10 @@ impl Environment {
         let mut pixels = Vec::with_capacity((width * height) as usize);
         for y in 0..height {
             for x in 0..width {
-                let uv = Vec2::new((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
+                let uv = Vec2::new(
+                    (x as f32 + 0.5) / width as f32,
+                    (y as f32 + 0.5) / height as f32,
+                );
                 let d = uv_to_direction(uv);
                 let mut c = if d.y >= 0.0 {
                     sky_radiance(d, sun)
@@ -201,7 +210,12 @@ impl Environment {
         self.follows
     }
 
-    fn from_pixels(width: u32, height: u32, mut pixels: Vec<Vec3>, orientation: Orientation) -> Self {
+    fn from_pixels(
+        width: u32,
+        height: u32,
+        mut pixels: Vec<Vec3>,
+        orientation: Orientation,
+    ) -> Self {
         let pixel_direction = |x: u32, y: u32| {
             uv_to_direction(Vec2::new(
                 (x as f32 + 0.5) / width as f32,
@@ -316,7 +330,12 @@ impl Environment {
 fn build_mips(width: u32, height: u32, pixels: &[Vec3]) -> Vec<(u32, u32, Vec<[f16; 4]>)> {
     let to_half = |c: Vec3| {
         let c = c.min(Vec3::splat(60_000.0));
-        [f16::from_f32(c.x), f16::from_f32(c.y), f16::from_f32(c.z), f16::ONE]
+        [
+            f16::from_f32(c.x),
+            f16::from_f32(c.y),
+            f16::from_f32(c.z),
+            f16::ONE,
+        ]
     };
     let mut mips = vec![(width, height, pixels.iter().map(|c| to_half(*c)).collect())];
     let mut current: Vec<Vec3> = pixels.to_vec();
@@ -402,7 +421,12 @@ mod tests {
 
     #[test]
     fn uv_round_trips() {
-        for d in [Vec3::X, Vec3::NEG_Z, Vec3::new(0.3, 0.5, 0.8).normalize(), Vec3::new(-0.6, -0.2, 0.1).normalize()] {
+        for d in [
+            Vec3::X,
+            Vec3::NEG_Z,
+            Vec3::new(0.3, 0.5, 0.8).normalize(),
+            Vec3::new(-0.6, -0.2, 0.1).normalize(),
+        ] {
             let back = uv_to_direction(direction_to_uv(d));
             assert!((back - d).length() < 1e-4, "{d} came back as {back}");
         }
@@ -412,7 +436,10 @@ mod tests {
     fn a_clear_sky_is_blue_overhead_and_its_sun_reddens_as_it_sinks() {
         let noon = Vec3::new(1.0, 1.0, 0.0).normalize();
         let overhead = sky_radiance(Vec3::Y, noon);
-        assert!(overhead.z > overhead.y && overhead.y > overhead.x, "overhead is {overhead}");
+        assert!(
+            overhead.z > overhead.y && overhead.y > overhead.x,
+            "overhead is {overhead}"
+        );
         // Paler and brighter toward the horizon, as far from the sun.
         let level = sky_radiance(Vec3::new(1.0, 0.02, 0.0).normalize(), noon);
         assert!(luminance(level) > luminance(overhead));
