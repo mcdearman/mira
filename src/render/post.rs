@@ -7,6 +7,13 @@ use super::{
 
 const BLOOM_LEVELS: u32 = 6;
 
+/// How many levels the bloom of a picture this size has: six, or as many as half of it can be
+/// halved into, for a small one (a thumbnail, a mirror).
+fn bloom_levels(width: u32, height: u32) -> u32 {
+    let most = 32 - (width / 2).max(height / 2).max(1).leading_zeros();
+    BLOOM_LEVELS.min(most)
+}
+
 /// How the HDR image becomes the displayed one.
 #[derive(Clone, Copy, Debug, crate::reflect::Reflect)]
 #[reflect(name = "mira.PostProcess", default)]
@@ -200,14 +207,14 @@ impl PostRenderer {
                     height: (h / 2).max(1),
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: BLOOM_LEVELS,
+                mip_level_count: bloom_levels(w, h),
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: HDR_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            let views = (0..BLOOM_LEVELS)
+            let views = (0..bloom_levels(w, h))
                 .map(|level| {
                     texture.create_view(&wgpu::TextureViewDescriptor {
                         base_mip_level: level,
@@ -343,5 +350,21 @@ impl PostRenderer {
             ],
         });
         pass(encoder, target, &self.tonemap, &tonemap, clear);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small picture's bloom has no more levels than it can be halved into.
+    #[test]
+    fn bloom_fits_small_pictures() {
+        for (w, h) in [(1, 1), (2, 2), (40, 30), (63, 63), (128, 64), (1920, 1080)] {
+            let most = 32 - (w / 2).max(h / 2).max(1u32).leading_zeros();
+            let levels = bloom_levels(w, h);
+            assert!((1..=most).contains(&levels), "{w}x{h}: {levels} of at most {most}");
+        }
+        assert_eq!(bloom_levels(1920, 1080), BLOOM_LEVELS);
     }
 }

@@ -382,6 +382,11 @@ impl MeshRenderer {
             let Some(mesh) = meshes.get_by_id(id) else {
                 continue;
             };
+            // A mesh changed in place (water's, made anew each frame, say) may have grown: what
+            // is drawn with it is sized again, or it would be culled by its old size.
+            if self.meshes.contains_key(&id) {
+                self.scene.remeshed(id);
+            }
             if mesh.indices.is_empty() {
                 self.meshes.remove(&id);
                 continue;

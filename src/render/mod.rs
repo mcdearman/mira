@@ -315,8 +315,15 @@ impl Camera {
     /// Reversed-Z: depth runs from 1 at `near` to 0 at the horizon (perspective, infinitely
     /// far) or at `far` (orthographic).
     pub fn projection(&self, aspect_ratio: f32) -> Mat4 {
+        // Settings that make no picture (no field of view, a near plane at the eye, near and
+        // far the same) are made the nearest that do, so nothing downstream is NaN.
+        let aspect_ratio = if aspect_ratio.is_finite() && aspect_ratio > 1e-4 { aspect_ratio } else { 1.0 };
+        let near = if self.near.is_finite() && self.near > 1e-4 { self.near } else { 1e-4 };
+        let far = if self.far.is_finite() && (self.far - near).abs() > 1e-3 { self.far } else { near + 1000.0 };
+        let fov_y = if self.fov_y.is_finite() { self.fov_y.clamp(1e-3, std::f32::consts::PI - 1e-3) } else { 1.0 };
         match self.orthographic_height {
             Some(height) => {
+                let height = if height.is_finite() && height > 1e-4 { height } else { 1e-4 };
                 let (half_height, half_width) = (height * 0.5, height * 0.5 * aspect_ratio);
                 // Near and far swapped, which is what reverses the depth.
                 Mat4::orthographic_rh(
@@ -324,11 +331,11 @@ impl Camera {
                     half_width,
                     -half_height,
                     half_height,
-                    self.far,
-                    self.near,
+                    far,
+                    near,
                 )
             }
-            None => Mat4::perspective_infinite_reverse_rh(self.fov_y, aspect_ratio, self.near),
+            None => Mat4::perspective_infinite_reverse_rh(fov_y, aspect_ratio, near),
         }
     }
 
@@ -1519,5 +1526,27 @@ mod sight_tests {
         let upward = PointerSight(Some((Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0))));
         assert_eq!(upward.on_level(0.0), None);
         assert_eq!(PointerSight(None).on_level(0.0), None);
+    }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    /// A camera whose settings make no picture still projects: nothing downstream is NaN.
+    #[test]
+    fn a_camera_that_makes_no_sense_still_projects() {
+        for camera in [
+            Camera { fov_y: 0.0, ..Default::default() },
+            Camera { fov_y: f32::NAN, ..Default::default() },
+            Camera { near: 0.0, ..Default::default() },
+            Camera { orthographic_height: Some(0.0), ..Default::default() },
+            Camera { orthographic_height: Some(10.0), near: 5.0, far: 5.0, ..Default::default() },
+        ] {
+            for aspect in [16.0 / 9.0, 0.0, f32::NAN] {
+                let projection = camera.projection(aspect);
+                assert!(projection.is_finite() && projection.determinant() != 0.0, "{aspect}: {projection:?}");
+            }
+        }
     }
 }
