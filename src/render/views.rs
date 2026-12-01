@@ -105,7 +105,11 @@ pub(crate) fn draw(app: &mut App) {
     let wanted: Vec<(Entity, (u32, u32))> = world
         .query::<(Entity, &Camera, &ViewTarget)>()
         .iter()
-        .map(|(entity, _, target)| (entity, (target.width.max(1), target.height.max(1))))
+        .map(|(entity, _, target)| {
+            // No larger than a graphics card takes.
+            let side = |length: u32| length.clamp(1, super::graph::LARGEST_TARGET);
+            (entity, (side(target.width), side(target.height)))
+        })
         .collect();
     let mut views = std::mem::take(&mut world.resource_mut::<ExtraViews>().0);
     views.retain(|camera, _| wanted.iter().any(|(entity, _)| entity == camera));
