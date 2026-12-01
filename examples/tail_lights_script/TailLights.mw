@@ -1,0 +1,1187 @@
+-- Tail Lights: you are a squirrel, and the acorns are across the road. The Meadow script of
+-- the game in `examples/tail_lights`, played the same way, with the same roads, pictures and
+-- sounds.
+--
+-- > cargo run --bin mira-play -- examples/tail_lights_script
+--
+-- Seen from straight above. Hop with W A S D or the arrow keys; on a phone, swipe the way to
+-- hop, or tap to hop on (at a desk the left mouse button is the finger). Reach the far verge
+-- and the next road is wider and faster, and is shown for a moment before you may set out on
+-- it. A car is the end of you, and of your run: back to the first road, with nothing. Tab
+-- shows the score; R starts over. The best you have done is kept from one day to the next,
+-- in the same file the Rust game keeps it in.
+--
+-- Everything seen is drawn here a pixel at a time, and everything heard is made here from
+-- nothing: the tune, the hops, the splat, and the hum of each car, heard from where it is.
+--
+-- What the Rust game takes as words after its name is a signal here: `tail.watch` true has
+-- it play itself, and `tail.quiet` true silences it. What the game has got to is told in
+-- signals too (`tail.level`, `tail.score`, `tail.row`, `tail.dead` and the rest).
+
+use Mira as M
+use Std.Num.Float as F
+use Std.Collections.Vector as V
+use Std.String as S
+use Std.Char as C
+use Std.Ffi (Ptr)
+
+-- ---------------------------------------------------------------------------------------
+-- The world, in metres
+
+-- How wide and deep a square of the world is: the squirrel hops one at a time.
+def square : Float = 1.2
+-- How far across the squirrel may go, in squares either side of the middle.
+def side : Int = 7
+-- Where cars go off one end and come on at the other, from the middle.
+def carsTurnBack : Float = 15.6
+-- How many squares of ground there are either side of the middle: enough to reach past
+-- where the cars turn back.
+def wide : Int = 14
+def hopSeconds : Float = 0.11
+-- How long the squirrel lies there before the run begins again.
+def deadSeconds : Float = 1.5
+-- How long a road is looked at before the squirrel may set out on it.
+def readySeconds : Float = 1.4
+-- How high above the ground each kind of thing is drawn: what is higher is over what is lower.
+def splatUp : Float = 0.02
+def acornUp : Float = 0.03
+def carUp : Float = 0.2
+def squirrelUp : Float = 0.3
+def treeUp : Float = 0.5
+def boardUp : Float = 4.0
+def game : String = "Tail Lights"
+
+-- What the systems are kept, by place.
+def transformAt : Int = 0
+def thingAt : Int = 1
+def levelAt : Int = 2
+def intsAt : Int = 3
+def floatsAt : Int = 4
+def glyphsAt : Int = 5
+
+-- The game's whole numbers, by place in a block the engine keeps...
+def levelI : Int = 0
+def scoreI : Int = 1
+def bestLevelI : Int = 2
+def bestScoreI : Int = 3
+def cellXI : Int = 4
+def cellYI : Int = 5
+def furthestI : Int = 6
+def hoppingI : Int = 7
+def deadI : Int = 8
+def layOutI : Int = 9
+def lanesI : Int = 10
+def heldOverI : Int = 11
+def boardI : Int = 12
+def waitedI : Int = 13
+def pictureShownI : Int = 14
+def titleLevelI : Int = 15
+def titleScoreI : Int = 16
+def titleBestI : Int = 17
+-- What the board last said: whether it was up and how (0 down, 1 the road being looked at,
+-- 2 the whole board), and the numbers on it.
+def saidModeI : Int = 18
+def saidLevelI : Int = 19
+def saidScoreI : Int = 20
+def saidBestI : Int = 21
+def saidBestLevelI : Int = 22
+def quietI : Int = 23
+def runsI : Int = 24
+-- ...the pictures and sounds made at the start...
+def tileI : Int = 30
+def grassI : Int = 31
+def roadI : Int = 34
+def dashedI : Int = 36
+def squirrelI : Int = 37
+def splatI : Int = 39
+def carsI : Int = 43
+def lorriesI : Int = 50
+def treeI : Int = 57
+def acornI : Int = 58
+def boardImageI : Int = 59
+def hopSoundI : Int = 60
+def acrossSoundI : Int = 61
+def squashSoundI : Int = 62
+def engineSoundI : Int = 63
+def tuneI : Int = 64
+-- ...and the fractional ones: where a hop is from and how far through it is, which way the
+-- squirrel faces, how long it has lain dead, and how long is still to wait.
+def fromXF : Int = 0
+def fromZF : Int = 1
+def throughF : Int = 2
+def facingF : Int = 3
+def lainF : Int = 4
+def waitF : Int = 5
+
+-- What a thing that moves is (the first of its component's four numbers).
+def isSquirrel : Int = 0
+def isEye : Int = 1
+def isCar : Int = 2
+def isBoard : Int = 3
+
+-- ---------------------------------------------------------------------------------------
+-- Loading
+
+@export
+fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform" in
+    -- What moves: what it is, and three numbers more (a car's speed and half its length, or
+    -- where a piece of the board is from the camera).
+    let thing = M.registerComponent p "tail.Thing" 16 4 in
+    -- Something of the road as it is laid out for a level, cleared away for the next.
+    let level = M.registerComponent p "tail.Level" 4 4 in
+    let ints = M.state p "tail.ints" 512 4 in
+    let floats = M.state p "tail.floats" 128 4 in
+    let glyphs = M.state p "tail.glyphs" 512 4 in
+    let u = M.keep p [transform, thing, level, M.address ints, M.address floats, M.address glyphs] in
+    -- A flat picture: every surface in its own colour, with no light or shadow on it,
+    -- nothing traced, and nothing smoothed from frame to frame.
+    let looks = [
+        M.setting p "view_mode" M.viewUnlit,
+        M.setting p "ray_tracing" 0.0,
+        M.setting p "taa" 0.0,
+        M.setting p "bloom" 0.0,
+        M.setting p "vignette" 0.0,
+        M.setting p "grain" 0.0,
+        M.setting p "sharpen" 0.0,
+        -- At a desk the left mouse button is the finger.
+        M.setting p "mouse_as_finger" 1.0
+      ]
+    in
+    -- What plays the game, by key and by finger: a swipe hops the way it went, and a tap
+    -- hops on.
+    let keys = [
+        M.bindAction p "up" "KeyW",
+        M.bindAction p "up" "ArrowUp",
+        M.bindAction p "up" "SwipeUp",
+        M.bindAction p "up" "Tap",
+        M.bindAction p "down" "KeyS",
+        M.bindAction p "down" "ArrowDown",
+        M.bindAction p "down" "SwipeDown",
+        M.bindAction p "left" "KeyA",
+        M.bindAction p "left" "ArrowLeft",
+        M.bindAction p "left" "SwipeLeft",
+        M.bindAction p "right" "KeyD",
+        M.bindAction p "right" "ArrowRight",
+        M.bindAction p "right" "SwipeRight",
+        M.bindAction p "restart" "KeyR",
+        M.bindAction p "score" "Tab"
+      ]
+    in
+    let added = [
+        M.addSystem p "setup" M.startup "tail_setup" [],
+        M.addSystemWith p "play" M.update "tail_play" [
+            [M.reads thing, M.writes transform],
+            [M.reads level]
+          ]
+      ]
+    in
+    if V.all (\r -> r == 0) looks and V.all (\r -> r == 0) keys and added == [0, 0] then 0 else 0 - 1)
+
+-- The game's numbers.
+fun ints (sys : M.System) : Ptr ! Process = M.pointer (M.kept sys intsAt)
+fun floats (sys : M.System) : Ptr ! Process = M.pointer (M.kept sys floatsAt)
+fun geti (sys : M.System) (i : Int) : Int ! Process = M.readInt32At (ints sys) i
+fun seti (sys : M.System) (i : Int) (n : Int) : () ! Process = M.writeInt32At (ints sys) i n
+fun getf (sys : M.System) (i : Int) : Float ! Process = M.readFloat32 (floats sys) i
+fun setf (sys : M.System) (i : Int) (x : Float) : () ! Process = M.writeFloat32 (floats sys) i x
+
+-- ---------------------------------------------------------------------------------------
+-- Numbers
+
+fun minF (a : Float) (b : Float) : Float = if a <. b then a else b
+fun maxF (a : Float) (b : Float) : Float = if a >. b then a else b
+fun clampF (lo : Float) (hi : Float) (v : Float) : Float = if v <. lo then lo else if v >. hi then hi else v
+fun minI (a : Int) (b : Int) : Int = if a < b then a else b
+fun maxI (a : Int) (b : Int) : Int = if a > b then a else b
+fun isJust (m : Maybe a) : Bool = match m with | Just x -> True | None -> False
+
+-- What is left of `a` after taking out as many `m` as it holds, never below nought.
+fun wrapI (a : Int) (m : Int) : Int = let r = a % m in if r < 0 then r + m else r
+
+-- A row of the world, counted from the verge the squirrel starts on: rows up to nought are
+-- grass, rows 1 to the number of lanes are road, and after them is the far verge.
+fun rowZ (row : Int) : Float = 0.0 -. toFloat row *. square
+
+-- A number from nought up to one that is always the same for the same two numbers: what
+-- scatters the specks on a tile, and the grit of the tune's ticks. Worked as the Rust game
+-- works it, on 32 bits.
+fun scatter (a : Int) (b : Int) : Float =
+  let n0 = (a * 374761393 + b * 668265263) % 4294967296 in
+  let n1 = (bitXor n0 (n0 >> 13)) * 1274126177 % 4294967296 in
+  toFloat (bitAnd (bitXor n1 (n1 >> 16)) 65535) /. 65536.0
+
+-- A number that is always the same for the same square: which tile it is, where a tree is.
+fun chance (x : Int) (row : Int) (of : Int) : Float =
+  toFloat (wrapI (x * 7919 + row * 104729 + of * 31) 1009) /. 1009.0
+
+-- ---------------------------------------------------------------------------------------
+-- The roads
+
+-- How the cars in one lane go: metres a second (to the right if more than nought), metres
+-- from the front of one to the front of the next, and whether they are lorries.
+data Lane = Lane Float Float Bool
+
+-- How hard a road is: the further on, the more lanes, the faster, and the closer together.
+-- The first road is three slow lanes, and each road after is only a little harder than the
+-- last: a lane more every second road, and cars a fifth of a metre a second faster.
+fun lanesOf (level : Int) : [Lane] =
+  let on = toFloat (maxI 0 (level - 1)) in
+  let count = minI (3 + maxI 0 (level - 1) / 2) 9 in
+  map (\lane ->
+      -- The same road every time it is played, and no two lanes alike.
+      let seed = toFloat (level * 31 + lane * 17) in
+      let vary = \by -> F.sin (seed *. by) *. 0.5 +. 0.5 in
+      let fast = 2.65 +. on *. 0.2 +. vary 1.7 *. (1.75 +. on *. 0.1) in
+      let lorries = vary 2.9 >. 0.75 in
+      let length = if lorries then 4.4 else 2.4 in
+      let speed = minF fast 13.0 *. (if lane % 2 == 0 then 1.0 else 0.0 -. 1.0) in
+      let spacing = maxF (length +. 3.4 +. vary 4.3 *. 5.0 -. minF (0.18 +. on *. 0.08) 1.6) (length +. 2.8) in
+      Lane speed spacing lorries)
+    (range 0 count)
+
+-- A car as the play sees it: where it is across and along, its speed, and half its length.
+data Car = Car Float Float Float Float
+
+-- Where a car is after `dt` more seconds of driving: off one end, on at the other.
+fun driven (x : Float) (speed : Float) (dt : Float) : Float =
+  let n = x +. speed *. dt in
+  if n >. carsTurnBack then n -. carsTurnBack *. 2.0
+  else if n <. 0.0 -. carsTurnBack then n +. carsTurnBack *. 2.0
+  else n
+
+-- ---------------------------------------------------------------------------------------
+-- Pictures, drawn a pixel at a time
+
+def clear : (Int, Int, Int, Int) = (0, 0, 0, 0)
+
+fun solid (c : (Int, Int, Int)) : (Int, Int, Int, Int) = let (r, g, b) = c in (r, g, b, 255)
+
+-- A picture's pixels, four numbers each, from what colour each place is.
+fun generated (w : Int) (h : Int) (colour : Int -> Int -> (Int, Int, Int, Int)) : [Int] =
+  concatMap (\i -> let (r, g, b, a) = colour (i % w) (i / w) in [r, g, b, a]) (range 0 (w * h))
+
+-- A picture drawn as rows of letters, each letter a colour of the palette and a dot nothing.
+fun drawn (rows : [String]) (palette : String -> (Int, Int, Int, Int)) : [Int] =
+  concatMap (\row -> concatMap (\c -> let (r, g, b, a) = palette (C.toString c) in [r, g, b, a]) (S.chars row)) rows
+
+-- A picture drawn as its left half, the right being the same turned about.
+fun bothSides (left : [String]) : [String] =
+  map (\half -> half ++ S.fromChars (V.reverse (S.chars half))) left
+
+-- A tile of ground sixteen pixels square: mostly `ground`, with specks of the two others.
+-- `kind` gives a different scattering, so that tiles side by side are not all alike. With
+-- `dash`, a road's lane marking runs along its upper edge for most of its width.
+fun tile (kind : Int) (ground : (Int, Int, Int)) (dark : (Int, Int, Int)) (light : (Int, Int, Int)) (dash : Bool) : [Int] =
+  generated 16 16 (\x y ->
+    let speck = scatter (x + kind * 97) (y + kind * 31) in
+    if dash and y == 0 and x >= 2 and x < 12 then (226, 222, 204, 255)
+    else if speck >. 0.93 then solid dark
+    else if speck <. 0.06 then solid light
+    else solid ground)
+
+-- The squirrel's colours: an outline, three browns of fur, the cream of its cheeks, the tail
+-- and its lighter middle, the pink inside an ear, an eye and the light in it, a nose.
+fun fur (key : String) : (Int, Int, Int, Int) =
+  match key with
+  | "o" -> (64, 34, 18, 255)
+  | "F" -> (150, 84, 38, 255)
+  | "f" -> (184, 112, 56, 255)
+  | "d" -> (104, 56, 26, 255)
+  | "c" -> (236, 206, 150, 255)
+  | "T" -> (196, 120, 52, 255)
+  | "t" -> (230, 166, 88, 255)
+  | "p" -> (214, 132, 122, 255)
+  | "k" -> (24, 18, 16, 255)
+  | "w" -> (244, 244, 236, 255)
+  | "n" -> (58, 30, 24, 255)
+  | _ -> clear
+
+-- The squirrel from above, nose to the top: sitting, and stretched out in a hop. It is drawn
+-- finer than the ground it stands on, twenty-four pixels square.
+def sitting : [String] = [
+    "............",
+    "........oo..",
+    ".......opdoo",
+    ".......odFFF",
+    "......oFFFFF",
+    "......oFkwFf",
+    "......oFkkFf",
+    "......ocFFfn",
+    ".......occfn",
+    ".....oo.oFFF",
+    "....odFoFFff",
+    "....oFFFFfff",
+    "....oFFFFfff",
+    "...odFFFFFff",
+    "...odFFFFFFF",
+    "...ooddFFFdd",
+    "....oooTTTTT",
+    "....oTTTTttt",
+    "...oTdTTtttt",
+    "...oTTTttttt",
+    "...oTTdTtttt",
+    "....oTTTTttt",
+    ".....ooTTTTt",
+    ".......ooooo"
+  ]
+
+def hopping : [String] = [
+    "........oo..",
+    ".......opdoo",
+    ".......odFFF",
+    "......oFFFFF",
+    "......oFkwFf",
+    "......oFkkFf",
+    "...oo.ocFFfn",
+    "...odo.occfn",
+    "....odFoFFFF",
+    ".....oFFFfff",
+    ".....oFFFfff",
+    ".....oFFFfff",
+    "....odFFFFff",
+    "...odFooFFFF",
+    "...oFo.oFFdd",
+    "...oo..oTTTT",
+    "......oTTttt",
+    "......oTdttt",
+    "......oTTttt",
+    "......oTTttt",
+    "......oTdTtt",
+    ".......oTTtt",
+    ".......ooTTt",
+    ".........ooo"
+  ]
+
+-- What is left of it, a moment at a time: the splat spreading, and then lying there.
+fun gore (key : String) : (Int, Int, Int, Int) =
+  match key with
+  | "R" -> (150, 22, 22, 255)
+  | "r" -> (96, 12, 16, 255)
+  | "T" -> (196, 120, 52, 255)
+  | "t" -> (236, 206, 150, 255)
+  | "B" -> (150, 84, 38, 255)
+  | "k" -> (24, 18, 16, 255)
+  | _ -> clear
+
+def splatFrames : [[String]] = [
+    [
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+      "......BBBB......",
+      ".....BRRRRB.....",
+      ".....BRRRRB.....",
+      ".....BRRRRB.....",
+      "......BBBB......",
+      "......TTTT......",
+      "......TttT......",
+      "................",
+      "................",
+      "................",
+      "................"
+    ],
+    [
+      "................",
+      "................",
+      ".......R........",
+      "....R...........",
+      ".....RRRRRR..R..",
+      "....RRRRRRRR....",
+      "...RRRrBBrRRR...",
+      "...RRRBkkBRRR...",
+      "...RRRrBBrRRR...",
+      "....RRRRRRRR....",
+      ".R...RRRRRR.....",
+      "......TTTT...R..",
+      "......TttT......",
+      "................",
+      "................",
+      "................"
+    ],
+    [
+      "...R........R...",
+      "......R..R......",
+      ".R..RRRRRRRR....",
+      "...RRRRRRRRRR..R",
+      "..RRRRRRRRRRRR..",
+      "..RRRrrRRrrRRR..",
+      ".RRRRrBBBBrRRRR.",
+      ".RRRRrBkkBrRRRR.",
+      ".RRRRrBBBBrRRRR.",
+      "..RRRrrRRrrRRR..",
+      "..RRRRRRRRRRRR..",
+      "R..RRRRTTRRRR...",
+      "....RRTTtTRR..R.",
+      "......TttT......",
+      "..R....TT....R..",
+      "................"
+    ],
+    [
+      "...r........r...",
+      "......r..r......",
+      ".r..RRRRRRRR....",
+      "...RRRrrrrRRR..r",
+      "..RRrrrrrrrrRR..",
+      "..RRrrrrrrrrRR..",
+      ".RRrrrBBBBrrrRR.",
+      ".RRrrrBkkBrrrRR.",
+      ".RRrrrBBBBrrrRR.",
+      "..RRrrrrrrrrRR..",
+      "..RRRrrrrrrRRR..",
+      "r..RRRRTTRRRR...",
+      "....RRTTtTRR..r.",
+      "......TttT......",
+      "..r....TT....r..",
+      "................"
+    ]
+  ]
+
+-- The paints the cars come in.
+def paints : [(Int, Int, Int)] = [(204, 44, 40), (44, 104, 196), (236, 190, 50), (226, 226, 232), (48, 150, 90), (156, 76, 184), (240, 130, 40)]
+
+fun roofOf (paint : (Int, Int, Int)) : (Int, Int, Int) = let (r, g, b) = paint in (minI (r * 5 / 4) 255, minI (g * 5 / 4) 255, minI (b * 5 / 4) 255)
+fun shadeOf (paint : (Int, Int, Int)) : (Int, Int, Int) = let (r, g, b) = paint in (r * 2 / 3, g * 2 / 3, b * 2 / 3)
+
+-- A car's and a lorry's colours: its paint, the roof lighter and the sides darker, glass,
+-- tyres, headlamps and tail lights, and a lorry's pale box.
+fun bodywork (paint : (Int, Int, Int)) (key : String) : (Int, Int, Int, Int) =
+  match key with
+  | "C" -> solid paint
+  | "c" -> solid (roofOf paint)
+  | "s" -> solid (shadeOf paint)
+  | "G" -> (44, 62, 82, 255)
+  | "k" -> (24, 18, 16, 255)
+  | "Y" -> (255, 236, 150, 255)
+  | "r" -> (200, 30, 30, 255)
+  | "B" -> (222, 220, 210, 255)
+  | "b" -> (168, 166, 158, 255)
+  | _ -> clear
+
+-- A car from above, driving to the right.
+def car : [String] = [
+    "........................",
+    "...kkk...........kkk....",
+    ".sCCCCCCCCCCCCCCCCCCCs..",
+    "sCCCCCGGGcccccGGGGCCCCY.",
+    "sCCCCGGGGcccccGGGGGCCCCY",
+    "rCCCCGGGGcccccGGGGGCCCC.",
+    "rCCCCGGGGcccccGGGGGCCCC.",
+    "sCCCCGGGGcccccGGGGGCCCCY",
+    "sCCCCCGGGcccccGGGGCCCCY.",
+    ".sCCCCCCCCCCCCCCCCCCCs..",
+    "...kkk...........kkk....",
+    "........................"
+  ]
+
+-- A lorry from above, driving to the right: a cab in its paint and a pale box behind.
+def lorry : [String] = [
+    "............................................",
+    "...kkk....kkk..................kkk..........",
+    ".bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.sCCCCCCCCs..",
+    "bBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBbsCCCCGGGCCY.",
+    "bBBBbBBBBBBBbBBBBBBBbBBBBBBBbBBbCCcccGGGGCCY",
+    "rBBBbBBBBBBBbBBBBBBBbBBBBBBBbBBbCCcccGGGGCC.",
+    "rBBBbBBBBBBBbBBBBBBBbBBBBBBBbBBbCCcccGGGGCC.",
+    "bBBBbBBBBBBBbBBBBBBBbBBBBBBBbBBbCCcccGGGGCCY",
+    "bBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBbsCCCCGGGCCY.",
+    ".bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.sCCCCCCCCs..",
+    "...kkk....kkk..................kkk..........",
+    "............................................"
+  ]
+
+-- A tree from above: a round head of leaves, lit from one side.
+def tree : [String] = [
+    "......dddd......",
+    "....ddLLLLdd....",
+    "...dLLLlLLLLd...",
+    "..dLLlllLLLLLd..",
+    ".dLLllLLLLLLLLd.",
+    ".dLLlLLLLLLLLDd.",
+    "dLLLLLLLLLLLLDDd",
+    "dLLLLLLLLLLLDDDd",
+    "dLLLLLLLLLLLDDDd",
+    "dLLLLLLLLLLDDDDd",
+    ".dLLLLLLLLDDDDd.",
+    ".dLLLLLLDDDDDDd.",
+    "..dLLLDDDDDDDd..",
+    "...dDDDDDDDDd...",
+    "....ddDDDDdd....",
+    "......dddd......"
+  ]
+
+fun leaves (key : String) : (Int, Int, Int, Int) =
+  match key with
+  | "L" -> (62, 140, 62, 255)
+  | "l" -> (120, 188, 96, 255)
+  | "D" -> (40, 104, 52, 255)
+  | "d" -> (26, 70, 40, 255)
+  | _ -> clear
+
+def acorn : [String] = [
+    "...ss...",
+    "..cccc..",
+    ".cccccc.",
+    ".nNNNNn.",
+    ".nNNlNn.",
+    ".nNNNNn.",
+    "..nNNn..",
+    "...nn..."
+  ]
+
+fun nut (key : String) : (Int, Int, Int, Int) =
+  match key with
+  | "s" -> (70, 44, 22, 255)
+  | "c" -> (104, 66, 30, 255)
+  | "N" -> (200, 140, 60, 255)
+  | "n" -> (150, 98, 40, 255)
+  | "l" -> (240, 200, 130, 255)
+  | _ -> clear
+
+-- The board the score is written on: dark, with a pale edge.
+fun boardColour (x : Int) (y : Int) : (Int, Int, Int, Int) =
+  if x == 0 or y == 0 or x == 23 or y == 11 then (236, 206, 150, 255)
+  else if (x + y) % 9 == 0 then (38, 44, 62, 255)
+  else (30, 34, 48, 255)
+
+-- The letters and figures the score board is written in, three pixels by five.
+fun letterRows (c : String) : [String] =
+  match c with
+  | "0" -> ["www", "w.w", "w.w", "w.w", "www"]
+  | "O" -> ["www", "w.w", "w.w", "w.w", "www"]
+  | "1" -> [".w.", "ww.", ".w.", ".w.", "www"]
+  | "2" -> ["www", "..w", "www", "w..", "www"]
+  | "3" -> ["www", "..w", "www", "..w", "www"]
+  | "4" -> ["w.w", "w.w", "www", "..w", "..w"]
+  | "5" -> ["www", "w..", "www", "..w", "www"]
+  | "6" -> ["www", "w..", "www", "w.w", "www"]
+  | "7" -> ["www", "..w", ".w.", ".w.", ".w."]
+  | "8" -> ["www", "w.w", "www", "w.w", "www"]
+  | "9" -> ["www", "w.w", "www", "..w", "www"]
+  | "A" -> [".w.", "w.w", "www", "w.w", "w.w"]
+  | "B" -> ["ww.", "w.w", "ww.", "w.w", "ww."]
+  | "C" -> [".ww", "w..", "w..", "w..", ".ww"]
+  | "D" -> ["ww.", "w.w", "w.w", "w.w", "ww."]
+  | "E" -> ["www", "w..", "ww.", "w..", "www"]
+  | "R" -> ["ww.", "w.w", "ww.", "w.w", "w.w"]
+  | "S" -> [".ww", "w..", ".w.", "..w", "ww."]
+  | "T" -> ["www", ".w.", ".w.", ".w.", ".w."]
+  | _ -> []
+
+def alphabet : String = "ABCDEORST0123456789"
+
+fun ink (key : String) : (Int, Int, Int, Int) = if key == "w" then (250, 244, 224, 255) else clear
+
+-- ---------------------------------------------------------------------------------------
+-- Sounds, made from nothing
+
+def rate : Int = 44100
+
+-- So many seconds of sound, from what the wave is at each moment.
+fun made (seconds : Float) (wave : Float -> Float) : [Float] =
+  map (\i -> clampF (0.0 -. 1.0) 1.0 (wave (toFloat i /. toFloat rate))) (range 0 (floor (seconds *. toFloat rate)))
+
+-- A quick rising chirp: a hop.
+fun hopSound () : [Float] =
+  made 0.07 (\t ->
+    let pitch = 520.0 +. t /. 0.07 *. 420.0 in
+    F.sin (t *. pitch *. F.tau) *. 0.4 *. clampF 0.0 1.0 (minF (1.0 -. t /. 0.07) (t /. 0.004)))
+
+-- Three rising notes run together: across the road.
+fun acrossSound () : [Float] =
+  made 0.5 (\t ->
+    let note = floor (minF (t /. 0.14) 2.0) in
+    let into = t -. toFloat (floor (t /. 0.14)) *. 0.14 in
+    let hertz = if note == 0 then 523.25 else if note == 1 then 659.25 else 783.99 in
+    let fade = if note >= 2 then clampF 0.0 1.0 (1.0 -. (t -. 0.28) /. 0.22) else clampF 0.2 1.0 (1.0 -. into /. 0.14) in
+    (F.sin (t *. hertz *. F.tau) +. 0.3 *. F.sin (t *. hertz *. 2.0 *. F.tau)) *. 0.3 *. fade)
+
+-- A splat: a thump as the wheel comes down, a burst of wet noise that dulls as it dies away,
+-- and a squelch under it.
+fun splatSound () : [Float] =
+  let frames = floor (0.45 *. toFloat rate) in
+  let worked = V.foldl (\so i ->
+      let (seed, dulled, samples) = so in
+      let t = toFloat i /. toFloat rate in
+      let next = (seed * 1664525 + 1013904223) % 4294967296 in
+      let noise = toFloat (next >> 8) /. 8388608.0 -. 1.0 in
+      -- Bright at first and duller with every moment: the noise is let through less and
+      -- less quickly.
+      let through = 0.55 *. F.exp (0.0 -. t *. 14.0) +. 0.04 in
+      let duller = dulled +. (noise -. dulled) *. through in
+      let wet = duller *. F.exp (0.0 -. t *. 9.0) *. 1.6 in
+      -- The thump falls in pitch as it fades.
+      let thump = F.sin (t *. maxF (120.0 -. t *. 160.0) 45.0 *. F.tau) *. F.exp (0.0 -. t *. 16.0) *. 0.9 in
+      -- The squelch: the dulled noise again, opening and closing thirty times a second.
+      let squelch = duller *. (0.5 +. 0.5 *. F.sin (t *. 30.0 *. F.tau)) *. F.exp (0.0 -. F.abs (t -. 0.08) *. 12.0) *. 1.2 in
+      (next, duller, V.pushBack samples (clampF (0.0 -. 1.0) 1.0 (wet +. thump +. squelch) *. 0.8)))
+    (625341585, 0.0, []) (range 0 frames)
+  in
+  let (seed, dulled, samples) = worked in
+  samples
+
+-- A low hum with a rattle in it: an engine.
+fun engineSound () : [Float] =
+  made 1.0 (\t ->
+    let turn = t *. F.tau in
+    (F.sin (turn *. 64.0) *. 0.5 +. F.sin (turn *. 128.0) *. 0.25 +. F.sin (turn *. 192.0) *. 0.12) *. (0.8 +. 0.2 *. F.sin (turn *. 16.0)) *. 0.5)
+
+-- The tune that plays behind the game: eight bars that go round, a plucked melody skipping
+-- about over a bass that steps from foot to foot, with a tick on the off beats. The melody
+-- moves in halves of a beat, eight to a bar; nought is a rest.
+def melody : [Int] = [
+    76, 79, 84, 79, 76, 79, 84, 0,
+    74, 77, 81, 77, 74, 77, 83, 0,
+    76, 79, 84, 88, 86, 84, 83, 81,
+    79, 0, 79, 81, 79, 0, 0, 0,
+    81, 84, 89, 84, 81, 84, 89, 0,
+    79, 83, 88, 83, 79, 83, 86, 0,
+    84, 83, 81, 79, 77, 76, 74, 77,
+    76, 0, 74, 0, 72, 0, 0, 0
+  ]
+
+-- The bass, four to a bar: from foot to foot.
+def bass : [Int] = [
+    48, 55, 48, 55, 43, 50, 43, 50, 48, 55, 45, 52, 43, 50, 43, 47,
+    41, 48, 41, 48, 40, 47, 43, 50, 41, 48, 43, 50, 48, 43, 48, 0
+  ]
+
+-- A note by its number, sixty-nine being the A above middle C; nought for a rest.
+fun hertz (note : Int) : Float = if note == 0 then 0.0 else 440.0 *. F.pow 2.0 (toFloat (note - 69) /. 12.0)
+
+-- A beat is a quarter note, at 132 to the minute.
+def beat : Float = 60.0 /. 132.0
+
+fun tune () : [Float] =
+  let frames = floor (32.0 *. beat *. toFloat rate) in
+  let high = map hertz melody in
+  let low = map hertz bass in
+  map (\i -> clampF (0.0 -. 1.0) 1.0 (tuneAt frames high low i)) (range 0 frames)
+
+-- How long ago a sound began that began at `start`: each note runs on past the end of the
+-- tune into its beginning, so that it goes round without a seam.
+fun since (i : Int) (start : Int) (frames : Int) : Int = wrapI (i - start) frames
+
+-- One sample of the tune: whatever notes are sounding at it, added. A melody note rings for
+-- less than two halves of a beat and a bass note for less than a beat, so only the latest
+-- one or two of each can be.
+fun tuneAt (frames : Int) (high : [Float]) (low : [Float]) (i : Int) : Float =
+  let r = toFloat rate in
+  let t = toFloat i /. r in
+  let half = beat *. 0.5 in
+  let k = floor (t /. half) in
+  let b = floor (t /. beat) in
+  let plucked = V.foldl (\so d ->
+      let slot = wrapI (k + d) 64 in
+      let pitch = V.getOr 0.0 high slot in
+      let ago = since i (floor (toFloat slot *. half *. r)) frames in
+      if pitch == 0.0 or ago >= floor (0.45 *. r) then so else so +. pluck pitch (toFloat ago /. r))
+    0.0 [1, 0, 0 - 1]
+  in
+  let thrummed = V.foldl (\so d ->
+      let slot = wrapI (b + d) 32 in
+      let pitch = V.getOr 0.0 low slot in
+      let ago = since i (floor (toFloat slot *. beat *. r)) frames in
+      if pitch == 0.0 or ago >= floor (0.4 *. r) then so else so +. thrum pitch (toFloat ago /. r))
+    0.0 [1, 0]
+  in
+  let ticked = V.foldl (\so d ->
+      let slot = wrapI (k + d) 64 in
+      let loud = if slot % 4 == 2 then 0.1 else if slot % 4 == 0 then 0.0 else 0.03 in
+      let ago = since i (floor (toFloat slot *. half *. r)) frames in
+      if loud == 0.0 or ago >= floor (0.05 *. r) then so else so +. tick slot ago loud)
+    0.0 [1, 0]
+  in
+  plucked +. thrummed +. ticked
+
+-- Plucked: bright at once and soon gone, with a little wobble as it rings.
+fun pluck (pitch : Float) (t : Float) : Float =
+  let wobble = 1.0 +. 0.004 *. F.sin (t *. 6.0 *. F.tau) in
+  let ring = F.sin (t *. pitch *. wobble *. F.tau) +. 0.4 *. F.sin (t *. pitch *. 2.0 *. F.tau) +. 0.18 *. F.sin (t *. pitch *. 3.0 *. F.tau) in
+  ring *. F.exp (0.0 -. t *. 9.0) *. minF (t /. 0.004) 1.0 *. 0.2
+
+fun thrum (pitch : Float) (t : Float) : Float =
+  let tone = F.sin (t *. pitch *. F.tau) +. 0.25 *. F.sin (t *. pitch *. 3.0 *. F.tau) in
+  tone *. F.exp (0.0 -. t *. 6.0) *. minF (t /. 0.006) 1.0 *. 0.26
+
+fun tick (slot : Int) (ago : Int) (loud : Float) : Float =
+  let t = toFloat ago /. toFloat rate in
+  let grit = scatter ago slot *. 2.0 -. 1.0 in
+  (grit *. 0.6 +. F.sin (t *. 1800.0 *. F.tau) *. 0.4) *. F.exp (0.0 -. t *. 90.0) *. loud
+
+-- ---------------------------------------------------------------------------------------
+-- The start
+
+@export
+fun tail_setup (s : Int) (user : Int) : () ! Process =
+  let sys = M.system s user in
+  let transform = M.kept sys transformAt in
+  let u0 = seti sys tileI (M.meshPlane sys 1.0) in
+  let image = \name w h pixels -> M.createImage sys ("tail." ++ name) w h pixels M.imagePixelated in
+
+  -- The pictures.
+  let green = (86, 150, 70) in
+  let tarmac = (58, 60, 68) in
+  let g = V.forEach (\kind -> seti sys (grassI + kind) (image "grass.${kind}" 16 16 (tile kind green (62, 122, 58) (124, 180, 90) False))) (range 0 3) in
+  let r = V.forEach (\kind -> seti sys (roadI + kind) (image "road.${kind}" 16 16 (tile (3 + kind) tarmac (46, 48, 56) (74, 76, 84) False))) (range 0 2) in
+  let d = seti sys dashedI (image "dashed" 16 16 (tile 5 tarmac (46, 48, 56) (74, 76, 84) True)) in
+  let q1 = seti sys squirrelI (image "squirrel.sitting" 24 24 (drawn (bothSides sitting) fur)) in
+  let q2 = seti sys (squirrelI + 1) (image "squirrel.hopping" 24 24 (drawn (bothSides hopping) fur)) in
+  let sp = V.forEach (\frame -> seti sys (splatI + frame) (image "splat.${frame}" 16 16 (drawn (V.getOr [] splatFrames frame) gore))) (range 0 4) in
+  let cs = V.forEach (\n ->
+      let paint = V.getOr (0, 0, 0) paints n in
+      let u1 = seti sys (carsI + n) (image "car.${n}" 24 12 (drawn car (bodywork paint))) in
+      seti sys (lorriesI + n) (image "lorry.${n}" 44 12 (drawn lorry (bodywork paint))))
+    (range 0 (len paints))
+  in
+  let t1 = seti sys treeI (image "tree" 16 16 (drawn tree leaves)) in
+  let t2 = seti sys acornI (image "acorn" 8 8 (drawn acorn nut)) in
+  let t3 = seti sys boardImageI (image "board" 24 12 (generated 24 12 boardColour)) in
+  let letters = M.pointer (M.kept sys glyphsAt) in
+  let ls = V.forEach (\c -> let key = C.toString c in M.writeInt32At letters (C.code c - 32) (image ("letter." ++ key) 3 5 (drawn (letterRows key) ink))) (S.chars alphabet) in
+
+  -- The sounds; the tune goes round for as long as the game is played.
+  let w1 = seti sys hopSoundI (M.createSound sys "tail.hop" rate 1 (hopSound ())) in
+  let w2 = seti sys acrossSoundI (M.createSound sys "tail.across" rate 1 (acrossSound ())) in
+  let w3 = seti sys squashSoundI (M.createSound sys "tail.splat" rate 1 (splatSound ())) in
+  let w4 = seti sys engineSoundI (M.createSound sys "tail.engine" rate 1 (engineSound ())) in
+  let w5 = seti sys tuneI (M.createSound sys "tail.tune" rate 1 (tune ())) in
+  let w6 = M.playSoundWith sys (geti sys tuneI) 0.5 0.0 1.0 True in
+
+  -- The squirrel, and the eye: straight down, with the far verge to the top of the picture
+  -- and no lessening with distance, a flat picture of a flat world. It is the ears too.
+  let squirrel = flat sys (geti sys squirrelI) (0.0, squirrelUp, 0.0) (1.5, 1.5) 0.0 in
+  let e0 = M.insertFloats sys squirrel (M.kept sys thingAt) [toFloat isSquirrel, 0.0, 0.0, 0.0] in
+  let e1 = seti sys pictureShownI (geti sys squirrelI) in
+  let eye = M.spawn sys in
+  let e2 = M.insertTransform sys eye transform (0.0, 20.0, 0.0) (M.around (1.0, 0.0, 0.0) (0.0 -. F.pi /. 2.0)) (1.0, 1.0, 1.0) in
+  let e3 = M.setCameraOrthographic sys eye 13.2 0.1 60.0 in
+  let e4 = M.setListener sys eye in
+  let e5 = M.insertFloats sys eye (M.kept sys thingAt) [toFloat isEye, 0.0, 0.0, 0.0] in
+
+  -- The best that has been done, kept from before: the road reached, and the score.
+  let saved = (match M.readGameText sys game "best.txt" with | Just text -> text | None -> "") in
+  let numbers = map (\part -> match S.toInt part with | Just n -> n | None -> 0) (V.filter (\part -> not (S.isEmpty part)) (S.split " " (S.trim saved))) in
+  let b1 = seti sys bestLevelI (maxI 1 (V.getOr 1 numbers 0)) in
+  let b2 = seti sys bestScoreI (V.getOr 0 numbers 1) in
+
+  -- The first road, looked at before it may be crossed.
+  let n1 = seti sys levelI 1 in
+  let n2 = seti sys layOutI 1 in
+  let n3 = backToStart sys in
+  let n4 = seti sys saidModeI (0 - 1) in
+  let n5 = seti sys titleLevelI (0 - 1) in
+  let n6 = M.setWindowTitle sys game in
+  -- Whether it plays itself, as the Rust game's `watch`, and whether it is silent, as `quiet`.
+  let n7 = M.defineTruth sys "tail.watch" False in
+  M.defineTruth sys "tail.quiet" False
+
+-- A picture lying flat on the ground: what everything in the game is. `size` is how wide and
+-- how deep it lies, the top of the picture toward the far verge; `turn` turns it about.
+fun flat (sys : M.System) (image : Int) (at : (Float, Float, Float)) (size : (Float, Float)) (turn : Float) : Int ! Process =
+  let entity = M.spawn sys in
+  let (across, deep) = size in
+  -- The engine's plane has a picture's top along its own x: a quarter turn stands it the way
+  -- a picture is looked at from above.
+  let u1 = M.insertTransform sys entity (M.kept sys transformAt) at (M.around (0.0, 1.0, 0.0) (turn +. F.pi /. 2.0)) (deep, 1.0, across) in
+  let u2 = M.setMesh sys entity (geti sys tileI) in
+  let u3 = M.setTextures sys entity image 0 0 in
+  let u4 = M.setAlphaCutoff sys entity 0.5 in
+  entity
+
+-- A flat picture that is of this road, cleared away for the next.
+fun ofTheRoad (sys : M.System) (image : Int) (at : (Float, Float, Float)) (size : (Float, Float)) (turn : Float) : Int ! Process =
+  let entity = flat sys image at size turn in
+  let u = M.insertFloats sys entity (M.kept sys levelAt) [0.0] in
+  entity
+
+-- ---------------------------------------------------------------------------------------
+-- Laying a road out
+
+-- The road for the level: the verges, the lanes with their markings and their cars, trees
+-- along both verges, and an acorn for each road reached.
+fun layOut (sys : M.System) : () ! Process =
+  let u0 = seti sys layOutI 0 in
+  let old = M.foldIn1 sys 1 [] (\acc entity mark -> V.pushBack acc entity) in
+  let u1 = V.forEach (\entity -> M.despawn sys entity) old in
+  let level = geti sys levelI in
+  let lanes = lanesOf level in
+  let count = len lanes in
+  let u2 = seti sys lanesI count in
+  let far = count + 1 in
+
+  -- The ground, a tile to a square.
+  let u3 = V.forEach (\row ->
+      V.forEach (\x ->
+          let picture =
+            if row >= 1 and row <= count then
+              -- The line between two lanes is along the upper edge of the nearer one's tiles.
+              (if row < count and wrapI x 2 == 0 then geti sys dashedI
+               else geti sys (roadI + floor (chance x row 1 *. 2.0) % 2))
+            else geti sys (grassI + floor (chance x row 2 *. 3.0) % 3)
+          in
+          let e = ofTheRoad sys picture (toFloat x *. square, 0.0, rowZ row) (square, square) 0.0 in
+          ())
+        (range (0 - wide) (wide + 1)))
+    (range (0 - 5) (far + 8))
+  in
+
+  -- Trees on both verges, clear of the squares the squirrel begins and ends on.
+  let u4 = V.forEach (\row ->
+      V.forEach (\x ->
+          if chance x row 3 <. 0.2 then
+            (let at = (toFloat x *. square +. chance x row 4 *. 0.5, treeUp, rowZ row +. chance x row 5 *. 0.4) in
+             let size = 1.7 +. chance x row 6 *. 0.7 in
+             let e = ofTheRoad sys (geti sys treeI) at (size, size) 0.0 in
+             ())
+          else ())
+        (range (0 - wide) (wide + 1)))
+    (V.append (range (0 - 5) (0 - 1)) (range (far + 2) (far + 8)))
+  in
+
+  -- An acorn on the far verge for each road reached.
+  let acorns = minI level 13 in
+  let u5 = V.forEach (\n ->
+      let at = ((toFloat n -. toFloat (acorns - 1) *. 0.5) *. 0.7, acornUp, rowZ far) in
+      let e = ofTheRoad sys (geti sys acornI) at (0.6, 0.6) 0.0 in
+      ())
+    (range 0 acorns)
+  in
+
+  -- The cars, each humming from where it is: louder as it comes, on the side it is on.
+  let u6 = V.forEach (\lane ->
+      match V.getOr (Lane 0.0 1.0 False) lanes lane with
+      | Lane speed spacing lorries ->
+          let z = rowZ (lane + 1) in
+          let length = if lorries then 4.4 else 2.4 in
+          let cars = maxI (floor (carsTurnBack *. 2.0 /. spacing)) 1 in
+          V.forEach (\n ->
+              let x = (0.0 -. carsTurnBack) +. toFloat n *. spacing +. F.abs (F.sin (toFloat lane *. 2.7)) *. spacing in
+              let paint = (lane * 3 + n * 5 + level) % len paints in
+              let picture = geti sys ((if lorries then lorriesI else carsI) + paint) in
+              -- Drawn driving to the right; turned about to drive to the left.
+              let turn = if speed >. 0.0 then 0.0 else F.pi in
+              let e = ofTheRoad sys picture (x, carUp, z) (length, 1.2) turn in
+              let v1 = M.insertFloats sys e (M.kept sys thingAt) [toFloat isCar, speed, length *. 0.5, 0.0] in
+              M.setSoundSource sys e (geti sys engineSoundI) 0.16 6.0 True)
+            (range 0 cars))
+    (range 0 count)
+  in
+  M.logInfo sys "road ${level}: ${count} lanes"
+
+-- ---------------------------------------------------------------------------------------
+-- Play
+
+-- The squirrel's square, in metres.
+fun placeOf (sys : M.System) : (Float, Float) ! Process =
+  (toFloat (geti sys cellXI) *. square, rowZ (geti sys cellYI))
+
+-- Back to the near verge, to look at the road before setting out on it; a key held since
+-- before does not hop until it has been let go.
+fun backToStart (sys : M.System) : () ! Process =
+  let u1 = seti sys cellXI 0 in
+  let u2 = seti sys cellYI 0 in
+  let u3 = seti sys furthestI 0 in
+  let u4 = seti sys hoppingI 0 in
+  let u5 = setf sys facingF 0.0 in
+  let u6 = seti sys deadI 0 in
+  let u7 = setf sys lainF 0.0 in
+  let u8 = setf sys waitF readySeconds in
+  seti sys heldOverI 1
+
+-- The run is over: the first road again, with nothing.
+fun startOver (sys : M.System) : () ! Process =
+  let u1 = seti sys levelI 1 in
+  let u2 = seti sys scoreI 0 in
+  let u3 = seti sys layOutI 1 in
+  backToStart sys
+
+-- Notes the best that has been done, and keeps it where it will be found next time.
+fun keepBest (sys : M.System) : () ! Process =
+  let score = geti sys scoreI in
+  let level = geti sys levelI in
+  if score <= geti sys bestScoreI and level <= geti sys bestLevelI then ()
+  else
+    let u1 = seti sys bestScoreI (maxI score (geti sys bestScoreI)) in
+    let u2 = seti sys bestLevelI (maxI level (geti sys bestLevelI)) in
+    if M.writeGameText sys game "best.txt" "${geti sys bestLevelI} ${geti sys bestScoreI}" then ()
+    else M.logInfo sys "the best run could not be kept"
+
+fun play (sys : M.System) (sound : Int) (volume : Float) : () ! Process =
+  let voice = M.playSoundWith sys (geti sys sound) volume 0.0 1.0 False in
+  ()
+
+-- The ways to hop, by action: across and forward.
+def ways : [(String, (Int, Int))] = [("up", (0, 1)), ("down", (0, 0 - 1)), ("left", (0 - 1, 0)), ("right", (1, 0))]
+
+-- Hops when a key says so (or the game, playing itself), carries a hop through, keeps the
+-- score, and notices the far verge.
+fun hop (sys : M.System) (dt : Float) (auto : Maybe (Int, Int)) : () ! Process =
+  let u0 = if M.actionPressed sys "score" then seti sys boardI (1 - geti sys boardI) else () in
+  if M.actionPressed sys "restart" then startOver sys
+  else if geti sys deadI == 1 then
+    (let lain = getf sys lainF in
+     let u1 = setf sys lainF (lain +. dt) in
+     if lain <. deadSeconds then () else startOver sys)
+  else if geti sys hoppingI == 1 then
+    (let through = getf sys throughF +. dt /. hopSeconds in
+     if through <. 1.0 then setf sys throughF through
+     else
+       -- Landed. Ten for every row further than it has been on this road.
+       let u1 = seti sys hoppingI 0 in
+       let row = geti sys cellYI in
+       let u2 = if row > geti sys furthestI then (let v = seti sys furthestI row in seti sys scoreI (geti sys scoreI + 10)) else () in
+       -- On the far verge the road is crossed: fifty for each road it is, and the next.
+       if row > geti sys lanesI then
+         (let v1 = seti sys scoreI (geti sys scoreI + 50 * geti sys levelI) in
+          let v2 = seti sys levelI (geti sys levelI + 1) in
+          let v3 = keepBest sys in
+          let v4 = play sys acrossSoundI 0.5 in
+          let v5 = seti sys layOutI 1 in
+          backToStart sys)
+       else
+         (let v = keepBest sys in setOut sys dt auto))
+  else setOut sys dt auto
+
+-- A hop begun, if one is asked for and may be. A road just laid out is looked at first:
+-- nothing hops until the wait is over, and a key that was already down when it began does
+-- nothing until it has been let go. A key just pressed hops at once; one held hops again as
+-- each hop ends.
+fun setOut (sys : M.System) (dt : Float) (auto : Maybe (Int, Int)) : () ! Process =
+  let held = V.find (\way -> let (action, step) = way in M.actionHeld sys action) ways in
+  let u1 = if geti sys heldOverI == 1 and not (isJust held) then seti sys heldOverI 0 else () in
+  let wait = getf sys waitF in
+  if wait >. 0.0 then setf sys waitF (wait -. dt)
+  else
+    let anew = V.find (\way -> let (action, step) = way in M.actionPressed sys action) ways in
+    let keyed = match anew with
+      | Just (action, step) -> Just step
+      | None -> (match held with
+          | Just (action, step) -> if geti sys heldOverI == 1 then None else Just step
+          | None -> None)
+    in
+    let wanted = match auto with | Just step -> Just step | None -> keyed in
+    match wanted with
+    | None -> ()
+    | Just (across, forward) ->
+        let u2 = seti sys heldOverI 0 in
+        let x = geti sys cellXI + across in
+        let y = geti sys cellYI + forward in
+        -- Not off the sides, and not back past the verge it started on.
+        if x > side or x < 0 - side or y < 0 - 1 then ()
+        else
+          let (fx, fz) = placeOf sys in
+          let v1 = setf sys fromXF fx in
+          let v2 = setf sys fromZF fz in
+          let v3 = seti sys cellXI x in
+          let v4 = seti sys cellYI y in
+          let v5 = setf sys facingF (F.atan2 (0.0 -. toFloat across) (toFloat forward)) in
+          let v6 = seti sys hoppingI 1 in
+          let v7 = setf sys throughF 0.0 in
+          play sys hopSoundI 0.35
+
+-- Whether a car will be over this place in a row within so many seconds.
+fun clearOf (cars : [Car]) (across : Float) (row : Int) (seconds : Float) : Bool =
+  not (V.any (\c ->
+      match c with
+      | Car x z speed half ->
+          let reach = half +. 0.7 in
+          let now = x -. across in
+          let later = x +. speed *. seconds -. across in
+          F.abs (z -. rowZ row) <. 0.5 and (F.abs now <. reach or F.abs later <. reach or (now <. 0.0) != (later <. 0.0)))
+    cars)
+
+-- Plays the game by itself, as a careful squirrel would: it hops on when the lane ahead will
+-- be clear for long enough, and back when the lane it is in will not, with a moment between
+-- hops, as fingers have.
+fun watching (sys : M.System) (cars : [Car]) : Maybe (Int, Int) ! Process =
+  if not (M.signalIsTrue sys "tail.watch") or geti sys deadI == 1 or geti sys hoppingI == 1 or getf sys waitF >. 0.0 then None
+  else
+    let waited = geti sys waitedI + 1 in
+    let u = seti sys waitedI waited in
+    if waited < 4 then None
+    else
+      let across = toFloat (geti sys cellXI) *. square in
+      let row = geti sys cellYI in
+      let step =
+        if clearOf cars across (row + 1) 0.55 then Just (0, 1)
+        else if not (clearOf cars across row 0.4) and row > 0 and clearOf cars across (row - 1) 0.4 then Just (0, 0 - 1)
+        else None
+      in
+      let v = if isJust step then seti sys waitedI 0 else () in
+      step
+
+-- Where the squirrel is drawn, and how: its place across and along, the picture, how large,
+-- and how high.
+fun squirrelLook (sys : M.System) : (Float, Float, Int, Float, Float) ! Process =
+  let (cx, cz) = placeOf sys in
+  let hopped = geti sys hoppingI == 1 in
+  let through = getf sys throughF in
+  let px = if hopped then getf sys fromXF +. (cx -. getf sys fromXF) *. through else cx in
+  let pz = if hopped then getf sys fromZF +. (cz -. getf sys fromZF) *. through else cz in
+  let stretched = if hopped then F.sin (through *. F.pi) else 0.0 in
+  if geti sys deadI == 1 then
+    -- Dead, it is the splat, a moment at a time: spreading, and then lying there.
+    let lain = getf sys lainF in
+    let frame = minI (floor (lain /. 0.07)) 3 in
+    (px, pz, geti sys (splatI + frame), 1.5 +. 0.7 *. minF (lain /. 0.21) 1.0, splatUp)
+  else
+    -- A hop is drawn stretched out, and a little larger at its height, as if nearer.
+    (px, pz, geti sys (squirrelI + (if stretched >. 0.2 then 1 else 0)), 1.5 +. 0.22 *. stretched, squirrelUp)
+
+-- The end of the squirrel, and of its run.
+fun squashed (sys : M.System) : () ! Process =
+  let u1 = seti sys deadI 1 in
+  let u2 = setf sys lainF 0.0 in
+  let u3 = seti sys hoppingI 0 in
+  let u4 = seti sys runsI (geti sys runsI + 1) in
+  let u5 = keepBest sys in
+  let u6 = play sys squashSoundI 0.9 in
+  M.logInfo sys "splat on road ${geti sys levelI}, with ${geti sys scoreI}"
+
+@export
+fun tail_play (s : Int) (user : Int) : () ! Process =
+  let sys = M.system s user in
+  let dt = M.deltaSeconds sys in
+  let u0 = if geti sys layOutI == 1 then layOut sys else () in
+  let quiet = if M.signalIsTrue sys "tail.quiet" then 1 else 0 in
+  let u1 = if quiet == geti sys quietI then () else (let v = seti sys quietI quiet in M.setMasterVolume sys (if quiet == 1 then 0.0 else 1.0)) in
+
+  -- What there is: the cars, where the eye is, and the pieces of the board.
+  let seen = M.foldIn2 sys 0 ([], (0.0, 0.0), []) (\so entity thing tr ->
+      let (cars, eye, pieces) = so in
+      let kind = F.round (M.readFloat32 thing 0) in
+      let (x, y, z) = M.translation tr in
+      if kind == isCar then (V.pushBack cars (Car x z (M.readFloat32 thing 1) (M.readFloat32 thing 2)), eye, pieces)
+      else if kind == isEye then (cars, (x, z), pieces)
+      else if kind == isBoard then (cars, eye, V.pushBack pieces entity)
+      else so)
+  in
+  let (cars, eye, pieces) = seen in
+
+  let auto = watching sys cars in
+  let u2 = hop sys dt auto in
+
+  -- The road stands still while the squirrel lies in it.
+  let moving = geti sys deadI == 0 in
+  let look = squirrelLook sys in
+  let (px, pz, picture, size, up) = look in
+  -- A car where the squirrel is is the end of it.
+  let hit = moving and V.any (\c -> match c with | Car x z speed half -> F.abs (driven x speed dt -. px) <. half +. 0.3 and F.abs (z -. pz) <. 0.5 +. 0.3) cars in
+  let u3 = if hit then squashed sys else () in
+
+  -- The eye keeps the squirrel a little below the middle of the picture and comes to it
+  -- smoothly, and shakes when it is hit: a jolt as the car goes over, dying away in a third
+  -- of a second.
+  let (ex, ez) = eye in
+  let (cx, cz) = placeOf sys in
+  let ease = 1.0 -. F.exp (0.0 -. dt *. 6.0) in
+  let lain = getf sys lainF in
+  let (jx, jz) =
+    if geti sys deadI == 1 and lain <. 0.35 then
+      (let still = 1.0 -. lain /. 0.35 in (F.sin (lain *. 71.0) *. 0.22 *. still, F.cos (lain *. 93.0) *. 0.22 *. still))
+    else (0.0, 0.0)
+  in
+  let eyeX = ex +. (0.0 -. ex) *. ease +. jx in
+  let eyeZ = ez +. ((cz -. 3.4) -. ez) *. ease +. jz in
+
+  let u4 = title sys in
+  let u5 = board sys pieces (eyeX, eyeZ) in
+
+  -- Everything that moves, where it now is.
+  let facing = getf sys facingF in
+  let shown = geti sys pictureShownI in
+  let u6 = M.forEachIn2 sys 0 (\entity thing tr ->
+      let kind = F.round (M.readFloat32 thing 0) in
+      if kind == isCar then
+        (if moving then (let (x, y, z) = M.translation tr in M.setTranslation tr (driven x (M.readFloat32 thing 1) dt, y, z)) else ())
+      else if kind == isSquirrel then
+        (let v1 = M.setTranslation tr (px, up, pz) in
+         let v2 = M.setRotation tr (M.around (0.0, 1.0, 0.0) (facing +. F.pi /. 2.0)) in
+         let v3 = M.setScale tr (size, 1.0, size) in
+         if picture == shown then () else (let v4 = seti sys pictureShownI picture in M.setTextures sys entity picture 0 0))
+      else if kind == isEye then M.setTranslation tr (eyeX, 20.0, eyeZ)
+      else if kind == isBoard then M.setTranslation tr (eyeX +. M.readFloat32 thing 1, M.readFloat32 thing 2, eyeZ +. M.readFloat32 thing 3)
+      else ())
+  in
+
+  -- What the game has got to, for whoever is looking: a test, an agent, the signal graph.
+  let s1 = M.setSignalNumber sys "tail.level" (toFloat (geti sys levelI)) in
+  let s2 = M.setSignalNumber sys "tail.score" (toFloat (geti sys scoreI)) in
+  let s3 = M.setSignalNumber sys "tail.best" (toFloat (geti sys bestScoreI)) in
+  let s4 = M.setSignalNumber sys "tail.best_road" (toFloat (geti sys bestLevelI)) in
+  let s5 = M.setSignalNumber sys "tail.row" (toFloat (geti sys cellYI)) in
+  let s6 = M.setSignalNumber sys "tail.column" (toFloat (geti sys cellXI)) in
+  let s7 = M.setSignalNumber sys "tail.lanes" (toFloat (geti sys lanesI)) in
+  let s8 = M.setSignalNumber sys "tail.runs_ended" (toFloat (geti sys runsI)) in
+  let s9 = M.setSignal sys "tail.dead" (geti sys deadI == 1) in
+  let s10 = M.setSignal sys "tail.hopping" (geti sys hoppingI == 1) in
+  let s11 = M.setSignal sys "tail.waiting" (getf sys waitF >. 0.0) in
+  M.setSignal sys "tail.board" (geti sys boardI == 1)
+
+-- The title says how the run is going.
+fun title (sys : M.System) : () ! Process =
+  let level = geti sys levelI in
+  let score = geti sys scoreI in
+  let best = geti sys bestScoreI in
+  if level == geti sys titleLevelI and score == geti sys titleScoreI and best == geti sys titleBestI then ()
+  else
+    let u1 = seti sys titleLevelI level in
+    let u2 = seti sys titleScoreI score in
+    let u3 = seti sys titleBestI best in
+    M.setWindowTitle sys "Tail Lights: road ${level}, score ${score}, best ${best} (Tab for the board)"
+
+-- The score board: put up and down with a key, and written afresh when what it says has
+-- changed. It hangs over the middle of the picture, wherever the eye is. While a new road is
+-- being looked at, it says only which road it is, small and toward the top, clear of the
+-- road about to be crossed.
+fun board (sys : M.System) (pieces : [Int]) (eye : (Float, Float)) : () ! Process =
+  let announcing = geti sys boardI == 0 and getf sys waitF >. 0.0 and geti sys deadI == 0 in
+  let mode = if geti sys boardI == 1 then 2 else if announcing then 1 else 0 in
+  let level = geti sys levelI in
+  let score = geti sys scoreI in
+  let best = geti sys bestScoreI in
+  let bestLevel = geti sys bestLevelI in
+  let same = mode == geti sys saidModeI and level == geti sys saidLevelI and score == geti sys saidScoreI and best == geti sys saidBestI and bestLevel == geti sys saidBestLevelI in
+  if same then ()
+  else
+    let u1 = seti sys saidModeI mode in
+    let u2 = seti sys saidLevelI level in
+    let u3 = seti sys saidScoreI score in
+    let u4 = seti sys saidBestI best in
+    let u5 = seti sys saidBestLevelI bestLevel in
+    let u6 = V.forEach (\entity -> M.despawn sys entity) pieces in
+    if mode == 0 then ()
+    else
+      let lines = if mode == 1 then ["ROAD ${level}"] else ["SCORE ${score}", "ROAD ${level}", "BEST ${best}", "BEST ROAD ${bestLevel}"] in
+      let rows = toFloat (len lines) in
+      let down = if mode == 1 then 0.0 -. 4.4 else 0.0 in
+      let size = if mode == 1 then (5.4, 1.9) else (9.6, 6.0) in
+      let u7 = piece sys eye (geti sys boardImageI) (0.0, boardUp, down) size in
+      -- A letter is three pixels by five, with a pixel between one and the next.
+      let pixel = 0.16 in
+      let letters = M.pointer (M.kept sys glyphsAt) in
+      V.forEach (\row ->
+          let line = V.getOr "" lines row in
+          let chars = S.chars line in
+          let across = toFloat (len chars) *. 4.0 *. pixel in
+          V.forEach (\place ->
+              let code = C.code (V.getOr (C.fromCode 32) chars place) in
+              let image = if code > 32 and code < 96 then M.readInt32At letters (code - 32) else 0 in
+              if image == 0 then ()
+              else
+                let x = 0.0 -. across *. 0.5 +. (toFloat place *. 4.0 +. 1.5) *. pixel in
+                let z = down +. (toFloat row -. (rows -. 1.0) *. 0.5) *. 7.5 *. pixel in
+                piece sys eye image (x, boardUp +. 0.05, z) (3.0 *. pixel, 5.0 *. pixel))
+            (range 0 (len chars)))
+        (range 0 (len lines))
+
+-- A piece of the board, kept where it is from the eye.
+fun piece (sys : M.System) (eye : (Float, Float)) (image : Int) (off : (Float, Float, Float)) (size : (Float, Float)) : () ! Process =
+  let (ex, ez) = eye in
+  let (dx, y, dz) = off in
+  let entity = flat sys image (ex +. dx, y, ez +. dz) size 0.0 in
+  M.insertFloats sys entity (M.kept sys thingAt) [toFloat isBoard, dx, y, dz]
