@@ -2816,6 +2816,32 @@ fn pointers_kept_past_their_call_are_refused() {
     assert_eq!(unsafe { (API.delta_seconds)(kept_app.cast()) }, 0.0);
 }
 
+/// The Meadow bindings' check of the engine's table reaches as far as the furthest function
+/// they call: a check that stopped short would let them call past the end of an older table.
+#[test]
+fn the_meadow_bindings_check_the_whole_table_they_use() {
+    let bindings = include_str!("../../bindings/meadow/src/Lib.mw");
+    let furthest = bindings
+        .split(|c: char| !(c.is_alphanumeric() || c == ' ' || c == '(' || c == ')'))
+        .filter_map(|part| {
+            let part = part.trim();
+            let rest = ["slot api ", "call sys ", "callUnit sys ", "callPtr sys ", "callFloat sys ", "callInt sys "]
+                .iter()
+                .find_map(|start| part.strip_prefix(start))?;
+            rest.split_whitespace().next()?.parse::<usize>().ok()
+        })
+        .max()
+        .expect("the bindings call the engine");
+    let checked: usize = bindings
+        .lines()
+        .find_map(|line| line.strip_prefix("fun lastSlot () = "))
+        .and_then(|n| n.trim().parse().ok())
+        .expect("the bindings say how far they reach");
+    assert!(checked >= furthest, "lastSlot is {checked}, and the bindings call slot {furthest}");
+    // And that far is within the engine's own table.
+    assert!(8 + 8 * (checked + 1) <= std::mem::size_of::<mira_plugin::sys::MiraApi>());
+}
+
 /// The Rust bindings refuse an engine whose table of functions is shorter than theirs, rather
 /// than call past its end.
 #[test]

@@ -57,7 +57,7 @@ fun mira_plugin_abi_version () : UInt32 = abiVersion ()
     toInt32 (body (Plugin api appAt mine))
 
 -- The last place in the engine's table of functions that these bindings call.
-fun lastSlot () = 78
+fun lastSlot () = 81
 
 -- The run of a system, from what mira called the system's function with.
 @pub fun system (s : Int) (user : Int) : System ! { Process | e } =
