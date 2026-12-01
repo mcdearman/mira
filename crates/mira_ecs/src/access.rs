@@ -77,11 +77,20 @@ impl FilteredAccess {
     }
 
     /// Merges only the data access of `other`, not its archetype requirements. Used by `Option<D>`.
+    /// Its reads and writes are checked against those already here as any other term's are, so
+    /// that `(&mut A, Option<&A>)` is refused as `(&mut A, &A)` is.
     pub fn extend_data(&mut self, other: FilteredAccess) {
-        self.reads.extend(other.reads);
-        self.writes.extend(other.writes);
-        self.filter_reads.extend(other.filter_reads);
-        self.names.extend(other.names);
+        let name = |key: &ComponentKey| other.names.get(key).cloned().unwrap_or_default();
+        for key in &other.reads {
+            self.read_key(*key, &name(key));
+        }
+        for key in &other.writes {
+            self.write_key(*key, &name(key));
+        }
+        self.filter_reads.extend(other.filter_reads.iter().copied());
+        for (key, named) in &other.names {
+            self.names.entry(*key).or_insert_with(|| named.clone());
+        }
         self.conflicts.extend(other.conflicts);
     }
 
