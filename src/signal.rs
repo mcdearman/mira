@@ -704,26 +704,45 @@ impl Signals {
     /// placed where the circle was noticed, and reads last update's value of the input that
     /// closes it.
     fn sort(&mut self) {
+        // Depth first, with a stack of its own rather than the program's: a chain of rules
+        // as long as anyone likes is sorted without running out of stack.
         fn visit(
-            index: usize,
+            start: usize,
             signals: &Signals,
             state: &mut [u8],
             order: &mut Vec<usize>,
             circles: &mut Vec<usize>,
         ) {
-            match state[index] {
+            match state[start] {
                 2 => return,
-                1 => return circles.push(index),
+                1 => return circles.push(start),
                 _ => {}
             }
-            state[index] = 1;
-            for input in &signals.nodes[index].inputs {
-                if let Some(&input) = signals.names.get(input) {
-                    visit(input, signals, state, order, circles);
+            state[start] = 1;
+            // Each node being visited, with how many of its inputs have been gone into.
+            let mut stack = vec![(start, 0usize)];
+            while let Some(&(index, next)) = stack.last() {
+                let inputs = &signals.nodes[index].inputs;
+                if next < inputs.len() {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 += 1;
+                    }
+                    if let Some(&input) = signals.names.get(&inputs[next]) {
+                        match state[input] {
+                            2 => {}
+                            1 => circles.push(input),
+                            _ => {
+                                state[input] = 1;
+                                stack.push((input, 0));
+                            }
+                        }
+                    }
+                } else {
+                    state[index] = 2;
+                    order.push(index);
+                    stack.pop();
                 }
             }
-            state[index] = 2;
-            order.push(index);
         }
         let mut state = vec![0u8; self.nodes.len()];
         let (mut order, mut circles) = (Vec::new(), Vec::new());
@@ -904,6 +923,21 @@ impl Plugin for SignalPlugin {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    /// A chain of rules longer than the program's stack is deep is still put in order.
+    #[test]
+    fn a_very_long_chain_of_rules_is_sorted() {
+        let mut signals = Signals::default();
+        signals.set("s0", true);
+        let length = 200_000;
+        for at in 1..=length {
+            signals.define(&format!("s{at}"), Op::Not, [format!("s{}", at - 1)]);
+        }
+        signals.update(&mut crate::ecs::World::new(), 0.0);
+        // An even number of `not`s from `s0`.
+        assert!(signals.is_true(&format!("s{length}")));
+        assert!(!signals.is_true(&format!("s{}", length - 1)));
+    }
 
     use glam::Vec3;
 

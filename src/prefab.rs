@@ -27,6 +27,14 @@ use crate::{
 /// How deep prefabs inside prefabs are spawned in one frame; deeper ones follow next frame.
 const MAX_DEPTH: usize = 8;
 
+/// How deep prefabs may sit inside prefabs at all. A file can nest them as it likes, and each
+/// level may hold many of the next: past this the inner ones are left empty.
+const MAX_NESTING: usize = 16;
+
+/// The most entities prefabs spawn in one frame; what is left is spawned in the frames after,
+/// so a prefab of a great many things can't stop the game while it comes in.
+const MAX_SPAWNED_A_FRAME: usize = 50_000;
+
 struct Entry {
     /// Where the prefab was read from, if it came from a file.
     path: Option<PathBuf>,
@@ -228,7 +236,9 @@ impl PrefabInstance {
     }
 
     /// As [`PrefabInstance::with_override`], on an instance that may already be spawned: it
-    /// is rebuilt on the next frame.
+    /// is rebuilt on the next frame. An asset is best given by its name,
+    /// [`AssetServer::reference`]: a handle given as it is is kept as its id, which means
+    /// the same asset only in this run.
     pub fn set_override(&mut self, entity: u32, component: &str, path: &str, value: impl Reflect) {
         let value = value.to_value();
         match self
@@ -252,6 +262,20 @@ impl PrefabInstance {
     pub fn entities(&self) -> &[Entity] {
         &self.spawned
     }
+}
+
+/// How many prefab instances `instance` sits inside.
+fn nesting(world: &World, instance: Entity) -> usize {
+    let mut at = instance;
+    let mut depth = 0;
+    for _ in 0..1024 {
+        let Some(parent) = world.get::<Parent>(at) else {
+            break;
+        };
+        at = parent.0;
+        depth += world.has::<PrefabInstance>(at) as usize;
+    }
+    depth
 }
 
 /// Whether `instance`, an instance of `prefab`, sits inside another instance of it.
@@ -308,7 +332,8 @@ pub fn update_prefabs(world: &mut World) {
         prefabs.check_files();
         world.resource_scope(|world, registry: &mut TypeRegistry| {
             // Each pass spawns what the pass before it brought in: prefabs inside prefabs.
-            for _ in 0..MAX_DEPTH {
+            let mut spawned = 0;
+            'passes: for _ in 0..MAX_DEPTH {
                 let stale: Vec<(Entity, String)> = world
                     .query::<(Entity, &PrefabInstance)>()
                     .iter()
@@ -332,7 +357,11 @@ pub fn update_prefabs(world: &mut World) {
                         prefabs.load(&name, path);
                     }
                     let entry = &prefabs.entries[&name];
-                    rebuild(world, registry, entity, &name, entry);
+                    spawned += rebuild(world, registry, entity, &name, entry);
+                    // The rest are still out of date, and so are built next frame.
+                    if spawned >= MAX_SPAWNED_A_FRAME {
+                        break 'passes;
+                    }
                 }
             }
         });
@@ -349,7 +378,8 @@ pub fn update_prefabs(world: &mut World) {
     });
 }
 
-fn rebuild(world: &mut World, registry: &TypeRegistry, entity: Entity, name: &str, entry: &Entry) {
+/// Builds an instance again from its prefab; returns how many entities that spawned.
+fn rebuild(world: &mut World, registry: &TypeRegistry, entity: Entity, name: &str, entry: &Entry) -> usize {
     let (old, overrides) = world
         .get_mut::<PrefabInstance>(entity)
         .map(|instance| {
@@ -364,11 +394,15 @@ fn rebuild(world: &mut World, registry: &TypeRegistry, entity: Entity, name: &st
         despawn_recursive(world, spawned);
     }
     let Some(scene) = &entry.scene else {
-        return;
+        return 0;
     };
     if inside_itself(world, entity, name) {
         log::error!("the prefab `{name}` contains itself; the inner one is left empty");
-        return;
+        return 0;
+    }
+    if nesting(world, entity) >= MAX_NESTING {
+        log::error!("the prefab `{name}` is inside {MAX_NESTING} others; it is left empty");
+        return 0;
     }
     let spawned = scene.spawn(world, registry);
     for problem in &spawned.skipped {
@@ -390,9 +424,11 @@ fn rebuild(world: &mut World, registry: &TypeRegistry, entity: Entity, name: &st
             );
         }
     }
+    let count = spawned.entities.len();
     if let Some(instance) = world.get_mut::<PrefabInstance>(entity) {
         instance.spawned = spawned.entities;
     }
+    count
 }
 
 fn apply(
@@ -407,11 +443,26 @@ fn apply(
     let component = registry
         .get(&change.component)
         .ok_or("no such component is registered")?;
+    // Assets named in the override are loaded now, and their handles put in place.
+    let mut given = change.value.clone();
+    let mut unloaded = None;
+    given.for_each_asset(&mut |asset| {
+        let Value::Asset { kind, name } = &*asset else {
+            return;
+        };
+        match AssetServer::resolve(world, kind, name) {
+            Ok(id) => *asset = Value::Int(id as i64),
+            Err(err) => unloaded = Some(format!("the asset `{name}` can't be had: {err:#}")),
+        }
+    });
+    if let Some(why) = unloaded {
+        return Err(why);
+    }
     let value = if change.path.is_empty() {
-        change.value.clone()
+        given
     } else {
         let mut value = (component.get)(world, target).ok_or("the entity has no such component")?;
-        if !value.set_path(&change.path, change.value.clone()) {
+        if !value.set_path(&change.path, given) {
             return Err("there is no such field".to_owned());
         }
         value
@@ -651,6 +702,101 @@ mod tests {
             update_prefabs(&mut world);
         }
         assert_eq!(world.entity_count(), 2, "one inner instance, left empty");
+    }
+
+    /// Prefabs nested past all reason, each level holding several of the next: what is spawned
+    /// is bounded in depth, and in how much comes in each frame.
+    #[test]
+    fn prefabs_nested_without_end_are_bounded() {
+        let mut world = world();
+        // Level n holds four of level n + 1, for as many levels as anyone likes.
+        for level in 0..40 {
+            let mut inner = self::world();
+            let root = inner.spawn(Transform::IDENTITY);
+            for _ in 0..4 {
+                inner.spawn((Transform::IDENTITY, Parent(root), PrefabInstance::new(format!("level{}", level + 1))));
+            }
+            let scene = capture(&mut inner);
+            world.resource_mut::<Prefabs>().insert(format!("level{level}"), scene);
+        }
+        world.spawn((Transform::IDENTITY, PrefabInstance::new("level0")));
+        let started = std::time::Instant::now();
+        update_prefabs(&mut world);
+        assert!(world.entity_count() <= MAX_SPAWNED_A_FRAME + 1000, "{}", world.entity_count());
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        // However long it goes on, no instance is deeper than the limit.
+        for _ in 0..3 {
+            update_prefabs(&mut world);
+        }
+        let deepest = world
+            .query::<(Entity, &PrefabInstance)>()
+            .iter()
+            .filter(|(_, instance)| !instance.spawned.is_empty())
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|entity| nesting(&world, entity))
+            .max()
+            .unwrap_or(0);
+        assert!(deepest < MAX_NESTING, "{deepest}");
+    }
+
+    /// An override that names an asset keeps the name through a save and a load, and the
+    /// asset is loaded when the override is applied: it means the same asset in a later run.
+    #[test]
+    fn an_override_naming_an_asset_is_kept_by_its_name() {
+        use crate::{
+            assets::{Assets, Handle},
+            render::{Mesh, Mesh3d},
+        };
+        let world_with_assets = || {
+            let mut world = world();
+            world.resource_mut::<TypeRegistry>().register::<Mesh3d>();
+            world.insert_resource(AssetServer::new("."));
+            world.init_resource::<Assets<Mesh>>();
+            let post = Scene {
+                entities: vec![crate::reflect::SceneEntity {
+                    id: 0,
+                    components: vec![(
+                        "mira.Mesh3d".to_owned(),
+                        Value::Asset { kind: "mesh".to_owned(), name: "shape:cube:1".to_owned() },
+                    )],
+                }],
+                resources: Vec::new(),
+            };
+            world.resource_mut::<Prefabs>().insert("post", post);
+            world
+        };
+        let mut world = world_with_assets();
+        let sphere = AssetServer::resolve(&mut world, "mesh", "shape:sphere:1").unwrap();
+        let named = world.resource::<AssetServer>().reference(Handle::<Mesh>::from_id(sphere)).unwrap();
+        let instance = world.spawn(PrefabInstance::new("post").with_override(0, "mira.Mesh3d", "", named.clone()));
+        update_prefabs(&mut world);
+        let spawned = world.get::<PrefabInstance>(instance).unwrap().entities()[0];
+        assert_eq!(world.get::<Mesh3d>(spawned).unwrap().0.id(), sphere);
+
+        // Saved, and loaded into another run.
+        let saved = {
+            let server = world.remove_resource::<AssetServer>().unwrap();
+            let scene = crate::asset_server::with_names(&server, || capture(&mut world));
+            world.insert_resource(server);
+            scene
+        };
+        let mut later = world_with_assets();
+        // Something else made first, so ids differ from the first run's.
+        AssetServer::resolve(&mut later, "mesh", "shape:cube:2").unwrap();
+        later.resource_scope(|world, registry: &mut TypeRegistry| saved.spawn(world, registry));
+        let (instance, kept) = later
+            .query::<(Entity, &PrefabInstance)>()
+            .iter()
+            .map(|(entity, instance)| (entity, instance.overrides[0].value.clone()))
+            .next()
+            .unwrap();
+        assert_eq!(kept, named, "the override is still the asset's name");
+        update_prefabs(&mut later);
+        let spawned = later.get::<PrefabInstance>(instance).unwrap().entities()[0];
+        let sphere_later = AssetServer::resolve(&mut later, "mesh", "shape:sphere:1").unwrap();
+        assert_eq!(later.get::<Mesh3d>(spawned).unwrap().0.id(), sphere_later);
     }
 
     #[test]
