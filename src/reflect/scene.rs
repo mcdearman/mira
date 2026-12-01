@@ -240,9 +240,15 @@ impl Scene {
                     ));
                     continue;
                 }
-                // Load the assets it names, and put their handles in place of the names.
+                // Load the assets it names, and put their handles in place of the names. A
+                // prefab instance keeps the names in its overrides, to be saved by them again;
+                // they are loaded when the overrides are applied.
                 let mut unloaded = None;
+                let keeps_names = name == "mira.PrefabInstance";
                 value.for_each_asset(&mut |asset| {
+                    if keeps_names {
+                        return;
+                    }
                     let Value::Asset { kind, name } = &*asset else {
                         return;
                     };
