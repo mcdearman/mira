@@ -304,6 +304,12 @@ impl App {
         self.native.scripts.iter().filter_map(|script| Some((script.source.as_path(), script.problem.as_deref()?)))
     }
 
+    /// Every script the engine keeps built: its file, why it doesn't build (or load) as it
+    /// stands, if it doesn't, and whether it is being built at this moment.
+    pub fn scripts(&self) -> impl Iterator<Item = (&Path, Option<&str>, bool)> {
+        self.native.scripts.iter().map(|script| (script.source.as_path(), script.problem.as_deref(), script.building.is_some()))
+    }
+
     /// Whether any script is being built at this moment.
     pub fn scripts_building(&self) -> bool {
         self.native.scripts.iter().any(|script| script.building.is_some())

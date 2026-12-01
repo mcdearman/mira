@@ -1239,6 +1239,57 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 }),
             }
         }
+        "scripts" => {
+            // The game's scripts, as the engine keeps them built, and the plugins loaded.
+            let scripts = app
+                .scripts()
+                .map(|(source, problem, building)| {
+                    map([
+                        ("script", Value::Text(source.display().to_string())),
+                        ("builds", Value::Bool(problem.is_none())),
+                        ("building", Value::Bool(building)),
+                        ("problem", problem.map_or(Value::Null, |said| Value::Text(said.to_owned()))),
+                    ])
+                })
+                .collect();
+            let plugins = app
+                .native_plugins()
+                .loaded()
+                .map(|(name, generation)| map([("plugin", Value::Text(name.to_owned())), ("loads", Value::Int(i64::from(generation)))]))
+                .collect();
+            Ok(map([("scripts", Value::List(scripts)), ("plugins", Value::List(plugins))]))
+        }
+        "spawn_prefab" => {
+            // An instance of a prefab, at a place: built from the prefab's file the next frame.
+            let name = text(request, "prefab")?.to_owned();
+            let at = match request.field("at") {
+                Some(Value::List(xyz)) if xyz.len() == 3 => {
+                    let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or("`at` is three numbers");
+                    glam::Vec3::new(n(0)?, n(1)?, n(2)?)
+                }
+                None => glam::Vec3::ZERO,
+                Some(_) => return Err("`at` is three numbers".to_owned()),
+            };
+            if !app.world.contains_resource::<crate::prefab::Prefabs>() {
+                return Err("this game has no prefabs (no PrefabPlugin)".to_owned());
+            }
+            let entity = app
+                .world
+                .spawn((crate::transform::Transform::from_translation(at), crate::prefab::PrefabInstance::new(name)));
+            Ok(Value::Int(entity.to_bits() as i64))
+        }
+        "load_scene" => {
+            // A scene file's entities put into the world, beside what is there.
+            let path = text(request, "path")?;
+            let scene = Scene::load(path).map_err(|err| format!("{err:#}"))?;
+            with_registry(app, |world, registry| {
+                let spawned = scene.spawn(world, registry);
+                Ok(map([
+                    ("entities", Value::List(spawned.entities.iter().map(|entity| Value::Int(entity.to_bits() as i64)).collect())),
+                    ("left_out", Value::List(spawned.skipped.into_iter().map(Value::Text).collect())),
+                ]))
+            })
+        }
         "save_scene" => {
             let path = text(request, "path")?;
             with_registry(app, |world, registry| {
@@ -1995,6 +2046,39 @@ mod tests {
         );
         assert!(drawn.contains("├─ ") && drawn.contains("└─ "), "{drawn}");
         assert_eq!(signals_text(&Value::Null), "");
+    }
+
+    /// An agent puts a scene file into the world, places a prefab, and reads how the game's
+    /// scripts stand.
+    #[test]
+    fn scenes_prefabs_and_scripts_are_reached() {
+        use crate::prefab::{PrefabInstance, Prefabs};
+        let mut app = app();
+        app.register_type::<crate::transform::Name>();
+        let file = std::env::temp_dir().join(format!("mira-load-scene-{}.json", std::process::id()));
+        std::fs::write(
+            &file,
+            r#"{"version": 1, "entities": [{"id": 1, "components": {"mira.Name": "Crate", "mira.Transform": {"translation": [1, 2, 3], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}}, {"id": 2, "components": {"game.Unknown": 1}}]}"#,
+        )
+        .unwrap();
+        let before = app.world.entity_count();
+        let loaded = ask(&mut app, &format!("{{'cmd': 'load_scene', 'path': '{}'}}", file.display().to_string().replace('\\', "/")));
+        assert_eq!(app.world.entity_count(), before + 2);
+        assert!(matches!(loaded.field("entities"), Some(Value::List(made)) if made.len() == 2));
+        assert!(matches!(loaded.field("left_out"), Some(Value::List(left)) if left.len() == 1), "{loaded:?}");
+        assert!(refused(&mut app, "{'cmd': 'load_scene', 'path': 'no/such/scene.json'}").contains("no/such"));
+        let _ = std::fs::remove_file(&file);
+
+        app.init_resource::<Prefabs>();
+        let placed = ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/crate.json', 'at': [4, 0, 2]}");
+        let entity = Entity::from_bits(placed.as_f64().unwrap() as u64);
+        assert_eq!(app.world.get::<PrefabInstance>(entity).map(|instance| instance.prefab.as_str()), Some("prefabs/crate.json"));
+        assert_eq!(app.world.get::<Transform>(entity).unwrap().translation, glam::Vec3::new(4.0, 0.0, 2.0));
+        assert!(refused(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'x', 'at': [1, 2]}").contains("three numbers"));
+
+        let scripts = ask(&mut app, "{'cmd': 'scripts'}");
+        assert_eq!(scripts.field("scripts"), Some(&Value::List(Vec::new())));
+        assert_eq!(scripts.field("plugins"), Some(&Value::List(Vec::new())));
     }
 
     #[test]

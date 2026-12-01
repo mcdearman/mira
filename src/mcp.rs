@@ -302,6 +302,24 @@ const TOOLS: &[Tool] = &[
         about: "Saves every entity's registered components, and the registered resources, to a JSON scene file. Returns how many entities were saved.",
         arguments: &["path: string: where to write the file"],
     },
+    Tool {
+        command: "load_scene",
+        about: "Puts a JSON scene file's entities into the world, beside what is there (references among them kept, assets loaded by name). Returns the new entities, and what of the file could not be loaded and why.",
+        arguments: &["path: string: the scene file"],
+    },
+    Tool {
+        command: "spawn_prefab",
+        about: "Places an instance of a prefab (a scene file in the game's asset folder, or one the game named) at a point: built from the prefab the next frame, and rebuilt when its file changes. Returns the instance's entity.",
+        arguments: &[
+            "prefab: string: the prefab's name, as `prefabs/crate.json`",
+            "at?: array: where, as [x, y, z] (default the origin)",
+        ],
+    },
+    Tool {
+        command: "scripts",
+        about: "The game's scripts, as the engine keeps them built: each one's file, whether it builds (or what the compiler said), whether it is being built now; and the plugins loaded, with how many times each has been. After changing a script, wait until it is built again here.",
+        arguments: &[],
+    },
 ];
 
 fn map(fields: Vec<(&str, Value)>) -> Value {
@@ -459,6 +477,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "launch",
     "quit",
     "save_scene",
+    "load_scene",
     "signals_save",
     "signals_load",
     "reload_plugins",
