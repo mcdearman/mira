@@ -42,7 +42,7 @@ read and change.
 | Scripts and plugins | Games written as Meadow (or Haskell) scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts; removing a plugin at runtime |
 | Agents | MCP served by the game and the engine app themselves, kept to the machine; every registered type readable and writable; screenshots, input, stepping, rewinding and the signal graph as tools; the app's own agent, which asks before touching files | Notifications pushed over MCP; screenshots from any viewpoint; editing scenes and scripts as tools |
 | Platforms | Windows, macOS and Linux in CI; Android packages built on every change and run on real phones; iOS built and run in the simulator | Signed iOS builds; a phone's app life in full; desktop installers; the web |
-| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it; a debug connection; image-diff tests | Play in editor, a material editor, a profiler's timeline |
+| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it, and play from the scene as edited; a debug connection; image-diff tests | A material editor, a profiler's timeline |
 
 ## Principles
 
@@ -484,8 +484,9 @@ editor needs from it.
       dragging, or along one direction by a handle; a frame round the chosen one
 - [x] Undo and redo of what is changed from the app; saving the scene and opening one;
       names for entities (`Name`), given in the tree
-- [ ] Play in editor: the scene as edited kept apart from the game as it runs, so that
-      stopping puts it back
+- [x] Play in editor: the scene as edited kept apart from the game as it runs, so that
+      stopping puts it back (the Play button in the engine app's bar; what was changed
+      while playing goes, and is not left to undo)
 - [ ] Material editor; voxel sculpting and painting tools
 - [x] Panels for what the engine already knows: Log (the engine's log is now kept as well as
       printed), Console, Profiler, Systems, World settings, History, Time, Failures,
