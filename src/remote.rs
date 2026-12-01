@@ -1097,6 +1097,23 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             // The frame after this request is the one saved.
             Ok(map([("path", Value::Text(path.to_owned()))]))
         }
+        "screenshot_from" => {
+            // A picture from anywhere, with a camera of its own: the window's view stays.
+            let path = text(request, "path")?.to_owned();
+            let point = |key: &str| -> Result<glam::Vec3, String> {
+                match request.field(key) {
+                    Some(Value::List(xyz)) if xyz.len() == 3 => {
+                        let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or(format!("`{key}` is three numbers"));
+                        Ok(glam::Vec3::new(n(0)?, n(1)?, n(2)?))
+                    }
+                    _ => Err(format!("this command needs `{key}`, three numbers")),
+                }
+            };
+            let (from, at) = (point("from")?, point("at")?);
+            let size = |key: &str, default: u32| request.field(key).and_then(Value::as_f64).map_or(default, |n| n.clamp(16.0, 8192.0) as u32);
+            app.shoot_from(path.clone(), from, at, (size("width", 1280), size("height", 720)))?;
+            Ok(map([("path", Value::Text(path))]))
+        }
         "entities" => {
             // Entities by what they have, optionally only those with one component.
             let with = match request.field("with") {
@@ -2046,6 +2063,16 @@ mod tests {
         );
         assert!(drawn.contains("├─ ") && drawn.contains("└─ "), "{drawn}");
         assert_eq!(signals_text(&Value::Null), "");
+    }
+
+    /// A picture from a viewpoint is refused, saying why, by a game that draws nothing, or
+    /// asked for from nowhere in particular.
+    #[test]
+    fn a_picture_from_a_viewpoint_says_why_it_cant_be() {
+        let mut app = app();
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5, 5], 'at': [0, 0, 0]}").contains("draws nothing"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5], 'at': [0, 0, 0]}").contains("three numbers"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'at': [0, 0, 0]}").contains("`from`"));
     }
 
     /// An agent puts a scene file into the world, places a prefab, and reads how the game's

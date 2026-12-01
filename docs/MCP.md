@@ -80,7 +80,7 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 | --- | --- |
 | `mira_launch`, `mira_log`, `mira_quit` | starting a game for the other tools to drive, reading what it prints, stopping it (`mira_launch` and `mira_log` only from `mira-mcp`) |
 | `mira_status` | where the game is: frame, time, paused, failures, entity count |
-| `mira_screenshot` | **seeing the scene**: the next rendered frame as an image, scaled to `width` (1024) |
+| `mira_screenshot` | **seeing the scene**: the next rendered frame as an image, scaled to `width` (1024); or, given `from` and `at`, the scene from anywhere, with a camera of the game's own made for it (drawn a few frames to settle, then let go), so what the game shows is left as it is |
 | `mira_describe` | the scene in words: the camera, and what there is, things on screen first and nearest first, with where on the screen each appears |
 | `mira_entities`, `mira_get`, `mira_set`, `mira_remove`, `mira_spawn`, `mira_despawn` | entities and their components, by name |
 | `mira_resource` | game-wide settings, read or set |

@@ -67,7 +67,11 @@ const TOOLS: &[Tool] = &[
     Tool {
         command: "screenshot",
         about: "See the scene: returns the game's next rendered frame as an image. Works while paused. Fails for a game with no window.",
-        arguments: &["width?: integer: how many pixels wide the image should be (default 1024; the frame is scaled down to it, never up)"],
+        arguments: &[
+            "width?: integer: how many pixels wide the image should be (default 1024; the frame is scaled down to it, never up)",
+            "from?: array: to see the scene from somewhere else: where from, as [x, y, z] (with `at`); the game's own view is left as it is",
+            "at?: array: and the point looked at, as [x, y, z]",
+        ],
     },
     Tool {
         command: "describe",
@@ -400,6 +404,13 @@ fn words(words: impl Into<String>) -> Value {
 /// to a file of this server's choosing, then waiting for the whole file and reading it back
 /// as a PNG no more than `width` pixels wide.
 pub fn screenshot_through_file(game: &mut dyn Game, width: u32) -> Result<Vec<u8>, String> {
+    picture_through_file(game, width, |path| map(vec![("cmd", text("screenshot")), ("path", text(path))]))
+}
+
+/// Asks the game for a picture saved to a file of this server's choosing (`request` says
+/// how, given the file's path), waits for the whole file, and reads it back as a PNG no more
+/// than `width` pixels wide.
+fn picture_through_file(game: &mut dyn Game, width: u32, request: impl Fn(String) -> Value) -> Result<Vec<u8>, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
     static SHOTS: AtomicU64 = AtomicU64::new(0);
@@ -410,10 +421,7 @@ pub fn screenshot_through_file(game: &mut dyn Game, width: u32) -> Result<Vec<u8
         SHOTS.fetch_add(1, Ordering::Relaxed)
     ));
     let _ = std::fs::remove_file(&path);
-    game.ask(&map(vec![
-        ("cmd", text("screenshot")),
-        ("path", text(path.display().to_string())),
-    ]))?;
+    game.ask(&request(path.display().to_string()))?;
     // The game saves the frame after the one it is on; wait for the whole file.
     let started = Instant::now();
     let mut last = None;
@@ -428,6 +436,22 @@ pub fn screenshot_through_file(game: &mut dyn Game, width: u32) -> Result<Vec<u8
         last = size;
     }
     Err("the game didn't draw a frame in ten seconds (is its window hidden or minimised?)".to_owned())
+}
+
+/// As [`screenshot_through_file`], from a viewpoint: the game takes the picture with a camera of
+/// its own at `from` looking at `at` (each [x, y, z]), so its own view stays as it is.
+pub fn screenshot_from_through_file(game: &mut dyn Game, width: u32, from: &Value, at: &Value) -> Result<Vec<u8>, String> {
+    let height = (width * 9 / 16).max(16);
+    picture_through_file(game, width, |path| {
+        map(vec![
+            ("cmd", text("screenshot_from")),
+            ("path", text(path)),
+            ("from", from.clone()),
+            ("at", at.clone()),
+            ("width", Value::Int(i64::from(width))),
+            ("height", Value::Int(i64::from(height))),
+        ])
+    })
 }
 
 /// A full-size frame is megabytes, most of it more detail than whoever asked can use.
@@ -557,7 +581,17 @@ fn call(game: &mut dyn Game, name: &str, arguments: Option<&Value>) -> Value {
             .and_then(|arguments| arguments.field("width"))
             .and_then(Value::as_f64)
             .map_or(1024, |width| width.clamp(16.0, 8192.0) as u32);
-        return match game.screenshot(width) {
+        // From a viewpoint of the agent's choosing, or as the game shows it.
+        let viewpoint = (
+            arguments.and_then(|arguments| arguments.field("from")),
+            arguments.and_then(|arguments| arguments.field("at")),
+        );
+        let taken = match viewpoint {
+            (Some(from), Some(at)) => screenshot_from_through_file(game, width, from, at),
+            (None, None) => game.screenshot(width),
+            _ => Err("a viewpoint is `from` and `at`, both".to_owned()),
+        };
+        return match taken {
             Ok(png) => content(
                 vec![map(vec![
                     ("type", text("image")),
