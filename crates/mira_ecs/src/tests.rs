@@ -298,6 +298,42 @@ fn aliasing_within_a_query_panics() {
 }
 
 #[test]
+#[should_panic(expected = "both mutably and immutably")]
+fn aliasing_through_an_option_panics() {
+    fn bad(_a: Query<(&mut Pos, Option<&Pos>)>) {}
+    run(&mut World::new(), bad);
+}
+
+#[test]
+#[should_panic(expected = "both mutably and immutably")]
+fn aliasing_through_a_mutable_option_panics() {
+    fn bad(_a: Query<(&Pos, Option<&mut Pos>)>) {}
+    run(&mut World::new(), bad);
+}
+
+#[test]
+#[should_panic(expected = "both mutably and immutably")]
+fn aliasing_in_a_world_query_panics() {
+    let mut world = World::new();
+    world.spawn(Pos(1));
+    let _ = world.query::<(&mut Pos, Option<&Pos>)>();
+}
+
+#[test]
+#[should_panic(expected = "both mutably and immutably")]
+fn aliasing_in_a_plain_world_query_panics() {
+    let mut world = World::new();
+    world.spawn(Pos(1));
+    let _ = world.query::<(&mut Pos, &Pos)>();
+}
+
+#[test]
+fn an_option_of_another_component_is_no_conflict() {
+    fn fine(_a: Query<(&mut Pos, Option<&Vel>)>, _b: Query<Option<&Marker>>) {}
+    run(&mut World::new(), fine);
+}
+
+#[test]
 #[should_panic(expected = "accessed mutably")]
 fn conflicting_resources_panic() {
     fn bad(_a: Res<Counter>, _b: ResMut<Counter>) {}
@@ -927,10 +963,127 @@ mod together {
         assert!(result.is_err());
     }
 
+    #[test]
+    fn a_command_that_panics_in_a_batch_is_caught() {
+        fn breaks(mut commands: Commands) {
+            commands.add(|_| panic!("bad command"));
+        }
+        let mut world = World::new();
+        world.insert_resource(Counter(0));
+        let mut schedule = Schedule::default();
+        // One batch: they share nothing.
+        schedule.add_systems((counts_up, breaks));
+        schedule.set_guarded(true);
+        schedule.run(&mut world);
+        let failures = schedule.take_failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].message.contains("bad command"));
+        assert_eq!(world.resource::<Counter>().0, 1);
+        // The schedule goes on.
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<Counter>().0, 2);
+    }
+
+    struct FailNow(bool);
+
+    fn spawns_then_fails(mut commands: Commands, fail: Res<FailNow>) {
+        commands.spawn(Pos(1));
+        if fail.0 {
+            panic!("after queueing");
+        }
+    }
+
+    /// A run that fails leaves nothing behind: what it queued is not done when the system
+    /// runs again, and the entities it spawned are given back.
+    fn what_a_failed_run_queued_is_dropped(parallel: bool) {
+        let mut world = World::new();
+        world.insert_resource(FailNow(true));
+        world.insert_resource(Counter(0));
+        let mut schedule = Schedule::default();
+        schedule.add_systems((spawns_then_fails, counts_up));
+        schedule.set_parallel(parallel);
+        schedule.set_guarded(true);
+        schedule.run(&mut world);
+        assert_eq!(schedule.take_failures().len(), 1);
+        assert_eq!(world.entity_count(), 0);
+        world.insert_resource(FailNow(false));
+        schedule.resume();
+        schedule.run(&mut world);
+        assert_eq!(world.query::<&Pos>().iter().count(), 1);
+        assert_eq!(world.entity_count(), 1);
+    }
+
+    #[test]
+    fn what_a_failed_run_queued_is_dropped_alone() {
+        what_a_failed_run_queued_is_dropped(false);
+    }
+
+    #[test]
+    fn what_a_failed_run_queued_is_dropped_in_a_batch() {
+        what_a_failed_run_queued_is_dropped(true);
+    }
+
+    #[test]
+    fn a_change_hook_that_panics_is_caught() {
+        fn moves(mut query: Query<&mut Pos>) {
+            for mut pos in query.iter_mut() {
+                pos.0 += 1;
+            }
+        }
+        let mut world = World::new();
+        world.spawn(Pos(0));
+        world.on_change::<Pos>(|_, _| panic!("hook broke"));
+        let mut schedule = Schedule::default();
+        schedule.add_systems(moves);
+        schedule.set_guarded(true);
+        schedule.run(&mut world);
+        let failures = schedule.take_failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].message.contains("hook broke"));
+        // Those writes have been told; nothing new written, nothing fails again.
+        fn still(_: Query<&Pos>) {}
+        let mut quiet = Schedule::default();
+        quiet.add_systems(still);
+        quiet.set_guarded(true);
+        quiet.run(&mut world);
+        assert!(quiet.take_failures().is_empty());
+    }
+
+    /// A hook added just before a system runs hears what that system writes.
+    #[test]
+    fn a_change_hook_hears_the_first_write_after_it_is_added() {
+        fn moves(mut query: Query<&mut Pos>) {
+            for mut pos in query.iter_mut() {
+                pos.0 += 1;
+            }
+        }
+        let mut world = World::new();
+        world.insert_resource(Counter(0));
+        world.spawn(Pos(0));
+        world.on_change::<Pos>(|world, _| world.resource_mut::<Counter>().0 += 1);
+        run(&mut world, moves);
+        assert_eq!(world.resource::<Counter>().0, 1);
+    }
+
     fn counts_up(mut counter: ResMut<Counter>) {
         counter.0 += 1;
     }
     fn reads_vel_only(_: Query<&Vel>) {}
+}
+
+#[test]
+fn resource_scope_survives_a_panic_and_keeps_when_it_was_added() {
+    let mut world = World::new();
+    world.insert_resource(Counter(3));
+    let added = unsafe { world.resource_cell::<Counter>().unwrap().get::<Counter>().1.added };
+    world.increment_change_tick();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world.resource_scope(|_, _: &mut Counter| panic!("inside"))
+    }));
+    assert_eq!(world.get_resource::<Counter>().map(|c| c.0), Some(3));
+    world.resource_scope(|_, counter: &mut Counter| counter.0 += 1);
+    assert_eq!(world.resource::<Counter>().0, 4);
+    assert_eq!(unsafe { world.resource_cell::<Counter>().unwrap().get::<Counter>().1.added }, added);
 }
 
 mod hooks {
@@ -964,6 +1117,52 @@ mod hooks {
 
     fn heard(world: &mut World) -> Vec<String> {
         std::mem::take(&mut world.resource_mut::<Heard>().0)
+    }
+
+    /// A hook that fails leaves the bookkeeping as it was: the next removal is told, and the
+    /// other arrivals of the same insert are told when hooks next run.
+    #[test]
+    fn a_hook_that_fails_does_not_silence_later_ones() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static REMOVALS: AtomicUsize = AtomicUsize::new(0);
+        let mut world = World::new();
+        world.init_resource::<Heard>();
+        world.on_remove::<Pos>(|_, _| {
+            if REMOVALS.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("first removal");
+            }
+        });
+        let a = world.spawn(Pos(1));
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.remove::<Pos>(a)));
+        assert!(failed.is_err());
+        assert_eq!(world.remove::<Pos>(a), Some(Pos(1)));
+        assert_eq!(REMOVALS.load(Ordering::SeqCst), 2);
+
+        world.on_add::<Pos>(|_, _| panic!("pos arrived"));
+        world.on_add::<Vel>(|world, _| world.resource_mut::<Heard>().0.push("vel arrived".into()));
+        let b = world.spawn_empty();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.insert(b, (Pos(2), Vel(2)))));
+        assert!(failed.is_err());
+        // Vel's arrival is still to be told, and is, with the next insert.
+        world.insert(b, Marker);
+        assert_eq!(heard(&mut world), ["vel arrived"]);
+    }
+
+    /// A component put in by its bytes (as a plugin does) arrives as any other does.
+    #[test]
+    fn a_component_inserted_by_its_bytes_is_told_to_the_hooks() {
+        let mut world = world();
+        let a = world.spawn(Vel(1));
+        heard(&mut world);
+        world.spawn(Pos(0)); // makes the storage
+        heard(&mut world);
+        // The bytes are moved into the world, so they are not dropped here.
+        let pos = std::mem::ManuallyDrop::new(Pos(9));
+        let put = unsafe {
+            world.insert_raw(a, super::super::ComponentKey::of::<Pos>(), (&raw const *pos).cast())
+        };
+        assert!(put);
+        assert_eq!(heard(&mut world), ["pos 9 arrived, vel: true"]);
     }
 
     #[test]

@@ -12,6 +12,9 @@ type Command = Box<dyn FnOnce(&mut World) + Send>;
 #[derive(Default)]
 pub struct CommandQueue {
     commands: Vec<Command>,
+    /// Entities spawned by the commands queued since the queue was last applied: their ids
+    /// are taken at once, so a run that fails must give them back.
+    spawned: Vec<Entity>,
 }
 
 impl CommandQueue {
@@ -20,8 +23,18 @@ impl CommandQueue {
     }
 
     pub fn apply(&mut self, world: &mut World) {
+        self.spawned.clear();
         for command in self.commands.drain(..) {
             command(world);
+        }
+    }
+
+    /// Throws away what a run that failed had queued, and the entities it had spawned, so
+    /// that none of its work is done later, when the system runs again.
+    pub fn discard(&mut self, world: &mut World) {
+        self.commands.clear();
+        for entity in self.spawned.drain(..) {
+            world.despawn(entity);
         }
     }
 }
@@ -36,6 +49,7 @@ impl Commands<'_, '_> {
     /// Spawns an entity. Its id is valid immediately; its components arrive when commands apply.
     pub fn spawn<B: Bundle>(&mut self, bundle: B) -> EntityCommands<'_> {
         let entity = self.world.entities().alloc();
+        self.queue.spawned.push(entity);
         self.queue.push(move |world| {
             world.insert(entity, bundle);
         });
@@ -147,5 +161,9 @@ impl SystemParam for Commands<'_, '_> {
 
     fn apply(state: &mut CommandQueue, world: &mut World) {
         state.apply(world);
+    }
+
+    fn discard(state: &mut CommandQueue, world: &mut World) {
+        state.discard(world);
     }
 }

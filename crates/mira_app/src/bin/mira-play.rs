@@ -15,6 +15,16 @@
 //! (`MIRA_DEBUG`, or 127.0.0.1:7878) and runs until told to stop (`mira-debug quit`).
 //! `--rules <file>` keeps the game's signal rules and that file the same (see
 //! `docs/SIGNALS.md`).
+//!
+//! The game serves MCP itself, so an AI agent can see it and direct it as it runs: at
+//! `MIRA_MCP` if that is set, else at 127.0.0.1:7880, else on a free port; the address is
+//! printed. `--no-mcp` turns that off. See `docs/MCP.md`.
+//!
+//! `--package <folder>` makes the game something to give to someone: its scripts built once,
+//! and this program, the built scripts and the game's files put in that folder, which plays
+//! the game on a machine with no compiler (see `mira::package`). Build this program with
+//! `--release` first, as the copy in the package is this one. Run with no folder, a copy of
+//! this program plays the packaged game beside it.
 
 use std::time::Duration;
 
@@ -22,18 +32,39 @@ use mira::{audio::SilentAudioPlugin, input::InputPlugin, prelude::*, time::TimeP
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let (mut folder, mut headless, mut rules) = (None, false, None);
+    let (mut folder, mut headless, mut rules, mut mcp, mut package) = (None, false, None, true, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
+            "--no-mcp" => mcp = false,
             "--rules" => rules = Some(args.next().ok_or_else(|| anyhow::anyhow!("`--rules` is followed by the file to keep them in"))?),
+            "--package" => package = Some(args.next().ok_or_else(|| anyhow::anyhow!("`--package` is followed by the folder to put the game in"))?),
             _ if folder.is_none() => folder = Some(arg),
-            other => anyhow::bail!("not understood: `{other}` (a folder of scripts, `--headless`, `--rules <file>`)"),
+            other => anyhow::bail!("not understood: `{other}` (a folder of scripts, `--headless`, `--rules <file>`, `--no-mcp`, `--package <folder>`)"),
         }
     }
     let Some(folder) = folder else {
+        // A copy of this program in a packaged game plays that game.
+        if let Some((place, manifest)) = mira::package::beside_program() {
+            return play_package(&place, &manifest?);
+        }
         anyhow::bail!("say which game to play: a folder of scripts, as `mira-play plugins/chase`");
     };
+    if let Some(out) = package {
+        let player = std::env::current_exe()?;
+        let packaged = mira::package::package(std::path::Path::new(&folder), std::path::Path::new(&out), &player)?;
+        println!(
+            "{} is packaged in {out}: {} built script(s), {} other file(s). It plays with {}",
+            packaged.manifest.title,
+            packaged.manifest.plugins.len(),
+            packaged.files,
+            packaged.program.display()
+        );
+        if cfg!(debug_assertions) {
+            println!("(this program is a debug build, and so is the copy in the package: for a package to give away, build mira-play with --release)");
+        }
+        return Ok(());
+    }
 
     let mut game = App::new();
     if headless {
@@ -48,6 +79,14 @@ fn main() -> anyhow::Result<()> {
         game.insert_resource(WindowSettings { title: folder.clone(), ..Default::default() }).add_plugins(DefaultPlugins);
     }
     game.add_plugins(PhysicsPlugin);
+    if mcp && game.mcp_address().is_none() {
+        let wanted = std::env::var("MIRA_MCP").unwrap_or_else(|_| "127.0.0.1:7880".to_owned());
+        // Another game may have the usual port; any free one will do.
+        match game.serve_mcp(&wanted).or_else(|_| game.serve_mcp("127.0.0.1:0")) {
+            Ok(address) => println!("agents can direct {folder} at http://{address}/mcp (claude mcp add --transport http mira http://{address}/mcp)"),
+            Err(err) => eprintln!("MCP is not served: {err}"),
+        }
+    }
     if std::path::Path::new(&folder).is_dir() {
         game.load_scripts(&folder)?;
     } else {
@@ -76,4 +115,18 @@ fn main() -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(16));
     }
     Ok(())
+}
+
+/// Plays the packaged game in `place`: its plugins as they were built, its files read from
+/// its folder. Nothing is built, reloaded or listened for, as befits a game given away;
+/// `MIRA_DEBUG` and `MIRA_MCP` still open it to a debugger or an agent.
+fn play_package(place: &std::path::Path, manifest: &mira::package::Manifest) -> anyhow::Result<()> {
+    std::env::set_current_dir(place)?;
+    let mut game = App::new();
+    game.insert_resource(WindowSettings { title: manifest.title.clone(), ..Default::default() })
+        .add_plugins(DefaultPlugins)
+        .add_plugins(PhysicsPlugin);
+    game.native_plugins().hot_reload = false;
+    game.load_package(place, manifest)?;
+    game.run()
 }

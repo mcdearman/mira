@@ -130,7 +130,7 @@ enum { MIRA_BEFORE = 0, MIRA_AFTER = 1 };
  * pixel art), and read as plain numbers rather than sRGB colour (for data, such as normals). */
 enum { MIRA_IMAGE_PIXELATED = 1, MIRA_IMAGE_LINEAR = 2 };
 
-/* For `setting` iew_mode. */
+/* For the setting `view_mode`. */
 enum {
     MIRA_VIEW_LIT = 0,
     MIRA_VIEW_UNLIT = 1, /* each surface in its own colour, with no light or shadow on it */
@@ -610,8 +610,7 @@ typedef struct MiraApi {
     /* ---- pictures and sounds made by the plugin (inside a system) ---- */
 
     /* An image made from width x height pixels, four bytes each (red, green, blue,
-     * alpha), row by row from the top. lags is MIRA_IMAGE_ values. It is kept under 
-ame:
+     * alpha), row by row from the top. `flags` is MIRA_IMAGE_ values. It is kept under `name`:
      * the same name gives the same image every time, its pixels made anew from these, so a
      * reloaded plugin has the images it had. Returns 0 if it cannot be made. */
     MiraImage (*image_create)(MiraSystem *system, const char *name, size_t len, uint32_t width,
@@ -621,8 +620,7 @@ ame:
      * draws it all. When the system returns; the entity is given a material if it has none. */
     void (*set_alpha_cutoff)(MiraSystem *system, MiraEntity entity, float cutoff);
     /* A sound made from count samples, each from -1 to 1, channels to a frame (1 or 2,
-     * interleaved), ate frames a second. Kept under 
-ame as images are: the first time a
+     * interleaved), `rate` frames a second. Kept under `name` as images are: the first time a
      * name is asked for it is made, and every time after it is the same sound. Returns 0 if
      * it cannot be made. */
     MiraSound (*sound_create)(MiraSystem *system, const char *name, size_t len, uint32_t rate,
@@ -668,11 +666,9 @@ ame as images are: the first time a
 
     /* ---- the game's own files ---- */
 
-    /* Writes a small file, 
-ame, into the folder the system keeps the game's own files in
+    /* Writes a small file, `name`, into the folder the system keeps the game's own files in
      * for the person playing (its saved games' folder: see SaveGames::for_game), at once and
-     * whole. game names the game; 
-ame is a file's name, with no folders in it. Returns 0,
+     * whole. `game` names the game; `name` is a file's name, with no folders in it. Returns 0,
      * or -1 if it could not be written. */
     int32_t (*file_write)(MiraSystem *system, const char *game, size_t game_len,
                           const char *name, size_t name_len, const uint8_t *data, size_t len);
@@ -689,6 +685,22 @@ ame is a file's name, with no folders in it. Returns 0,
      * writes three floats and returns 1, or returns 0 with no pointer, window or camera, or
      * when it points away from the plane. */
     uint8_t (*pointer_on_ground)(MiraSystem *system, float height, float *out);
+
+    /* ---- any registered component, as data ---- */
+
+    /* Sets a component the engine registered (or a plugin described), by its name, such as
+     * "mira.AnimationGraph", "mira.Playing" or "mira.PointLight", to `json`: the component as
+     * a scene file writes it, `{"$asset": kind, "name": ...}` for an asset. Takes effect when
+     * the system's work is applied, as an insert does. Returns 0, or -1 if no such component
+     * is registered or `json` is not JSON. */
+    int32_t (*component_set_value)(MiraSystem *system, MiraEntity entity, const char *component,
+                                   size_t component_len, const char *json, size_t json_len);
+
+    /* Writes an entity's component, by its name, as JSON into `out` (no more than `capacity`
+     * bytes) and returns how long it is whole, which may be more than was written: ask again
+     * with room for it. Returns -1 if the entity has no such component. */
+    int64_t (*component_get_value)(MiraSystem *system, MiraEntity entity, const char *component,
+                                   size_t component_len, char *out, size_t capacity);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

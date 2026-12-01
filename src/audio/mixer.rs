@@ -40,6 +40,18 @@ struct Voice {
 /// made up in one frame of output.
 const FOLLOW: f32 = 0.004;
 
+/// A gain as it can be heard: a value that is not a number (from a position that is not one,
+/// say) is silence, and none is louder than 16 times.
+fn heard_gain(gain: f32) -> f32 {
+    if gain.is_finite() { gain.clamp(0.0, 16.0) } else { 0.0 }
+}
+
+/// A pitch as it can be played: between a hundredth and 16 times as fast; one that is not a
+/// number is the sound as it is.
+fn heard_pitch(pitch: f32) -> f32 {
+    if pitch.is_nan() { 1.0 } else { pitch.clamp(0.01, 16.0) }
+}
+
 pub struct Mixer {
     voices: Vec<Voice>,
     next: u64,
@@ -60,7 +72,8 @@ impl Mixer {
         let id = VoiceId(self.next);
         self.next += 1;
         // A sound begins as loud as it is asked to be: only changes are eased.
-        self.voices.push(Voice { id, source, at: 0.0, asked: gain, now: gain, pitch: pitch.max(0.01), looping, paused: false });
+        let gain = gain.map(heard_gain);
+        self.voices.push(Voice { id, source, at: 0.0, asked: gain, now: gain, pitch: heard_pitch(pitch), looping, paused: false });
         id
     }
 
@@ -74,13 +87,13 @@ impl Mixer {
 
     pub(crate) fn set_gain(&mut self, id: VoiceId, gain: [f32; 2]) {
         if let Some(voice) = self.voice(id) {
-            voice.asked = gain;
+            voice.asked = gain.map(heard_gain);
         }
     }
 
     pub(crate) fn set_pitch(&mut self, id: VoiceId, pitch: f32) {
         if let Some(voice) = self.voice(id) {
-            voice.pitch = pitch.max(0.01);
+            voice.pitch = heard_pitch(pitch);
         }
     }
 
@@ -182,7 +195,8 @@ impl Mixer {
             true
         });
         for sample in out.iter_mut() {
-            *sample = sample.clamp(-1.0, 1.0);
+            // Nothing that is not a number reaches the speakers, whatever went wrong above.
+            *sample = if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
         }
     }
 }
@@ -193,6 +207,22 @@ mod tests {
 
     fn memory(samples: &[f32], channels: usize, rate: u32) -> Source {
         Source::Memory { samples: samples.into(), channels, rate }
+    }
+
+    #[test]
+    fn a_nan_or_endless_voice_does_not_poison_the_mix() {
+        let mut mixer = Mixer::new(100);
+        let _endless = mixer.play(memory(&[0.5; 10], 1, 100), [1.0, 1.0], f32::INFINITY, true);
+        let b = mixer.play(memory(&[0.5; 10], 1, 100), [1.0, 1.0], 1.0, true);
+        mixer.set_gain(b, [f32::NAN, f32::NAN]);
+        let mut out = [0.0; 40];
+        mixer.mix(&mut out, 2);
+        assert!(out.iter().all(|s| s.is_finite()), "{out:?}");
+        mixer.set_gain(b, [1.0, 1.0]);
+        mixer.set_pitch(b, f32::NAN);
+        mixer.mix(&mut out, 2);
+        assert!(out.iter().all(|s| s.is_finite()), "{out:?}");
+        assert!(out.iter().any(|s| *s != 0.0), "heard again once its gain is a number");
     }
 
     #[test]

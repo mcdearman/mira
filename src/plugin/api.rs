@@ -5,6 +5,7 @@
 
 use std::{
     alloc::{self, Layout},
+    cell::Cell,
     collections::HashMap,
     ffi::c_void,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -70,8 +71,11 @@ impl Drop for StateBlock {
 /// plugin registers; the host installs it once the load has succeeded.
 pub(crate) struct Registrar<'a> {
     pub world: &'a mut World,
-    pub states: &'a mut HashMap<String, StateBlock>,
+    pub states: &'a mut HashMap<(String, String), StateBlock>,
     pub plugin: &'a str,
+    /// Runtime-defined components that systems of other plugins use: their layout can't
+    /// change under them.
+    pub used_elsewhere: std::collections::HashSet<crate::ecs::ComponentKey>,
     pub systems: Vec<(Stage, DynamicSystem)>,
     /// Runtime-defined components this plugin registered, by world id.
     pub components: Vec<u32>,
@@ -167,6 +171,8 @@ pub(crate) static API: MiraApi = MiraApi {
     file_write,
     file_read,
     pointer_on_ground,
+    component_set_value,
+    component_get_value,
 };
 
 /// Runs `body`, turning a panic into `fallback` so it never unwinds into the plugin.
@@ -180,13 +186,21 @@ fn guard<T>(what: &str, fallback: T, body: impl FnOnce() -> T) -> T {
 /// # Safety
 /// `ptr` must be readable for `len` bytes, or null.
 unsafe fn text<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
-    if ptr.is_null() {
+    // A length past what any slice may be (a C caller's -1, say) is refused, not trusted.
+    if ptr.is_null() || len > isize::MAX as usize {
         return None;
     }
     std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).ok()
 }
 
+/// The largest component or state block a plugin may ask for: far more than any needs, and
+/// small enough that asking can't exhaust memory and abort the program.
+const LARGEST_BLOCK: usize = 1 << 24;
+
 fn layout_of(size: usize, align: usize) -> Option<Layout> {
+    if size > LARGEST_BLOCK {
+        return None;
+    }
     Layout::from_size_align(size, align).ok()
 }
 
@@ -219,7 +233,7 @@ unsafe extern "C" fn component_register(
     drop: Option<sys::MiraDropFn>,
 ) -> MiraComponent {
     guard("component_register", 0, || {
-        let Some(registrar) = app.cast::<Registrar>().as_mut() else {
+        let Some(registrar) = registrar(app) else {
             return 0;
         };
         let (Some(name), Some(layout)) = (text(name, name_len), layout_of(size, align)) else {
@@ -228,6 +242,28 @@ unsafe extern "C" fn component_register(
         };
         // SAFETY: the two function types differ only in the pointee of their one argument.
         let drop = drop.map(|f| std::mem::transmute::<sys::MiraDropFn, DropFn>(f));
+        let before = registrar
+            .world
+            .named_component_id(name)
+            .and_then(|id| registrar.world.named_component(id))
+            .map(|named| (named.key, named.layout));
+        if let Some((key, old)) = before.filter(|(_, old)| *old != layout) {
+            if registrar.used_elsewhere.contains(&key) {
+                log::error!(
+                    target: "plugin",
+                    "{}: `{name}` is {} bytes to another plugin's systems, which would read and write it wrongly at {}; it is left as it was",
+                    registrar.plugin, old.size(), layout.size()
+                );
+                return 0;
+            }
+            // What described the old layout would read the new one wrongly: it describes
+            // nothing now, until the plugin describes it again.
+            if let Some(registry) = registrar.world.get_resource_mut::<TypeRegistry>() {
+                if let Ok(plain) = blob_component_type(name, key, layout, Vec::new()) {
+                    registry.insert(plain);
+                }
+            }
+        }
         match registrar.world.register_blob_component(name, layout, drop) {
             Ok(id) => {
                 if !registrar.components.contains(&id) {
@@ -252,7 +288,7 @@ unsafe extern "C" fn component_lookup(
 ) -> MiraComponent {
     guard("component_lookup", 0, || {
         let (Some(registrar), Some(name)) =
-            (app.cast::<Registrar>().as_mut(), text(name, name_len))
+            (registrar(app), text(name, name_len))
         else {
             return 0;
         };
@@ -279,15 +315,16 @@ unsafe extern "C" fn state(
 ) -> *mut c_void {
     guard("state", std::ptr::null_mut(), || {
         let (Some(registrar), Some(name), Some(layout)) = (
-            app.cast::<Registrar>().as_mut(),
+            registrar(app),
             text(name, name_len),
             layout_of(size, align),
         ) else {
             return std::ptr::null_mut();
         };
+        // Each plugin's own: two scripts that both keep a `score` keep two.
         let block = registrar
             .states
-            .entry(name.to_owned())
+            .entry((registrar.plugin.to_owned(), name.to_owned()))
             .and_modify(|block| {
                 if block.layout != layout {
                     log::warn!(
@@ -295,7 +332,9 @@ unsafe extern "C" fn state(
                         "{}: state `{name}` changed layout and was reset",
                         registrar.plugin
                     );
-                    *block = StateBlock::new(layout);
+                    // The old block is never freed: code may still hold it, and the header
+                    // promises it lives as long as the app.
+                    std::mem::forget(std::mem::replace(block, StateBlock::new(layout)));
                 }
             })
             .or_insert_with(|| StateBlock::new(layout));
@@ -305,7 +344,7 @@ unsafe extern "C" fn state(
 
 unsafe extern "C" fn system_add(app: *mut MiraApp, desc: *const sys::MiraSystemDesc) -> i32 {
     guard("system_add", -1, || {
-        let (Some(registrar), Some(desc)) = (app.cast::<Registrar>().as_mut(), desc.as_ref())
+        let (Some(registrar), Some(desc)) = (registrar(app), desc.as_ref())
         else {
             return -1;
         };
@@ -391,7 +430,7 @@ unsafe extern "C" fn system_add_query(
     term_count: usize,
 ) -> i32 {
     guard("system_add_query", -1, || {
-        let Some(registrar) = app.cast::<Registrar>().as_mut() else {
+        let Some(registrar) = registrar(app) else {
             return -1;
         };
         let plugin = registrar.plugin;
@@ -423,8 +462,45 @@ unsafe extern "C" fn system_add_query(
 
 /// # Safety
 /// `system` must be the pointer a running system was called with.
+/// The system being run, if `system` is it: a pointer kept from an earlier run, or one
+/// that is not a system's at all, is refused rather than followed.
 unsafe fn context<'a>(system: *mut MiraSystem) -> Option<&'a mut Context<'a>> {
+    if system.is_null() || RUNNING.with(Cell::get) != system.cast() {
+        return None;
+    }
     system.cast::<Context>().as_mut()
+}
+
+/// The plugin being loaded, if `app` is the pointer its load was given: one kept from a load
+/// that is over points at nothing.
+unsafe fn registrar<'a>(app: *mut MiraApp) -> Option<&'a mut Registrar<'a>> {
+    if app.is_null() || LOADING.with(Cell::get) != app.cast() {
+        return None;
+    }
+    app.cast::<Registrar>().as_mut()
+}
+
+thread_local! {
+    /// The `MiraApp` of the load under way on this thread, if one is.
+    static LOADING: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+    /// The `MiraSystem` of the plugin system running on this thread, if one is.
+    static RUNNING: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Runs `body` with `app` as the load under way, putting back whatever was before.
+pub(crate) fn while_loading<R>(app: *mut c_void, body: impl FnOnce() -> R) -> R {
+    let before = LOADING.with(|loading| loading.replace(app));
+    let result = catch_unwind(AssertUnwindSafe(body));
+    LOADING.with(|loading| loading.set(before));
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Runs `body` with `system` as the plugin system running, putting back whatever was before.
+pub(crate) fn while_running<R>(system: *mut c_void, body: impl FnOnce() -> R) -> R {
+    let before = RUNNING.with(|running| running.replace(system));
+    let result = catch_unwind(AssertUnwindSafe(body));
+    RUNNING.with(|running| running.set(before));
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 unsafe extern "C" fn delta_seconds(system: *mut MiraSystem) -> f32 {
@@ -797,7 +873,7 @@ unsafe extern "C" fn event_register(
 ) -> sys::MiraEvent {
     guard("event_register", 0, || {
         let (Some(registrar), Some(name)) =
-            (app.cast::<Registrar>().as_mut(), text(name, name_len))
+            (registrar(app), text(name, name_len))
         else {
             return 0;
         };
@@ -855,13 +931,20 @@ unsafe extern "C" fn event_next(
         let (Some(context), Some(id)) = (context(system), event.checked_sub(1)) else {
             return 0;
         };
+        // With nowhere to put an event that has a value, none is taken: it is still there
+        // for a call that has somewhere.
+        let sized = context
+            .world()
+            .get_resource::<super::events::PluginEvents>()
+            .and_then(|events| events.size(id))
+            .unwrap_or(0);
+        if sized > 0 && value.is_null() {
+            return 0;
+        }
         let Some(bytes) = context.next_event(id) else {
             return 0;
         };
         if !bytes.is_empty() {
-            if value.is_null() {
-                return 0;
-            }
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), value.cast::<u8>(), bytes.len());
         }
         1
@@ -1102,7 +1185,7 @@ unsafe extern "C" fn component_describe(
     field_count: usize,
 ) -> i32 {
     guard("component_describe", -1, || {
-        let Some(registrar) = app.cast::<Registrar>().as_mut() else {
+        let Some(registrar) = registrar(app) else {
             return -1;
         };
         let plugin = registrar.plugin;
@@ -1471,7 +1554,7 @@ unsafe extern "C" fn system_order(
     other_len: usize,
 ) -> i32 {
     guard("system_order", -1, || {
-        let Some(registrar) = app.cast::<Registrar>().as_mut() else {
+        let Some(registrar) = registrar(app) else {
             return -1;
         };
         let (Some(name), Some(other)) = (text(name, len), text(other, other_len)) else {
@@ -1624,7 +1707,7 @@ pub(crate) const PARTS: [&str; 1] = ["voxels"];
 
 unsafe extern "C" fn require(app: *mut MiraApp, part: *const u8, len: usize) -> i32 {
     guard("require", -1, || {
-        let (Some(registrar), Some(part)) = (app.cast::<Registrar>().as_mut(), text(part, len)) else {
+        let (Some(registrar), Some(part)) = (registrar(app), text(part, len)) else {
             return -1;
         };
         if !PARTS.contains(&part) {
@@ -1770,6 +1853,13 @@ unsafe extern "C" fn image_create(
         let (Some(context), Some(name)) = (context(system), text(name, len)) else {
             return 0;
         };
+        // No side longer than a graphics card takes (16384 everywhere; 8192 is common on
+        // phones, which leave out what is larger when it is drawn).
+        const LONGEST: u32 = 16384;
+        if width > LONGEST || height > LONGEST {
+            log::error!(target: "plugin", "image_create: `{name}` is {width}x{height}; no side may be longer than {LONGEST}");
+            return 0;
+        }
         let size = (width as usize).checked_mul(height as usize).and_then(|pixels| pixels.checked_mul(4));
         let Some(size) = size.filter(|size| *size > 0 && !rgba.is_null()) else {
             log::error!(target: "plugin", "image_create: `{name}` is {width}x{height} with no pixels");
@@ -1840,7 +1930,7 @@ const SETTINGS: [&str; 14] = [
 
 unsafe extern "C" fn setting(app: *mut MiraApp, name: *const u8, len: usize, value: f64) -> i32 {
     guard("setting", -1, || {
-        let (Some(registrar), Some(name)) = (app.cast::<Registrar>().as_mut(), text(name, len)) else {
+        let (Some(registrar), Some(name)) = (registrar(app), text(name, len)) else {
             return -1;
         };
         let world = &mut *registrar.world;
@@ -1912,7 +2002,7 @@ unsafe extern "C" fn action_bind(
 ) -> i32 {
     guard("action_bind", -1, || {
         let (Some(registrar), Some(action), Some(binding)) =
-            (app.cast::<Registrar>().as_mut(), text(action, action_len), text(binding, binding_len))
+            (registrar(app), text(action, action_len), text(binding, binding_len))
         else {
             return -1;
         };
@@ -1939,7 +2029,7 @@ unsafe extern "C" fn action_bind_axis(
 ) -> i32 {
     guard("action_bind_axis", -1, || {
         let (Some(registrar), Some(axis), Some(less), Some(more)) =
-            (app.cast::<Registrar>().as_mut(), text(axis, axis_len), text(less, less_len), text(more, more_len))
+            (registrar(app), text(axis, axis_len), text(less, less_len), text(more, more_len))
         else {
             return -1;
         };
@@ -1979,13 +2069,34 @@ unsafe extern "C" fn action_value(system: *mut MiraSystem, axis: *const u8, len:
     })
 }
 
+/// A name a file can have on every system: letters, digits and `-_. `, not `.` or `..`,
+/// not beginning or ending with a dot or a space, and none that Windows keeps for devices.
+fn plain_file_name(name: &str) -> bool {
+    let fine = !name.is_empty()
+        && name.len() <= 128
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+        && !name.starts_with(['.', ' '])
+        && !name.ends_with(['.', ' ']);
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    fine && !device
+}
+
 /// Where a game's own file is kept: in its saved games' folder, by a name with no folders in
 /// it, so that a plugin cannot write anywhere else.
 unsafe fn game_file(call: &str, game: *const u8, game_len: usize, name: *const u8, name_len: usize) -> Option<std::path::PathBuf> {
     let (game, name) = (text(game, game_len)?, text(name, name_len)?);
-    let plain = |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\', ':']);
-    if !plain(game) || !plain(name) {
+    if !plain_file_name(game) || !plain_file_name(name) {
         log::error!(target: "plugin", "{call}: `{game}` and `{name}` must be plain names, with no folders in them");
+        return None;
+    }
+    // The folder is the saved games': a game file mustn't be taken for one, or for one being
+    // written.
+    if name.ends_with(".save.json") || name.ends_with(".writing") {
+        log::error!(target: "plugin", "{call}: `{name}` is a name saved games use");
         return None;
     }
     Some(crate::save::SaveGames::for_game(game).folder().join(name))
@@ -2013,7 +2124,10 @@ unsafe extern "C" fn file_write(
             if let Some(folder) = path.parent() {
                 std::fs::create_dir_all(folder)?;
             }
-            let beside = path.with_extension("writing");
+            // Beside it under its whole name and more: `a.txt` and `a.dat` don't share one.
+            let mut beside = path.clone().into_os_string();
+            beside.push(".writing");
+            let beside = std::path::PathBuf::from(beside);
             std::fs::write(&beside, bytes)?;
             std::fs::rename(&beside, &path)
         })();
@@ -2048,6 +2162,96 @@ unsafe extern "C" fn file_read(
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, fits);
         }
         bytes.len() as i64
+    })
+}
+
+unsafe extern "C" fn component_set_value(
+    system: *mut MiraSystem,
+    entity: MiraEntity,
+    component: *const u8,
+    component_len: usize,
+    json: *const u8,
+    json_len: usize,
+) -> i32 {
+    guard("component_set_value", -1, || {
+        let (Some(context), Some(name), Some(json)) = (context(system), text(component, component_len), text(json, json_len)) else {
+            return -1;
+        };
+        let known = context.world().get_resource::<TypeRegistry>().is_some_and(|registry| registry.get(name).is_some());
+        if !known {
+            log::error!(target: "plugin", "component_set_value: no component `{name}` is registered");
+            return -1;
+        }
+        let value = match crate::reflect::json::parse(json) {
+            Ok(value) => value,
+            Err(err) => {
+                log::error!(target: "plugin", "component_set_value: `{name}` is not JSON: {err}");
+                return -1;
+            }
+        };
+        let (name, entity) = (name.to_owned(), Entity::from_bits(entity));
+        // As an insert: when the system's work is applied, with the assets it names loaded.
+        context.queue.push(move |world| {
+            let mut value = value;
+            let mut unloaded = None;
+            value.for_each_asset(&mut |asset| {
+                let crate::reflect::Value::Asset { kind, name } = &*asset else {
+                    return;
+                };
+                match crate::asset_server::AssetServer::resolve(world, kind, name) {
+                    Ok(id) => *asset = crate::reflect::Value::Int(id as i64),
+                    Err(err) => unloaded = Some(format!("{name}: {err:#}")),
+                }
+            });
+            if let Some(why) = unloaded {
+                log::error!(target: "plugin", "component_set_value: `{name}` needs an asset: {why}");
+                return;
+            }
+            if !world.contains_entity(entity) {
+                return;
+            }
+            world.resource_scope(|world, registry: &mut TypeRegistry| {
+                if let Some(component) = registry.get(&name) {
+                    if let Err(err) = (component.insert)(world, entity, &value) {
+                        log::error!(target: "plugin", "component_set_value: `{name}`: {err}");
+                    }
+                }
+            });
+        });
+        0
+    })
+}
+
+unsafe extern "C" fn component_get_value(
+    system: *mut MiraSystem,
+    entity: MiraEntity,
+    component: *const u8,
+    component_len: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> i64 {
+    guard("component_get_value", -1, || {
+        let (Some(context), Some(name)) = (context(system), text(component, component_len)) else {
+            return -1;
+        };
+        let world = context.world();
+        let Some(registry) = world.get_resource::<TypeRegistry>() else {
+            return -1;
+        };
+        let value = registry.get(name).and_then(|component| (component.get)(world, Entity::from_bits(entity)));
+        let Some(value) = value else {
+            return -1;
+        };
+        // Assets by name, as a scene file has them, where the server knows them.
+        let json = match world.get_resource::<crate::asset_server::AssetServer>() {
+            Some(server) => crate::asset_server::with_names(server, || crate::reflect::json::to_string(&value)),
+            None => crate::reflect::json::to_string(&value),
+        };
+        if !out.is_null() && capacity > 0 && capacity <= isize::MAX as usize {
+            let written = json.len().min(capacity);
+            std::ptr::copy_nonoverlapping(json.as_ptr(), out, written);
+        }
+        json.len() as i64
     })
 }
 

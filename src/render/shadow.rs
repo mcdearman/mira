@@ -74,11 +74,13 @@ impl CascadeData {
         let light_view = Mat4::look_at_rh(Vec3::ZERO, -to_sun, up);
 
         let mut data = Self::default();
-        let ratio =
-            (settings.max_distance / settings.first_split).powf(1.0 / (CASCADES - 1) as f32);
+        let first_split = if settings.first_split.is_finite() && settings.first_split > 1e-3 { settings.first_split } else { 1e-3 };
+        let max_distance = if settings.max_distance.is_finite() { settings.max_distance.max(first_split) } else { first_split };
+        let resolution = settings.resolution.max(1) as f32;
+        let ratio = (max_distance / first_split).powf(1.0 / (CASCADES - 1) as f32);
         let mut slice_near = near;
         for i in 0..CASCADES {
-            let slice_far = settings.first_split * ratio.powi(i as i32);
+            let slice_far = first_split * ratio.powi(i as i32);
             // The smallest sphere around the slice depends only on its depth range and the
             // field of view, never on where the camera looks.
             let s2 = spread * spread;
@@ -88,7 +90,7 @@ impl CascadeData {
             let radius = (radius * 16.0).ceil() / 16.0;
             let center = position + forward * center_depth;
 
-            let texel = radius * 2.0 / settings.resolution as f32;
+            let texel = radius * 2.0 / resolution;
             let mut c = light_view.transform_point3(center);
             c.x = (c.x / texel).floor() * texel;
             c.y = (c.y / texel).floor() * texel;
@@ -267,6 +269,15 @@ pub fn shadow_depth_state() -> wgpu::DepthStencilState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings that make no sense (no resolution, no first split) make no NaN.
+    #[test]
+    fn shadow_settings_that_make_no_sense_make_no_nan() {
+        let settings = ShadowSettings { resolution: 0, first_split: 0.0, max_distance: f32::NAN, ..Default::default() };
+        let data = CascadeData::compute(&settings, Mat4::IDENTITY, (0.5, 0.0), 1.0, 0.1, Vec3::Y);
+        assert!(data.matrices.iter().all(|m| m.is_finite()));
+        assert!(data.texel_sizes.iter().all(|t| t.is_finite()));
+    }
 
     #[test]
     fn cascades_cover_what_the_camera_sees_and_ignore_where_it_looks() {

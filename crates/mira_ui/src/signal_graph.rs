@@ -146,6 +146,11 @@ fn meant(text: &str) -> Option<Meant> {
         return None;
     }
     let seconds = seconds.and_then(Result::ok);
+    // A time that is not one (not a number, endless, before now) would be written into the
+    // rules as something that can't be read back.
+    if seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
+        return None;
+    }
     Op::named(name, None, seconds).ok().map(Meant::Op)
 }
 
@@ -1446,6 +1451,9 @@ mod tests {
             "and 1 2",
             "nan",
             "xor",
+            "held_for nan",
+            "held_for inf",
+            "held_for -1",
         ] {
             assert_eq!(meant(nonsense), None, "{nonsense}");
         }

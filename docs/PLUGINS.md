@@ -164,6 +164,17 @@ finger down, points on a level plane, as the camera sees it: what a game aimed o
 pointing at the floor asks. It is worked out at the start of each frame, through the first
 active camera drawing to the window.
 
+## Any registered component, as data
+
+Every component the engine registers (and every one a plugin describes) can be set and read
+by its name as JSON, the way a scene file writes it: `component_set_value(system, entity,
+"mira.AnimationGraph", json)` and `component_get_value(...)` in C, `set_value`/`value` in
+Rust, `setComponentValue`/`componentValue` in Meadow and Haskell. So a script reaches what
+has no function of its own: an [animation graph](ANIMATION.md), a light's settings, a
+clip `Playing`. An asset is named in it as in a scene, `{"$asset": "image", "name":
+"brick.png"}`, and loaded when the value is set. `mira_types` and `mira_schema` over
+[MCP](MCP.md) say what there is and its shape.
+
 ## The game's own files
 
 `file_write` and `file_read` keep small files, a best score or the player's choices, in
@@ -382,6 +393,30 @@ that built.
 
 From Rust it is `app.load_scripts("folder")`, or `app.load_script("One.mw")`;
 `app.script_problems()` gives the scripts that do not build as they stand.
+
+### Giving the game to someone
+
+A game of scripts is packaged into a folder that plays it on a machine with no compiler:
+
+```
+cargo build --release --bin mira-play
+target/release/mira-play examples/retro_dunk --package retro-dunk
+retro-dunk/retro-dunk          # retro-dunk.exe on Windows: the game
+```
+
+Each script is built once, and the folder gets the built scripts (`plugins/`), the game's
+other files as they were laid out beside its scripts, a copy of `mira-play` named after the
+game, and `mira-game.json`, which says what the game is called and which plugins to load.
+That copy, run with no folder, plays the game beside it: it loads the plugins as they are,
+reads the game's files from its own folder, and builds, reloads and listens for nothing
+(`MIRA_DEBUG` and `MIRA_MCP` still open it to a debugger or an agent). The package is made
+for the system it is made on. Meadow scripts package everywhere; Haskell ones, whose plugins
+need GHC's runtime beside them on Linux and macOS, only on Windows so far. Packaging into a
+folder that has other things in it is refused, not overwritten; one made before is replaced.
+From Rust it is `mira::package::package(folder, out, player)` and `app.load_package(...)`.
+
+Phones are packaged by the Android and iOS workflows, which build the scripts ahead of time
+for them ([ANDROID.md](ANDROID.md), [IOS.md](IOS.md)).
 
 ### Built by hand
 

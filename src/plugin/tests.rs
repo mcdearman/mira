@@ -2043,6 +2043,67 @@ fun counter_step (s : Int) (user : Int) : () ! Process =
 
 /// Whether Meadow scripts can be built here: MeadowBoot is found, as the engine looks for it.
 /// Without it the Meadow tests are skipped, loudly.
+/// A game of scripts packaged to give away: its script built once into the package with its
+/// files and the program, and played from the package with nothing built.
+#[test]
+fn a_game_of_scripts_is_packaged_and_played_from_the_package() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("package");
+    let game = workspace.dir.join("tiny_game");
+    std::fs::create_dir_all(game.join("levels")).unwrap();
+    std::fs::write(game.join("Counter.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    std::fs::write(game.join("levels").join("one.txt"), "the first level").unwrap();
+    let player = workspace.dir.join("player.bin");
+    std::fs::write(&player, "the program that plays it").unwrap();
+
+    let out = workspace.dir.join("given-away");
+    let packaged = crate::package::package(&game, &out, &player).unwrap();
+    assert_eq!(packaged.manifest.title, "tiny-game");
+    assert_eq!(packaged.manifest.plugins, [library_file_name("counter")]);
+    assert_eq!(packaged.files, 1);
+    assert_eq!(std::fs::read_to_string(out.join("levels").join("one.txt")).unwrap(), "the first level");
+    assert!(!out.join("Counter.mw").exists(), "the scripts stay behind");
+    assert!(packaged.program.starts_with(&out) && packaged.program.exists());
+    let manifest = crate::package::Manifest::read(&std::fs::read_to_string(out.join(crate::package::MANIFEST)).unwrap()).unwrap();
+    assert_eq!(manifest, packaged.manifest);
+
+    // Played from the package, with the scripts' folder gone.
+    std::fs::remove_dir_all(&game).unwrap();
+    let mut app = app();
+    let entity = app.world.spawn(Transform::IDENTITY);
+    app.load_package(&out, &manifest).unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(position(&app, entity).x, 3.0);
+    assert!(app.script_problems().next().is_none() && !app.scripts_building());
+}
+
+/// A script that builds and won't load, and one named as another is, are problems with those
+/// scripts: the others are loaded and the game goes on.
+#[test]
+fn a_script_that_will_not_load_is_a_problem_not_an_error() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("unloadable");
+    std::fs::write(workspace.dir.join("Counter.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    std::fs::write(workspace.dir.join("counter.hs"), "module Counter where
+").unwrap();
+    std::fs::write(workspace.dir.join("Lone.mw"), "use Mira as M
+
+fun nothing (x : Int) : Int = x
+").unwrap();
+    let mut app = app();
+    app.load_scripts(&workspace.dir).expect("the folder is read");
+    let problems: Vec<String> = app.script_problems().map(|(script, _)| script.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems.iter().any(|name| name == "Lone.mw"), "{problems:?}");
+    assert_eq!(app.native_plugins().loaded().map(|(name, _)| name.to_owned()).collect::<Vec<_>>(), ["counter"]);
+}
+
 fn have_meadowboot() -> bool {
     let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| PathBuf::from("meadowboot"), PathBuf::from);
     if Command::new(boot).arg("--version").output().is_ok() {
@@ -2710,6 +2771,444 @@ mod linked {
         let marker = (api.component_register)(app, name.as_ptr(), name.len(), 4, 4, None);
         if marker == 0 { -1 } else { 0 }
     }
+}
+
+/// Plugins that share a component by name: one defines it, another's systems write it.
+mod resize {
+    use std::ffi::c_void;
+
+    use mira_plugin::sys::{self, MiraApi, MiraApp, MiraSystem, MiraSystemDesc, MiraTerm};
+
+    const HP: &str = "shared.Hp";
+
+    unsafe fn define(api: *const MiraApi, app: *mut MiraApp, size: usize) -> i32 {
+        if ((*api).component_register)(app, HP.as_ptr(), HP.len(), size, 4, None) == 0 { -1 } else { 0 }
+    }
+    pub unsafe extern "C" fn wide(api: *const MiraApi, app: *mut MiraApp) -> i32 {
+        define(api, app, 64)
+    }
+    pub unsafe extern "C" fn narrow(api: *const MiraApi, app: *mut MiraApp) -> i32 {
+        define(api, app, 4)
+    }
+    unsafe extern "C" fn run(_: *mut MiraSystem, _: *mut c_void) {}
+    pub unsafe extern "C" fn user(api: *const MiraApi, app: *mut MiraApp) -> i32 {
+        let hp = ((*api).component_lookup)(app, HP.as_ptr(), HP.len(), std::ptr::null_mut(), std::ptr::null_mut());
+        let terms = [MiraTerm { component: hp, access: sys::MIRA_WRITE }];
+        let desc = MiraSystemDesc {
+            name: "w".as_ptr(),
+            name_len: 1,
+            stage: sys::MIRA_STAGE_UPDATE,
+            reserved: 0,
+            run: Some(run),
+            user: std::ptr::null_mut(),
+            terms: terms.as_ptr(),
+            term_count: 1,
+        };
+        ((*api).system_add)(app, &desc)
+    }
+}
+
+/// A component another plugin's systems write keeps its size: a third plugin can't change
+/// it under them, which would have them write past the end of each value.
+#[test]
+fn a_component_another_plugin_writes_keeps_its_size() {
+    use crate::plugin::LinkedPlugin;
+    let plugin = |load| LinkedPlugin { abi_version: linked::abi_version, load, flags: None };
+    let mut app = app();
+    app.load_linked_plugin("wide", plugin(resize::wide)).unwrap();
+    app.load_linked_plugin("user", plugin(resize::user)).unwrap();
+    assert!(app.load_linked_plugin("narrow", plugin(resize::narrow)).is_err());
+    let id = app.world.named_component_id("shared.Hp").unwrap();
+    assert_eq!(app.world.named_component(id).unwrap().layout.size(), 64);
+}
+
+/// A plugin that keeps the pointers it was given and uses them later.
+mod keeper {
+    use std::{
+        ffi::c_void,
+        sync::atomic::{AtomicPtr, Ordering},
+    };
+
+    use mira_plugin::sys::{self, MiraApi, MiraApp, MiraSystem, MiraSystemDesc};
+
+    pub static APP: AtomicPtr<MiraApp> = AtomicPtr::new(std::ptr::null_mut());
+    pub static SYSTEM: AtomicPtr<MiraSystem> = AtomicPtr::new(std::ptr::null_mut());
+
+    unsafe extern "C" fn run(system: *mut MiraSystem, _: *mut c_void) {
+        SYSTEM.store(system, Ordering::SeqCst);
+    }
+
+    pub unsafe extern "C" fn load(api: *const MiraApi, app: *mut MiraApp) -> i32 {
+        APP.store(app, Ordering::SeqCst);
+        let desc = MiraSystemDesc {
+            name: "keep".as_ptr(),
+            name_len: 4,
+            stage: sys::MIRA_STAGE_UPDATE,
+            reserved: 0,
+            run: Some(run),
+            user: std::ptr::null_mut(),
+            terms: std::ptr::null(),
+            term_count: 0,
+        };
+        ((*api).system_add)(app, &desc)
+    }
+}
+
+/// Pointers a plugin kept from a load or a system's run that is over are refused, not
+/// followed into memory that is gone.
+#[test]
+fn pointers_kept_past_their_call_are_refused() {
+    use std::sync::atomic::Ordering;
+
+    use super::api::API;
+    use crate::plugin::LinkedPlugin;
+    let mut app = app();
+    app.load_linked_plugin("keeper", LinkedPlugin { abi_version: linked::abi_version, load: keeper::load, flags: None })
+        .unwrap();
+    app.update();
+    let (kept_app, kept_system) = (keeper::APP.load(Ordering::SeqCst), keeper::SYSTEM.load(Ordering::SeqCst));
+    assert!(!kept_app.is_null() && !kept_system.is_null());
+    let name = "late.Thing";
+    assert_eq!(unsafe { (API.component_register)(kept_app, name.as_ptr(), name.len(), 4, 4, None) }, 0);
+    assert!(app.world.named_component_id(name).is_none());
+    assert_eq!(unsafe { (API.spawn)(kept_system) }, mira_plugin::sys::MIRA_ENTITY_NONE);
+    assert_eq!(unsafe { (API.delta_seconds)(kept_system) }, 0.0);
+    // A system's pointer is not an app's, nor the other way round.
+    assert_eq!(unsafe { (API.delta_seconds)(kept_app.cast()) }, 0.0);
+}
+
+/// The Meadow bindings' check of the engine's table reaches as far as the furthest function
+/// they call: a check that stopped short would let them call past the end of an older table.
+#[test]
+fn the_meadow_bindings_check_the_whole_table_they_use() {
+    let bindings = include_str!("../../bindings/meadow/src/Lib.mw");
+    let furthest = bindings
+        .split(|c: char| !(c.is_alphanumeric() || c == ' ' || c == '(' || c == ')'))
+        .filter_map(|part| {
+            let part = part.trim();
+            let rest = ["slot api ", "call sys ", "callUnit sys ", "callPtr sys ", "callFloat sys ", "callInt sys "]
+                .iter()
+                .find_map(|start| part.strip_prefix(start))?;
+            rest.split_whitespace().next()?.parse::<usize>().ok()
+        })
+        .max()
+        .expect("the bindings call the engine");
+    let checked: usize = bindings
+        .lines()
+        .find_map(|line| line.strip_prefix("fun lastSlot () = "))
+        .and_then(|n| n.trim().parse().ok())
+        .expect("the bindings say how far they reach");
+    assert!(checked >= furthest, "lastSlot is {checked}, and the bindings call slot {furthest}");
+    // And that far is within the engine's own table.
+    assert!(8 + 8 * (checked + 1) <= std::mem::size_of::<mira_plugin::sys::MiraApi>());
+}
+
+/// The Rust bindings refuse an engine whose table of functions is shorter than theirs, rather
+/// than call past its end.
+#[test]
+fn a_rust_plugin_refuses_a_smaller_table() {
+    use mira_plugin::sys::MiraApi;
+    let mut older = unsafe { std::ptr::read(&super::api::API) };
+    older.size = std::mem::offset_of!(MiraApi, file_write) as u32;
+    assert_eq!(unsafe { mira_plugin::__load(&older, std::ptr::null_mut(), |_| Ok(())) }, -1);
+    assert_eq!(unsafe { mira_plugin::__load(&super::api::API, std::ptr::null_mut(), |_| Ok(())) }, 0);
+}
+
+/// A plugin that asks whether there is an event, then takes it; and makes a picture too large
+/// for any graphics card.
+mod prober {
+    use std::{
+        ffi::c_void,
+        sync::atomic::{AtomicU32, Ordering},
+    };
+
+    use mira_plugin::sys::{self, MiraApi, MiraApp, MiraEvent, MiraSystem, MiraSystemDesc};
+
+    static API: std::sync::atomic::AtomicPtr<MiraApi> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    static PING: AtomicU32 = AtomicU32::new(0);
+    static FRAME: AtomicU32 = AtomicU32::new(0);
+    pub static SAW: AtomicU32 = AtomicU32::new(0);
+    pub static SAID_THERE_WAS: AtomicU32 = AtomicU32::new(0);
+    pub static HUGE_PICTURE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+    unsafe extern "C" fn run(system: *mut MiraSystem, _: *mut c_void) {
+        let api = &*API.load(Ordering::SeqCst);
+        let ping: MiraEvent = PING.load(Ordering::SeqCst);
+        match FRAME.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                let seven = 7u32;
+                (api.event_send)(system, ping, (&raw const seven).cast());
+                let one = [0u8; 4];
+                let name = "huge";
+                HUGE_PICTURE.store((api.image_create)(system, name.as_ptr(), name.len(), 16385, 1, one.as_ptr(), 0), Ordering::SeqCst);
+            }
+            1 => {
+                // Asking with nowhere to put it must not take it.
+                SAID_THERE_WAS.store((api.event_next)(system, ping, std::ptr::null_mut()) as u32, Ordering::SeqCst);
+                let mut value = 0u32;
+                if (api.event_next)(system, ping, (&raw mut value).cast()) == 1 {
+                    SAW.store(value, Ordering::SeqCst);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub unsafe extern "C" fn load(api: *const MiraApi, app: *mut MiraApp) -> i32 {
+        API.store(api.cast_mut(), Ordering::SeqCst);
+        let name = "probe.Ping";
+        PING.store(((*api).event_register)(app, name.as_ptr(), name.len(), 4), Ordering::SeqCst);
+        let desc = MiraSystemDesc {
+            name: "probe".as_ptr(),
+            name_len: 5,
+            stage: sys::MIRA_STAGE_UPDATE,
+            reserved: 0,
+            run: Some(run),
+            user: std::ptr::null_mut(),
+            terms: std::ptr::null(),
+            term_count: 0,
+        };
+        ((*api).system_add)(app, &desc)
+    }
+}
+
+#[test]
+fn asking_for_an_event_with_nowhere_to_put_it_does_not_take_it() {
+    use std::sync::atomic::Ordering;
+
+    use crate::plugin::LinkedPlugin;
+    let mut app = app();
+    app.init_resource::<crate::assets::Assets<crate::render::Image>>();
+    app.load_linked_plugin("prober", LinkedPlugin { abi_version: linked::abi_version, load: prober::load, flags: None })
+        .unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(prober::SAID_THERE_WAS.load(Ordering::SeqCst), 0);
+    assert_eq!(prober::SAW.load(Ordering::SeqCst), 7, "the event was still there to be taken");
+    // And no picture longer than any graphics card takes.
+    assert_eq!(prober::HUGE_PICTURE.load(Ordering::SeqCst), 0);
+}
+
+/// Game files keep to plain names, out of the saved games' way and off Windows' device names;
+/// a length no slice can have is refused, not trusted.
+#[test]
+fn game_files_keep_to_plain_names_and_lengths_are_checked() {
+    use super::api::API;
+    let game = format!("mira-test-files-{}", std::process::id());
+    for name in ["slot.save.json", "a.writing", "CON", "nul.txt", "Com1", "dot.", "space ", ".hidden", "a/b", "../x", "c:d"] {
+        let written = unsafe {
+            (API.file_write)(std::ptr::null_mut(), game.as_ptr(), game.len(), name.as_ptr(), name.len(), b"x".as_ptr(), 1)
+        };
+        assert_eq!(written, -1, "{name}");
+    }
+    for name in ["best.txt", "best-1.txt", "high scores"] {
+        let written = unsafe {
+            (API.file_write)(std::ptr::null_mut(), game.as_ptr(), game.len(), name.as_ptr(), name.len(), b"x".as_ptr(), 1)
+        };
+        assert_eq!(written, 0, "{name}");
+    }
+    let folder = crate::save::SaveGames::for_game(&game).folder().to_owned();
+    let left: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(!left.iter().any(|name| name.ends_with(".writing")), "{left:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+    // A C caller's -1 for a length.
+    unsafe { (API.log)(mira_plugin::sys::MIRA_LOG_INFO, b"x".as_ptr(), usize::MAX) };
+}
+
+/// A plugin is told when the app ends, as it is when it is reloaded.
+#[test]
+fn a_plugin_is_unloaded_when_the_app_ends() {
+    let workspace = Workspace::new("unload-at-end");
+    let marker = workspace.dir.join("unloaded.txt");
+    let marker_c = marker.display().to_string().replace('\\', "/");
+    let library = workspace.compile(
+        "farewell",
+        &format!(
+            r#"
+#include <stdio.h>
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *engine, MiraApp *app) {{ api = engine; return 0; }}
+MIRA_EXPORT void mira_plugin_unload(void) {{
+    FILE *f = fopen("{marker_c}", "w");
+    if (f) {{ fputs("bye", f); fclose(f); }}
+}}
+"#
+        ),
+        // Windows' C library calls `fopen` unsafe; it is the one every system has.
+        &["ABI=MIRA_ABI_VERSION", "_CRT_SECURE_NO_WARNINGS"],
+    );
+    let mut app = app();
+    app.load_native_plugin(&library).unwrap();
+    app.update();
+    assert!(!marker.exists());
+    drop(app);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "bye");
+}
+
+/// A plugin that sets components by their names as JSON, and reads one back.
+mod valuer {
+    use std::{
+        ffi::c_void,
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            Mutex,
+        },
+    };
+
+    use mira_plugin::sys::{self, MiraApi, MiraApp, MiraSystem, MiraSystemDesc};
+
+    static API: std::sync::atomic::AtomicPtr<MiraApi> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    static FRAME: AtomicU32 = AtomicU32::new(0);
+    pub static READ: Mutex<String> = Mutex::new(String::new());
+    pub static REFUSED: AtomicU32 = AtomicU32::new(0);
+    pub static TARGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    unsafe extern "C" fn run(system: *mut MiraSystem, _: *mut c_void) {
+        let api = &*API.load(Ordering::SeqCst);
+        let entity = TARGET.load(Ordering::SeqCst);
+        let set = |name: &str, json: &str| (api.component_set_value)(system, entity, name.as_ptr(), name.len(), json.as_ptr(), json.len());
+        match FRAME.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                assert_eq!(set("mira.Name", r#""Set by a plugin""#), 0);
+                assert_eq!(set("mira.Transform", r#"{"translation": [1, 2, 3], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}"#), 0);
+                REFUSED.store((set("no.Such", "1") == -1) as u32 + (set("mira.Name", "{oops") == -1) as u32, Ordering::SeqCst);
+            }
+            1 => {
+                let name = "mira.Transform";
+                let mut small = [0u8; 4];
+                let whole = (api.component_get_value)(system, entity, name.as_ptr(), name.len(), small.as_mut_ptr(), small.len());
+                let mut out = vec![0u8; whole as usize];
+                let again = (api.component_get_value)(system, entity, name.as_ptr(), name.len(), out.as_mut_ptr(), out.len());
+                assert_eq!(again, whole);
+                *READ.lock().unwrap() = String::from_utf8(out).unwrap();
+            }
+            _ => {}
+        }
+    }
+
+    pub unsafe extern "C" fn load(api: *const MiraApi, app: *mut MiraApp) -> i32 {
+        API.store(api.cast_mut(), Ordering::SeqCst);
+        let desc = MiraSystemDesc {
+            name: "values".as_ptr(),
+            name_len: 6,
+            stage: sys::MIRA_STAGE_UPDATE,
+            reserved: 0,
+            run: Some(run),
+            user: std::ptr::null_mut(),
+            terms: std::ptr::null(),
+            term_count: 0,
+        };
+        ((*api).system_add)(app, &desc)
+    }
+}
+
+/// A plugin sets any registered component by its name as JSON, as a scene file writes it, and
+/// reads one back: what lets scripts use an animation graph, a light, anything registered.
+#[test]
+fn a_plugin_sets_and_reads_components_by_name_as_data() {
+    use std::sync::atomic::Ordering;
+
+    use crate::plugin::LinkedPlugin;
+    let mut app = app();
+    app.register_type::<crate::transform::Name>();
+    let target = app.world.spawn(Transform::IDENTITY);
+    valuer::TARGET.store(target.to_bits(), Ordering::SeqCst);
+    app.load_linked_plugin("valuer", LinkedPlugin { abi_version: linked::abi_version, load: valuer::load, flags: None }).unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world.get::<crate::transform::Name>(target).map(|name| name.0.as_str()), Some("Set by a plugin"));
+    assert_eq!(position(&app, target), Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(valuer::REFUSED.load(Ordering::SeqCst), 2, "an unknown component and text that is not JSON are refused");
+    let read = valuer::READ.lock().unwrap().clone();
+    let value = crate::reflect::json::parse(&read).expect("JSON");
+    assert_eq!(value.get_path("translation.1").and_then(crate::reflect::Value::as_f64), Some(2.0), "{read}");
+}
+
+/// A Meadow script gives an entity an animation graph, as data, and reads it back.
+#[test]
+fn a_meadow_script_gives_an_entity_an_animation_graph() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("meadow-graph");
+    std::fs::write(
+        workspace.dir.join("Graph.mw"),
+        r#"
+use Mira as M
+use Std.String as S
+
+@export
+fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
+  M.load api app (\p ->
+    let s = M.addSystem p "give" M.startup "graph_give" [] in
+    let r = M.addSystem p "read" M.update "graph_read" [] in
+    if s + r == 0 then 0 else 0 - 1)
+
+@export
+fun graph_give (s : Int) (user : Int) : () ! Process =
+  let sys = M.system s user in
+  let e = M.spawn sys in
+  let u = M.setSignalNumber sys "graph.entity" (toFloat e) in
+  let ok = M.setComponentValue sys e "mira.AnimationGraph" "{\"states\": [{\"name\": \"walk\", \"clip\": \"Walk\"}, {\"name\": \"run\", \"clip\": \"Run\"}], \"transitions\": [{\"from\": \"walk\", \"to\": \"run\", \"when\": \"fast\"}], \"state\": \"walk\"}" in
+  M.setSignalNumber sys "graph.given" (if ok then 1.0 else 0.0)
+
+@export
+fun graph_read (s : Int) (user : Int) : () ! Process =
+  let sys = M.system s user in
+  let e = floor (M.signal sys "graph.entity") in
+  match M.componentValue sys e "mira.AnimationGraph" with
+  | Just text -> M.setSignalNumber sys "graph.read" (toFloat (len (S.chars text)))
+  | None -> M.setSignalNumber sys "graph.read" 0.0
+"#,
+    )
+    .unwrap();
+    let mut app = app();
+    app.register_type::<crate::render::AnimationGraph>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    for _ in 0..3 {
+        app.update();
+    }
+    let signals = app.world.resource::<crate::signal::Signals>();
+    assert_eq!(signals.number("graph.given"), 1.0);
+    assert!(signals.number("graph.read") > 50.0, "read {}", signals.number("graph.read"));
+    let entity = Entity::from_bits(signals.number("graph.entity") as u64);
+    let graph = app.world.get::<crate::render::AnimationGraph>(entity).expect("the graph was given");
+    assert_eq!(graph.states.len(), 2);
+    assert_eq!(graph.transitions[0].when, "fast");
+}
+
+/// State blocks are each plugin's own, and one handed out is never freed under its owner.
+#[test]
+fn a_state_block_is_never_freed_under_its_owner() {
+    use super::api::{Registrar, StateBlock, API};
+    type States = std::collections::HashMap<(String, String), StateBlock>;
+    fn ask(world: &mut World, states: &mut States, plugin: &str, size: usize) -> *mut i32 {
+        let mut registrar = Registrar {
+            world,
+            states,
+            plugin,
+            used_elsewhere: Default::default(),
+            systems: Vec::new(),
+            components: Vec::new(),
+            orders: Vec::new(),
+            required: Vec::new(),
+        };
+        let at: *mut std::ffi::c_void = (&raw mut registrar).cast();
+        super::api::while_loading(at, || unsafe { (API.state)(at.cast(), "score".as_ptr(), 5, size, 4).cast() })
+    }
+    let (mut world, mut states) = (World::new(), States::default());
+    let a = ask(&mut world, &mut states, "a", 4);
+    unsafe { *a = 42 };
+    // Another plugin's `score` is its own.
+    let b = ask(&mut world, &mut states, "b", 8);
+    assert_ne!(a, b);
+    assert_eq!(unsafe { *ask(&mut world, &mut states, "a", 4) }, 42);
+    // The same plugin asking for another size gets a fresh block; the old one stays readable.
+    let a8 = ask(&mut world, &mut states, "a", 8);
+    assert_ne!(a, a8);
+    assert_eq!(unsafe { *a }, 42);
 }
 
 #[test]
