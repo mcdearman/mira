@@ -171,6 +171,8 @@ pub(crate) static API: MiraApi = MiraApi {
     file_write,
     file_read,
     pointer_on_ground,
+    component_set_value,
+    component_get_value,
 };
 
 /// Runs `body`, turning a panic into `fallback` so it never unwinds into the plugin.
@@ -2160,6 +2162,96 @@ unsafe extern "C" fn file_read(
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, fits);
         }
         bytes.len() as i64
+    })
+}
+
+unsafe extern "C" fn component_set_value(
+    system: *mut MiraSystem,
+    entity: MiraEntity,
+    component: *const u8,
+    component_len: usize,
+    json: *const u8,
+    json_len: usize,
+) -> i32 {
+    guard("component_set_value", -1, || {
+        let (Some(context), Some(name), Some(json)) = (context(system), text(component, component_len), text(json, json_len)) else {
+            return -1;
+        };
+        let known = context.world().get_resource::<TypeRegistry>().is_some_and(|registry| registry.get(name).is_some());
+        if !known {
+            log::error!(target: "plugin", "component_set_value: no component `{name}` is registered");
+            return -1;
+        }
+        let value = match crate::reflect::json::parse(json) {
+            Ok(value) => value,
+            Err(err) => {
+                log::error!(target: "plugin", "component_set_value: `{name}` is not JSON: {err}");
+                return -1;
+            }
+        };
+        let (name, entity) = (name.to_owned(), Entity::from_bits(entity));
+        // As an insert: when the system's work is applied, with the assets it names loaded.
+        context.queue.push(move |world| {
+            let mut value = value;
+            let mut unloaded = None;
+            value.for_each_asset(&mut |asset| {
+                let crate::reflect::Value::Asset { kind, name } = &*asset else {
+                    return;
+                };
+                match crate::asset_server::AssetServer::resolve(world, kind, name) {
+                    Ok(id) => *asset = crate::reflect::Value::Int(id as i64),
+                    Err(err) => unloaded = Some(format!("{name}: {err:#}")),
+                }
+            });
+            if let Some(why) = unloaded {
+                log::error!(target: "plugin", "component_set_value: `{name}` needs an asset: {why}");
+                return;
+            }
+            if !world.contains_entity(entity) {
+                return;
+            }
+            world.resource_scope(|world, registry: &mut TypeRegistry| {
+                if let Some(component) = registry.get(&name) {
+                    if let Err(err) = (component.insert)(world, entity, &value) {
+                        log::error!(target: "plugin", "component_set_value: `{name}`: {err}");
+                    }
+                }
+            });
+        });
+        0
+    })
+}
+
+unsafe extern "C" fn component_get_value(
+    system: *mut MiraSystem,
+    entity: MiraEntity,
+    component: *const u8,
+    component_len: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> i64 {
+    guard("component_get_value", -1, || {
+        let (Some(context), Some(name)) = (context(system), text(component, component_len)) else {
+            return -1;
+        };
+        let world = context.world();
+        let Some(registry) = world.get_resource::<TypeRegistry>() else {
+            return -1;
+        };
+        let value = registry.get(name).and_then(|component| (component.get)(world, Entity::from_bits(entity)));
+        let Some(value) = value else {
+            return -1;
+        };
+        // Assets by name, as a scene file has them, where the server knows them.
+        let json = match world.get_resource::<crate::asset_server::AssetServer>() {
+            Some(server) => crate::asset_server::with_names(server, || crate::reflect::json::to_string(&value)),
+            None => crate::reflect::json::to_string(&value),
+        };
+        if !out.is_null() && capacity > 0 && capacity <= isize::MAX as usize {
+            let written = json.len().min(capacity);
+            std::ptr::copy_nonoverlapping(json.as_ptr(), out, written);
+        }
+        json.len() as i64
     })
 }
 

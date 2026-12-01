@@ -685,6 +685,22 @@ typedef struct MiraApi {
      * writes three floats and returns 1, or returns 0 with no pointer, window or camera, or
      * when it points away from the plane. */
     uint8_t (*pointer_on_ground)(MiraSystem *system, float height, float *out);
+
+    /* ---- any registered component, as data ---- */
+
+    /* Sets a component the engine registered (or a plugin described), by its name, such as
+     * "mira.AnimationGraph", "mira.Playing" or "mira.PointLight", to `json`: the component as
+     * a scene file writes it, `{"$asset": kind, "name": ...}` for an asset. Takes effect when
+     * the system's work is applied, as an insert does. Returns 0, or -1 if no such component
+     * is registered or `json` is not JSON. */
+    int32_t (*component_set_value)(MiraSystem *system, MiraEntity entity, const char *component,
+                                   size_t component_len, const char *json, size_t json_len);
+
+    /* Writes an entity's component, by its name, as JSON into `out` (no more than `capacity`
+     * bytes) and returns how long it is whole, which may be more than was written: ask again
+     * with room for it. Returns -1 if the entity has no such component. */
+    int64_t (*component_get_value)(MiraSystem *system, MiraEntity entity, const char *component,
+                                   size_t component_len, char *out, size_t capacity);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

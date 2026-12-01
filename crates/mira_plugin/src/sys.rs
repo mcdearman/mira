@@ -570,6 +570,22 @@ pub struct MiraApi {
         capacity: usize,
     ) -> i64,
     pub pointer_on_ground: unsafe extern "C" fn(system: *mut MiraSystem, height: f32, out: *mut f32) -> u8,
+    pub component_set_value: unsafe extern "C" fn(
+        system: *mut MiraSystem,
+        entity: MiraEntity,
+        component: *const u8,
+        component_len: usize,
+        json: *const u8,
+        json_len: usize,
+    ) -> i32,
+    pub component_get_value: unsafe extern "C" fn(
+        system: *mut MiraSystem,
+        entity: MiraEntity,
+        component: *const u8,
+        component_len: usize,
+        out: *mut u8,
+        capacity: usize,
+    ) -> i64,
 }
 
 /// `mira.Transform`: 48 bytes, 16-byte aligned.

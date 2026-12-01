@@ -1,3 +1,4 @@
+mod anim_graph;
 mod animation;
 mod card_clock;
 mod cull;
@@ -50,6 +51,7 @@ pub use particles::{Particle, ParticleEmitter, Particles, MAX_PARTICLES};
 pub use post::PostProcess;
 pub use shaders::{Install, Rebuild, Shader, ShaderReload};
 pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
+pub use anim_graph::{AnimationGraph, AnimationState, AnimationTransition, BlendPoint};
 pub use animation::{AnimationClip, Animator, Palette, Playing, SkinWeights, Skeleton, Skinned};
 #[cfg(test)]
 pub(crate) use animation::follow_playing;
@@ -993,7 +995,7 @@ fn extract_skins(mut frame: ResMut<RenderFrame>, skinned: Query<(&Mesh3d, &Skinn
 }
 
 /// Advances every animator and recomputes its palette.
-fn animate(time: Res<Time>, mut animators: Query<&mut Animator>) {
+fn animate(time: Res<Time>, mut animators: Query<&mut Animator, crate::ecs::Without<AnimationGraph>>) {
     let dt = time.delta_secs();
     for mut animator in &mut animators {
         animator.update(dt);
@@ -1422,6 +1424,7 @@ impl Plugin for RenderPlugin {
             .register_type::<Mesh3d>()
             .register_type::<crate::asset_server::Model>()
             .register_type::<Playing>()
+            .register_type::<AnimationGraph>()
             .register_type::<Material>()
             .register_type::<Surface>()
             .register_type::<Lods>()
@@ -1455,7 +1458,7 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::PreStartup, init_gpu)
             .init_resource::<PointerSight>()
             .add_systems(Stage::PreUpdate, (resize, follow_pointer))
-            .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, gait::walk, reach::reach))
+            .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, anim_graph::run_animation_graphs, gait::walk, reach::reach))
             .init_resource::<Particles>()
             .add_systems(Stage::Last, particles::simulate)
             .add_systems(Stage::Last, follow_sun)

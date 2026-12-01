@@ -164,6 +164,17 @@ finger down, points on a level plane, as the camera sees it: what a game aimed o
 pointing at the floor asks. It is worked out at the start of each frame, through the first
 active camera drawing to the window.
 
+## Any registered component, as data
+
+Every component the engine registers (and every one a plugin describes) can be set and read
+by its name as JSON, the way a scene file writes it: `component_set_value(system, entity,
+"mira.AnimationGraph", json)` and `component_get_value(...)` in C, `set_value`/`value` in
+Rust, `setComponentValue`/`componentValue` in Meadow and Haskell. So a script reaches what
+has no function of its own: an [animation graph](ANIMATION.md), a light's settings, a
+clip `Playing`. An asset is named in it as in a scene, `{"$asset": "image", "name":
+"brick.png"}`, and loaded when the value is set. `mira_types` and `mira_schema` over
+[MCP](MCP.md) say what there is and its shape.
+
 ## The game's own files
 
 `file_write` and `file_read` keep small files, a best score or the player's choices, in
