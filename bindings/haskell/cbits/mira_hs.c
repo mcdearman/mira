@@ -27,6 +27,11 @@ MIRA_EXPORT uint32_t mira_plugin_abi_version(void) { return MIRA_ABI_VERSION; }
 MIRA_EXPORT uint32_t mira_plugin_flags(void) { return MIRA_PLUGIN_KEEP_LOADED; }
 
 MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *engine, MiraApp *app) {
+    /* An engine older than this header has a shorter table; calling past its end would jump
+     * anywhere. */
+    if (!engine || engine->abi_version != MIRA_ABI_VERSION || engine->size < sizeof(MiraApi)) {
+        return -1;
+    }
     api = engine;
     if (!runtime_started) {
         /* The runtime is shared by every Haskell plugin and every reloaded version (they link

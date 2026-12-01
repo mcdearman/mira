@@ -75,14 +75,14 @@ pub const MIRA_AFTER: u32 = 1;
 pub const MIRA_IMAGE_PIXELATED: u32 = 1;
 pub const MIRA_IMAGE_LINEAR: u32 = 2;
 
-/// For setting iew_mode.
+/// For the setting `view_mode`.
 pub const MIRA_VIEW_LIT: u32 = 0;
 pub const MIRA_VIEW_UNLIT: u32 = 1;
 pub const MIRA_VIEW_LIGHTING_ONLY: u32 = 2;
 pub const MIRA_VIEW_NORMALS: u32 = 3;
 pub const MIRA_VIEW_WIREFRAME: u32 = 4;
 
-/// What ction_state says of an action: held, pressed this frame, let go this frame.
+/// What `action_state` says of an action: held, pressed this frame, let go this frame.
 pub const MIRA_ACTION_DOWN: u32 = 1;
 pub const MIRA_ACTION_PRESSED: u32 = 2;
 pub const MIRA_ACTION_RELEASED: u32 = 4;

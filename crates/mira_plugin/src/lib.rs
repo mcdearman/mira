@@ -1406,7 +1406,12 @@ pub unsafe fn __load(
     app: *mut sys::MiraApp,
     load: fn(&mut App) -> Result<(), Error>,
 ) -> i32 {
-    if api.is_null() || (*api).abi_version != sys::MIRA_ABI_VERSION {
+    // The table grows at its end within an interface version: an engine older than these
+    // bindings has a shorter one, and calling past its end would jump anywhere.
+    if api.is_null()
+        || (*api).abi_version != sys::MIRA_ABI_VERSION
+        || ((*api).size as usize) < std::mem::size_of::<sys::MiraApi>()
+    {
         return -1;
     }
     API.store(api.cast_mut(), Ordering::Relaxed);
