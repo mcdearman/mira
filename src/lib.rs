@@ -15,6 +15,7 @@ pub mod live;
 pub mod logging;
 pub mod mcp;
 pub mod nav;
+pub mod package;
 pub mod physics;
 pub mod plugin;
 pub mod prefab;
