@@ -601,3 +601,33 @@ fn a_character_falling_a_long_way_lands() {
     let falling = sim.world.get::<super::CharacterController>(far_up).unwrap().vertical_velocity;
     assert!((falling + super::query::MAX_FALL_SPEED).abs() < 1e-3, "falls no faster than it can: {falling}");
 }
+
+/// A hinge's limits are about the way it was made, whatever ways its axes were given: a door
+/// hung from a level hinge, its axis given in the door's own terms and the world's, swings no
+/// further than its limits from where it started.
+#[test]
+fn a_hinges_limits_are_from_where_it_was_made() {
+    let mut sim = Sim::new();
+    // The door's own x is the world's z.
+    let turned = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    let door = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 1.0, 0.0), rotation: turned, scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.05, 0.5, 0.5)),
+        RigidBody::dynamic(),
+    ));
+    sim.world.spawn(Joint {
+        a: door,
+        b: None,
+        anchor_a: Vec3::new(0.0, 0.5, 0.0),
+        anchor_b: Vec3::new(0.0, 1.5, 0.0),
+        kind: JointKind::Hinge { axis_a: Vec3::X, axis_b: Vec3::Z, limits: Some((-0.1, 0.1)) },
+    });
+    // Pushed to swing, it is held within its limits.
+    sim.world.get_mut::<RigidBody>(door).unwrap().angular_velocity = Vec3::Z * 3.0;
+    for _ in 0..60 {
+        sim.run(1.0 / 60.0);
+        let swung = sim.world.get::<Transform>(door).unwrap().rotation.angle_between(turned);
+        assert!(swung < 0.2, "swung {swung} past limits of 0.1");
+    }
+}
