@@ -3693,6 +3693,8 @@ mod tests {
         assert!(editor.told.starts_with("saved ") && !editor.told.contains("not over"), "{}", editor.told);
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_file(&beside);
+    }
+
     /// Played from the editor, the game changes the scene as it likes; stopped, the scene is
     /// back as it was edited, and what was done while it played is not left to undo.
     #[test]
