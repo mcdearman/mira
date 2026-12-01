@@ -192,6 +192,10 @@ pub(crate) fn put_away(world: &mut crate::ecs::World) {
     if let Some(audio) = world.get_resource::<crate::audio::Audio>() {
         audio.set_held(true);
     }
+    // Fingers and keys down when it went are not down when it comes back.
+    if let Some(touches) = world.get_resource_mut::<crate::touch::Touches>() {
+        touches.cancel_all();
+    }
 }
 
 /// The app was brought back, with a window again: what is drawn on is taken up anew.
@@ -207,6 +211,10 @@ pub(crate) fn brought_back(world: &mut crate::ecs::World) {
     }
     if let Some(audio) = world.get_resource::<crate::audio::Audio>() {
         audio.set_held(false);
+    }
+    // The time it was away is not a frame.
+    if let Some(time) = world.get_resource_mut::<crate::time::Time>() {
+        time.resync();
     }
 }
 
@@ -316,6 +324,11 @@ impl ApplicationHandler for Runner {
                     }
                     if let Some(buttons) = self.resource::<ButtonInput<MouseButton>>() {
                         buttons.release_all();
+                    }
+                    // A finger (or the mouse standing for one) down as the window went did
+                    // nothing: no tap when the button it held is let go above.
+                    if let Some(touches) = self.resource::<crate::touch::Touches>() {
+                        touches.cancel_all();
                     }
                 }
                 self.send(WindowFocused(focused));

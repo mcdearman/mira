@@ -12,6 +12,10 @@ pub struct Time {
     step: Option<Duration>,
     /// How fast game time runs against the clock: 1 is real time.
     scale: f32,
+    /// The longest a frame may count as, however long it really took: a phone's app brought
+    /// back after minutes away, or a window held while dragged, must not move everything by
+    /// minutes at once.
+    pub max_delta: Duration,
 }
 
 impl Default for Time {
@@ -23,6 +27,7 @@ impl Default for Time {
             frame: 0,
             step: None,
             scale: 1.0,
+            max_delta: Duration::from_millis(250),
         }
     }
 }
@@ -45,10 +50,15 @@ impl Time {
         // The first frame reports a zero delta so slow startup work doesn't cause a huge jump.
         self.delta = self
             .last
-            .map_or(Duration::ZERO, |last| (now - last).mul_f32(self.scale));
+            .map_or(Duration::ZERO, |last| (now - last).min(self.max_delta).mul_f32(self.scale));
         self.last = Some(now);
         self.elapsed += self.delta;
         self.frame += 1;
+    }
+
+    /// Starts the clock afresh, as for the first frame: after the app was away.
+    pub(crate) fn resync(&mut self) {
+        self.last = None;
     }
 
     /// Puts the clock back: for stepping back to an earlier moment of the game.
@@ -126,7 +136,9 @@ impl Default for FixedTime {
 }
 
 impl FixedTime {
+    /// Steps `hz` times a second: kept between once a second and 10,000 times.
     pub fn from_hz(hz: f64) -> Self {
+        let hz = if hz.is_finite() { hz.clamp(1.0, 10_000.0) } else { 60.0 };
         Self {
             timestep: Duration::from_secs_f64(1.0 / hz),
             max_steps: 8,
@@ -140,16 +152,25 @@ impl FixedTime {
 
     /// How far we are into the next step, in `0..1`. Useful for interpolating rendered positions.
     pub fn overstep_fraction(&self) -> f32 {
+        if self.timestep.is_zero() {
+            return 0.0;
+        }
         self.accumulator.as_secs_f32() / self.timestep_secs()
     }
 
     pub(crate) fn accumulate(&mut self, delta: Duration) -> u32 {
         self.accumulator += delta;
+        // No step at all would be stepped for ever; no limit is a limit of one.
+        if self.timestep.is_zero() {
+            self.accumulator = Duration::ZERO;
+            return 1;
+        }
+        let most = self.max_steps.max(1);
         let mut steps = 0;
         while self.accumulator >= self.timestep {
             self.accumulator -= self.timestep;
             steps += 1;
-            if steps == self.max_steps {
+            if steps >= most {
                 self.accumulator = Duration::ZERO;
                 break;
             }
@@ -163,5 +184,40 @@ pub struct TimePlugin;
 impl Plugin for TimePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Time>().init_resource::<FixedTime>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame after a long gap (an app brought back, a window held) counts as no more than
+    /// `max_delta`.
+    #[test]
+    fn a_long_gap_is_not_one_huge_frame() {
+        let mut time = Time { max_delta: Duration::from_millis(50), ..Default::default() };
+        time.tick();
+        std::thread::sleep(Duration::from_millis(120));
+        time.tick();
+        assert_eq!(time.delta(), Duration::from_millis(50));
+        // Taken up afresh, the next frame counts nothing of the time away.
+        std::thread::sleep(Duration::from_millis(30));
+        time.resync();
+        time.tick();
+        assert_eq!(time.delta(), Duration::ZERO);
+    }
+
+    #[test]
+    fn fixed_steps_with_settings_that_make_no_sense_still_step() {
+        for hz in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            let fixed = FixedTime::from_hz(hz);
+            assert!(fixed.timestep > Duration::ZERO, "{hz}");
+        }
+        let mut fixed = FixedTime::from_hz(60.0);
+        fixed.max_steps = 0;
+        assert_eq!(fixed.accumulate(Duration::from_secs(10)), 1);
+        fixed.timestep = Duration::ZERO;
+        assert!(fixed.overstep_fraction().is_finite());
+        assert_eq!(fixed.accumulate(Duration::from_secs(1)), 1);
     }
 }

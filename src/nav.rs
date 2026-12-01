@@ -367,7 +367,20 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
     let Some(grid) = grid else { return };
     let dt = time.delta_secs();
     for (mut nav, mut at, mut controller) in &mut walkers {
-        if nav.found_for != nav.goal {
+        // A goal that moved within the cell it was in (one chasing something, say) keeps its
+        // way, with the new goal at its end: the way is found again only when it moves to
+        // another cell.
+        let same_cell = match (nav.found_for, nav.goal) {
+            (Some(was), Some(now)) => grid.cell_at(was).is_some() && grid.cell_at(was) == grid.cell_at(now),
+            _ => false,
+        };
+        if nav.found_for != nav.goal && same_cell && !nav.stuck && !nav.way.is_empty() {
+            nav.found_for = nav.goal;
+            if let (Some(goal), Some(last)) = (nav.goal, nav.way.last_mut()) {
+                *last = goal;
+            }
+            nav.arrived = false;
+        } else if nav.found_for != nav.goal {
             nav.found_for = nav.goal;
             let way = nav.goal.and_then(|goal| grid.path(at.translation, goal));
             (nav.stuck, nav.arrived, nav.next) = (nav.goal.is_some() && way.is_none(), false, 0);
@@ -539,7 +552,20 @@ mod tests {
         assert!(at.distance(goal) < 0.3, "ended at {at} after {frames} frames");
         // About as long as the way is at its speed, and not a frame at a cell.
         assert!(frames < 120, "{frames} frames");
+        // A goal moved within its cell keeps the way it had, ending at the new goal.
+        let nav = app.world.get_mut::<Navigator>(walker).unwrap();
+        nav.go_to(Vec3::new(2.5, 0.0, 2.5));
+        app.update();
+        let first = app.world.get::<Navigator>(walker).unwrap().way().to_vec();
+        let nearby = Vec3::new(2.6, 0.0, 2.45);
+        app.world.get_mut::<Navigator>(walker).unwrap().go_to(nearby);
+        app.update();
+        let way = app.world.get::<Navigator>(walker).unwrap().way().to_vec();
+        assert_eq!(way.len(), first.len());
+        assert_eq!(way[..way.len() - 1], first[..first.len() - 1]);
+        assert_eq!(way.last(), Some(&nearby));
         // Sent where there is no way, it stands and says so.
+        let at = app.world.get::<Transform>(walker).unwrap().translation;
         let nav = app.world.get_mut::<Navigator>(walker).unwrap();
         nav.go_to(Vec3::new(500.0, 0.0, 0.0));
         app.update();
