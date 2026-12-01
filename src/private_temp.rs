@@ -34,7 +34,9 @@ fn keep_private(dir: &std::path::Path) -> std::io::Result<()> {
         return Err(refused("others can reach it, so it is not used"));
     }
     // A folder this process made is owned as what it makes is: compare with a file of its own.
-    let probe = dir.join(format!(".mine-{}", std::process::id()));
+    // A name of this call's own: threads asking at once mustn't take each other's away.
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let probe = dir.join(format!(".mine-{}-{}", std::process::id(), PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::write(&probe, b"")?;
     let mine = std::fs::metadata(&probe)?.uid();
     let _ = std::fs::remove_file(&probe);
@@ -53,6 +55,24 @@ fn keep_private(_dir: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many threads asking for the same folder at once each have it.
+    #[test]
+    fn threads_asking_at_once_each_have_the_folder() {
+        let name = format!("mira-private-many-{}", std::process::id());
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..20 {
+                        private_temp(&name).expect("the folder");
+                    }
+                });
+            }
+        });
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(&name));
+    }
 
     #[test]
     fn a_private_folder_is_made_and_kept_to_its_user() {
