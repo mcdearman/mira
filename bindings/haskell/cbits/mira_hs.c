@@ -460,3 +460,13 @@ int64_t mira_hs_file_read(MiraSystem *system, const char *game, size_t game_len,
 uint8_t mira_hs_pointer_on_ground(MiraSystem *system, float height, float *out) {
     return api->pointer_on_ground(system, height, out);
 }
+
+int32_t mira_hs_component_set_value(MiraSystem *system, MiraEntity entity, const char *component,
+                                    size_t component_len, const char *json, size_t json_len) {
+    return api->component_set_value(system, entity, component, component_len, json, json_len);
+}
+
+int64_t mira_hs_component_get_value(MiraSystem *system, MiraEntity entity, const char *component,
+                                    size_t component_len, char *out, size_t capacity) {
+    return api->component_get_value(system, entity, component, component_len, out, capacity);
+}

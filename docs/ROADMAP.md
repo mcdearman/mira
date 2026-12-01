@@ -419,7 +419,11 @@ dying in any order; the timer is right in every case because no code ever sets i
 - [x] Input: game controllers. Buttons bound to actions and sticks to axes, beside keys
       (see [INPUT.md](INPUT.md)); not yet tried with one plugged in
 - [ ] Input: two-finger gestures, a stick and buttons drawn on the screen; rumble
-- [ ] Animation graph: state machines, blend trees, retargeting, root motion
+- [x] Animation graph: states, each a clip or a blend of clips by a number kept in step,
+      and transitions on signals with cross-fades (`AnimationGraph`, data that scenes save
+      and agents and scripts set); see [ANIMATION.md](ANIMATION.md)
+- [ ] Animation: blends in two dimensions, layers and masks in the graph, retargeting
+      between skeletons, root motion driving the character
 - [ ] Physics: convex hulls, continuous collision, ragdolls; decide here whether to keep the
       custom solver or adopt Rapier
 - [x] Navigation: a grid of where there is standing, made from a level's colliders or a

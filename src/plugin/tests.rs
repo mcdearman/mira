@@ -2984,6 +2984,140 @@ MIRA_EXPORT void mira_plugin_unload(void) {{
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "bye");
 }
 
+/// A plugin that sets components by their names as JSON, and reads one back.
+mod valuer {
+    use std::{
+        ffi::c_void,
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            Mutex,
+        },
+    };
+
+    use mira_plugin::sys::{self, MiraApi, MiraApp, MiraSystem, MiraSystemDesc};
+
+    static API: std::sync::atomic::AtomicPtr<MiraApi> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+    static FRAME: AtomicU32 = AtomicU32::new(0);
+    pub static READ: Mutex<String> = Mutex::new(String::new());
+    pub static REFUSED: AtomicU32 = AtomicU32::new(0);
+    pub static TARGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    unsafe extern "C" fn run(system: *mut MiraSystem, _: *mut c_void) {
+        let api = &*API.load(Ordering::SeqCst);
+        let entity = TARGET.load(Ordering::SeqCst);
+        let set = |name: &str, json: &str| (api.component_set_value)(system, entity, name.as_ptr(), name.len(), json.as_ptr(), json.len());
+        match FRAME.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                assert_eq!(set("mira.Name", r#""Set by a plugin""#), 0);
+                assert_eq!(set("mira.Transform", r#"{"translation": [1, 2, 3], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}"#), 0);
+                REFUSED.store((set("no.Such", "1") == -1) as u32 + (set("mira.Name", "{oops") == -1) as u32, Ordering::SeqCst);
+            }
+            1 => {
+                let name = "mira.Transform";
+                let mut small = [0u8; 4];
+                let whole = (api.component_get_value)(system, entity, name.as_ptr(), name.len(), small.as_mut_ptr(), small.len());
+                let mut out = vec![0u8; whole as usize];
+                let again = (api.component_get_value)(system, entity, name.as_ptr(), name.len(), out.as_mut_ptr(), out.len());
+                assert_eq!(again, whole);
+                *READ.lock().unwrap() = String::from_utf8(out).unwrap();
+            }
+            _ => {}
+        }
+    }
+
+    pub unsafe extern "C" fn load(api: *const MiraApi, app: *mut MiraApp) -> i32 {
+        API.store(api.cast_mut(), Ordering::SeqCst);
+        let desc = MiraSystemDesc {
+            name: "values".as_ptr(),
+            name_len: 6,
+            stage: sys::MIRA_STAGE_UPDATE,
+            reserved: 0,
+            run: Some(run),
+            user: std::ptr::null_mut(),
+            terms: std::ptr::null(),
+            term_count: 0,
+        };
+        ((*api).system_add)(app, &desc)
+    }
+}
+
+/// A plugin sets any registered component by its name as JSON, as a scene file writes it, and
+/// reads one back: what lets scripts use an animation graph, a light, anything registered.
+#[test]
+fn a_plugin_sets_and_reads_components_by_name_as_data() {
+    use std::sync::atomic::Ordering;
+
+    use crate::plugin::LinkedPlugin;
+    let mut app = app();
+    app.register_type::<crate::transform::Name>();
+    let target = app.world.spawn(Transform::IDENTITY);
+    valuer::TARGET.store(target.to_bits(), Ordering::SeqCst);
+    app.load_linked_plugin("valuer", LinkedPlugin { abi_version: linked::abi_version, load: valuer::load, flags: None }).unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world.get::<crate::transform::Name>(target).map(|name| name.0.as_str()), Some("Set by a plugin"));
+    assert_eq!(position(&app, target), Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(valuer::REFUSED.load(Ordering::SeqCst), 2, "an unknown component and text that is not JSON are refused");
+    let read = valuer::READ.lock().unwrap().clone();
+    let value = crate::reflect::json::parse(&read).expect("JSON");
+    assert_eq!(value.get_path("translation.1").and_then(crate::reflect::Value::as_f64), Some(2.0), "{read}");
+}
+
+/// A Meadow script gives an entity an animation graph, as data, and reads it back.
+#[test]
+fn a_meadow_script_gives_an_entity_an_animation_graph() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("meadow-graph");
+    std::fs::write(
+        workspace.dir.join("Graph.mw"),
+        r#"
+use Mira as M
+use Std.String as S
+
+@export
+fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
+  M.load api app (\p ->
+    let s = M.addSystem p "give" M.startup "graph_give" [] in
+    let r = M.addSystem p "read" M.update "graph_read" [] in
+    if s + r == 0 then 0 else 0 - 1)
+
+@export
+fun graph_give (s : Int) (user : Int) : () ! Process =
+  let sys = M.system s user in
+  let e = M.spawn sys in
+  let u = M.setSignalNumber sys "graph.entity" (toFloat e) in
+  let ok = M.setComponentValue sys e "mira.AnimationGraph" "{\"states\": [{\"name\": \"walk\", \"clip\": \"Walk\"}, {\"name\": \"run\", \"clip\": \"Run\"}], \"transitions\": [{\"from\": \"walk\", \"to\": \"run\", \"when\": \"fast\"}], \"state\": \"walk\"}" in
+  M.setSignalNumber sys "graph.given" (if ok then 1.0 else 0.0)
+
+@export
+fun graph_read (s : Int) (user : Int) : () ! Process =
+  let sys = M.system s user in
+  let e = floor (M.signal sys "graph.entity") in
+  match M.componentValue sys e "mira.AnimationGraph" with
+  | Just text -> M.setSignalNumber sys "graph.read" (toFloat (len (S.chars text)))
+  | None -> M.setSignalNumber sys "graph.read" 0.0
+"#,
+    )
+    .unwrap();
+    let mut app = app();
+    app.register_type::<crate::render::AnimationGraph>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    for _ in 0..3 {
+        app.update();
+    }
+    let signals = app.world.resource::<crate::signal::Signals>();
+    assert_eq!(signals.number("graph.given"), 1.0);
+    assert!(signals.number("graph.read") > 50.0, "read {}", signals.number("graph.read"));
+    let entity = Entity::from_bits(signals.number("graph.entity") as u64);
+    let graph = app.world.get::<crate::render::AnimationGraph>(entity).expect("the graph was given");
+    assert_eq!(graph.states.len(), 2);
+    assert_eq!(graph.transitions[0].when, "fast");
+}
+
 /// State blocks are each plugin's own, and one handed out is never freed under its owner.
 #[test]
 fn a_state_block_is_never_freed_under_its_owner() {
