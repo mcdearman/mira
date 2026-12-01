@@ -915,9 +915,13 @@ impl JointRow {
                 // Turn the axes back into line.
                 row.angular_bias = wa.cross(wb) * (0.2 / dt);
                 if let Some((lo, hi)) = limits {
-                    // The angle about the axis between reference directions perpendicular to it.
-                    let refa = qa * axis_a.any_orthonormal_vector();
-                    let refb = qb * axis_a.any_orthonormal_vector();
+                    // The angle about the axis between a direction across it on each body: on
+                    // b, the one a's is when b's axis is turned onto a's, so that the two are
+                    // across the hinge, and the same, when it is at nought, whatever ways the
+                    // axes were given.
+                    let across = axis_a.any_orthonormal_vector();
+                    let refa = qa * across;
+                    let refb = qb * (Quat::from_rotation_arc(axis_a.normalize(), axis_b.normalize()) * across);
                     let angle = wa.dot(refa.cross(refb)).atan2(refa.dot(refb));
                     row.limit = Some((lo, hi, angle));
                 }

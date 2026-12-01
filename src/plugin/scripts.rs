@@ -48,20 +48,55 @@ fn written(path: &Path, text: &str) -> Result<(), String> {
 
 /// A turn at building a script, held by a file that is there while the build is: whoever
 /// makes the file has the turn, and takes the file away when done.
-struct Turn(PathBuf);
+///
+/// The holder keeps the file fresh while it builds, however long that takes, so that only a
+/// file left by a program stopped in the middle of a build goes stale and is taken over; and
+/// the file says whose it is, so a holder never takes away a file that has become another's.
+struct Turn {
+    file: PathBuf,
+    mine: String,
+    building: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// How often the holder of a turn says it is still building.
+const TURN_BEAT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a turn's file may go unrefreshed before it is taken to be left behind.
+const TURN_STALE: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long to wait for a turn before giving up: longer than any build takes.
+const TURN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1800);
 
 impl Turn {
     fn take(file: &Path) -> Result<Turn, String> {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        static TURNS: AtomicU64 = AtomicU64::new(0);
         let began = std::time::Instant::now();
+        let mine = format!("{} {}", std::process::id(), TURNS.fetch_add(1, Ordering::Relaxed));
         loop {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(file) {
-                Ok(_) => return Ok(Turn(file.to_owned())),
+                Ok(mut made) => {
+                    use std::io::Write;
+                    made.write_all(mine.as_bytes()).map_err(|err| format!("can't write {}: {err}", file.display()))?;
+                    let building = std::sync::Arc::new(AtomicBool::new(true));
+                    let (beating, beat_file) = (building.clone(), file.to_owned());
+                    // Says it is still building, until it is done.
+                    std::thread::spawn(move || {
+                        while beating.load(Ordering::SeqCst) {
+                            std::thread::sleep(TURN_BEAT);
+                            if let Ok(file) = std::fs::File::options().append(true).open(&beat_file) {
+                                let _ = file.set_modified(std::time::SystemTime::now());
+                            }
+                        }
+                    });
+                    return Ok(Turn { file: file.to_owned(), mine, building });
+                }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // Left by a program that was stopped in the middle of a build: no build
-                    // takes as long as this.
-                    let left = std::fs::metadata(file).and_then(|file| file.modified()).is_ok_and(|made| made.elapsed().is_ok_and(|age| age.as_secs() > 300));
-                    if left || began.elapsed().as_secs() > 600 {
+                    // Left by a program that was stopped in the middle of a build: its holder
+                    // has stopped keeping it fresh.
+                    let left = std::fs::metadata(file).and_then(|file| file.modified()).is_ok_and(|made| made.elapsed().is_ok_and(|age| age > TURN_STALE));
+                    if left {
                         let _ = std::fs::remove_file(file);
+                    } else if began.elapsed() > TURN_PATIENCE {
+                        return Err(format!("{} is being built by another program, and has been for half an hour", file.display()));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -73,7 +108,11 @@ impl Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        self.building.store(false, std::sync::atomic::Ordering::SeqCst);
+        // Only if it is still this turn's file.
+        if std::fs::read_to_string(&self.file).is_ok_and(|said| said == self.mine) {
+            let _ = std::fs::remove_file(&self.file);
+        }
     }
 }
 
@@ -141,8 +180,11 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
     for (file, text) in MEADOW_BINDINGS {
         written(&bindings.join(file), text)?;
     }
-    // A package's name is a module's, so it begins with a capital.
-    let title: String = name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect();
+    // A package's name is a module's, so it begins with a capital, and has nothing in it but
+    // letters, digits and `_` (a file's name could have a quote or a line break, which would
+    // end up in Meadow.toml as more than a name).
+    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let title: String = plain.chars().take(1).flat_map(char::to_uppercase).chain(plain.chars().skip(1)).collect();
     written(&package.join("Meadow.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
     let text = std::fs::read_to_string(source).map_err(|err| format!("can't read {}: {err}", source.display()))?;
     written(&package.join("src").join("Main.mw"), &text)?;
@@ -165,12 +207,22 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
         silo(&package.join("target").join("debug")).join(library_file_name(&title)),
         silo(&package.join("target").join("debug").join("link").join("target").join("release")).join(library_file_name("program")),
     ];
-    let made = candidates
+    // The newest of them; one written by this build if there is one. A script that hasn't
+    // changed since it was last built is found up to date and not linked again, and its
+    // library is the one there from before.
+    let found: Vec<(std::time::SystemTime, &PathBuf)> = candidates
         .iter()
         .filter_map(|path| Some((std::fs::metadata(path).ok()?.modified().ok()?, path)))
-        .filter(|(when, _)| *when >= began - std::time::Duration::from_secs(1))
-        .max_by_key(|(when, _)| *when)
-        .map(|(_, path)| path.clone())
+        .collect();
+    let newest = |since: Option<std::time::SystemTime>| {
+        found
+            .iter()
+            .filter(|(when, _)| since.is_none_or(|since| *when >= since))
+            .max_by_key(|(when, _)| *when)
+            .map(|(_, path)| (*path).clone())
+    };
+    let made = newest(Some(began - std::time::Duration::from_secs(1)))
+        .or_else(|| newest(None))
         .ok_or_else(|| format!("MeadowBoot said it built {name} and no library was found where it puts one"))?;
     let built = out.join(library_file_name(name));
     let beside = out.join(format!("{}.writing", library_file_name(name)));
@@ -262,6 +314,12 @@ impl App {
         self.native.scripts.iter().filter_map(|script| Some((script.source.as_path(), script.problem.as_deref()?)))
     }
 
+    /// Every script the engine keeps built: its file, why it doesn't build (or load) as it
+    /// stands, if it doesn't, and whether it is being built at this moment.
+    pub fn scripts(&self) -> impl Iterator<Item = (&Path, Option<&str>, bool)> {
+        self.native.scripts.iter().map(|script| (script.source.as_path(), script.problem.as_deref(), script.building.is_some()))
+    }
+
     /// Whether any script is being built at this moment.
     pub fn scripts_building(&self) -> bool {
         self.native.scripts.iter().any(|script| script.building.is_some())
@@ -311,5 +369,46 @@ impl App {
         // Scripts loaded while these were looked at (there are none today) are kept too.
         scripts.append(&mut self.native.scripts);
         self.native.scripts = scripts;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A turn held by a build still under way is not taken from it, however long the build
+    /// takes; and one that has become another's is not taken away by the first.
+    #[test]
+    fn a_turn_is_not_taken_from_a_build_still_under_way() {
+        let dir = std::env::temp_dir().join(format!("mira-turn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("building");
+        let _ = std::fs::remove_file(&file);
+        let held = Turn::take(&file).unwrap();
+        // As if it had been building for ten minutes: its next beat says it still is.
+        std::fs::File::options()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600))
+            .unwrap();
+        std::thread::sleep(TURN_BEAT + std::time::Duration::from_millis(500));
+        let (taken, heard) = std::sync::mpsc::channel();
+        let other = file.clone();
+        std::thread::spawn(move || {
+            let turn = Turn::take(&other);
+            let _ = taken.send(turn.is_ok());
+            drop(turn);
+        });
+        assert!(heard.recv_timeout(std::time::Duration::from_secs(1)).is_err(), "taken from a build under way");
+        drop(held);
+        assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "had when it was done");
+
+        // A turn whose file has become another's leaves that file be.
+        let first = Turn::take(&file).unwrap();
+        std::fs::write(&file, "someone else").unwrap();
+        drop(first);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "someone else");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

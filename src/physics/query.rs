@@ -83,7 +83,7 @@ impl PhysicsWorld {
             Shape::Sphere { radius } | Shape::Capsule { radius, .. } => *radius,
             _ => 0.2,
         };
-        let steps = ((motion.length() / (size * 0.5)).ceil() as usize).clamp(1, 16);
+        let steps = ((motion.length() / (size * 0.5)).ceil() as usize).clamp(1, 128);
         let step = motion / steps as f32;
         let mut scratch: Vec<Manifold> = Vec::new();
         for _ in 0..steps {
@@ -160,6 +160,9 @@ impl CharacterController {
     }
 }
 
+/// The fastest a character falls, in metres a second (about a person's speed in free fall).
+pub const MAX_FALL_SPEED: f32 = 55.0;
+
 pub(super) fn move_characters(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut characters: Query<(Entity, &mut Transform, &mut CharacterController)>) {
     let dt = fixed.timestep_secs();
     for (entity, mut transform, mut c) in &mut characters {
@@ -168,7 +171,8 @@ pub(super) fn move_characters(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, m
             c.vertical_velocity = c.jump_speed;
         }
         c.jump = false;
-        c.vertical_velocity += world.gravity.y * dt;
+        // As fast as anything falls through air: falling longer is no faster.
+        c.vertical_velocity = (c.vertical_velocity + world.gravity.y * dt).max(-MAX_FALL_SPEED);
         let horizontal = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z) * dt;
         let iso = Iso::new(transform.translation, Quat::IDENTITY);
         // On the way up it is not looking for ground to stand on: it goes where its speed

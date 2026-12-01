@@ -143,7 +143,6 @@ pub(crate) fn stream_chunks(
     for chunk in stale {
         // Keeps the chunk's blocks if they were edited, since generating can't bring those back.
         world.unload_chunk(chunk);
-        streaming.removals.push(chunk);
     }
 
     // Keep the queue short so requests stay near the viewer as it moves.
@@ -191,6 +190,12 @@ pub(crate) fn remesh_chunks(
     viewers: Query<&GlobalTransform, With<ChunkViewer>>,
 ) {
     let streaming = &mut *streaming;
+    // The meshes of chunks taken out (by streaming, or by the game itself) go, and any mesh
+    // of theirs still waiting to be drawn with them.
+    for chunk in std::mem::take(&mut world.gone) {
+        streaming.uploads.retain(|(waiting, _)| *waiting != chunk);
+        streaming.removals.push(chunk);
+    }
     while let Ok((chunk, mesh)) = streaming.meshed.try_recv() {
         streaming.meshing.remove(&chunk);
         match mesh {
@@ -238,7 +243,7 @@ pub(crate) fn remesh_chunks(
             continue;
         }
         streaming.meshing.insert(chunk);
-        let padded = PaddedChunk::capture(&world, chunk);
+        let padded = PaddedChunk::capture_under(&world, chunk, Some(settings.max_chunk_y));
         let registry = registry.clone();
         pool.spawn(&streaming.meshed.sender, move || {
             (chunk, caught(chunk, "meshing", || mesh_chunk(&padded, &registry, chunk)))

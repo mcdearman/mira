@@ -65,6 +65,7 @@ pub use shadow::{shadow_depth_state, CascadeData, ShadowMaps, ShadowSettings, CA
 pub use texture::TextureArray;
 pub use view::{ViewBinding, ViewMode};
 pub(crate) use views::draw as draw_extra_views;
+pub(crate) use views::take_shots as take_view_shots;
 pub use views::{view_texture, ViewTarget};
 use probes::ProbeBaker;
 

@@ -186,6 +186,9 @@ impl Pool {
     pub fn run<'scope>(&self, others: Vec<Box<dyn FnOnce() + Send + 'scope>>, mine: impl FnOnce()) {
         let latch = Arc::new(Latch::default());
         let panic: Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>> = Arc::default();
+        // Run for a system that is guarded: the shares are too, so that a panic in one keeps
+        // where it happened and its stack, which the thread it happened on records.
+        let guarded = crate::guard::active();
         /// Waits for the workers even if this thread unwinds, since they borrow from it.
         struct Wait<'a>(&'a Pool, &'a Latch);
         impl Drop for Wait<'_> {
@@ -203,7 +206,12 @@ impl Pool {
                 unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'scope>, Job>(job) };
             let (latch, panic) = (latch.clone(), panic.clone());
             let wrapped: Job = Box::new(move || {
-                if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
+                let outcome = if guarded {
+                    crate::guard::catch(job).map_err(|caught| Box::new(caught) as Box<dyn std::any::Any + Send>)
+                } else {
+                    catch_unwind(AssertUnwindSafe(job))
+                };
+                if let Err(payload) = outcome {
                     panic
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -222,7 +230,10 @@ impl Pool {
         drop(wait);
         let payload = panic.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(payload) = payload {
-            resume_unwind(payload);
+            match payload.downcast::<crate::guard::Caught>() {
+                Ok(caught) => crate::guard::rethrow(*caught),
+                Err(payload) => resume_unwind(payload),
+            }
         }
     }
 }

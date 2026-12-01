@@ -59,6 +59,13 @@ pub struct PaddedChunk {
 
 impl PaddedChunk {
     pub fn capture(world: &VoxelWorld, chunk: IVec3) -> Self {
+        Self::capture_under(world, chunk, None)
+    }
+
+    /// As [`capture`](Self::capture), in a world with no chunks above `top`: what is above
+    /// the highest chunks is air there (open sky), not a neighbour still to come, so the tops
+    /// of the highest blocks are drawn.
+    pub fn capture_under(world: &VoxelWorld, chunk: IVec3, top: Option<i32>) -> Self {
         let mut neighbours: [Option<&ChunkData>; 27] = [None; 27];
         let slot =
             |offset: IVec3| (((offset.z + 1) * 3 + offset.y + 1) * 3 + offset.x + 1) as usize;
@@ -77,10 +84,14 @@ impl PaddedChunk {
             for z in -1..=CHUNK_SIZE {
                 for x in -1..=CHUNK_SIZE {
                     let position = IVec3::new(x, y, z);
-                    let source = neighbours[slot(position.div_euclid(size))];
-                    blocks.push(
-                        source.map_or(BlockId::UNLOADED, |c| c.get(position.rem_euclid(size))),
-                    );
+                    let offset = position.div_euclid(size);
+                    let source = neighbours[slot(offset)];
+                    let above_the_world = top.is_some_and(|top| chunk.y + offset.y > top);
+                    blocks.push(match source {
+                        Some(c) => c.get(position.rem_euclid(size)),
+                        None if above_the_world => BlockId::AIR,
+                        None => BlockId::UNLOADED,
+                    });
                 }
             }
         }

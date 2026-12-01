@@ -125,8 +125,8 @@ fn shown(game: &App, entity: Entity, name: &str) -> String {
 fn main() -> anyhow::Result<()> {
     let asked = asked()?;
     // The engine loads from a copy that is replaced for each reload, named as the library is.
-    let folder = std::env::temp_dir().join(format!("mira-plugin-check-{}", std::process::id()));
-    std::fs::create_dir_all(&folder)?;
+    // This user's alone, as the engine's own copies are: the library put here is opened.
+    let folder = mira::private_temp::private_temp(&format!("mira-plugin-check-{}", std::process::id()))?;
     let loaded = folder.join(asked.library.file_name().ok_or_else(|| anyhow::anyhow!("the library has no file name"))?);
     put(&asked.library, &loaded, 0)?;
 
