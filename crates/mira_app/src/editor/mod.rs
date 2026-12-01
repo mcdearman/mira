@@ -2757,25 +2757,10 @@ impl App for Editor {
     }
 }
 
-/// Where `mira-mcp` is: `MIRA_MCP` if set, else beside this program (or one folder up, where
-/// an example finds it), else whatever the system finds by that name.
-fn tools_program() -> std::path::PathBuf {
-    if let Some(given) = std::env::var_os("MIRA_MCP") {
-        return given.into();
-    }
-    let beside = std::env::current_exe().ok().and_then(|program| {
-        let folder = program.parent()?;
-        [folder.join("mira-mcp"), folder.parent()?.join("mira-mcp")]
-            .into_iter()
-            .find(|there| there.exists())
-    });
-    beside.unwrap_or_else(|| "mira-mcp".into())
-}
-
 /// Opens the engine app on a game, and returns when its window is closed.
 ///
-/// The app's agent is Claude Code, given the game's tools: the game is made to listen for
-/// them on a port of its own if it is not listening already. See [`agent::ClaudeCode`].
+/// The app's agent is Claude Code, given the game's tools: the game serves them itself over
+/// MCP, on a port of its own and with a token of its own. See [`agent::ClaudeCode`].
 pub fn run(game: mira::app::App) -> Result<(), Box<dyn std::error::Error>> {
     app(game).run()
 }
@@ -2783,17 +2768,21 @@ pub fn run(game: mira::app::App) -> Result<(), Box<dyn std::error::Error>> {
 /// The engine app on a game, with its agent, not yet opened: for saying more about it
 /// first (`with_scene`, `with_agent`) and then [`Editor::run`].
 pub fn app(mut game: mira::app::App) -> Editor {
-    let listening = match game.debugger_address() {
-        Some(address) => Some(address),
-        None => game.listen_for_debugger("127.0.0.1:0").ok(),
-    };
+    // The game serves the agent's tools itself, with a token of its own so that nothing else
+    // on the machine drives it through them. Another MCP server the game was started with
+    // (`MIRA_MCP`) is replaced: the agent's must be the one that asks for its token.
+    let token = mira::mcp_http::new_token();
+    let serving = game.serve_mcp_with_token("127.0.0.1:0", &token);
     let editor = Editor::new(game);
-    match listening {
-        Some(address) => {
-            editor.with_agent(agent::ClaudeCode::new(tools_program(), address.to_string()))
+    match serving {
+        Ok(address) => {
+            editor.with_agent(agent::ClaudeCode::new(format!("http://{address}/mcp"), token))
         }
         // An agent with no way to the game would only guess: better none.
-        None => editor,
+        Err(err) => {
+            log::error!("the agent can't be given the game's tools: {err}");
+            editor
+        }
     }
 }
 

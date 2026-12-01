@@ -67,9 +67,16 @@ impl Time {
 
     /// Slows game time down or speeds it up: 0.25 is quarter speed. Frames forced to a fixed
     /// step are not scaled.
+    /// How fast game time runs against the clock: 0 stops it, 1 is real time. Kept between 0
+    /// and [`Time::MAX_SCALE`]; a scale that is not a number is ignored.
     pub fn set_scale(&mut self, scale: f32) {
-        self.scale = scale.max(0.0);
+        if !scale.is_nan() {
+            self.scale = scale.clamp(0.0, Self::MAX_SCALE);
+        }
     }
+
+    /// The fastest game time may run against the clock.
+    pub const MAX_SCALE: f32 = 1000.0;
 
     pub fn scale(&self) -> f32 {
         self.scale

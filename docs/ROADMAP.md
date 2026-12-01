@@ -168,6 +168,10 @@ game's state, change it, and control time and code. The means is the Model Conte
       components and resources by name, spawn and despawn, systems, failures with stacks,
       pause, step, rewind, time scale, signals, plugin reload, scene save; see
       [MCP.md](MCP.md)
+- [x] MCP built into the engine: a game serves it itself over HTTP (`App::serve_mcp`,
+      `MIRA_MCP`, and `mira-play` always), kept to this machine (loopback only, `Host` and
+      `Origin` checked, an optional token); the engine app gives its agent the game's own
+      server with a token, and asks before tools that touch files or end the game
 - [x] Seeing the scene: a screenshot tool that returns the next frame as an image, at a
       chosen size
 - [ ] Screenshots from a chosen camera or a free viewpoint, with debug overlays (entity ids,

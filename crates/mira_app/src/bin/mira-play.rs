@@ -15,6 +15,10 @@
 //! (`MIRA_DEBUG`, or 127.0.0.1:7878) and runs until told to stop (`mira-debug quit`).
 //! `--rules <file>` keeps the game's signal rules and that file the same (see
 //! `docs/SIGNALS.md`).
+//!
+//! The game serves MCP itself, so an AI agent can see it and direct it as it runs: at
+//! `MIRA_MCP` if that is set, else at 127.0.0.1:7880, else on a free port; the address is
+//! printed. `--no-mcp` turns that off. See `docs/MCP.md`.
 
 use std::time::Duration;
 
@@ -22,13 +26,14 @@ use mira::{audio::SilentAudioPlugin, input::InputPlugin, prelude::*, time::TimeP
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let (mut folder, mut headless, mut rules) = (None, false, None);
+    let (mut folder, mut headless, mut rules, mut mcp) = (None, false, None, true);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
+            "--no-mcp" => mcp = false,
             "--rules" => rules = Some(args.next().ok_or_else(|| anyhow::anyhow!("`--rules` is followed by the file to keep them in"))?),
             _ if folder.is_none() => folder = Some(arg),
-            other => anyhow::bail!("not understood: `{other}` (a folder of scripts, `--headless`, `--rules <file>`)"),
+            other => anyhow::bail!("not understood: `{other}` (a folder of scripts, `--headless`, `--rules <file>`, `--no-mcp`)"),
         }
     }
     let Some(folder) = folder else {
@@ -48,6 +53,14 @@ fn main() -> anyhow::Result<()> {
         game.insert_resource(WindowSettings { title: folder.clone(), ..Default::default() }).add_plugins(DefaultPlugins);
     }
     game.add_plugins(PhysicsPlugin);
+    if mcp && game.mcp_address().is_none() {
+        let wanted = std::env::var("MIRA_MCP").unwrap_or_else(|_| "127.0.0.1:7880".to_owned());
+        // Another game may have the usual port; any free one will do.
+        match game.serve_mcp(&wanted).or_else(|_| game.serve_mcp("127.0.0.1:0")) {
+            Ok(address) => println!("agents can direct {folder} at http://{address}/mcp (claude mcp add --transport http mira http://{address}/mcp)"),
+            Err(err) => eprintln!("MCP is not served: {err}"),
+        }
+    }
     if std::path::Path::new(&folder).is_dir() {
         game.load_scripts(&folder)?;
     } else {

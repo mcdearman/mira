@@ -30,9 +30,23 @@ use crate::{
     transform::despawn_recursive,
 };
 
+/// The longest request line taken; a client that sends more without a newline is dropped.
+const MAX_LINE: usize = 4 * 1024 * 1024;
+/// The most answers kept for a client that isn't reading them; past this it is dropped.
+const MAX_OUTGOING: usize = 64 * 1024 * 1024;
+/// The most frames one `input` command may play over.
+const MAX_INPUT_FRAMES: u32 = 36_000;
+
 struct Client {
     stream: TcpStream,
     unread: Vec<u8>,
+    /// Answers not yet taken by the client, sent as it reads without holding up the game.
+    outgoing: Vec<u8>,
+    /// Hung up, broke the protocol, or fell too far behind: dropped once what it is owed is
+    /// sent, if it is still reading.
+    gone: bool,
+    /// Frames since it went, so one that never reads what it is owed is let go in the end.
+    gone_for: u32,
     /// What this client last knew, if it asked to be told of changes.
     watching: Option<Known>,
 }
@@ -130,6 +144,13 @@ pub struct DebugServer {
 impl DebugServer {
     fn bind(address: &str) -> std::io::Result<Self> {
         let listener = TcpListener::bind(address)?;
+        let bound = listener.local_addr()?;
+        if !bound.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("debuggers are answered on this machine only (a loopback address), not on {bound}"),
+            ));
+        }
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
@@ -146,25 +167,36 @@ impl DebugServer {
                 self.clients.push(Client {
                     stream,
                     unread: Vec::new(),
+                    outgoing: Vec::new(),
+                    gone: false,
+                    gone_for: 0,
                     watching: None,
                 });
             }
         }
         let mut requests = Vec::new();
-        let mut gone = Vec::new();
         for (index, client) in self.clients.iter_mut().enumerate() {
+            if client.gone {
+                continue;
+            }
             let mut chunk = [0u8; 4096];
             loop {
                 match client.stream.read(&mut chunk) {
                     Ok(0) => {
-                        gone.push(index);
+                        client.gone = true;
                         break;
                     }
-                    Ok(count) => client.unread.extend_from_slice(&chunk[..count]),
+                    Ok(count) => {
+                        client.unread.extend_from_slice(&chunk[..count]);
+                        if client.unread.len() > MAX_LINE + 4096 {
+                            break;
+                        }
+                    }
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                     Err(err) if err.kind() == ErrorKind::Interrupted => {}
                     Err(_) => {
-                        gone.push(index);
+                        client.gone = true;
+                        client.outgoing.clear();
                         break;
                     }
                 }
@@ -172,17 +204,25 @@ impl DebugServer {
             while let Some(end) = client.unread.iter().position(|&byte| byte == b'\n') {
                 let line: Vec<u8> = client.unread.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line).trim().to_owned();
-                if !line.is_empty() {
-                    requests.push((index, line));
+                if line.is_empty() {
+                    continue;
                 }
+                // Every request is a JSON object. Anything else (an HTTP request a web page
+                // has been made to send here, say) ends the connection before any line after
+                // it, such as a request's body, is carried out.
+                if !line.starts_with('{') {
+                    client.outgoing.extend_from_slice(b"{\"error\": \"a request is a JSON object on one line\"}\n");
+                    client.gone = true;
+                    break;
+                }
+                requests.push((index, line));
             }
-        }
-        // A client that has hung up is dropped once its last requests are answered.
-        for index in gone {
-            self.clients[index].unread.clear();
-            let _ = self.clients[index]
-                .stream
-                .shutdown(std::net::Shutdown::Read);
+            if client.gone {
+                client.unread.clear();
+            } else if client.unread.len() > MAX_LINE {
+                client.gone = true;
+                client.unread.clear();
+            }
         }
         requests
     }
@@ -191,26 +231,46 @@ impl DebugServer {
         let Some(client) = self.clients.get_mut(client) else {
             return;
         };
-        let mut bytes = line.as_bytes().to_vec();
-        bytes.push(b'\n');
-        let mut sent = 0;
-        let mut waited = 0;
-        while sent < bytes.len() {
-            match client.stream.write(&bytes[sent..]) {
-                Ok(count) => sent += count,
-                // The other end is slow to read: give it a moment, not the whole game.
-                Err(err) if err.kind() == ErrorKind::WouldBlock && waited < 200 => {
-                    waited += 1;
-                    std::thread::sleep(Duration::from_millis(1));
+        client.outgoing.extend_from_slice(line.as_bytes());
+        client.outgoing.push(b'\n');
+        if client.outgoing.len() > MAX_OUTGOING {
+            // It isn't reading what it asked for; the game won't keep it all.
+            client.outgoing.clear();
+            client.gone = true;
+        }
+    }
+
+    /// Sends each client what it can take now, never waiting for one that is slow to read.
+    fn flush(&mut self) {
+        for client in &mut self.clients {
+            while !client.outgoing.is_empty() {
+                match client.stream.write(&client.outgoing) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        client.outgoing.drain(..count);
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        client.outgoing.clear();
+                        client.gone = true;
+                    }
                 }
-                Err(err) if err.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
             }
         }
     }
 
     fn drop_closed(&mut self) {
-        self.clients.retain(|client| {
+        self.flush();
+        self.clients.retain_mut(|client| {
+            if client.gone {
+                client.gone_for += 1;
+                if client.outgoing.is_empty() || client.gone_for > 600 {
+                    let _ = client.stream.shutdown(std::net::Shutdown::Both);
+                }
+                // What it is owed goes first, if it is still taking it.
+                return !client.outgoing.is_empty() && client.gone_for <= 600;
+            }
             let mut probe = [0u8; 1];
             !matches!(client.stream.peek(&mut probe), Ok(0))
         });
@@ -644,7 +704,7 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 .field("frames")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0)
-                .max(1.0) as u32;
+                .clamp(1.0, f64::from(MAX_INPUT_FRAMES)) as u32;
             let action = match request.field("action") {
                 Some(Value::Text(action)) => action.as_str(),
                 None => "tap",
@@ -742,6 +802,9 @@ fn handle(app: &mut App, request: &Value) -> Answer {
         }
         "time_scale" => {
             let scale = number(request, "scale")? as f32;
+            if !scale.is_finite() {
+                return Err("`scale` must be a finite number".to_owned());
+            }
             app.world
                 .get_resource_mut::<Time>()
                 .ok_or("this app keeps no time")?
@@ -1932,6 +1995,112 @@ mod tests {
         );
         assert!(drawn.contains("├─ ") && drawn.contains("└─ "), "{drawn}");
         assert_eq!(signals_text(&Value::Null), "");
+    }
+
+    #[test]
+    fn a_command_in_an_http_body_is_not_carried_out() {
+        // What a web page's `fetch` to this port would send: the headers fail as JSON, and
+        // the body must not then be run as a command.
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .write_all(b"POST / HTTP/1.1
+Host: 127.0.0.1
+Content-Type: text/plain
+Content-Length: 17
+
+{\"cmd\": \"pause\"}
+")
+            .unwrap();
+        for _ in 0..50 {
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!app.world.resource::<Live>().is_paused());
+        // And the connection was let go.
+        assert!(app.debug.as_ref().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn debuggers_are_answered_on_this_machine_only() {
+        let refused = app().listen_for_debugger("0.0.0.0:0").unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_huge_time_scale_does_not_stop_the_game() {
+        let mut app = app();
+        app.world.resource_mut::<Time>().set_fixed_step(None);
+        app.update();
+        assert!(refused(&mut app, "{'cmd': 'time_scale', 'scale': 1e300}").contains("finite"));
+        ask(&mut app, "{'cmd': 'time_scale', 'scale': 1e30}");
+        for _ in 0..3 {
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let scale = app.world.resource::<Time>().scale();
+        assert!(scale.is_finite() && scale <= Time::MAX_SCALE, "{scale}");
+    }
+
+    #[test]
+    fn a_long_swipe_is_kept_to_a_bound() {
+        let mut app = app();
+        app.add_plugins(crate::input::InputPlugin);
+        app.update();
+        let started = std::time::Instant::now();
+        ask(&mut app, "{'cmd': 'input', 'touch': [0, 0], 'touch_to': [9, 0], 'frames': 1e12}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_line_with_no_end_is_not_kept_forever() {
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            let block = vec![b'x'; 1 << 20];
+            for _ in 0..(MAX_LINE >> 20) + 8 {
+                if stream.write_all(&block).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut most = 0;
+        for _ in 0..2000 {
+            app.update();
+            let server = app.debug.as_ref().unwrap();
+            most = most.max(server.clients.iter().map(|client| client.unread.len()).sum::<usize>());
+            if writer.is_finished() && server.clients.is_empty() {
+                break;
+            }
+        }
+        let _ = writer.join();
+        assert!(most <= MAX_LINE + 4096 + 4096, "{most}");
+        assert!(app.debug.as_ref().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn a_client_that_never_reads_does_not_hold_up_the_game() {
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        // Enough answers to fill the connection's buffers many times over: waiting on each
+        // once they are full, as the server once did, would take minutes.
+        let requests = "{\"cmd\": \"systems\"}
+".repeat(1000);
+        let writer = std::thread::spawn(move || {
+            let _ = stream.write_all(requests.as_bytes());
+            // Kept open, and never read.
+            std::thread::sleep(Duration::from_secs(5));
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        drop(writer);
     }
 
     #[test]

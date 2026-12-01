@@ -149,10 +149,11 @@ The agent is a program of its own that the window runs, behind a small interface
 `Editor::with_agent`. The one the app starts with is Claude Code (`agent::ClaudeCode`), run
 once for each thing asked and resuming the same conversation. It is found at `MIRA_AGENT`,
 else `~/.local/bin/claude`, else `claude` on the path. It is given mira's own tools
-(`mira_*`, served by `mira-mcp`: found at `MIRA_MCP`, else beside the app) attached to the
-game in the window, so it sees the frame, reads every entity and signal, and can pause,
-step and change the game, the same as an agent outside ([MCP.md](MCP.md)). It may also read
-the project's files.
+(`mira_*`), which the game in the window serves itself over MCP, on a port and with a token of
+its own, so it sees the frame, reads every entity and signal, and can pause, step and change
+the game, the same as an agent outside ([MCP.md](MCP.md)). It may also read the project's
+files. The tools that write or read files the game names, load code or end the game ask you
+first, as below.
 
 When it wants to do something that needs a yes from you, such as changing a file or running
 a command, the question appears in the conversation with **Allow** and **Refuse**; it waits

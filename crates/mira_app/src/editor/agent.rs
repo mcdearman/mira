@@ -65,25 +65,27 @@ impl Agent for NoAgent {
 ///
 /// Each question starts `claude` in its print mode, reading its answer as it streams; the
 /// next question resumes the same conversation. It is given one set of tools besides its
-/// own reading of files: mira's (`mira_*`, through `mira-mcp`), attached to the game running
-/// in the window, and allowed without asking. Anything else that would need a yes, such as
-/// changing a file or running a command, is put to the person at the app, who allows or
-/// refuses it in the conversation.
+/// own reading of files: mira's (`mira_*`), served by the game running in the window itself
+/// over HTTP with a token of its own. Those that only look at or play the game are allowed
+/// without asking; those that write or read files, load code or end the game
+/// ([`mira::mcp::ASKS_FIRST`]), and anything else that would need a yes, such as changing a
+/// file or running a command, are put to the person at the app, who allows or refuses it in
+/// the conversation.
 pub struct ClaudeCode {
     /// The program to run: `MIRA_AGENT`, else `~/.local/bin/claude`, else `claude`.
     program: PathBuf,
-    /// `mira-mcp`, and where the game it is to attach to is listening.
-    tools: PathBuf,
-    game: String,
+    /// Where the game serves its tools (`http://127.0.0.1:<port>/mcp`), and the token it asks
+    /// for.
+    tools: String,
+    token: String,
     /// The conversation so far, by the name Claude Code gave it.
     session: Arc<Mutex<Option<String>>>,
     running: Arc<Mutex<Option<Child>>>,
 }
 
 impl ClaudeCode {
-    /// An agent for the game listening at `game`, reaching it through the `mira-mcp` at
-    /// `tools`.
-    pub fn new(tools: impl Into<PathBuf>, game: impl Into<String>) -> Self {
+    /// An agent for the game serving MCP at `tools`, which asks for `token`.
+    pub fn new(tools: impl Into<String>, token: impl Into<String>) -> Self {
         let installed = std::env::var_os("HOME")
             .map(|home| PathBuf::from(home).join(".local/bin/claude"))
             .filter(|path| path.exists());
@@ -94,7 +96,7 @@ impl ClaudeCode {
         Self {
             program,
             tools: tools.into(),
-            game: game.into(),
+            token: token.into(),
             session: Arc::default(),
             running: Arc::default(),
         }
@@ -104,10 +106,15 @@ impl ClaudeCode {
     fn arguments(&self, asked: &str, session: Option<&str>) -> Vec<String> {
         // Written as Rust writes strings, which is how JSON writes them too.
         let servers = format!(
-            r#"{{"mcpServers": {{"mira": {{"type": "stdio", "command": {:?}, "args": ["--at", {:?}]}}}}}}"#,
-            self.tools.to_string_lossy(),
-            self.game,
+            r#"{{"mcpServers": {{"mira": {{"type": "http", "url": {:?}, "headers": {{"Authorization": {:?}}}}}}}}}"#,
+            self.tools,
+            format!("Bearer {}", self.token),
         );
+        let unasked: Vec<String> = mira::mcp::tools_used_unasked(false)
+            .iter()
+            .map(|tool| format!("mcp__mira__{tool}"))
+            .collect();
+        let unasked = unasked.join(",");
         let mut arguments: Vec<String> = [
             "-p",
             asked,
@@ -119,7 +126,7 @@ impl ClaudeCode {
             &servers,
             "--strict-mcp-config",
             "--allowedTools",
-            "mcp__mira",
+            &unasked,
             // Whatever else it wants leave for (changing a file, running a command) it asks
             // through mira's own tool, which puts the question to the person at the app.
             "--permission-prompt-tool",
@@ -487,22 +494,47 @@ mod tests {
 
     #[test]
     fn it_is_run_with_the_games_tools_and_goes_on_with_the_same_conversation() {
-        let agent = ClaudeCode::new("/opt/mira/mira-mcp", "127.0.0.1:7878");
+        let agent = ClaudeCode::new("http://127.0.0.1:7880/mcp", "s3cret");
         let first = agent.arguments("What is on screen?", None);
         assert_eq!(first[..2], ["-p", "What is on screen?"]);
         let servers = &first[first.iter().position(|arg| arg == "--mcp-config").unwrap() + 1];
         let servers = json::parse(servers).expect("the servers are JSON");
+        assert_eq!(servers.get_path("mcpServers.mira.type"), Some(&Value::Text("http".into())));
         assert_eq!(
-            servers.get_path("mcpServers.mira.command"),
-            Some(&Value::Text("/opt/mira/mira-mcp".into()))
+            servers.get_path("mcpServers.mira.url"),
+            Some(&Value::Text("http://127.0.0.1:7880/mcp".into()))
         );
         assert_eq!(
-            servers.get_path("mcpServers.mira.args.1"),
-            Some(&Value::Text("127.0.0.1:7878".into()))
+            servers.get_path("mcpServers.mira.headers.Authorization"),
+            Some(&Value::Text("Bearer s3cret".into()))
         );
-        assert!(first.contains(&"mcp__mira".to_owned()) && !first.contains(&"--resume".to_owned()));
+        assert!(!first.contains(&"--resume".to_owned()));
         let next = agent.arguments("And now?", Some("abc"));
         assert_eq!(next[next.len() - 2..], ["--resume", "abc"]);
+    }
+
+    /// Tools that write or read files, load code or end the game are not allowed unasked: an
+    /// agent talked into using one (by words hidden in a script it reads, say) is stopped at
+    /// the person's yes or no.
+    #[test]
+    fn tools_that_touch_files_or_end_the_game_need_a_yes() {
+        let arguments = ClaudeCode::new("http://127.0.0.1:1/mcp", "t").arguments("hi", None);
+        let allowed = &arguments[arguments.iter().position(|arg| arg == "--allowedTools").unwrap() + 1];
+        let allowed: Vec<&str> = allowed.split(',').collect();
+        assert!(allowed.contains(&"mcp__mira__mira_status"));
+        assert!(allowed.contains(&"mcp__mira__mira_screenshot"));
+        for tool in [
+            "mcp__mira",
+            "mcp__mira__mira_launch",
+            "mcp__mira__mira_save_scene",
+            "mcp__mira__mira_signals_save",
+            "mcp__mira__mira_signals_load",
+            "mcp__mira__mira_reload_plugins",
+            "mcp__mira__mira_approve",
+            "mcp__mira__mira_quit",
+        ] {
+            assert!(!allowed.contains(&tool), "{tool} is allowed unasked");
+        }
     }
 
     /// A stand-in for the agent's program: a script that says what the real one would.
@@ -525,7 +557,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"x","sessio
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut agent = ClaudeCode::new("mira-mcp", "127.0.0.1:1");
+        let mut agent = ClaudeCode::new("http://127.0.0.1:1/mcp", "t");
         agent.program = script;
         let ask = |agent: &mut ClaudeCode, asked: &str, wait_for: usize| {
             let (send, heard) = std::sync::mpsc::channel();

@@ -14,6 +14,7 @@ pub mod input;
 pub mod live;
 pub mod logging;
 pub mod mcp;
+pub mod mcp_http;
 pub mod nav;
 pub mod physics;
 pub mod plugin;

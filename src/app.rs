@@ -77,6 +77,7 @@ pub struct App {
     schedules: HashMap<Stage, Schedule>,
     started: bool,
     pub(crate) debug: Option<crate::remote::DebugServer>,
+    pub(crate) mcp: Option<crate::mcp_http::McpEndpoint>,
     // Last, so it is dropped last: the world's values may have destructors in plugin code.
     pub(crate) native: NativePlugins,
 }
@@ -94,6 +95,7 @@ impl App {
             schedules: HashMap::new(),
             started: false,
             debug: None,
+            mcp: None,
             native: NativePlugins::default(),
         };
         app.add_event::<AppExit>();
@@ -217,6 +219,7 @@ impl App {
         self.startup();
         self.check_native_plugins();
         self.serve_debuggers();
+        self.answer_mcp();
         let started = std::time::Instant::now();
         self.world
             .resource_mut::<crate::live::FrameStats>()
@@ -374,5 +377,6 @@ impl Plugin for DefaultPlugins {
             .add_plugins(crate::audio::AudioPlugin)
             .add_plugins(crate::nav::NavPlugin);
         app.listen_for_debugger_from_env();
+        app.serve_mcp_from_env();
     }
 }
