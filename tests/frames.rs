@@ -197,6 +197,43 @@ fn the_sacred_sites_look_as_they_did() {
     let _ = std::fs::remove_file(scratch);
 }
 
+/// A picture from a viewpoint of the agent's choosing is taken with a camera of its own: it
+/// is the size asked for, shows something, and is not the window's view, which stays as it
+/// was.
+#[test]
+fn a_picture_is_taken_from_any_viewpoint() {
+    if !asked_for() {
+        return;
+    }
+    let scene = Scene::start("sacred_sites");
+    let scratch = std::env::temp_dir().join(format!("mira-frame-view-{}.png", std::process::id()));
+    let before = scene.frame_after(30, &scratch);
+    let from_above = std::env::temp_dir().join(format!("mira-frame-from-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&from_above);
+    let request = format!(
+        r#"{{"cmd": "screenshot_from", "path": {:?}, "from": [40, 60, 40], "at": [0, 0, 0], "width": 320, "height": 180}}"#,
+        from_above.to_string_lossy()
+    );
+    scene.ask(&request).expect("a picture from above");
+    // Drawn a few frames first; the game is paused, and still draws.
+    let started = Instant::now();
+    let picture = loop {
+        std::thread::sleep(Duration::from_millis(200));
+        if let Ok(picture) = image::open(&from_above) {
+            break picture.to_rgba8();
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no picture was saved to {}", from_above.display());
+    };
+    assert_eq!(picture.dimensions(), (320, 180));
+    let first = picture.get_pixel(0, 0);
+    assert!(picture.pixels().any(|pixel| pixel != first), "a picture of something");
+    // The window's own view is as it was: its size, not the picture's.
+    let after = scene.frame_after(1, &scratch);
+    assert_eq!(after.dimensions(), before.dimensions());
+    let _ = std::fs::remove_file(&scratch);
+    let _ = std::fs::remove_file(&from_above);
+}
+
 /// How many instances the card holds, once it has stopped at `wanted` or time is up.
 fn instances(scene: &Scene, wanted: i64) -> i64 {
     let started = Instant::now();

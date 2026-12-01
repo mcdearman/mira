@@ -287,8 +287,10 @@ impl App {
             }
             self.run_stage(stage);
         }
-        // Cameras that draw into pictures of their own, now that the frame is drawn.
+        // Cameras that draw into pictures of their own, now that the frame is drawn; and the
+        // pictures asked for from a viewpoint, once theirs have settled.
         crate::render::draw_extra_views(self);
+        crate::render::take_view_shots(self);
     }
 
     /// Settles whether events sent before this frame are let go of now. An event is kept for

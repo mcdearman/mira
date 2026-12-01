@@ -1280,6 +1280,38 @@ fn a_querys_work_is_shared_between_threads_and_all_of_it_is_done() {
     assert_eq!(small.query::<&Pos>().iter().map(|pos| pos.0).sum::<i32>(), 15);
 }
 
+/// A panic in a share of a query's work done on a worker is reported with where it happened
+/// and its stack, as one on the system's own thread is.
+#[test]
+fn a_panic_on_a_worker_keeps_where_it_happened() {
+    if super::pool::Pool::global().workers() == 0 || cfg!(miri) {
+        return;
+    }
+    let mut world = World::new();
+    for i in 0..20_000 {
+        world.spawn(Pos(i));
+    }
+    let mut found = None;
+    // Which share a worker takes is up to the threads: tried until one does.
+    for _ in 0..20 {
+        let caught = super::guard::catch(|| {
+            world.query::<&Pos>().par_for_each(|_| {
+                if std::thread::current().name().is_some_and(|name| name.starts_with("mira worker")) {
+                    panic!("a share went wrong");
+                }
+            });
+        });
+        if let Err(caught) = caught {
+            found = Some(caught);
+            break;
+        }
+    }
+    let caught = found.expect("a worker took a share");
+    assert_eq!(caught.message, "a share went wrong");
+    assert!(caught.location.contains("tests.rs"), "where: {:?}", caught.location);
+    assert!(!caught.stack.is_empty());
+}
+
 /// Systems that run side by side may each share out a query of their own.
 #[test]
 fn systems_running_side_by_side_each_share_out_their_own_query() {

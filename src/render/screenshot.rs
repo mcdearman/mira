@@ -41,7 +41,7 @@ pub(crate) fn copy_to_buffer(
     encoder: &mut wgpu::CommandEncoder,
     texture: &wgpu::Texture,
 ) -> Option<Readback> {
-    if !gpu.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+    if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
         log::warn!("screenshots aren't supported on this surface");
         return None;
     }

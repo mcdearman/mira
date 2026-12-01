@@ -52,14 +52,14 @@ struct Client {
 }
 
 /// The state a watching client has been told of, to tell it only what is new.
-struct Known {
+pub(crate) struct Known {
     failures: usize,
     paused: bool,
     signals: Vec<(String, Signal)>,
 }
 
 impl Known {
-    fn of(app: &App) -> Self {
+    pub(crate) fn of(app: &App) -> Self {
         let live = app.world.resource::<Live>();
         Self {
             failures: live.failures().len(),
@@ -78,7 +78,7 @@ impl Known {
     }
 
     /// What has happened since this was last brought up to date, oldest first.
-    fn news(&mut self, app: &App) -> Vec<Value> {
+    pub(crate) fn news(&mut self, app: &App) -> Vec<Value> {
         let now = Self::of(app);
         let mut news = Vec::new();
         let event = |kind: &str, mut fields: Vec<(&'static str, Value)>| {
@@ -1097,6 +1097,23 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             // The frame after this request is the one saved.
             Ok(map([("path", Value::Text(path.to_owned()))]))
         }
+        "screenshot_from" => {
+            // A picture from anywhere, with a camera of its own: the window's view stays.
+            let path = text(request, "path")?.to_owned();
+            let point = |key: &str| -> Result<glam::Vec3, String> {
+                match request.field(key) {
+                    Some(Value::List(xyz)) if xyz.len() == 3 => {
+                        let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or(format!("`{key}` is three numbers"));
+                        Ok(glam::Vec3::new(n(0)?, n(1)?, n(2)?))
+                    }
+                    _ => Err(format!("this command needs `{key}`, three numbers")),
+                }
+            };
+            let (from, at) = (point("from")?, point("at")?);
+            let size = |key: &str, default: u32| request.field(key).and_then(Value::as_f64).map_or(default, |n| n.clamp(16.0, 8192.0) as u32);
+            app.shoot_from(path.clone(), from, at, (size("width", 1280), size("height", 720)))?;
+            Ok(map([("path", Value::Text(path))]))
+        }
         "entities" => {
             // Entities by what they have, optionally only those with one component.
             let with = match request.field("with") {
@@ -1238,6 +1255,57 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                     Ok(Value::Bool(true))
                 }),
             }
+        }
+        "scripts" => {
+            // The game's scripts, as the engine keeps them built, and the plugins loaded.
+            let scripts = app
+                .scripts()
+                .map(|(source, problem, building)| {
+                    map([
+                        ("script", Value::Text(source.display().to_string())),
+                        ("builds", Value::Bool(problem.is_none())),
+                        ("building", Value::Bool(building)),
+                        ("problem", problem.map_or(Value::Null, |said| Value::Text(said.to_owned()))),
+                    ])
+                })
+                .collect();
+            let plugins = app
+                .native_plugins()
+                .loaded()
+                .map(|(name, generation)| map([("plugin", Value::Text(name.to_owned())), ("loads", Value::Int(i64::from(generation)))]))
+                .collect();
+            Ok(map([("scripts", Value::List(scripts)), ("plugins", Value::List(plugins))]))
+        }
+        "spawn_prefab" => {
+            // An instance of a prefab, at a place: built from the prefab's file the next frame.
+            let name = text(request, "prefab")?.to_owned();
+            let at = match request.field("at") {
+                Some(Value::List(xyz)) if xyz.len() == 3 => {
+                    let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or("`at` is three numbers");
+                    glam::Vec3::new(n(0)?, n(1)?, n(2)?)
+                }
+                None => glam::Vec3::ZERO,
+                Some(_) => return Err("`at` is three numbers".to_owned()),
+            };
+            if !app.world.contains_resource::<crate::prefab::Prefabs>() {
+                return Err("this game has no prefabs (no PrefabPlugin)".to_owned());
+            }
+            let entity = app
+                .world
+                .spawn((crate::transform::Transform::from_translation(at), crate::prefab::PrefabInstance::new(name)));
+            Ok(Value::Int(entity.to_bits() as i64))
+        }
+        "load_scene" => {
+            // A scene file's entities put into the world, beside what is there.
+            let path = text(request, "path")?;
+            let scene = Scene::load(path).map_err(|err| format!("{err:#}"))?;
+            with_registry(app, |world, registry| {
+                let spawned = scene.spawn(world, registry);
+                Ok(map([
+                    ("entities", Value::List(spawned.entities.iter().map(|entity| Value::Int(entity.to_bits() as i64)).collect())),
+                    ("left_out", Value::List(spawned.skipped.into_iter().map(Value::Text).collect())),
+                ]))
+            })
         }
         "save_scene" => {
             let path = text(request, "path")?;
@@ -1995,6 +2063,49 @@ mod tests {
         );
         assert!(drawn.contains("├─ ") && drawn.contains("└─ "), "{drawn}");
         assert_eq!(signals_text(&Value::Null), "");
+    }
+
+    /// A picture from a viewpoint is refused, saying why, by a game that draws nothing, or
+    /// asked for from nowhere in particular.
+    #[test]
+    fn a_picture_from_a_viewpoint_says_why_it_cant_be() {
+        let mut app = app();
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5, 5], 'at': [0, 0, 0]}").contains("draws nothing"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5], 'at': [0, 0, 0]}").contains("three numbers"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'at': [0, 0, 0]}").contains("`from`"));
+    }
+
+    /// An agent puts a scene file into the world, places a prefab, and reads how the game's
+    /// scripts stand.
+    #[test]
+    fn scenes_prefabs_and_scripts_are_reached() {
+        use crate::prefab::{PrefabInstance, Prefabs};
+        let mut app = app();
+        app.register_type::<crate::transform::Name>();
+        let file = std::env::temp_dir().join(format!("mira-load-scene-{}.json", std::process::id()));
+        std::fs::write(
+            &file,
+            r#"{"version": 1, "entities": [{"id": 1, "components": {"mira.Name": "Crate", "mira.Transform": {"translation": [1, 2, 3], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}}, {"id": 2, "components": {"game.Unknown": 1}}]}"#,
+        )
+        .unwrap();
+        let before = app.world.entity_count();
+        let loaded = ask(&mut app, &format!("{{'cmd': 'load_scene', 'path': '{}'}}", file.display().to_string().replace('\\', "/")));
+        assert_eq!(app.world.entity_count(), before + 2);
+        assert!(matches!(loaded.field("entities"), Some(Value::List(made)) if made.len() == 2));
+        assert!(matches!(loaded.field("left_out"), Some(Value::List(left)) if left.len() == 1), "{loaded:?}");
+        assert!(refused(&mut app, "{'cmd': 'load_scene', 'path': 'no/such/scene.json'}").contains("no/such"));
+        let _ = std::fs::remove_file(&file);
+
+        app.init_resource::<Prefabs>();
+        let placed = ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/crate.json', 'at': [4, 0, 2]}");
+        let entity = Entity::from_bits(placed.as_f64().unwrap() as u64);
+        assert_eq!(app.world.get::<PrefabInstance>(entity).map(|instance| instance.prefab.as_str()), Some("prefabs/crate.json"));
+        assert_eq!(app.world.get::<Transform>(entity).unwrap().translation, glam::Vec3::new(4.0, 0.0, 2.0));
+        assert!(refused(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'x', 'at': [1, 2]}").contains("three numbers"));
+
+        let scripts = ask(&mut app, "{'cmd': 'scripts'}");
+        assert_eq!(scripts.field("scripts"), Some(&Value::List(Vec::new())));
+        assert_eq!(scripts.field("plugins"), Some(&Value::List(Vec::new())));
     }
 
     #[test]

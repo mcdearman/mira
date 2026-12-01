@@ -468,7 +468,7 @@ fun dunk_setup (s : Int) (user : Int) : () ! Process =
 
   -- The record so far, and what the keys do.
   let saved = (match M.readGameText sys game "record.txt" with | Just text -> text | None -> "0 0") in
-  let numbers = map (\part -> match S.toInt part with | Just n -> n | None -> 0) (S.split saved " ") in
+  let numbers = map (\part -> match S.toInt part with | Just n -> n | None -> 0) (S.split " " (S.trim saved)) in
   let r1 = seti sys winsI (V.getOr 0 numbers 0) in
   let r2 = seti sys lossesI (V.getOr 0 numbers 1) in
   let h = V.forEach (\line -> let (row, size, words) = line in write sys 3 (0.0 -. 14.4, toFloat row *. 0.9 -. 6.0) size words)
@@ -582,6 +582,8 @@ fun dunk_play (s : Int) (user : Int) : () ! Process =
   let u7 = M.setSignalNumber sys "dunk.theirs" (toFloat (geti sys theirsI)) in
   let u8 = M.setSignalNumber sys "dunk.phase" (toFloat (geti sys phaseI)) in
   let u9 = M.setSignalNumber sys "dunk.games" (toFloat (geti sys gamesI)) in
+  let u10 = M.setSignalNumber sys "dunk.wins" (toFloat (geti sys winsI)) in
+  let u11 = M.setSignalNumber sys "dunk.losses" (toFloat (geti sys lossesI)) in
   M.setSignalNumber sys "dunk.handler" (toFloat (geti sys handlerI))
 
 -- Moves on to a phase, for so many seconds.

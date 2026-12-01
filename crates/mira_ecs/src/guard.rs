@@ -113,6 +113,16 @@ fn message_of(payload: &(dyn Any + Send)) -> String {
     }
 }
 
+/// Raises again, on this thread, a panic caught on another (a worker that was doing a share of
+/// a query's work): with where it happened and its stack, as if it had happened here.
+pub(crate) fn rethrow(caught: Caught) -> ! {
+    if !active() {
+        std::panic::resume_unwind(Box::new(caught.message));
+    }
+    SEEN.with(|seen| *seen.borrow_mut() = Some((caught.location, caught.stack)));
+    std::panic::resume_unwind(Box::new(caught.message))
+}
+
 /// Fails the system that is running, as a panic would, with a message and a stack that came
 /// from somewhere a panic can't cross: code in a plugin. Outside [`catch`] this is a panic.
 pub fn raise(message: String, stack: String) -> ! {

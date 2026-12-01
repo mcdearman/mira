@@ -680,3 +680,49 @@ fn a_viewer_very_far_away_or_nowhere_is_no_overflow() {
         app.update();
     }
 }
+
+/// Blocks at the top of the highest chunks have their tops drawn: above them is sky, not a
+/// chunk still to come.
+#[test]
+fn the_tops_of_the_highest_blocks_are_drawn() {
+    let (registry, stone) = registry();
+    let mut world = VoxelWorld::default();
+    for z in -1..=1 {
+        for x in -1..=1 {
+            world.insert_chunk(IVec3::new(x, 0, z), ChunkData::default());
+        }
+    }
+    let top = IVec3::new(5, CHUNK_SIZE - 1, 5);
+    world.set_block(top, stone);
+    let ups = |mesh: &ChunkMesh| {
+        mesh.indices
+            .chunks(3)
+            .filter(|tri| FACES[(mesh.vertices[tri[0] as usize].packed & 7) as usize].0 == IVec3::Y)
+            .count()
+    };
+    let unbounded = mesh_chunk(&PaddedChunk::capture(&world, IVec3::ZERO), &registry, IVec3::ZERO);
+    assert_eq!(ups(&unbounded), 0, "with chunks above to come, the top waits for them");
+    let under_the_sky = mesh_chunk(&PaddedChunk::capture_under(&world, IVec3::ZERO, Some(0)), &registry, IVec3::ZERO);
+    assert_eq!(ups(&under_the_sky), 2, "the top of the highest block is drawn");
+}
+
+/// A chunk the game takes out itself has its mesh taken out with it: none is left drawn.
+#[test]
+fn a_chunk_the_game_removes_takes_its_mesh_with_it() {
+    let (mut app, _) = streaming_app(|_| ChunkData::default());
+    app.world.resource_mut::<ChunkStreaming>().drawn = true;
+    run_until_world(&mut app, "the chunks near the viewer", |world| world.contains_chunk(IVec3::ZERO) && world.contains_chunk(IVec3::X));
+    // Its mesh is made and waits to be drawn (no renderer takes it here).
+    for _ in 0..200 {
+        app.update();
+        if app.world.resource::<ChunkStreaming>().uploads.iter().any(|(chunk, _)| *chunk == IVec3::ZERO) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    app.world.resource_mut::<VoxelWorld>().remove_chunk(IVec3::ZERO);
+    app.update();
+    let streaming = app.world.resource::<ChunkStreaming>();
+    assert!(streaming.removals.contains(&IVec3::ZERO), "the renderer is told");
+    assert!(!streaming.uploads.iter().any(|(chunk, _)| *chunk == IVec3::ZERO), "its old mesh is not drawn after");
+}

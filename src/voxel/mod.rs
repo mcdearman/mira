@@ -175,11 +175,13 @@ fn prepare_chunks(
     mut renderer: ResMut<VoxelRenderer>,
 ) {
     if !streaming.uploads.is_empty() || !streaming.removals.is_empty() {
-        for (chunk, mesh) in streaming.uploads.drain(..) {
-            renderer.upload(&gpu, chunk, &mesh);
-        }
+        // What went first: a mesh waiting to be drawn is always newer than a removal of its
+        // chunk (one from before it was taken out is dropped then).
         for chunk in streaming.removals.drain(..) {
             renderer.remove(chunk);
+        }
+        for (chunk, mesh) in streaming.uploads.drain(..) {
+            renderer.upload(&gpu, chunk, &mesh);
         }
     }
     renderer.cull(frame.view_proj);

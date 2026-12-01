@@ -22,6 +22,9 @@ pub struct VoxelWorld {
     /// Edited chunks that aren't loaded, waiting for a viewer to come back. Never holds a
     /// chunk that is also in `chunks`.
     unloaded_edits: HashMap<IVec3, Runs>,
+    /// Chunks taken out since the renderer was last told, by streaming or by the game: their
+    /// meshes go too.
+    pub(crate) gone: Vec<IVec3>,
 }
 
 /// What a ray hit.
@@ -109,7 +112,11 @@ impl VoxelWorld {
     pub fn remove_chunk(&mut self, chunk: IVec3) -> Option<ChunkData> {
         self.dirty.remove(&chunk);
         self.edited.remove(&chunk);
-        self.chunks.remove(&chunk)
+        let removed = self.chunks.remove(&chunk);
+        if removed.is_some() {
+            self.gone.push(chunk);
+        }
+        removed
     }
 
     /// Drops a chunk nobody is near. An edited chunk is kept in run-length form and comes
@@ -120,6 +127,7 @@ impl VoxelWorld {
         let Some(data) = self.chunks.remove(&chunk) else {
             return false;
         };
+        self.gone.push(chunk);
         if self.edited.remove(&chunk) {
             self.unloaded_edits.insert(chunk, data.to_runs());
         }
