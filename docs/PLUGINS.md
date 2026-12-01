@@ -383,6 +383,30 @@ that built.
 From Rust it is `app.load_scripts("folder")`, or `app.load_script("One.mw")`;
 `app.script_problems()` gives the scripts that do not build as they stand.
 
+### Giving the game to someone
+
+A game of scripts is packaged into a folder that plays it on a machine with no compiler:
+
+```
+cargo build --release --bin mira-play
+target/release/mira-play examples/retro_dunk --package retro-dunk
+retro-dunk/retro-dunk          # retro-dunk.exe on Windows: the game
+```
+
+Each script is built once, and the folder gets the built scripts (`plugins/`), the game's
+other files as they were laid out beside its scripts, a copy of `mira-play` named after the
+game, and `mira-game.json`, which says what the game is called and which plugins to load.
+That copy, run with no folder, plays the game beside it: it loads the plugins as they are,
+reads the game's files from its own folder, and builds, reloads and listens for nothing
+(`MIRA_DEBUG` and `MIRA_MCP` still open it to a debugger or an agent). The package is made
+for the system it is made on. Meadow scripts package everywhere; Haskell ones, whose plugins
+need GHC's runtime beside them on Linux and macOS, only on Windows so far. Packaging into a
+folder that has other things in it is refused, not overwritten; one made before is replaced.
+From Rust it is `mira::package::package(folder, out, player)` and `app.load_package(...)`.
+
+Phones are packaged by the Android and iOS workflows, which build the scripts ahead of time
+for them ([ANDROID.md](ANDROID.md), [IOS.md](IOS.md)).
+
 ### Built by hand
 
 A script can also be built with the shell script, which does the same: it links the module

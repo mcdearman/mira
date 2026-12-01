@@ -2043,6 +2043,44 @@ fun counter_step (s : Int) (user : Int) : () ! Process =
 
 /// Whether Meadow scripts can be built here: MeadowBoot is found, as the engine looks for it.
 /// Without it the Meadow tests are skipped, loudly.
+/// A game of scripts packaged to give away: its script built once into the package with its
+/// files and the program, and played from the package with nothing built.
+#[test]
+fn a_game_of_scripts_is_packaged_and_played_from_the_package() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("package");
+    let game = workspace.dir.join("tiny_game");
+    std::fs::create_dir_all(game.join("levels")).unwrap();
+    std::fs::write(game.join("Counter.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    std::fs::write(game.join("levels").join("one.txt"), "the first level").unwrap();
+    let player = workspace.dir.join("player.bin");
+    std::fs::write(&player, "the program that plays it").unwrap();
+
+    let out = workspace.dir.join("given-away");
+    let packaged = crate::package::package(&game, &out, &player).unwrap();
+    assert_eq!(packaged.manifest.title, "tiny-game");
+    assert_eq!(packaged.manifest.plugins, [library_file_name("counter")]);
+    assert_eq!(packaged.files, 1);
+    assert_eq!(std::fs::read_to_string(out.join("levels").join("one.txt")).unwrap(), "the first level");
+    assert!(!out.join("Counter.mw").exists(), "the scripts stay behind");
+    assert!(packaged.program.starts_with(&out) && packaged.program.exists());
+    let manifest = crate::package::Manifest::read(&std::fs::read_to_string(out.join(crate::package::MANIFEST)).unwrap()).unwrap();
+    assert_eq!(manifest, packaged.manifest);
+
+    // Played from the package, with the scripts' folder gone.
+    std::fs::remove_dir_all(&game).unwrap();
+    let mut app = app();
+    let entity = app.world.spawn(Transform::IDENTITY);
+    app.load_package(&out, &manifest).unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(position(&app, entity).x, 3.0);
+    assert!(app.script_problems().next().is_none() && !app.scripts_building());
+}
+
 fn have_meadowboot() -> bool {
     let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| PathBuf::from("meadowboot"), PathBuf::from);
     if Command::new(boot).arg("--version").output().is_ok() {
