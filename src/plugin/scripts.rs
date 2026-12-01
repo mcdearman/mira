@@ -216,7 +216,17 @@ impl App {
             .filter(|path| path.extension().is_some_and(|ends| ends == "hs" || ends == "mw"))
             .collect();
         sources.sort();
+        let mut names = std::collections::HashSet::new();
         for source in sources {
+            // Two scripts of one name (`Chase.hs` and `chase.mw`) would be built into one
+            // plugin: the second is told of, not loaded over the first.
+            let name = source.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_lowercase();
+            if !names.insert(name.clone()) {
+                let said = format!("another script in the folder is also called `{name}`; plugins are named after their scripts, so rename one");
+                log::error!("{}: {said}", source.display());
+                self.native.scripts.push(Script { name, built: stamp(&source), source, out: folder.join(".mira").join("build"), building: None, problem: Some(said) });
+                continue;
+            }
             self.load_script(source)?;
         }
         Ok(self)
@@ -230,8 +240,13 @@ impl App {
         let out = source.parent().unwrap_or(Path::new(".")).join(".mira").join("build");
         let mut script = Script { name, built: stamp(&source), source, out, building: None, problem: None };
         match build(&script.name, &script.source, &script.out) {
+            // One that builds and won't load (it exports nothing to load, say) is a problem
+            // with that script, as one that doesn't build is: the game goes on without it.
             Ok(library) => {
-                self.load_native_plugin(&library)?;
+                if let Err(err) = self.load_native_plugin(&library) {
+                    log::error!("the script {} was built and does not load: {err:#}", script.source.display());
+                    script.problem = Some(format!("it was built, and does not load: {err:#}"));
+                }
             }
             Err(said) => {
                 log::error!("the script {} does not build:\n{said}", script.source.display());

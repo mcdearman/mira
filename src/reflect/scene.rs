@@ -363,10 +363,25 @@ impl Scene {
     }
 
     /// Writes the scene to a file as JSON.
+    /// Writes the scene to a JSON file: beside it first, then put in its place whole, so a save
+    /// cut short (a full disk, a crash) leaves the file there as it was.
     pub fn save(&self, path: impl AsRef<std::path::Path>) -> anyhow::Result<()> {
+        use std::io::Write;
         let path = path.as_ref();
-        std::fs::write(path, self.to_json())
-            .map_err(|err| anyhow::anyhow!("can't write {}: {err}", path.display()))
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(".writing");
+        let beside = std::path::PathBuf::from(beside);
+        let written = (|| {
+            let mut file = std::fs::File::create(&beside)?;
+            file.write_all(self.to_json().as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&beside, path)
+        })();
+        written.map_err(|err| {
+            let _ = std::fs::remove_file(&beside);
+            anyhow::anyhow!("can't write {}: {err}", path.display())
+        })
     }
 
     /// Reads a scene from a JSON file.

@@ -465,6 +465,12 @@ pub struct Editor {
     changed_at: Option<Instant>,
     /// Where the scene is kept, and what the bar last had to say about it.
     scene: std::path::PathBuf,
+    /// Whether this app has saved to `scene` itself: a file there it neither opened whole nor
+    /// made is not saved over.
+    saved_scene: bool,
+    /// The prefab file each entity was saved as here: saving it again updates that file, and
+    /// another entity of the same name gets a file of its own.
+    prefab_files: std::collections::HashMap<Entity, std::path::PathBuf>,
     told: String,
     /// The entity whose name is being typed in the tree, and what has been typed.
     naming: Option<(Entity, String)>,
@@ -535,6 +541,8 @@ impl Editor {
             joins: false,
             changed_at: None,
             scene: "scene.json".into(),
+            saved_scene: false,
+            prefab_files: std::collections::HashMap::new(),
             told: String::new(),
             naming: None,
             graph: Default::default(),
@@ -567,7 +575,19 @@ impl Editor {
     /// Says where the scene is kept: what Save writes.
     pub fn with_scene(mut self, scene: impl Into<std::path::PathBuf>) -> Self {
         self.scene = scene.into();
+        self.saved_scene = false;
         self
+    }
+
+    /// Why the scene file must not be saved over, if it mustn't.
+    fn why_not_save_over(&self) -> Option<String> {
+        if self.saved_scene || !self.scene.exists() {
+            return None;
+        }
+        match self.game.world.get_resource::<OpenedScene>() {
+            Some(opened) if opened.path == self.scene => opened.problem.clone(),
+            _ => Some("it was not opened here".to_owned()),
+        }
     }
 
     /// A component of an entity as plain data, if it has it.
@@ -638,7 +658,12 @@ impl Editor {
         let world = &self.game.world;
         let mut kept = Vec::new();
         let mut next = vec![entity];
+        // Each once, should the hierarchy have a circle in it.
+        let mut been = std::collections::HashSet::new();
         while let Some(entity) = next.pop() {
+            if !been.insert(entity) {
+                continue;
+            }
             let mut parts = vec![(WAS.to_owned(), Value::Entity(entity.to_bits()))];
             if let Some(registry) = world.get_resource::<TypeRegistry>() {
                 for kind in registry.iter() {
@@ -918,13 +943,26 @@ impl Editor {
                 }
             })
             .collect();
+        let file = if file.trim_matches('-').is_empty() { format!("entity-{}", entity.index()) } else { file };
         let folder = self.assets_root().join("prefabs");
-        let path = folder.join(format!("{file}.json"));
+        // The file it was saved as before; else the first of its name not taken already, so
+        // that another prefab is never saved over.
+        let path = match self.prefab_files.get(&entity) {
+            Some(path) => path.clone(),
+            None => (1..)
+                .map(|n| folder.join(if n == 1 { format!("{file}.json") } else { format!("{file}-{n}.json") }))
+                .find(|path| !path.exists())
+                .expect("a free name"),
+        };
         let saved = std::fs::create_dir_all(&folder)
             .map_err(anyhow::Error::from)
             .and_then(|()| Scene::capture_tree(world, registry, entity).save(&path));
+        let shown = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         self.told = match saved {
-            Ok(()) => format!("saved prefabs/{file}.json"),
+            Ok(()) => {
+                self.prefab_files.insert(entity, path.clone());
+                format!("saved prefabs/{shown}")
+            }
             Err(why) => format!("not saved: {why}"),
         };
         if self.files.is_some() {
@@ -934,7 +972,32 @@ impl Editor {
 
     /// Changes a component of an entity, and remembers it so that it can be taken back.
     fn change(&mut self, entity: Entity, component: &str, path: Vec<String>, to: Option<Value>) {
+        // An entity is never put inside itself, or inside what is inside it: the hierarchy
+        // would be a circle, which nothing could walk to its end.
+        if let (true, Some(Value::Entity(bits))) = (component == "mira.Parent", &to) {
+            if self.is_within(Entity::from_bits(*bits), entity) {
+                self.told = "an entity can't be put inside itself, or inside what is inside it".to_owned();
+                return;
+            }
+        }
         self.change_of(Some(entity), component, path, to);
+    }
+
+    /// Whether `place` is `entity` or somewhere inside it.
+    fn is_within(&self, place: Entity, entity: Entity) -> bool {
+        let world = &self.game.world;
+        let mut at = place;
+        // Bounded, in case the hierarchy already has a circle in it.
+        for _ in 0..4096 {
+            if at == entity {
+                return true;
+            }
+            match world.get::<Parent>(at) {
+                Some(parent) => at = parent.0,
+                None => return false,
+            }
+        }
+        true
     }
 
     /// Changes a component of an entity, or a setting, and remembers it so that it can be
@@ -2543,14 +2606,26 @@ impl App for Editor {
                 }
             }
             Message::Save => {
+                // A file this app didn't open whole, or make, is not saved over: what it has
+                // that the world doesn't (parts that didn't load, a level never opened) would
+                // be lost. The scene is saved beside it instead.
+                let held_back = self.why_not_save_over();
+                let to = match &held_back {
+                    Some(_) => beside(&self.scene),
+                    None => self.scene.clone(),
+                };
                 let world = &self.game.world;
                 let saved = match world.get_resource::<TypeRegistry>() {
-                    Some(registry) => Scene::capture(world, registry).save(&self.scene),
+                    Some(registry) => Scene::capture(world, registry).save(&to),
                     None => Err(anyhow::anyhow!("the game has nothing registered to save")),
                 };
-                self.told = match saved {
-                    Ok(()) => format!("saved {}", self.scene.display()),
-                    Err(why) => format!("not saved: {why}"),
+                self.told = match (saved, held_back) {
+                    (Ok(()), None) => {
+                        self.saved_scene = true;
+                        format!("saved {}", to.display())
+                    }
+                    (Ok(()), Some(why)) => format!("saved {} and not over {}: {why}", to.display(), self.scene.display()),
+                    (Err(why), _) => format!("not saved: {why}"),
                 };
             }
             Message::Naming(edit) => match edit {
@@ -2755,6 +2830,41 @@ impl App for Editor {
         self.desktop
             .with_settings(whole, "mira Settings", Message::Desktop, vec![])
     }
+}
+
+/// The scene file the game was opened from, and what kept it from being opened whole, if
+/// anything did: parts that could not be loaded (components no plugin registered), or a file
+/// that could not be read. The engine app won't save over such a file.
+pub struct OpenedScene {
+    pub path: std::path::PathBuf,
+    pub problem: Option<String>,
+}
+
+/// Opens a scene file into the world, and records how that went as [`OpenedScene`].
+pub fn open_scene(world: &mut mira::ecs::World, path: &std::path::Path) {
+    let problem = match Scene::load(path) {
+        Ok(scene) => {
+            let spawned = world.resource_scope(|world, registry: &mut TypeRegistry| scene.spawn(world, registry));
+            for skipped in &spawned.skipped {
+                log::warn!("{}: {skipped}", path.display());
+            }
+            match spawned.skipped.len() {
+                0 => None,
+                left => Some(format!("{left} part(s) of it could not be loaded, and would be lost (first: {})", spawned.skipped[0])),
+            }
+        }
+        Err(why) => {
+            log::error!("can't open {}: {why}", path.display());
+            Some(format!("it could not be read: {why}"))
+        }
+    };
+    world.insert_resource(OpenedScene { path: path.to_owned(), problem });
+}
+
+/// Where a scene goes that must not go over `scene`: beside it, as `<name>.saved.json`.
+fn beside(scene: &std::path::Path) -> std::path::PathBuf {
+    let stem = scene.file_stem().map_or("scene".into(), |stem| stem.to_string_lossy().into_owned());
+    scene.with_file_name(format!("{stem}.saved.json"))
 }
 
 /// Opens the engine app on a game, and returns when its window is closed.
@@ -3458,6 +3568,68 @@ mod tests {
         assert!(editor.on_key(&key("q", false)).is_none());
     }
 
+    /// An entity is never put inside itself or what is inside it; and deleting one whose
+    /// hierarchy has a circle anyway (from a file) still ends.
+    #[test]
+    fn an_entity_is_never_put_inside_itself() {
+        use mira::prelude::*;
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::transform::TransformPlugin);
+        let tank = game.world.spawn(Transform::IDENTITY);
+        let turret = game.world.spawn((Transform::IDENTITY, Parent(tank)));
+        let gun = game.world.spawn((Transform::IDENTITY, Parent(turret)));
+        let mut editor = Editor::new(game);
+        editor.update(Message::Moved(tank, gun, Place::Into));
+        editor.update(Message::Moved(tank, turret, Place::Into));
+        editor.update(Message::Moved(tank, tank, Place::Into));
+        assert_eq!(editor.game.world.get::<Parent>(tank), None);
+        assert!(editor.told.contains("inside itself"), "{}", editor.told);
+        // A move that makes no circle is made.
+        editor.update(Message::Moved(gun, tank, Place::Into));
+        assert_eq!(editor.game.world.get::<Parent>(gun), Some(&Parent(tank)));
+        // A circle made some other way is walked once.
+        editor.game.world.insert(tank, Parent(gun));
+        editor.game.update();
+        let kept = editor.whole(tank);
+        assert!(matches!(kept, Value::List(ref parts) if parts.len() <= 3));
+    }
+
+    /// A scene file that wasn't opened whole, or wasn't opened at all, is not saved over: the
+    /// scene goes beside it.
+    #[test]
+    fn a_scene_file_not_opened_whole_is_not_saved_over() {
+        use mira::prelude::*;
+        let file = std::env::temp_dir().join(format!("mira-not-whole-{}.json", std::process::id()));
+        let beside = file.with_file_name(format!("mira-not-whole-{}.saved.json", std::process::id()));
+        let level = r#"{"version": 1, "entities": [{"id": 1, "components": {"game.Score": {"n": 3}}}]}"#;
+        std::fs::write(&file, level).unwrap();
+        let build = || {
+            let mut game = mira::app::App::new();
+            game.add_plugins(mira::transform::TransformPlugin);
+            game
+        };
+        // Opened, with a part no plugin registered.
+        let mut game = build();
+        open_scene(&mut game.world, &file);
+        game.world.spawn(Transform::IDENTITY);
+        let mut editor = Editor::new(game).with_scene(&file);
+        editor.update(Message::Save);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), level, "{}", editor.told);
+        assert!(beside.exists() && editor.told.contains("not over"), "{}", editor.told);
+        // Never opened: not saved over either.
+        let mut editor = Editor::new(build()).with_scene(&file);
+        editor.update(Message::Save);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), level);
+        // A file this app made itself is saved over as often as it likes.
+        let _ = std::fs::remove_file(&file);
+        let mut editor = Editor::new(build()).with_scene(&file);
+        editor.update(Message::Save);
+        editor.update(Message::Save);
+        assert!(editor.told.starts_with("saved ") && !editor.told.contains("not over"), "{}", editor.told);
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&beside);
+    }
+
     #[test]
     fn the_scene_is_saved_and_can_be_spawned_again() {
         use mira::prelude::*;
@@ -3973,6 +4145,15 @@ mod tests {
         // Taken back as one thing.
         editor.update(Message::Undo);
         assert_eq!(editor.game().world.entity_count(), 2);
+        // Saved again, the same tank updates its file; another of the same name gets its own.
+        editor.update(Message::Chosen(tank));
+        editor.update(Message::SavePrefab);
+        assert_eq!(editor.told, "saved prefabs/light-tank.json");
+        let twin = editor.game.world.spawn((Transform::IDENTITY, Name::new("Light Tank")));
+        editor.update(Message::Chosen(twin));
+        editor.update(Message::SavePrefab);
+        assert_eq!(editor.told, "saved prefabs/light-tank-2.json");
+        editor.game.world.despawn(twin);
         // A file that is no scene says so and adds nothing.
         std::fs::write(root.join("prefabs/broken.json"), "not a scene").unwrap();
         editor.update(Message::PlaceScene("prefabs/broken.json".into()));
