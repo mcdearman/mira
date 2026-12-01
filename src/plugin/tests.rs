@@ -3294,6 +3294,57 @@ fn dunk_player(world: &World, team: f32, place: f32) -> Vec3 {
     world.get::<Transform>(found.expect("the player")).unwrap().translation
 }
 
+/// RetroDunk keeps its record where a player's is, one file: the tests that use it take turns.
+static DUNK_RECORD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// RetroDunk reads back the record it kept: it was written and never read, as the words of
+/// it were split the wrong way round.
+#[test]
+fn retro_dunk_reads_back_its_record() {
+    use crate::{save::SaveGames, signal::Signals};
+    if !have_meadowboot() {
+        return;
+    }
+    struct PutBack(PathBuf, Option<Vec<u8>>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(bytes) => { let _ = std::fs::write(&self.0, bytes); }
+                None => { let _ = std::fs::remove_file(&self.0); }
+            }
+        }
+    }
+    let _turn = DUNK_RECORD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let record = SaveGames::for_game("RetroDunk").folder().join("record.txt");
+    let _kept = PutBack(record.clone(), std::fs::read(&record).ok());
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "7 3").unwrap();
+    let (_workspace, mut app) = retro_dunk("dunk-record");
+    for _ in 0..3 {
+        app.update();
+    }
+    let signals = app.world.resource::<Signals>();
+    assert_eq!((signals.number("dunk.wins"), signals.number("dunk.losses")), (7.0, 3.0));
+}
+
+/// A Meadow script built again with nothing changed is found up to date, and its library is
+/// the one there from before: loading a game a second time used to fail to build.
+#[test]
+fn a_meadow_script_unchanged_builds_again() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("meadow-again");
+    let source = workspace.dir.join("Counter.mw");
+    std::fs::write(&source, MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    let out = workspace.dir.join(".mira").join("build");
+    let first = super::scripts::build_meadow("counter", &source, &out).expect("built");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let again = super::scripts::build_meadow("counter", &source, &out).expect("built again, unchanged");
+    assert_eq!(first, again);
+    assert!(again.exists());
+}
+
 /// RetroDunk plays itself from its script: possessions go back and forth, baskets are
 /// scored, a game is won or lost, and the record of it is kept.
 #[test]
@@ -3312,6 +3363,7 @@ fn retro_dunk_plays_a_game_from_its_script() {
             }
         }
     }
+    let _turn = DUNK_RECORD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let record = SaveGames::for_game("RetroDunk").folder().join("record.txt");
     let kept = PutBack(record.clone(), std::fs::read(&record).ok());
     let _ = std::fs::remove_file(&record);

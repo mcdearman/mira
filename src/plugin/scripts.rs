@@ -207,12 +207,22 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
         silo(&package.join("target").join("debug")).join(library_file_name(&title)),
         silo(&package.join("target").join("debug").join("link").join("target").join("release")).join(library_file_name("program")),
     ];
-    let made = candidates
+    // The newest of them; one written by this build if there is one. A script that hasn't
+    // changed since it was last built is found up to date and not linked again, and its
+    // library is the one there from before.
+    let found: Vec<(std::time::SystemTime, &PathBuf)> = candidates
         .iter()
         .filter_map(|path| Some((std::fs::metadata(path).ok()?.modified().ok()?, path)))
-        .filter(|(when, _)| *when >= began - std::time::Duration::from_secs(1))
-        .max_by_key(|(when, _)| *when)
-        .map(|(_, path)| path.clone())
+        .collect();
+    let newest = |since: Option<std::time::SystemTime>| {
+        found
+            .iter()
+            .filter(|(when, _)| since.is_none_or(|since| *when >= since))
+            .max_by_key(|(when, _)| *when)
+            .map(|(_, path)| (*path).clone())
+    };
+    let made = newest(Some(began - std::time::Duration::from_secs(1)))
+        .or_else(|| newest(None))
         .ok_or_else(|| format!("MeadowBoot said it built {name} and no library was found where it puts one"))?;
     let built = out.join(library_file_name(name));
     let beside = out.join(format!("{}.writing", library_file_name(name)));
