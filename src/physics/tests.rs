@@ -480,3 +480,106 @@ fn a_level_of_colliders_is_made_into_somewhere_to_walk() {
     assert!(way.iter().any(|point| point.z > 2.0), "{way:?}");
     assert!(way.iter().all(|point| point.y < 0.5), "{way:?}");
 }
+
+/// A weld keeps the orientation it was made with: a tilt neither grows nor is snapped away.
+#[test]
+fn a_welded_body_holds_its_orientation() {
+    let mut sim = Sim::new();
+    let tilted = Quat::from_rotation_z(0.1);
+    let b = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 2.0, 0.0), rotation: tilted, scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::splat(0.25)),
+        RigidBody::dynamic(),
+    ));
+    sim.world.spawn(Joint { a: b, b: None, anchor_a: Vec3::ZERO, anchor_b: Vec3::new(0.0, 2.0, 0.0), kind: JointKind::Fixed });
+    for _ in 0..90 {
+        sim.run(1.0 / 60.0);
+        let turned = sim.world.get::<Transform>(b).unwrap().rotation.angle_between(tilted);
+        assert!(turned <= 0.02, "the weld let it turn by {turned}");
+    }
+}
+
+/// A sleeping body wakes when the game gives it a velocity or moves it, and when what it
+/// rests on goes.
+#[test]
+fn a_sleeping_body_wakes_when_the_game_moves_it_or_its_floor_goes() {
+    let mut sim = Sim::new();
+    let floor = sim.ground();
+    let ball = sim.body(Vec3::new(0.0, 0.5, 0.0), Collider::sphere(0.5), RigidBody::dynamic());
+    sim.run(2.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.get_mut::<RigidBody>(ball).unwrap().linear_velocity = Vec3::Y * 5.0;
+    sim.run(0.2);
+    assert!(sim.at(ball).y > 1.0, "thrown up, at {}", sim.at(ball));
+    sim.run(3.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.get_mut::<Transform>(ball).unwrap().translation.y = 3.0;
+    sim.run(0.5);
+    assert!(sim.at(ball).y < 2.5, "put up high, it should fall, at {}", sim.at(ball));
+    sim.run(3.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.despawn(floor);
+    sim.run(0.5);
+    assert!(sim.at(ball).y < 0.0, "with its floor gone, it should fall, at {}", sim.at(ball));
+}
+
+/// A hinge whose axis is no direction holds nothing, and does no harm.
+#[test]
+fn a_hinge_with_a_zero_axis_does_not_poison_its_body() {
+    let mut sim = Sim::new();
+    let door = sim.body(Vec3::new(0.5, 1.0, 0.0), Collider::cuboid(Vec3::new(0.5, 1.0, 0.05)), RigidBody::dynamic());
+    sim.world.spawn(Joint {
+        a: door,
+        b: None,
+        anchor_a: Vec3::new(-0.5, 0.0, 0.0),
+        anchor_b: Vec3::new(0.0, 1.0, 0.0),
+        kind: JointKind::Hinge { axis_a: Vec3::ZERO, axis_b: Vec3::Y, limits: None },
+    });
+    sim.run(0.5);
+    assert!(sim.at(door).is_finite());
+}
+
+/// A body whose rotation is not one (all zeros, say, from scene data) is given one.
+#[test]
+fn a_body_with_a_rotation_of_zeros_is_not_poisoned() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let ball = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 2.0, 0.0), rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::sphere(0.5),
+        RigidBody::dynamic(),
+    ));
+    sim.world.get_mut::<RigidBody>(ball).unwrap().angular_velocity = Vec3::Y;
+    sim.run(0.5);
+    let at = sim.world.get::<Transform>(ball).unwrap();
+    assert!(at.translation.is_finite() && at.rotation.is_finite());
+    assert!((at.rotation.length() - 1.0).abs() < 1e-3);
+}
+
+/// Water of no width, or of cells of no size, is still water to read.
+#[test]
+fn a_surface_of_no_size_reads_its_level() {
+    assert_eq!(WaterSurface::new(0.0, 4.0, 0.5).height_at(Vec3::ZERO), 0.0);
+    assert_eq!(WaterSurface::new(4.0, 4.0, 0.0).height_at(Vec3::ZERO), 0.0);
+    assert_eq!(WaterSurface::new(f32::INFINITY, -1.0, 0.5).height_at(Vec3::ZERO), 0.0);
+}
+
+/// An emitter with a rate without end fills the fluid and stops, rather than hang the step.
+#[test]
+fn an_endless_emitter_rate_does_not_hang() {
+    for rate in [f32::INFINITY, 1e12, f32::NAN] {
+        let mut fluid = ParticleFluid::new(0.1).with_emitter(Emitter {
+            origin: Vec3::ZERO,
+            velocity: Vec3::Y,
+            rate,
+            spread: 0.0,
+            radius: 0.0,
+            pulse: 0.0,
+        });
+        fluid.max_particles = 10;
+        fluid.step(1.0 / 60.0, Vec3::NEG_Y * 9.81, None, &mut []);
+        assert!(fluid.positions.len() <= 10, "{rate}");
+    }
+}
