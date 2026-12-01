@@ -583,3 +583,21 @@ fn an_endless_emitter_rate_does_not_hang() {
         assert!(fluid.positions.len() <= 10, "{rate}");
     }
 }
+
+/// A character that falls a long way lands, rather than going through the ground at the speed
+/// it has reached: falling has a speed it doesn't pass, and the move is cut into pieces small
+/// enough at any speed.
+#[test]
+fn a_character_falling_a_long_way_lands() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let faller = sim.world.spawn((Transform::from_xyz(0.0, 2000.0, 0.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    let far_up = sim.world.spawn((Transform::from_xyz(50.0, 1.0e6, 0.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    sim.run(45.0);
+    let at = sim.at(faller);
+    assert!(at.y > 0.0 && at.y < 1.5, "landed at {at}");
+    let speed = sim.world.get::<CharacterController>(faller).unwrap().vertical_velocity;
+    assert!(speed.abs() < 1.0, "standing, not falling at {speed}");
+    let falling = sim.world.get::<super::CharacterController>(far_up).unwrap().vertical_velocity;
+    assert!((falling + super::query::MAX_FALL_SPEED).abs() < 1e-3, "falls no faster than it can: {falling}");
+}
