@@ -2043,6 +2043,29 @@ fun counter_step (s : Int) (user : Int) : () ! Process =
 
 /// Whether Meadow scripts can be built here: MeadowBoot is found, as the engine looks for it.
 /// Without it the Meadow tests are skipped, loudly.
+/// A script that builds and won't load, and one named as another is, are problems with those
+/// scripts: the others are loaded and the game goes on.
+#[test]
+fn a_script_that_will_not_load_is_a_problem_not_an_error() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("unloadable");
+    std::fs::write(workspace.dir.join("Counter.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    std::fs::write(workspace.dir.join("counter.hs"), "module Counter where
+").unwrap();
+    std::fs::write(workspace.dir.join("Lone.mw"), "use Mira as M
+
+fun nothing (x : Int) : Int = x
+").unwrap();
+    let mut app = app();
+    app.load_scripts(&workspace.dir).expect("the folder is read");
+    let problems: Vec<String> = app.script_problems().map(|(script, _)| script.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems.iter().any(|name| name == "Lone.mw"), "{problems:?}");
+    assert_eq!(app.native_plugins().loaded().map(|(name, _)| name.to_owned()).collect::<Vec<_>>(), ["counter"]);
+}
+
 fn have_meadowboot() -> bool {
     let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| PathBuf::from("meadowboot"), PathBuf::from);
     if Command::new(boot).arg("--version").output().is_ok() {
