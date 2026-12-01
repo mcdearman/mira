@@ -181,8 +181,10 @@ impl Scene {
                 }
             }
         }
+        // Each one by itself: what was saved and has since been put under one of them stays,
+        // to be put back where it was saved.
         for entity in made_since {
-            crate::transform::despawn_recursive(world, entity);
+            world.despawn(entity);
         }
         let entities: Vec<Entity> = self
             .entities

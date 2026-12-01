@@ -34,6 +34,28 @@ impl TaskPool {
             let _ = results.send(work());
         });
     }
+
+    /// As [`spawn`](Self::spawn), for work that may fail: its result, or what it panicked
+    /// with, is delivered, so that whoever waits for it is never left waiting.
+    pub fn spawn_fallible<T: Send + 'static>(
+        &self,
+        results: &Sender<Result<T, String>>,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) {
+        let results = results.clone();
+        crate::ecs::Pool::global().spawn(move || {
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|panic| {
+                let why = panic
+                    .downcast_ref::<&str>()
+                    .map(|said| (*said).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "a task failed".to_owned());
+                log::error!("a background task failed: {why}");
+                why
+            });
+            let _ = results.send(done);
+        });
+    }
 }
 
 /// Both ends of a result channel, for storing in a resource.
@@ -69,5 +91,29 @@ impl<T> Mailbox<T> {
     /// Waits for the next result.
     pub fn recv(&self) -> Result<T, std::sync::mpsc::RecvError> {
         self.receiver().recv()
+    }
+
+    /// Waits for the next result, for no longer than `patience`.
+    pub fn recv_timeout(&self, patience: std::time::Duration) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+        self.receiver().recv_timeout(patience)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A task that panics is heard of, with what it said: whoever waits isn't left waiting.
+    #[test]
+    fn a_task_that_panics_is_heard_of() {
+        let mailbox = Mailbox::<Result<u32, String>>::default();
+        TaskPool.spawn_fallible(&mailbox.sender, || -> u32 { panic!("boom") });
+        TaskPool.spawn_fallible(&mailbox.sender, || 7);
+        let mut heard = Vec::new();
+        for _ in 0..2 {
+            heard.push(mailbox.recv_timeout(std::time::Duration::from_secs(10)).expect("not left waiting"));
+        }
+        assert!(heard.contains(&Ok(7)), "{heard:?}");
+        assert!(heard.iter().any(|done| done.as_ref().is_err_and(|why| why.contains("boom"))), "{heard:?}");
     }
 }
