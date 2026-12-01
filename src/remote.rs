@@ -52,14 +52,14 @@ struct Client {
 }
 
 /// The state a watching client has been told of, to tell it only what is new.
-struct Known {
+pub(crate) struct Known {
     failures: usize,
     paused: bool,
     signals: Vec<(String, Signal)>,
 }
 
 impl Known {
-    fn of(app: &App) -> Self {
+    pub(crate) fn of(app: &App) -> Self {
         let live = app.world.resource::<Live>();
         Self {
             failures: live.failures().len(),
@@ -78,7 +78,7 @@ impl Known {
     }
 
     /// What has happened since this was last brought up to date, oldest first.
-    fn news(&mut self, app: &App) -> Vec<Value> {
+    pub(crate) fn news(&mut self, app: &App) -> Vec<Value> {
         let now = Self::of(app);
         let mut news = Vec::new();
         let event = |kind: &str, mut fields: Vec<(&'static str, Value)>| {

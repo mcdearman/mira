@@ -57,6 +57,10 @@ pub(crate) struct Asked {
 /// [`App::serve_mcp`]. The server stops when this is dropped.
 pub(crate) struct McpEndpoint {
     asks: mpsc::Receiver<Asked>,
+    /// Streams opened by clients to be told what happens, waiting to be taken up.
+    streams: mpsc::Receiver<mpsc::Sender<String>>,
+    /// The streams being told, each with what it has been told of so far.
+    watching: Vec<(crate::remote::Known, mpsc::Sender<String>)>,
     address: SocketAddr,
     stop: Arc<AtomicBool>,
 }
@@ -86,6 +90,7 @@ impl McpEndpoint {
             ));
         }
         let (send, asks) = mpsc::channel();
+        let (open, streams) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let rules = Rules {
             token: token.filter(|token| !token.is_empty()),
@@ -93,16 +98,18 @@ impl McpEndpoint {
         let stopping = stop.clone();
         std::thread::Builder::new()
             .name("mira-mcp-http".to_owned())
-            .spawn(move || listen(listener, send, stopping, rules))?;
+            .spawn(move || listen(listener, send, open, stopping, rules))?;
         Ok(Self {
             asks,
+            streams,
+            watching: Vec::new(),
             address,
             stop,
         })
     }
 }
 
-fn listen(listener: TcpListener, asks: mpsc::Sender<Asked>, stop: Arc<AtomicBool>, rules: Rules) {
+fn listen(listener: TcpListener, asks: mpsc::Sender<Asked>, streams: mpsc::Sender<mpsc::Sender<String>>, stop: Arc<AtomicBool>, rules: Rules) {
     let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
@@ -117,11 +124,11 @@ fn listen(listener: TcpListener, asks: mpsc::Sender<Asked>, stop: Arc<AtomicBool
             continue;
         }
         open.fetch_add(1, Ordering::SeqCst);
-        let (leaving, asks, rules) = (open.clone(), asks.clone(), rules.clone());
+        let (leaving, asks, streams, rules) = (open.clone(), asks.clone(), streams.clone(), rules.clone());
         let started = std::thread::Builder::new()
             .name("mira-mcp-client".to_owned())
             .spawn(move || {
-                serve(stream, asks, &rules);
+                serve(stream, asks, streams, &rules);
                 leaving.fetch_sub(1, Ordering::SeqCst);
             });
         if started.is_err() {
@@ -246,7 +253,7 @@ fn send(stream: &mut TcpStream, answer: &Answer, closes: bool) -> std::io::Resul
 }
 
 /// Serves one connection until it closes, idles, or sends something this can't read.
-fn serve(mut stream: TcpStream, asks: mpsc::Sender<Asked>, rules: &Rules) {
+fn serve(mut stream: TcpStream, asks: mpsc::Sender<Asked>, streams: mpsc::Sender<mpsc::Sender<String>>, rules: &Rules) {
     let _ = stream.set_read_timeout(Some(IDLE));
     let _ = stream.set_write_timeout(Some(IDLE));
     let _ = stream.set_nodelay(true);
@@ -263,7 +270,40 @@ fn serve(mut stream: TcpStream, asks: mpsc::Sender<Asked>, rules: &Rules) {
             }
         };
         let answer = answer(&request, &mut game, rules);
+        if answer.status == 200 && answer.headers.iter().any(|(name, value)| *name == "Content-Type" && value == EVENT_STREAM) {
+            tell(stream, &streams);
+            return;
+        }
         if send(&mut stream, &answer, request.closes).is_err() || request.closes {
+            return;
+        }
+    }
+}
+
+/// The type of a stream of server-sent events.
+const EVENT_STREAM: &str = "text/event-stream";
+
+/// How often a stream with nothing to say says it is still there.
+const STILL_HERE: Duration = Duration::from_secs(15);
+
+/// Keeps a stream of server-sent events open and sends it what happens in the game, until
+/// the client goes.
+fn tell(mut stream: TcpStream, streams: &mpsc::Sender<mpsc::Sender<String>>) {
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {EVENT_STREAM}\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n");
+    if stream.write_all(head.as_bytes()).and_then(|()| stream.flush()).is_err() {
+        return;
+    }
+    let (told, news) = mpsc::channel();
+    if streams.send(told).is_err() {
+        return;
+    }
+    loop {
+        let said = match news.recv_timeout(STILL_HERE) {
+            Ok(line) => format!("event: message\ndata: {line}\n\n"),
+            Err(mpsc::RecvTimeoutError::Timeout) => ": still here\n\n".to_owned(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        if stream.write_all(said.as_bytes()).and_then(|()| stream.flush()).is_err() {
             return;
         }
     }
@@ -463,8 +503,13 @@ fn answer(request: &Request, game: &mut dyn Game, rules: &Rules) -> Answer {
     if request.path != "/mcp" {
         return Answer::status(404, "MCP is served at /mcp");
     }
+    // A client's own stream, on which it is told what happens in the game.
+    let wants_stream = request.header("accept").is_some_and(|accept| accept.contains(EVENT_STREAM));
+    if request.method == "GET" && wants_stream {
+        return Answer { status: 200, headers: vec![("Content-Type", EVENT_STREAM.to_owned())], body: Vec::new() };
+    }
     if request.method != "POST" {
-        // No stream of the server's own to offer, and no sessions to end.
+        // No sessions to end; and a GET is for the stream, asked for as such.
         let mut refusal = Answer::status(405, "send MCP messages with POST");
         refusal.headers.push(("Allow", "POST".to_owned()));
         return refusal;
@@ -574,10 +619,18 @@ impl App {
         let Some(endpoint) = self.mcp.take() else {
             return;
         };
+        let mut endpoint = endpoint;
         while let Ok(asked) = endpoint.asks.try_recv() {
             let answer = crate::remote::respond(self, &asked.line);
             let _ = asked.answer.try_send(answer);
         }
+        // What has happened since last frame, told to every stream; one that has gone is let go.
+        while let Ok(stream) = endpoint.streams.try_recv() {
+            endpoint.watching.push((crate::remote::Known::of(self), stream));
+        }
+        endpoint.watching.retain_mut(|(known, stream)| {
+            known.news(self).iter().all(|event| stream.send(crate::mcp::notification(event)).is_ok())
+        });
         self.mcp = Some(endpoint);
     }
 }
@@ -710,6 +763,56 @@ mod tests {
         let (status, _, body) = exchange(&mut app, post("{oops", ""));
         assert_eq!(status, 200);
         assert!(body.contains("-32700"), "{body}");
+    }
+
+    /// A client opens a stream with a GET and is told what happens in the game, as it
+    /// happens: a signal changing, the game paused, a system failing.
+    #[test]
+    fn a_stream_tells_what_happens_as_it_happens() {
+        let mut app = game();
+        let address = app.serve_mcp("127.0.0.1:0").unwrap();
+        let (heard, said) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            stream
+                .write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n")
+                .unwrap();
+            let reader = std::io::BufReader::new(stream);
+            for line in reader.lines() {
+                let Ok(line) = line else { return };
+                if heard.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut lines = Vec::new();
+        let wait_for = |app: &mut App, what: &str, lines: &mut Vec<String>| {
+            for _ in 0..2000 {
+                app.update();
+                while let Ok(line) = said.try_recv() {
+                    lines.push(line);
+                }
+                if lines.iter().any(|line| line.contains(what)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("never told of {what}: {lines:?}");
+        };
+        wait_for(&mut app, "text/event-stream", &mut lines);
+        // Once the stream is taken up, a change is told on it.
+        for _ in 0..5 {
+            app.update();
+        }
+        app.world.resource_mut::<Signals>().set("door.open", false);
+        wait_for(&mut app, "door.open", &mut lines);
+        let told = lines.iter().find(|line| line.contains("door.open")).unwrap();
+        let message = json::parse(told.strip_prefix("data: ").expect("an event's data")).unwrap();
+        assert_eq!(message.field("method"), Some(&Value::Text("notifications/message".into())));
+        assert_eq!(message.get_path("params.data.event"), Some(&Value::Text("signal".into())));
+        app.world.resource_mut::<crate::live::Live>().pause();
+        wait_for(&mut app, "paused", &mut lines);
     }
 
     #[test]

@@ -42,6 +42,16 @@ The game need not be running when the server starts; each tool call connects afr
 so plainly if nothing answers. It is also the server that can start a game itself
 (`mira_launch`, below).
 
+### Told as it happens
+
+A client that opens a stream (a GET to `/mcp` asking for `text/event-stream`, as the
+protocol's HTTP transport has clients do) is told what happens in the game as it happens,
+without asking: a system failing (with where and its stack), a signal changing, the game
+paused or going on. Each comes as a log message (`notifications/message`, logger `mira`),
+at the level of error for a failure and of information for the rest, with the event as its
+data, the same as the debug connection's `watch` gives. An agent that has stepped the game,
+or is waiting for a rule to come true, hears of it rather than asking again and again.
+
 ## Keeping it to this machine
 
 Anyone who can reach the server can change the game, so:
@@ -145,9 +155,8 @@ well as the game's. A plugin's components appear once the plugin
   (entity ids, colliders, the signal graph), are to come.
 - `mira_describe` places things by their origin; it doesn't know their size, or what hides
   what.
-- Nothing is pushed through MCP: an agent finds out about a failure or a signal changing by
-  asking. (The debug connection itself can push; see [LIVE.md](LIVE.md).) The HTTP server
-  could stream these as server-sent events; it doesn't yet.
+- What is told as it happens is told over HTTP only: `mira-mcp` (standard input and output)
+  doesn't pass it on yet.
 - A hidden game still needs a display to make its (unseen) window on, so it can't yet run
   on a machine with none. Stepped frames are each `Live::step` long (1/60 s), so a stepped
   run is repeatable as far as the game itself is.

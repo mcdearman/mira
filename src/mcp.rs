@@ -446,6 +446,21 @@ fn shrink(frame: image::DynamicImage, width: u32) -> Result<Vec<u8>, String> {
     Ok(png.into_inner())
 }
 
+/// What happened in the game (an event as the debug connection's `watch` tells it: a failure,
+/// a signal changing, a pause) as an MCP notification: a log message, at the level of error
+/// for a failure and of information for the rest.
+pub fn notification(event: &Value) -> String {
+    let level = match event.field("event") {
+        Some(Value::Text(kind)) if kind == "failure" => "error",
+        _ => "info",
+    };
+    json::to_line(&map(vec![
+        ("jsonrpc", text("2.0")),
+        ("method", text("notifications/message")),
+        ("params", map(vec![("level", text(level)), ("logger", text("mira")), ("data", event.clone())])),
+    ]))
+}
+
 /// Standard base64, for sending an image as text.
 pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -724,7 +739,9 @@ pub fn handle_message(line: &str, game: &mut dyn Game) -> Option<String> {
                     _ => PROTOCOLS[0],
                 }),
             ),
-            ("capabilities", map(vec![("tools", Value::Map(Vec::new()))])),
+            // Logging: what happens in the game (a failure, a signal changing, a pause) is
+            // sent as log messages on the stream a client opens with a GET.
+            ("capabilities", map(vec![("tools", Value::Map(Vec::new())), ("logging", Value::Map(Vec::new()))])),
             (
                 "serverInfo",
                 map(vec![("name", text("mira")), ("version", text(env!("CARGO_PKG_VERSION")))]),
@@ -735,6 +752,8 @@ pub fn handle_message(line: &str, game: &mut dyn Game) -> Option<String> {
             ),
         ]),
         "ping" => Value::Map(Vec::new()),
+        // Every level is sent: what is sent is what happened, and there is little of it.
+        "logging/setLevel" => Value::Map(Vec::new()),
         "tools/list" => map(vec![("tools", tool_list(game.launches()))]),
         "tools/call" => {
             let name = match params.and_then(|params| params.field("name")) {
