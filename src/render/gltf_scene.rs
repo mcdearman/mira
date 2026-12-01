@@ -548,7 +548,7 @@ mod tests {
             "",
             r#"{"mesh": 0}"#,
         );
-        let error = load(&path).err().expect("refused");
+        let error = load(&path).expect_err("refused");
         assert!(format!("{error:#}").contains("normals"), "{error:#}");
     }
 
@@ -566,7 +566,7 @@ mod tests {
             r#", "indices": 1"#,
             r#"{"mesh": 0}"#,
         );
-        let error = load(&path).err().expect("refused");
+        let error = load(&path).expect_err("refused");
         assert!(format!("{error:#}").contains("index 7"), "{error:#}");
         // And the normals made for a file without them skip what is out of range.
         assert_eq!(flat_normals(&[Vec3::ZERO; 3], &[0, 1, 7]).len(), 3);
