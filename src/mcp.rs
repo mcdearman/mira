@@ -385,7 +385,8 @@ pub fn screenshot_through_file(game: &mut dyn Game, width: u32) -> Result<Vec<u8
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
     static SHOTS: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
+    let folder = crate::private_temp::private_temp("mira-mcp").map_err(|err| format!("no folder for the screenshot: {err}"))?;
+    let path = folder.join(format!(
         "mira-mcp-{}-{}.png",
         std::process::id(),
         SHOTS.fetch_add(1, Ordering::Relaxed)

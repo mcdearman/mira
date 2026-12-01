@@ -418,8 +418,8 @@ fn install(app: &mut App, plugin: &mut Loaded) -> anyhow::Result<()> {
     let version =
         stamp(&plugin.source).with_context(|| format!("can't read {}", plugin.source.display()))?;
 
-    let dir = std::env::temp_dir().join("mira-plugins");
-    std::fs::create_dir_all(&dir)?;
+    // This user's alone: a library put where this is about to open one would run as the game.
+    let dir = crate::private_temp::private_temp("mira-plugins")?;
     static SWEEP: std::sync::Once = std::sync::Once::new();
     SWEEP.call_once(|| sweep_stale_copies(&dir));
     // Never reuse a name: overwriting a library that is loaded (even by another app in this

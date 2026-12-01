@@ -2104,6 +2104,23 @@ fun nothing (x : Int) : Int = x
     assert_eq!(app.native_plugins().loaded().map(|(name, _)| name.to_owned()).collect::<Vec<_>>(), ["counter"]);
 }
 
+/// A script whose file's name is no module's name (a dash in it, say) still builds: the
+/// package is named plainly.
+#[test]
+fn a_script_named_with_a_dash_builds() {
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("dashed");
+    std::fs::write(workspace.dir.join("two-words.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    let mut app = app();
+    let entity = app.world.spawn(Transform::IDENTITY);
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.update();
+    assert_eq!(position(&app, entity).x, 1.0);
+}
+
 fn have_meadowboot() -> bool {
     let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| PathBuf::from("meadowboot"), PathBuf::from);
     if Command::new(boot).arg("--version").output().is_ok() {
