@@ -130,7 +130,7 @@ enum { MIRA_BEFORE = 0, MIRA_AFTER = 1 };
  * pixel art), and read as plain numbers rather than sRGB colour (for data, such as normals). */
 enum { MIRA_IMAGE_PIXELATED = 1, MIRA_IMAGE_LINEAR = 2 };
 
-/* For `setting` iew_mode. */
+/* For the setting `view_mode`. */
 enum {
     MIRA_VIEW_LIT = 0,
     MIRA_VIEW_UNLIT = 1, /* each surface in its own colour, with no light or shadow on it */
@@ -610,8 +610,7 @@ typedef struct MiraApi {
     /* ---- pictures and sounds made by the plugin (inside a system) ---- */
 
     /* An image made from width x height pixels, four bytes each (red, green, blue,
-     * alpha), row by row from the top. lags is MIRA_IMAGE_ values. It is kept under 
-ame:
+     * alpha), row by row from the top. `flags` is MIRA_IMAGE_ values. It is kept under `name`:
      * the same name gives the same image every time, its pixels made anew from these, so a
      * reloaded plugin has the images it had. Returns 0 if it cannot be made. */
     MiraImage (*image_create)(MiraSystem *system, const char *name, size_t len, uint32_t width,
@@ -621,8 +620,7 @@ ame:
      * draws it all. When the system returns; the entity is given a material if it has none. */
     void (*set_alpha_cutoff)(MiraSystem *system, MiraEntity entity, float cutoff);
     /* A sound made from count samples, each from -1 to 1, channels to a frame (1 or 2,
-     * interleaved), ate frames a second. Kept under 
-ame as images are: the first time a
+     * interleaved), `rate` frames a second. Kept under `name` as images are: the first time a
      * name is asked for it is made, and every time after it is the same sound. Returns 0 if
      * it cannot be made. */
     MiraSound (*sound_create)(MiraSystem *system, const char *name, size_t len, uint32_t rate,
@@ -668,11 +666,9 @@ ame as images are: the first time a
 
     /* ---- the game's own files ---- */
 
-    /* Writes a small file, 
-ame, into the folder the system keeps the game's own files in
+    /* Writes a small file, `name`, into the folder the system keeps the game's own files in
      * for the person playing (its saved games' folder: see SaveGames::for_game), at once and
-     * whole. game names the game; 
-ame is a file's name, with no folders in it. Returns 0,
+     * whole. `game` names the game; `name` is a file's name, with no folders in it. Returns 0,
      * or -1 if it could not be written. */
     int32_t (*file_write)(MiraSystem *system, const char *game, size_t game_len,
                           const char *name, size_t name_len, const uint8_t *data, size_t len);

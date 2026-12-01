@@ -152,4 +152,4 @@ it is told of, with the line, and changes nothing.
 
 Controllers on a phone, their rumble, and which controller is whose. Two fingers together (a pinch, a turn), a
 finger held as a stick, and buttons drawn on the screen. Choosing a swipe or a tap with
-ebind: it listens for keys and mouse buttons only.
+`rebind`: it listens for keys and mouse buttons only.

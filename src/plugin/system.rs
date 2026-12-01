@@ -77,6 +77,11 @@ pub(crate) struct DynamicSystem {
 }
 
 impl DynamicSystem {
+    /// Every component its queries name.
+    pub(crate) fn component_keys(&self) -> impl Iterator<Item = ComponentKey> + '_ {
+        self.queries.iter().flatten().map(|term| term.key)
+    }
+
     pub(crate) fn new(
         name: String,
         fixed: bool,
@@ -205,7 +210,8 @@ impl System for DynamicSystem {
         };
         // SAFETY: we hold `&mut World`, so nothing else can touch the components the callback
         // reaches through the context, and the context outlives the call.
-        unsafe { (self.run)((&raw mut context).cast(), self.user) };
+        let at: *mut c_void = (&raw mut context).cast();
+        super::api::while_running(at, || unsafe { (self.run)(at.cast(), self.user) });
         if let Some((message, trace)) = context.failure.take() {
             // As when a typed system panics: what it had queued is lost, and so are the
             // entities it had made to put things on.
