@@ -151,8 +151,7 @@ well as the game's. A plugin's components appear once the plugin
 
 ## What isn't here yet
 
-- The screenshot is the game's own view. A chosen camera or free viewpoint, and overlays
-  (entity ids, colliders, the signal graph), are to come.
+- Overlays on a screenshot (entity ids, colliders, the signal graph) are to come.
 - `mira_describe` places things by their origin; it doesn't know their size, or what hides
   what.
 - What is told as it happens is told over HTTP only: `mira-mcp` (standard input and output)
