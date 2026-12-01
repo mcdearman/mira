@@ -136,6 +136,7 @@ impl Plugin for VoxelPlugin {
             return;
         };
         draw.0.push(draw_chunks);
+        app.world.resource_mut::<ChunkStreaming>().drawn = true;
         app.add_systems(Stage::PreStartup, init_renderer).add_systems(Stage::Prepare, prepare_chunks);
         app.world
             .resource_mut::<ShadowDrawFunctions>()

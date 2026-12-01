@@ -602,3 +602,81 @@ fn truncated_or_garbage_edits_are_refused_and_change_nothing() {
     // And the untouched data still loads.
     assert_eq!(world.load_edits_from_bytes(&bytes).unwrap(), 2);
 }
+
+use std::sync::{atomic::Ordering, Arc};
+
+use glam::Mat4;
+
+use crate::{app::{App, Stage}, tasks::TaskPool, transform::GlobalTransform};
+
+/// A streaming world with no renderer, a viewer at the origin, and the given generator.
+fn streaming_app(generator: impl Fn(IVec3) -> ChunkData + Send + Sync + 'static) -> (App, crate::ecs::Entity) {
+    let mut app = App::new();
+    app.insert_resource(VoxelSettings { view_radius: 1, min_chunk_y: 0, max_chunk_y: 0 })
+        .insert_resource(ChunkGenerator::new(generator))
+        .insert_resource(TaskPool::new(2))
+        .insert_resource(crate::voxel::BlockRegistry::default())
+        .init_resource::<VoxelWorld>()
+        .init_resource::<ChunkStreaming>()
+        .add_systems(Stage::PostUpdate, (streaming::stream_chunks, streaming::remesh_chunks));
+    let viewer = app.world.spawn((GlobalTransform(Mat4::IDENTITY), ChunkViewer));
+    (app, viewer)
+}
+
+fn run_until_world(app: &mut App, what: &str, done: impl Fn(&VoxelWorld) -> bool) {
+    for _ in 0..10_000 {
+        app.update();
+        if done(app.world.resource::<VoxelWorld>()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("streaming never got there: {what}");
+}
+
+/// A chunk whose generation panicked (a game's generator with a bug) is tried again, and
+/// generation goes on for the others meanwhile.
+#[test]
+fn a_chunk_whose_generation_panicked_is_tried_again() {
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = failed.clone();
+    let (mut app, _) = streaming_app(move |chunk| {
+        if chunk == IVec3::ZERO && !once.swap(true, Ordering::SeqCst) {
+            panic!("a bug in the generator");
+        }
+        ChunkData::default()
+    });
+    run_until_world(&mut app, "the chunk that failed, generated after all", |world| world.contains_chunk(IVec3::ZERO));
+    assert!(failed.load(Ordering::SeqCst));
+    assert!(app.world.resource::<VoxelWorld>().contains_chunk(IVec3::X));
+}
+
+/// With no renderer, no meshes are made to pile up for one.
+#[test]
+fn with_nothing_to_draw_them_no_meshes_pile_up() {
+    let (mut app, _) = streaming_app(|_| ChunkData::default());
+    run_until_world(&mut app, "the chunks near the viewer", |world| world.contains_chunk(IVec3::ZERO) && world.contains_chunk(IVec3::X));
+    let stone = BlockId(1);
+    for at in 0..50 {
+        app.world.resource_mut::<VoxelWorld>().set_block(IVec3::new(at % 30, 1, 3), stone);
+        app.update();
+    }
+    for _ in 0..50 {
+        app.update();
+    }
+    let streaming = app.world.resource::<ChunkStreaming>();
+    assert!(streaming.uploads.is_empty() && streaming.removals.is_empty());
+}
+
+/// A viewer very far away, or nowhere at all, neither overflows nor stops the world.
+#[test]
+fn a_viewer_very_far_away_or_nowhere_is_no_overflow() {
+    let (mut app, viewer) = streaming_app(|_| ChunkData::default());
+    run_until_world(&mut app, "the chunk at the origin", |world| world.contains_chunk(IVec3::ZERO));
+    app.world.get_mut::<GlobalTransform>(viewer).unwrap().0 = Mat4::from_translation(Vec3::new(2.0e9, 0.0, 0.0));
+    run_until_world(&mut app, "the origin let go of", |world| !world.contains_chunk(IVec3::ZERO));
+    app.world.get_mut::<GlobalTransform>(viewer).unwrap().0 = Mat4::from_translation(Vec3::new(f32::INFINITY, 0.0, f32::NAN));
+    for _ in 0..10 {
+        app.update();
+    }
+}
