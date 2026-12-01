@@ -3444,3 +3444,119 @@ fn retro_dunk_is_aimed_with_the_mouse() {
     throw(&mut app, &|_| (0.0, -5.4));
     assert_eq!(said(&app, "dunk.phase"), 2.0, "a shot");
 }
+
+/// Tail Lights' script loaded into an app with what it needs, a frame a thirtieth of a
+/// second, and its first frame run.
+fn tail_lights(name: &str) -> (Workspace, App) {
+    use crate::{
+        assets::Assets,
+        audio::SilentAudioPlugin,
+        input::InputPlugin,
+        render::{Image, Mesh},
+        time::Time,
+    };
+    let workspace = Workspace::new(name);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/tail_lights_script/TailLights.mw");
+    std::fs::copy(script, workspace.dir.join("TailLights.mw")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 30.0)));
+    app.update();
+    (workspace, app)
+}
+
+/// Tail Lights played from its script: a road is looked at before it may be crossed, a hop
+/// moves the squirrel a square (and not off the near verge), playing itself it reaches the
+/// far verge and goes on to the next road, a car ends the run, and the best is kept.
+#[test]
+fn tail_lights_is_played_from_its_script() {
+    use crate::{
+        input::{InjectedInput, KeyCode},
+        save::SaveGames,
+        signal::Signals,
+    };
+    if !have_meadowboot() {
+        return;
+    }
+    // The game keeps its best where a player's is kept: what was there is put back after.
+    struct PutBack(PathBuf, Option<Vec<u8>>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            match &self.1 {
+                Some(bytes) => drop(std::fs::write(&self.0, bytes)),
+                None => drop(std::fs::remove_file(&self.0)),
+            }
+        }
+    }
+    let best = SaveGames::for_game("Tail Lights").folder().join("best.txt");
+    let kept = PutBack(best.clone(), std::fs::read(&best).ok());
+    let _ = std::fs::remove_file(&best);
+
+    let (_workspace, mut app) = tail_lights("tail-lights");
+    let said = |app: &App, what: &str| app.world.resource::<Signals>().number(what);
+    let at = |app: &App| (said(app, "tail.column"), said(app, "tail.row"));
+    let run = |app: &mut App, frames: u32| (0..frames).for_each(|_| app.update());
+    // Runs frames until `done`, at most so many.
+    let until = |app: &mut App, most: u32, done: &dyn Fn(&App) -> bool| {
+        for _ in 0..most {
+            if done(app) {
+                return true;
+            }
+            app.update();
+        }
+        done(app)
+    };
+    let hop = |app: &mut App, key: KeyCode| {
+        app.world.resource_mut::<InjectedInput>().tap(key, 1);
+        run(app, 8);
+    };
+
+    // The first road, three lanes, is looked at first: a key pressed then does nothing.
+    run(&mut app, 2);
+    assert_eq!((said(&app, "tail.level"), said(&app, "tail.lanes"), said(&app, "tail.score")), (1.0, 3.0, 0.0));
+    assert_eq!(said(&app, "tail.waiting"), 1.0);
+    hop(&mut app, KeyCode::KeyW);
+    assert_eq!(at(&app), (0.0, 0.0), "no hop while the road is looked at");
+    assert!(until(&mut app, 60, &|app| said(app, "tail.waiting") == 0.0), "the wait never ended");
+
+    // A hop is a square; along the verge it scores nothing; back onto the near verge once,
+    // but not past it.
+    hop(&mut app, KeyCode::KeyD);
+    assert_eq!(at(&app), (1.0, 0.0));
+    hop(&mut app, KeyCode::ArrowLeft);
+    assert_eq!(at(&app), (0.0, 0.0));
+    hop(&mut app, KeyCode::KeyS);
+    hop(&mut app, KeyCode::KeyS);
+    assert_eq!(at(&app), (0.0, -1.0), "not back past the verge it started on");
+    hop(&mut app, KeyCode::KeyW);
+    assert_eq!(at(&app), (0.0, 0.0));
+    assert_eq!(said(&app, "tail.score"), 0.0);
+
+    // Playing itself, it crosses: ten for each row further, fifty for the road, and the next
+    // road, looked at first from the near verge.
+    app.world.resource_mut::<Signals>().set("tail.watch", 1.0);
+    assert!(until(&mut app, 6000, &|app| said(app, "tail.level") == 2.0), "the first road was never crossed");
+    app.world.resource_mut::<Signals>().set("tail.watch", 0.0);
+    assert_eq!((said(&app, "tail.score"), said(&app, "tail.lanes")), (90.0, 3.0));
+    assert_eq!(at(&app), (0.0, 0.0));
+    run(&mut app, 2);
+    assert_eq!(said(&app, "tail.waiting"), 1.0);
+    assert_eq!(std::fs::read_to_string(&best).unwrap(), "2 90", "the best is kept");
+
+    // Into the first lane, to stay there: a car comes, and that is the end of the run.
+    assert!(until(&mut app, 60, &|app| said(app, "tail.waiting") == 0.0));
+    let ended = said(&app, "tail.runs_ended");
+    app.world.resource_mut::<InjectedInput>().tap(KeyCode::KeyW, 1);
+    assert!(until(&mut app, 900, &|app| said(app, "tail.dead") == 1.0), "no car came");
+    assert_eq!(said(&app, "tail.runs_ended"), ended + 1.0);
+    assert_eq!(said(&app, "tail.level"), 2.0, "it lies there a moment first");
+    // Back to the first road, with nothing; the best stays.
+    run(&mut app, 50);
+    assert_eq!((said(&app, "tail.dead"), said(&app, "tail.level"), said(&app, "tail.score")), (0.0, 1.0, 0.0));
+    assert_eq!(at(&app), (0.0, 0.0));
+    assert!(said(&app, "tail.best") >= 90.0 && said(&app, "tail.best_road") == 2.0);
+    assert!(std::fs::read_to_string(&best).unwrap().starts_with("2 "));
+    drop(kept);
+}

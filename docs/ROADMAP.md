@@ -585,8 +585,10 @@ depends on resolution rather than scene size.
       pixels and samples, sprites cut out by alpha, the engine's settings (the flat look),
       input actions bound by name to keys, mouse, swipes, taps and controllers, and small
       files kept where the system keeps a game's own (in C, Rust, Haskell and Meadow)
-- [ ] Tail Lights as a Meadow script, beside the Rust one; and Meadow games on phones, which
-      needs Meadow libraries built ahead of time for Android and iOS
+- [x] Tail Lights as a Meadow script, beside the Rust one: `examples/tail_lights_script`, the
+      same roads, pictures, sounds and keys, played by a test (it plays itself, as `watch` does)
+- [ ] Meadow games on phones, which needs Meadow libraries built ahead of time for Android and
+      iOS
 - [x] Meadow the language the examples and the docs lead with, Haskell beside it: the games
       are Meadow scripts (`examples/sound`, `sacred_sites`, `voxel_world`), each also in
       Haskell (`examples/haskell`); the editor's tests, the hosted game and the signal graph
