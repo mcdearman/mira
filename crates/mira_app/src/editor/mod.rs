@@ -62,6 +62,9 @@ pub enum Message {
     Input(ViewportEvent),
     /// Pause the game, or let it run again.
     Pause,
+    /// Play the game from the scene as edited; or stop it, and have the scene back as it was
+    /// edited, whatever the game did to it.
+    PlayInEditor,
     /// Run a paused game one frame on.
     Step,
     /// What the pointer does in the picture of the game from now on.
@@ -458,6 +461,9 @@ pub struct Editor {
     /// What has been changed from the app, newest last, and what has been taken back.
     done: Vec<Change>,
     undone: Vec<Change>,
+    /// While the game is played from the editor: the scene as it was edited, to have back
+    /// when it stops, and how much there was to undo then.
+    played_from: Option<(Scene, usize, usize)>,
     /// Whether a drag on a field is under way, and whether the next change belongs with
     /// the last one (the same drag, or the same run of typing).
     scrubbing: bool,
@@ -531,6 +537,7 @@ impl Editor {
             shut: Vec::new(),
             done: Vec::new(),
             undone: Vec::new(),
+            played_from: None,
             scrubbing: false,
             joins: false,
             changed_at: None,
@@ -893,6 +900,55 @@ impl Editor {
         for top in tops {
             let made = self.whole(top);
             self.remember(top, None, Some(made));
+        }
+    }
+
+    /// Whether the game is being played from the scene as edited (and will be had back).
+    pub fn is_playing_in_editor(&self) -> bool {
+        self.played_from.is_some()
+    }
+
+    /// Plays the game from the scene as edited, or stops it and has the scene back.
+    ///
+    /// Play keeps the scene (every registered component and setting) and lets the game run.
+    /// Stop pauses it and puts the scene back as it was: what the game made is gone, what it
+    /// changed is as it was, what it took away is back. What was changed by hand while it
+    /// played goes too, and is not left to undo: playing is trying, and editing is done
+    /// with the game stopped.
+    fn play_in_editor(&mut self) {
+        match self.played_from.take() {
+            None => {
+                let world = &self.game.world;
+                let Some(registry) = world.get_resource::<TypeRegistry>() else {
+                    self.told = "the game has nothing registered, so nothing could be had back: not played".to_owned();
+                    return;
+                };
+                let scene = Scene::capture(world, registry);
+                self.played_from = Some((scene, self.done.len(), self.undone.len()));
+                if let Some(live) = self.resource::<Live>() {
+                    live.resume();
+                }
+                self.tool = Tool::Play;
+                self.told = "playing: stop to have the scene back as it was edited".to_owned();
+            }
+            Some((scene, done, undone)) => {
+                if let Some(live) = self.resource::<Live>() {
+                    live.pause();
+                }
+                let world = &mut self.game.world;
+                let left_out = world
+                    .resource_scope(|world, registry: &mut TypeRegistry| scene.restore(world, registry))
+                    .skipped
+                    .len();
+                self.done.truncate(done);
+                self.undone.truncate(undone);
+                self.chosen = self.chosen.filter(|entity| self.game.world.contains_entity(*entity));
+                self.tool = Tool::Move;
+                self.told = match left_out {
+                    0 => "stopped: the scene is as it was edited".to_owned(),
+                    left => format!("stopped: the scene is as it was edited, but for {left} part(s) that could not be put back"),
+                };
+            }
         }
     }
 
@@ -2376,6 +2432,7 @@ impl App for Editor {
                     }
                 }
             }
+            Message::PlayInEditor => self.play_in_editor(),
             Message::Step => {
                 if let Some(live) = self.resource::<Live>() {
                     live.step_frames(1);
@@ -2662,6 +2719,14 @@ impl App for Editor {
                     .on_press(Message::Pause),
             )
             .push(tool(icons::STEP_FORWARD, paused.then_some(Message::Step)))
+            // Play from the scene as edited, and stop to have it back.
+            .push(
+                tool(
+                    if self.played_from.is_some() { icons::CIRCLE_STOP } else { icons::CIRCLE_PLAY },
+                    Some(Message::PlayInEditor),
+                )
+                .selected(self.played_from.is_some()),
+            )
             .push(gap())
             .push(tool(icons::UNDO_2, undo.then_some(Message::Undo)))
             .push(tool(icons::REDO_2, redo.then_some(Message::Redo)))
@@ -3467,6 +3532,57 @@ mod tests {
             Some(Message::Save)
         ));
         assert!(editor.on_key(&key("q", false)).is_none());
+    }
+
+    /// Played from the editor, the game changes the scene as it likes; stopped, the scene is
+    /// back as it was edited, and what was done while it played is not left to undo.
+    #[test]
+    fn a_game_played_in_the_editor_leaves_the_scene_as_it_was_edited() {
+        use mira::{app::Stage, ecs::{Commands, Query, With}, prelude::*};
+        #[derive(Clone, Copy, Debug, Default, PartialEq, mira::reflect::Reflect)]
+        #[reflect(name = "test.Mover")]
+        struct Mover;
+        impl mira::ecs::Component for Mover {}
+        fn moves(mut movers: Query<&mut Transform, With<Mover>>, mut commands: Commands) {
+            for mut at in &mut movers {
+                at.translation.x += 1.0;
+            }
+            commands.spawn((Transform::IDENTITY, Name::new("Made while playing")));
+        }
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin).add_plugins(mira::transform::TransformPlugin);
+        game.register_type::<Mover>().add_systems(Stage::Update, moves);
+        let mover = game.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Mover, Name::new("Crate")));
+        game.world.resource_mut::<Live>().pause();
+        game.update();
+        let mut editor = Editor::new(game);
+        // Edited by hand, before playing: that stays.
+        editor.update(Message::Chosen(mover));
+        editor.update(Message::Edited("mira.Transform".into(), vec!["translation".into(), "1".into()], Value::Float(5.0)));
+        let edited = editor.game.world.get::<Transform>(mover).unwrap().translation;
+        assert_eq!(edited.y, 5.0);
+        let (done, entities) = (editor.done.len(), editor.game.world.entity_count());
+
+        editor.update(Message::PlayInEditor);
+        assert!(editor.is_playing_in_editor());
+        for _ in 0..5 {
+            editor.game.update();
+        }
+        // Changed by hand while playing: that goes with the rest.
+        editor.update(Message::Edited("mira.Transform".into(), vec!["translation".into(), "2".into()], Value::Float(9.0)));
+        assert!(editor.game.world.get::<Transform>(mover).unwrap().translation.x >= 5.0);
+        assert!(editor.game.world.entity_count() > entities);
+
+        editor.update(Message::PlayInEditor);
+        assert!(!editor.is_playing_in_editor());
+        assert!(editor.game.world.resource::<Live>().is_paused());
+        assert_eq!(editor.game.world.get::<Transform>(mover).map(|at| at.translation), Some(edited));
+        assert_eq!(editor.game.world.entity_count(), entities, "what was made while playing is gone");
+        assert_eq!(editor.done.len(), done, "what was done while playing is not left to undo");
+        assert!(editor.told.starts_with("stopped"), "{}", editor.told);
+        // The edit made before playing can still be undone.
+        editor.update(Message::Undo);
+        assert_eq!(editor.game.world.get::<Transform>(mover).unwrap().translation.y, 0.0);
     }
 
     #[test]

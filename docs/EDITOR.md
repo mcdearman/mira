@@ -174,6 +174,17 @@ MIRA_FRAME_TESTS=1 cargo test -p mira_app --test editor
 MIRA_FRAME_TESTS=1 MIRA_EDITOR_SHOT=window.png cargo test -p mira_app --test editor   # and a picture
 ```
 
+## Playing from the scene as edited
+
+The round Play button in the bar plays the game from the scene as it was edited, as in
+Unity or Unreal; pressed again, it stops it and has the scene back as it was. Whatever the
+game made while it played is gone, whatever it changed is as it was, and whatever it took
+away is back, with the entities it was edited as. What was changed by hand while the game
+played goes with the rest, and is not left to undo: playing is for trying things, and
+editing is done with the game stopped. The pause and step buttons work within a play as
+outside one. What the scene holds is what [scenes](SCENES.md) save: every registered
+component and setting.
+
 ## The game inside another program
 
 A game normally opens its own window and runs its own loop (`App::run`). Inside an editor

@@ -35,7 +35,7 @@ The work that is particular to it is listed under Phase 10.
 | Animation | Clips, cross-fades, masks, two-bone IK, procedural gait, skins loaded from glTF | State machines, blend trees, retargeting, compression |
 | Runtime | Keyboard, mouse, touch and game controllers, bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game, with a first set of controls | Behaviour trees, a true navigation mesh, networking, a game run on a phone |
 | Plugins | Native plugins over a C interface (`include/mira.h`) in any language, hot-reloaded with their data intact; Rust and Haskell bindings; a whole game as a plugin | Animation, joints and much else of the engine from a plugin (see Phase 1A) |
-| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it; a debug connection and an MCP server; screenshots and image-diff tests; CI on Linux and macOS with clippy, Miri and ThreadSanitizer | Play in editor, material editor, a profiler's timeline |
+| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it; a debug connection and an MCP server; screenshots and image-diff tests; CI on Linux and macOS with clippy, Miri and ThreadSanitizer | Material editor, a profiler's timeline |
 
 ## Principles
 
@@ -469,8 +469,9 @@ editor needs from it.
       dragging, or along one direction by a handle; a frame round the chosen one
 - [x] Undo and redo of what is changed from the app; saving the scene and opening one;
       names for entities (`Name`), given in the tree
-- [ ] Play in editor: the scene as edited kept apart from the game as it runs, so that
-      stopping puts it back
+- [x] Play in editor: the scene as edited kept apart from the game as it runs, so that
+      stopping puts it back (the Play button in the engine app's bar; what was changed
+      while playing goes, and is not left to undo)
 - [ ] Material editor; voxel sculpting and painting tools
 - [x] Panels for what the engine already knows: Log (the engine's log is now kept as well as
       printed), Console, Profiler, Systems, World settings, History, Time, Failures,
