@@ -2221,6 +2221,39 @@ fn an_agent_writes_the_games_scripts() {
     assert!(app.script_problems().next().is_none());
 }
 
+/// A new script may not take a name another script or a plugin has: its plugin would be
+/// built over that one's library, or never loaded. Its kind is spelt as the engine finds
+/// scripts (`.mw`, `.hs`), and what is written never goes through a link or over a file of
+/// someone else's beside it.
+#[test]
+fn a_new_script_keeps_to_a_name_of_its_own() {
+    let workspace = Workspace::new("script-names");
+    let mut app = app();
+    app.load_scripts(&workspace.dir).unwrap();
+    let counter = workspace.compile("counter", COUNTER, &["ABI=MIRA_ABI_VERSION", "STEP=1.0f"]);
+    app.load_native_plugin(&counter).unwrap();
+    assert!(app.write_script("Counter.mw", "x").unwrap_err().contains("already"), "a plugin's name");
+    app.write_script("Chase.mw", "x").unwrap();
+    assert!(app.write_script("chase.hs", "x").unwrap_err().contains("already"), "a script's plugin's name");
+    assert!(!workspace.dir.join("chase.hs").exists() && !workspace.dir.join("Counter.mw").exists());
+    assert!(app.write_script("Up.MW", "x").is_err(), "found by the engine only as `.mw`");
+    // Someone's file where a write once went beside the script is left as it is.
+    std::fs::write(workspace.dir.join("Chase.mw.writing"), "someone's").unwrap();
+    app.write_script("Chase.mw", "again").unwrap();
+    assert_eq!(std::fs::read_to_string(workspace.dir.join("Chase.mw.writing")).unwrap(), "someone's");
+    assert_eq!(std::fs::read_to_string(workspace.dir.join("Chase.mw")).unwrap(), "again");
+    #[cfg(unix)]
+    {
+        // A script that has become a link is not written through.
+        let outside = workspace.dir.join("outside.txt");
+        std::fs::write(&outside, "mine").unwrap();
+        std::fs::remove_file(workspace.dir.join("Chase.mw")).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.dir.join("Chase.mw")).unwrap();
+        assert!(app.write_script("Chase.mw", "through").unwrap_err().contains("link"));
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine");
+    }
+}
+
 /// Two script folders leave a new script nowhere to go; a game with none, likewise.
 #[test]
 fn a_new_script_needs_one_folder_of_scripts() {
