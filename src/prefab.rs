@@ -102,7 +102,7 @@ pub fn save_prefab(world: &mut World, root: Entity, name: &str, replace: bool) -
     }
     scene.save(&path).map_err(|err| format!("{err:#}"))?;
     // Placed again at once as it now is, whether or not files are watched.
-    if let Some(mut prefabs) = world.get_resource_mut::<Prefabs>() {
+    if let Some(prefabs) = world.get_resource_mut::<Prefabs>() {
         prefabs.reread(&prefab, path);
     }
     Ok((prefab, scene.entities.len()))
