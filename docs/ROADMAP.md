@@ -37,7 +37,7 @@ read and change.
 | Lighting | Ray-traced shadows, AO and reflections (Vulkan), probes baked once | Dynamic global illumination; anything ray-traced on Metal |
 | Voxels | Chunks, threaded generation and greedy meshing with AO, streaming, raycasts, saved edits | Chunk LOD, transparent blocks, voxel lighting, region files |
 | Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes | Convex hulls, continuous collision, ragdolls, vehicles, cloth, destruction |
-| Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends kept in step | 2D blends, layers in the graph, retargeting, root motion |
+| Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, and root motion | Layers in the graph, retargeting, root motion that turns |
 | Runtime | Keys, mouse, touch and controllers bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game | Behaviour trees, a true navmesh, networking |
 | Scripts and plugins | Games written as Meadow (or Haskell) scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts; removing a plugin at runtime |
 | Agents | MCP served by the game and the engine app themselves, kept to the machine; every registered type readable and writable; screenshots, input, stepping, rewinding and the signal graph as tools; notifications as they happen; screenshots from any viewpoint; scripts read and written, scenes loaded and saved, prefabs placed; the app's own agent, which asks before touching files | Prefabs made from what is in the world; the same tools inside the engine app |
@@ -200,7 +200,9 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [ ] The rules' text beside their graph in the panel; where boxes sit kept with the text
 - [x] Events pushed, not polled, over the debug connection: failures, signal changes, pauses
       (`watch`, `mira-debug events`)
-- [ ] The same events through MCP; log lines and plugin reloads as events
+- [x] The same events through MCP: a stream (Streamable HTTP's GET) tells failures, signal
+      changes and pauses as log messages (see [MCP.md](MCP.md#told-as-it-happens))
+- [ ] Log lines and plugin reloads as events; the same over `mira-mcp`'s standard output
 - [x] Running to a condition: step frames and wait for them, or run until a signal is true
 - [x] Input from the agent: keys and mouse injected as if played, so an agent can play-test
       what it built
@@ -209,10 +211,12 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] Running with the window hidden (`MIRA_HIDDEN=1`), rendering off screen; a game an
       agent launches is hidden by default
 - [ ] Rendering on a machine with no display; seeding; gamepad and text input
-- [ ] Editing through the same door: write a prefab or a scene, define signals, build and
-      reload a plugin, and see the result, without leaving the conversation
-- [ ] The same tools from inside the editor (Phase 5), so a person and an agent can work on
-      one running game
+- [x] Editing through the same door: scripts read and written (and built while the game
+      runs), prefabs saved from what is in the world and placed, scenes saved and loaded,
+      signals defined, plugins reloaded, without leaving the conversation
+- [x] The same tools from inside the editor (Phase 5), so a person and an agent can work on
+      one running game: the engine app's agent is given the game's own MCP, with a token, and
+      asks the person before anything that writes files, loads code or ends the game
 
 **Exit test:** an agent with only the MCP tools is asked to "make the red team win faster in
 the sacred-site game and show me": it finds the rule in the signal graph, changes it, steps
@@ -433,8 +437,10 @@ dying in any order; the timer is right in every case because no code ever sets i
 - [x] Animation graph: states, each a clip or a blend of clips by a number kept in step,
       and transitions on signals with cross-fades (`AnimationGraph`, data that scenes save
       and agents and scripts set); see [ANIMATION.md](ANIMATION.md)
-- [ ] Animation: blends in two dimensions, layers and masks in the graph, retargeting
-      between skeletons, root motion driving the character
+- [x] Animation: blends in two dimensions (gradient bands, by two signals) and root
+      motion moving the character; see [ANIMATION.md](ANIMATION.md)
+- [ ] Animation: layers and masks in the graph, retargeting between skeletons, root
+      motion that turns the character
 - [ ] Physics: convex hulls, continuous collision, ragdolls; decide here whether to keep the
       custom solver or adopt Rapier
 - [x] Navigation: a grid of where there is standing, made from a level's colliders or a
@@ -642,9 +648,8 @@ project grows.
 ## Next three steps
 
 1. What a person making a game reaches for first in Unity or Unreal and doesn't find here:
-   play in editor (the scene as edited kept apart from the game as it runs), and the
-   animation graph's next parts (blends in two dimensions, root motion), with the node editor
-   for scripts after them.
+   the node editor for scripts (play in editor, blends in two dimensions and root motion
+   are done), then layers in the animation graph.
 2. Agents at the controls in full: notifications over MCP (failures, signals, frames),
    screenshots from any camera, and tools that edit what the game is made of (scenes,
    prefabs, scripts, rules) as well as what it is doing; then the same tools inside the
