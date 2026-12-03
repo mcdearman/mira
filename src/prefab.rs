@@ -49,11 +49,14 @@ struct Entry {
     noted: u32,
 }
 
-/// Every prefab by name. A resource.
 /// Saves `root`, with everything under it, as the prefab `prefabs/<name>.json` in the game's
 /// asset folder, where [`PrefabInstance`]s find it by that name; and returns the name. `name`
 /// is a plain name (letters, digits, dashes, underscores and spaces within), so nothing is
 /// written anywhere else. A prefab already there is saved over only if `replace`.
+///
+/// Nothing is saved that would leave the prefab empty or holding only itself: an entity
+/// not saved (one a prefab placed, say), nothing that is registered, or an instance of the
+/// very prefab being saved.
 pub fn save_prefab(world: &mut World, root: Entity, name: &str, replace: bool) -> Result<(String, usize), String> {
     let plain = !name.is_empty()
         && name.len() <= 64
@@ -80,14 +83,32 @@ pub fn save_prefab(world: &mut World, root: Entity, name: &str, replace: bool) -
     let Some(registry) = world.get_resource::<TypeRegistry>() else {
         return Err("the game has nothing registered, so there is nothing to save".to_owned());
     };
+    if world.has::<NotSaved>(root) {
+        return Err(format!("entity {} is not one that is saved (a prefab placed it, perhaps); save the instance above it instead", root.to_bits()));
+    }
     let scene = Scene::capture_tree(world, registry, root);
+    if scene.entities.is_empty() {
+        return Err(format!("entity {} has nothing registered to save", root.to_bits()));
+    }
+    let instance = "mira.PrefabInstance";
+    let itself = scene.entities.iter().any(|entity| {
+        entity.components.iter().any(|(component, value)| component == instance && value.field("prefab") == Some(&Value::Text(prefab.clone())))
+    });
+    if itself {
+        return Err(format!("what would be saved holds an instance of {prefab} itself; save it under another name"));
+    }
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
     }
     scene.save(&path).map_err(|err| format!("{err:#}"))?;
+    // Placed again at once as it now is, whether or not files are watched.
+    if let Some(prefabs) = world.get_resource_mut::<Prefabs>() {
+        prefabs.reread(&prefab, path);
+    }
     Ok((prefab, scene.entities.len()))
 }
 
+/// Every prefab by name. A resource.
 pub struct Prefabs {
     entries: HashMap<String, Entry>,
     last_check: Option<Instant>,
@@ -136,6 +157,18 @@ impl Prefabs {
 
     /// Reads a prefab file, if it isn't loaded already. A file that can't be read is
     /// reported once, and tried again when it changes.
+    /// Reads a prefab's file again now, if it is known: what is placed from here on, and its
+    /// instances, are as the file is.
+    pub fn reread(&mut self, name: &str, path: PathBuf) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.scene = read(&path);
+            entry.current = stamp(&path);
+            entry.settling = None;
+            entry.path = Some(path);
+            entry.version += 1;
+        }
+    }
+
     pub fn load(&mut self, name: &str, path: PathBuf) {
         if self.entries.contains_key(name) {
             return;

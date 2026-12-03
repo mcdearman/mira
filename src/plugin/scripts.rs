@@ -350,8 +350,9 @@ impl App {
             return Ok((source, false));
         }
         let plain = super::api::plain_file_name(name) && name.split('.').count() == 2;
-        let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
-        if !plain || !matches!(kind.as_deref(), Some("mw" | "hs")) {
+        // As the engine finds scripts: `.mw` and `.hs`, as they are spelt.
+        let kind = name.rsplit_once('.').map(|(_, kind)| kind);
+        if !plain || !matches!(kind, Some("mw" | "hs")) {
             return Err(format!("{}; a new script is a plain file name ending `.mw` (Meadow) or `.hs` (Haskell), as `Chase.mw`", self.no_script_called(name)));
         }
         let folder = match self.native.script_folders.as_slice() {
@@ -365,7 +366,14 @@ impl App {
         if source.exists() {
             return Err(format!("{} is there and is not one of the game's scripts; it is left as it is", source.display()));
         }
+        // Its plugin is named after it: a name another script or plugin has already would be
+        // built over that one's library, or never loaded.
         let plugin = name.split('.').next().unwrap_or_default().to_lowercase();
+        let taken = self.native.scripts.iter().any(|script| script.name == plugin)
+            || self.native_plugins().loaded().any(|(loaded, _)| loaded.eq_ignore_ascii_case(&plugin));
+        if taken {
+            return Err(format!("the game has a script or plugin called `{plugin}` already; plugins are named after their scripts, so give this one another name"));
+        }
         written_whole(&source, text)?;
         // Built on the next frame, as a script saved since it was last built is.
         self.native.scripts.push(Script { name: plugin, source: source.clone(), out: folder.join(".mira").join("build"), built: None, building: None, problem: None });
@@ -408,6 +416,8 @@ impl App {
                         if !loaded {
                             if let Err(err) = self.load_native_plugin(&library) {
                                 log::error!("the script {} was built and could not be loaded: {err:#}", script.source.display());
+                                // Told of where its problems are, not taken for one that runs.
+                                script.problem = Some(format!("it was built, and does not load: {err:#}"));
                             }
                         }
                     }
@@ -442,11 +452,31 @@ const MAX_SCRIPT: usize = 4 << 20;
 
 /// Writes `text` to `path` whole: to a file beside it first, then put in its place, so a
 /// build that begins meanwhile never reads half of it.
+///
+/// The file beside it is a new one of this call's own (never one already there, nor a link
+/// someone put there to have the text written elsewhere), and a script that is a link is not
+/// written through.
 fn written_whole(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    if std::fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_symlink()) {
+        return Err(format!("{} is a link to somewhere else, and is not written through", path.display()));
+    }
     let mut beside = path.as_os_str().to_owned();
-    beside.push(".writing");
+    beside.push(format!(".{}-{}.writing", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
     let beside = PathBuf::from(beside);
-    std::fs::write(&beside, text).map_err(|err| format!("can't write {}: {err}", beside.display()))?;
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&beside)
+        .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all()));
+    if let Err(err) = written {
+        if !matches!(err.kind(), std::io::ErrorKind::AlreadyExists) {
+            let _ = std::fs::remove_file(&beside);
+        }
+        return Err(format!("can't write {}: {err}", beside.display()));
+    }
     std::fs::rename(&beside, path).map_err(|err| {
         let _ = std::fs::remove_file(&beside);
         format!("can't write {}: {err}", path.display())
