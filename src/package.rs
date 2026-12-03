@@ -120,8 +120,14 @@ pub fn package(folder: &Path, out: &Path, player: &Path) -> anyhow::Result<Packa
     if scripts.is_empty() {
         bail!("{} has no scripts (.mw or .hs) to package", folder.display());
     }
-    if std::path::absolute(out)?.starts_with(&folder) {
+    // Compared as the disk has them, not as spelt: a different case (on Windows) or a link
+    // would otherwise let the package be made inside the game, copying itself into itself.
+    let (game, there) = (resolved(&folder)?, resolved(out)?);
+    if there.starts_with(&game) {
         bail!("the package can't go inside the game's own folder");
+    }
+    if game.starts_with(&there) {
+        bail!("the package can't go in a folder the game is inside");
     }
     if out.exists() {
         let mut inside = std::fs::read_dir(out).with_context(|| format!("reading {}", out.display()))?;
@@ -167,6 +173,29 @@ pub fn package(folder: &Path, out: &Path, player: &Path) -> anyhow::Result<Packa
     let manifest = Manifest { title, plugins: names };
     std::fs::write(out.join(MANIFEST), json::to_string(&manifest.to_value())).context("writing the manifest")?;
     Ok(Packaged { program, manifest, files })
+}
+
+/// Where `path` is on the disk: its deepest part that is there, with links followed and
+/// names as the disk spells them, and the rest (which isn't there yet) after it.
+fn resolved(path: &Path) -> anyhow::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut there = path.as_path();
+    let mut rest = Vec::new();
+    loop {
+        match there.canonicalize() {
+            Ok(found) => {
+                // What isn't there yet must go down, not up or nowhere.
+                if rest.iter().any(|part: &&std::ffi::OsStr| *part == ".." || *part == ".") {
+                    bail!("{} goes up through a folder that isn't there", path.display());
+                }
+                return Ok(rest.iter().rev().fold(found, |path, part| path.join(part)));
+            }
+            Err(_) => {
+                rest.push(there.file_name().unwrap_or(std::ffi::OsStr::new("..")));
+                there = there.parent().with_context(|| format!("no part of {} is there", path.display()))?;
+            }
+        }
+    }
 }
 
 fn is_script(path: &Path) -> bool {
@@ -234,6 +263,37 @@ mod tests {
         ] {
             assert!(Manifest::read(bad).is_err(), "{bad}");
         }
+    }
+
+    /// The package can't be put inside the game however the folder is named (in another case,
+    /// through a link), nor around the game, where clearing it would take the game with it;
+    /// and nothing is made when it is refused.
+    #[test]
+    fn packaging_keeps_out_of_the_game_however_it_is_named() {
+        let root = std::env::temp_dir().join(format!("mira-package-within-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("Game.mw"), "").unwrap();
+        let refused = |out: &Path| package(&game, out, Path::new("player")).unwrap_err().to_string();
+        assert!(refused(&game.join("pkg")).contains("inside the game"));
+        // (Windows reads the `..` away first; elsewhere it is refused as it stands.)
+        let up = refused(&game.join("pkg").join("..").join("pkg2"));
+        assert!(up.contains("inside the game") || up.contains("goes up"), "{up}");
+        #[cfg(windows)]
+        assert!(refused(&root.join("GAME").join("pkg")).contains("inside the game"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&game, root.join("link")).unwrap();
+            assert!(refused(&root.join("link").join("pkg")).contains("inside the game"));
+        }
+        // Around the game, with a manifest in it as if made before.
+        std::fs::write(root.join(MANIFEST), "{}").unwrap();
+        assert!(refused(&root).contains("the game is inside"));
+        assert!(game.join("Game.mw").exists());
+        let names: Vec<_> = std::fs::read_dir(&game).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(names, ["Game.mw"], "nothing was made in the game");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

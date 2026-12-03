@@ -27,7 +27,7 @@ use glam::{Quat, Vec3};
 
 use super::animation::{AnimationClip, Animator};
 use crate::{
-    ecs::{Component, Query, Res},
+    ecs::{Component, Entity, Local, Query, Res},
     reflect::Reflect,
     signal::Signals,
     time::Time,
@@ -136,7 +136,7 @@ impl Component for AnimationGraph {}
 
 /// Where the graph is in its states.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Run {
+pub(crate) struct Run {
     /// The state it is in, by its place, once it has started.
     current: Option<usize>,
     /// How far through its cycle the state is, 0 to 1 (and on, as it loops).
@@ -186,6 +186,11 @@ impl AnimationGraph {
         if self.states.is_empty() || animator.clips.is_empty() {
             return;
         }
+        // States taken away from outside since: what was playing is no longer there.
+        let gone = |at: usize| at >= self.states.len();
+        if self.run.current.is_some_and(gone) || self.run.previous.is_some_and(|(from, _)| gone(from)) {
+            self.run = Run::default();
+        }
         // Started, or sent somewhere else from outside (a scene file, an agent).
         let asked = if self.state.is_empty() { Some(0) } else { self.find(&self.state) };
         match (self.run.current, asked) {
@@ -203,7 +208,8 @@ impl AnimationGraph {
         let taken = self.transitions.iter().find_map(|transition| {
             let from_here = transition.from.is_empty() || transition.from == "*" || transition.from == self.states[current].name;
             let to = self.find(&transition.to)?;
-            (from_here && to != current && self.run.phase >= transition.after && truth(&transition.when)).then_some((to, transition.fade))
+            // How much has played, forwards or (at a speed below nothing) backwards.
+            (from_here && to != current && self.run.phase.abs() >= transition.after && truth(&transition.when)).then_some((to, transition.fade))
         });
         if let Some((to, fade)) = taken {
             self.go(to, fade);
@@ -215,8 +221,8 @@ impl AnimationGraph {
         let weights = |state: &AnimationState| -> Vec<(usize, f32)> { weights_of(state, number(&state.blend), animator) };
         let cycle = |at: &[(usize, f32)]| at.iter().map(|&(clip, w)| animator.clips[clip].duration * w).sum::<f32>().max(1e-3);
         let now = weights(&self.states[current]);
-        let speed = if self.states[current].speed.is_finite() { self.states[current].speed } else { 1.0 };
-        self.run.phase += dt * speed / cycle(&now);
+        let speed = |state: &AnimationState| if state.speed.is_finite() { state.speed } else { 1.0 };
+        self.run.phase += dt * speed(&self.states[current]) / cycle(&now);
         let mut pose = pose_of(&now, self.run.phase, animator);
         if let Some((from, phase)) = self.run.previous {
             self.run.faded += dt;
@@ -225,7 +231,8 @@ impl AnimationGraph {
                 self.run.previous = None;
             } else {
                 let then = weights(&self.states[from]);
-                let phase = phase + dt / cycle(&then);
+                // Played on at its own speed while it fades.
+                let phase = phase + dt * speed(&self.states[from]) / cycle(&then);
                 self.run.previous = Some((from, phase));
                 let old = pose_of(&then, phase, animator);
                 let w = w * w * (3.0 - 2.0 * w);
@@ -295,11 +302,30 @@ fn blend(pose: &mut [(Vec3, Quat, Vec3)], other: &[(Vec3, Quat, Vec3)], w: f32) 
 }
 
 /// Advances every animation graph and poses its animator.
-pub(crate) fn run_animation_graphs(time: Res<Time>, signals: Option<Res<Signals>>, mut graphs: Query<(&mut AnimationGraph, &mut Animator)>) {
+///
+/// Where each graph is in its states is kept here too: a graph set from outside (by an
+/// agent, the inspector or a script, which each make the component again from its data) has
+/// lost its place, and is given it back, so that setting its `state` fades there as a
+/// transition does, and changing a transition doesn't start the clip again.
+pub(crate) fn run_animation_graphs(
+    time: Res<Time>,
+    signals: Option<Res<Signals>>,
+    mut graphs: Query<(Entity, &mut AnimationGraph, &mut Animator)>,
+    mut runs: Local<std::collections::HashMap<Entity, Run>>,
+) {
     let dt = time.delta_secs();
-    for (mut graph, mut animator) in &mut graphs {
+    let mut seen = std::collections::HashMap::with_capacity(runs.len());
+    for (entity, mut graph, mut animator) in &mut graphs {
+        if let Some(run) = runs.remove(&entity) {
+            if graph.run.current.is_none() {
+                graph.run = run;
+            }
+        }
         graph.advance(dt, signals.as_deref(), &mut animator);
+        seen.insert(entity, graph.run.clone());
     }
+    // Those of graphs gone are let go.
+    *runs = seen;
 }
 
 #[cfg(test)]
@@ -420,6 +446,67 @@ mod tests {
         // Halfway through the blended cycle of 0.75 s, both clips are halfway through theirs.
         graph.advance(0.375, Some(&signals), &mut animator);
         assert!((height(&animator) - 0.5).abs() < 1e-3, "{}", height(&animator));
+    }
+
+    /// A state played backwards still leaves by its transitions: how much of it has played
+    /// counts, whichever way.
+    #[test]
+    fn a_state_played_backwards_still_leaves() {
+        let mut graph = AnimationGraph::new("rewind")
+            .with_state(AnimationState::clip("rewind", "Walk").with_speed(-1.0))
+            .with_state(AnimationState::clip("idle", "Idle"))
+            .with_transition(AnimationTransition::new("rewind", "idle", "stop").with_fade(0.0));
+        let (mut animator, mut signals) = (animator(), Signals::default());
+        graph.advance(0.5, Some(&signals), &mut animator);
+        say(&mut signals, "stop", true);
+        graph.advance(0.01, Some(&signals), &mut animator);
+        assert_eq!(graph.state, "idle");
+    }
+
+    /// The state faded from plays on at its own speed, so a run doesn't slow as it fades.
+    #[test]
+    fn the_state_faded_from_keeps_its_speed() {
+        let mut animator = animator();
+        animator.clips = vec![clip("Rise", 0.0, 1.0, 1.0), clip("Still", 0.0, 1.0, 0.0)];
+        let mut graph = AnimationGraph::new("fast")
+            .with_state(AnimationState::clip("fast", "Rise").with_speed(2.0))
+            .with_state(AnimationState::clip("still", "Still"))
+            .with_transition(AnimationTransition::new("fast", "still", "stop").with_fade(1.0));
+        let mut signals = Signals::default();
+        graph.advance(0.1, Some(&signals), &mut animator);
+        say(&mut signals, "stop", true);
+        graph.advance(0.0, Some(&signals), &mut animator);
+        let at = |graph: &AnimationGraph| graph.run.previous.expect("fading").1;
+        let before = at(&graph);
+        graph.advance(0.1, Some(&signals), &mut animator);
+        assert!((at(&graph) - before - 0.2).abs() < 1e-5, "{} after {before}", at(&graph));
+    }
+
+    /// A graph made again from its data, as setting it from outside does, is given back its
+    /// place by the system that runs it: its `state` set elsewhere is faded to, not jumped to.
+    #[test]
+    fn a_graph_set_from_outside_keeps_its_place() {
+        use crate::{app::App, time::Time};
+        let mut app = App::new();
+        app.init_resource::<Time>().add_systems(crate::app::Stage::PostUpdate, run_animation_graphs);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(20)));
+        let entity = app.world.spawn((graph(), animator()));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert!(app.world.get::<AnimationGraph>(entity).unwrap().run.current.is_some());
+        let mut value = app.world.get::<AnimationGraph>(entity).unwrap().to_value();
+        if let crate::reflect::Value::Map(fields) = &mut value {
+            fields.retain(|(key, _)| key != "state");
+            fields.push(("state".to_owned(), crate::reflect::Value::Text("air".to_owned())));
+        }
+        app.world.insert(entity, AnimationGraph::from_value(&value).unwrap());
+        app.update();
+        let graph = app.world.get::<AnimationGraph>(entity).unwrap();
+        assert_eq!(graph.state, "air");
+        assert!(graph.run.previous.is_some(), "fading from where it was");
+        let height = app.world.get::<Animator>(entity).unwrap().pose[0].0.y;
+        assert!(height < 9.9, "not yet all the way to the jump: {height}");
     }
 
     #[test]
