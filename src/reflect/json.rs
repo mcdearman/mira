@@ -142,11 +142,18 @@ impl std::error::Error for ParseError {}
 
 /// Reads JSON into a value.
 pub fn parse(text: &str) -> Result<Value, ParseError> {
+    parse_to_depth(text, MAX_DEPTH)
+}
+
+/// Reads JSON nested up to `deepest` deep (a script's syntax tree is deeper than any scene).
+/// Each level takes room on the stack: call it from a thread with room for that many.
+pub(crate) fn parse_to_depth(text: &str, deepest: usize) -> Result<Value, ParseError> {
     let mut parser = Parser {
         text,
         bytes: text.as_bytes(),
         at: 0,
         depth: 0,
+        deepest,
     };
     let value = parser.value()?;
     parser.space();
@@ -161,6 +168,7 @@ struct Parser<'a> {
     bytes: &'a [u8],
     at: usize,
     depth: usize,
+    deepest: usize,
 }
 
 /// Deeper nesting than any real scene has; a limit keeps a hostile file from overflowing the
@@ -222,7 +230,7 @@ impl Parser<'_> {
         parse: fn(&mut Self) -> Result<Value, ParseError>,
     ) -> Result<Value, ParseError> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > self.deepest {
             return Err(self.error("nested too deeply"));
         }
         let value = parse(self);

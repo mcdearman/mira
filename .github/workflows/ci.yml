@@ -18,7 +18,7 @@ env:
   # The Haskell plugin tests must run here, not skip.
   MIRA_REQUIRE_GHC: 1
   # The MeadowBoot the Meadow scripts are built with (see the jobs).
-  MEADOWBOOT_RELEASE: v0.4.0
+  MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.5
 
 jobs:
   check:
@@ -80,7 +80,7 @@ jobs:
           Darwin-x86_64) target=x86_64-apple-darwin ;;
           *) echo "no MeadowBoot for $(uname -s)-$(uname -m)"; exit 1 ;;
         esac
-        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p "meadowboot-$target.tar.gz" -D "$RUNNER_TEMP/meadowboot"
+        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p "meadow-$target.tar.gz" -D "$RUNNER_TEMP/meadowboot"
         tar -xzf "$RUNNER_TEMP"/meadowboot/*.tar.gz -C "$RUNNER_TEMP/meadowboot"
         echo "MIRA_MEADOWBOOT=$(find "$RUNNER_TEMP/meadowboot" -name MeadowBoot -type f | head -n 1)" >> "$GITHUB_ENV"
         echo "MIRA_REQUIRE_MEADOWBOOT=1" >> "$GITHUB_ENV"
@@ -107,7 +107,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         $into = Join-Path $env:RUNNER_TEMP meadowboot
-        gh release download $env:MEADOWBOOT_RELEASE -R meadow-lang/meadow -p 'meadowboot-x86_64-pc-windows-msvc.zip' -D $into
+        gh release download $env:MEADOWBOOT_RELEASE -R meadow-lang/meadow -p 'meadow-x86_64-pc-windows-msvc.zip' -D $into
         if ($LASTEXITCODE -ne 0) { exit 1 }
         Expand-Archive (Get-ChildItem $into -Filter *.zip).FullName -DestinationPath $into
         $boot = (Get-ChildItem $into -Recurse -Filter MeadowBoot.exe | Select-Object -First 1).FullName

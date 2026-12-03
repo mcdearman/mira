@@ -2168,6 +2168,20 @@ mod tests {
         let again = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart'}}"));
         assert!(again.contains("replace"), "{again}");
         ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart', 'replace': true}}"));
+        let saved = std::fs::read_to_string(root.join("prefabs").join("cart.json")).unwrap();
+        // Nothing that would leave it empty, or holding only itself, is saved over it.
+        let ghost = app.world.spawn((Transform::IDENTITY, crate::reflect::NotSaved));
+        let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {}, 'name': 'cart', 'replace': true}}", ghost.to_bits()));
+        assert!(why.contains("not one that is saved"), "{why}");
+        let bare = app.world.spawn_empty();
+        let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {}, 'name': 'cart', 'replace': true}}", bare.to_bits()));
+        assert!(why.contains("nothing registered"), "{why}");
+        app.register_type::<PrefabInstance>();
+        let placed_here = app.world.spawn((Transform::IDENTITY, PrefabInstance::new("prefabs/cart.json")));
+        let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {}, 'name': 'cart', 'replace': true}}", placed_here.to_bits()));
+        assert!(why.contains("itself"), "{why}");
+        app.world.despawn(placed_here);
+        assert_eq!(std::fs::read_to_string(root.join("prefabs").join("cart.json")).unwrap(), saved, "the prefab is as it was");
 
         // Placed again, it is built from the file: the cart and its wheel.
         app.add_plugins(PrefabPlugin);
@@ -2181,6 +2195,19 @@ mod tests {
             app.update();
         }
         assert_eq!(names(&mut app), before + 1, "the wheel came with it");
+
+        // Saved again with more in it, what is placed from then on has it at once, even with
+        // files not watched.
+        app.world.resource_mut::<Prefabs>().hot_reload = false;
+        app.world.spawn((Transform::IDENTITY, crate::transform::Name::new("Wheel"), crate::transform::Parent(cart)));
+        ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart', 'replace': true}}"));
+        let before = names(&mut app);
+        ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/cart.json', 'at': [9, 0, 0]}");
+        for _ in 0..3 {
+            app.update();
+        }
+        // The new instance has two wheels, and the one placed before is rebuilt with two.
+        assert_eq!(names(&mut app), before + 3, "placed as it was saved last");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2287,7 +2314,10 @@ Content-Length: 17
             }
         });
         let mut most = 0;
-        for _ in 0..2000 {
+        // Until the writer is done and the client let go, by time and not by a count of
+        // frames: under load the frames can run out first.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
             app.update();
             let server = app.debug.as_ref().unwrap();
             most = most.max(server.clients.iter().map(|client| client.unread.len()).sum::<usize>());
@@ -2295,9 +2325,13 @@ Content-Length: 17
                 break;
             }
         }
+        let let_go = app.debug.as_ref().unwrap().clients.is_empty();
+        // The server goes before the writer is waited for: a writer still writing to a
+        // connection nobody reads would otherwise be waited for for ever.
+        drop(app);
         let _ = writer.join();
         assert!(most <= MAX_LINE + 4096 + 4096, "{most}");
-        assert!(app.debug.as_ref().unwrap().clients.is_empty());
+        assert!(let_go, "the client was never let go");
     }
 
     #[test]

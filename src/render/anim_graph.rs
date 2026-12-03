@@ -3,7 +3,9 @@
 //! scene saves, the engine app shows and an agent can read and change.
 //!
 //! A state plays one clip, or blends several by a number (a blend tree in one dimension: a
-//! walk at 1 and a run at 4, blended by the character's speed), keeping their steps in time.
+//! walk at 1 and a run at 4, blended by the character's speed), or by two (in two
+//! dimensions: walks forward, back and to each side, blended by how fast the character goes
+//! forward and sideways), keeping their steps in time.
 //! A transition goes from a state (or from any) to another when a [signal](crate::signal) is
 //! true, optionally only once enough of the state has played, cross-fading over `fade`
 //! seconds. So what drives the animation is the game's own rules: `player.speed`,
@@ -22,6 +24,11 @@
 //! [`Animator`]): the animator then plays what the graph says, and not a
 //! [`Playing`](super::Playing). `state` says which state it is in, kept up to date; set it
 //! and the graph goes there.
+//!
+//! With `root_motion` on, how the clips move the model's root bone over the ground moves the
+//! entity instead (its `Transform`, turned and scaled as the entity is): a walk carries the
+//! character exactly as far as its feet go, with no sliding, and the root stays over the
+//! entity. Its rise and fall (a jump, a bob) stay in the pose.
 
 use glam::{Quat, Vec3};
 
@@ -31,6 +38,7 @@ use crate::{
     reflect::Reflect,
     signal::Signals,
     time::Time,
+    transform::{Interpolate, Transform},
 };
 
 /// What a state plays at one value of its blend.
@@ -39,6 +47,8 @@ use crate::{
 pub struct BlendPoint {
     /// The value of the blend's signal at which this clip plays alone.
     pub at: f32,
+    /// And the value of its second signal (`across`), in a blend of two.
+    pub across: f32,
     pub clip: String,
 }
 
@@ -51,7 +61,10 @@ pub struct AnimationState {
     pub clip: String,
     /// The signal whose number blends `points`; empty to play `clip`.
     pub blend: String,
-    /// The clips it blends, each at a value of `blend`.
+    /// A second signal, for a blend in two dimensions: each point is then at a value of both.
+    /// Empty for a blend in one.
+    pub across: String,
+    /// The clips it blends, each at a value of `blend` (and of `across`).
     pub points: Vec<BlendPoint>,
     /// How fast it plays: 1 as authored.
     pub speed: f32,
@@ -59,7 +72,7 @@ pub struct AnimationState {
 
 impl Default for AnimationState {
     fn default() -> Self {
-        Self { name: String::new(), clip: String::new(), blend: String::new(), points: Vec::new(), speed: 1.0 }
+        Self { name: String::new(), clip: String::new(), blend: String::new(), across: String::new(), points: Vec::new(), speed: 1.0 }
     }
 }
 
@@ -72,8 +85,16 @@ impl AnimationState {
     /// A state that blends clips by the number a signal holds: each clip plays alone at its
     /// value, and between two values the two are blended.
     pub fn blend<'a>(name: &str, signal: &str, points: impl IntoIterator<Item = (f32, &'a str)>) -> Self {
-        let points = points.into_iter().map(|(at, clip)| BlendPoint { at, clip: clip.to_owned() }).collect();
+        let points = points.into_iter().map(|(at, clip)| BlendPoint { at, across: 0.0, clip: clip.to_owned() }).collect();
         Self { name: name.to_owned(), blend: signal.to_owned(), points, ..Default::default() }
+    }
+
+    /// A state that blends clips by two signals' numbers: each clip plays alone at its point
+    /// (a value of each), and between points they are blended, the nearer the more. Points
+    /// may be anywhere: forward, back and to each side, say, with standing still between.
+    pub fn blend_2d<'a>(name: &str, signal: &str, across: &str, points: impl IntoIterator<Item = (f32, f32, &'a str)>) -> Self {
+        let points = points.into_iter().map(|(at, along, clip)| BlendPoint { at, across: along, clip: clip.to_owned() }).collect();
+        Self { name: name.to_owned(), blend: signal.to_owned(), across: across.to_owned(), points, ..Default::default() }
     }
 
     pub fn with_speed(mut self, speed: f32) -> Self {
@@ -128,6 +149,10 @@ pub struct AnimationGraph {
     pub transitions: Vec<AnimationTransition>,
     /// The state it is in, kept up to date; set it and the graph goes there. Empty: the first.
     pub state: String,
+    /// Whether the clips' movement of the root bone over the ground moves the entity instead.
+    pub root_motion: bool,
+    /// The bone that carries it: empty for the skeleton's first root.
+    pub root_bone: String,
     #[reflect(skip)]
     run: Run,
 }
@@ -139,8 +164,12 @@ impl Component for AnimationGraph {}
 pub(crate) struct Run {
     /// The state it is in, by its place, once it has started.
     current: Option<usize>,
-    /// How far through its cycle the state is, 0 to 1 (and on, as it loops).
+    /// How far through its cycle the state is, 0 to 1 (kept there as it loops, so that it
+    /// loses nothing to rounding however long it plays).
     phase: f32,
+    /// How much of the state has played, in cycles, either way: for a transition's `after`.
+    /// Held at 2, which is past any `after`.
+    played: f32,
     /// The state being faded from, and how far through its cycle that is.
     previous: Option<(usize, f32)>,
     faded: f32,
@@ -175,16 +204,50 @@ impl AnimationGraph {
         self.run.previous = self.run.current.map(|from| (from, self.run.phase));
         self.run.current = Some(to);
         self.run.phase = 0.0;
+        self.run.played = 0.0;
         self.run.faded = 0.0;
         self.run.fade = fade.max(0.0);
         self.state = self.states[to].name.clone();
     }
 
+    pub fn with_root_motion(mut self, bone: &str) -> Self {
+        self.root_motion = true;
+        self.root_bone = bone.to_owned();
+        self
+    }
+
+    /// The bone root motion is taken from, if there is one: the one named, or else the
+    /// highest bone a clip moves from place to place (a model's armature node above its hips is
+    /// usually still, and the hips are what walk).
+    fn root_of(&self, animator: &Animator) -> Option<usize> {
+        let skeleton = &animator.skeleton;
+        if !self.root_bone.is_empty() {
+            return skeleton.names.iter().position(|name| *name == self.root_bone);
+        }
+        let depth = |mut node: usize| {
+            let mut depth = 0;
+            while let Some(parent) = skeleton.parents.get(node).copied().flatten() {
+                node = parent;
+                depth += 1;
+                if depth > skeleton.parents.len() {
+                    break;
+                }
+            }
+            depth
+        };
+        (0..skeleton.parents.len())
+            .filter(|&node| animator.clips.iter().any(|clip| clip.moves(node)))
+            .min_by_key(|&node| depth(node))
+            .or_else(|| skeleton.parents.iter().position(Option::is_none))
+    }
+
     /// Advances the graph by `dt` seconds and poses the animator: the transitions whose
     /// signals are true are taken, and the state (and the one it is fading from) sampled.
-    pub fn advance(&mut self, dt: f32, signals: Option<&Signals>, animator: &mut Animator) {
+    /// Returns how far the root bone went over the ground meanwhile, in the model's own
+    /// space, with `root_motion` on (and nothing otherwise): for the entity to be moved by.
+    pub fn advance(&mut self, dt: f32, signals: Option<&Signals>, animator: &mut Animator) -> Vec3 {
         if self.states.is_empty() || animator.clips.is_empty() {
-            return;
+            return Vec3::ZERO;
         }
         // States taken away from outside since: what was playing is no longer there.
         let gone = |at: usize| at >= self.states.len();
@@ -209,7 +272,7 @@ impl AnimationGraph {
             let from_here = transition.from.is_empty() || transition.from == "*" || transition.from == self.states[current].name;
             let to = self.find(&transition.to)?;
             // How much has played, forwards or (at a speed below nothing) backwards.
-            (from_here && to != current && self.run.phase.abs() >= transition.after && truth(&transition.when)).then_some((to, transition.fade))
+            (from_here && to != current && self.run.played >= transition.after && truth(&transition.when)).then_some((to, transition.fade))
         });
         if let Some((to, fade)) = taken {
             self.go(to, fade);
@@ -218,12 +281,23 @@ impl AnimationGraph {
 
         // On through the cycle, at the length of what the state plays now.
         let number = |name: &str| signals.map_or(0.0, |signals| signals.number(name) as f32);
-        let weights = |state: &AnimationState| -> Vec<(usize, f32)> { weights_of(state, number(&state.blend), animator) };
+        let weights = |state: &AnimationState| -> Vec<(usize, f32)> { weights_of(state, (number(&state.blend), number(&state.across)), animator) };
         let cycle = |at: &[(usize, f32)]| at.iter().map(|&(clip, w)| animator.clips[clip].duration * w).sum::<f32>().max(1e-3);
         let now = weights(&self.states[current]);
         let speed = |state: &AnimationState| if state.speed.is_finite() { state.speed } else { 1.0 };
-        self.run.phase += dt * speed(&self.states[current]) / cycle(&now);
+        let step = dt * speed(&self.states[current]) / cycle(&now);
+        let (was, laps) = (self.run.phase, (self.run.phase + step).floor());
+        self.run.phase = wrap(self.run.phase + step);
+        self.run.played = (self.run.played + step.abs()).min(2.0);
         let mut pose = pose_of(&now, self.run.phase, animator);
+        // The root's way over the ground, taken out of the pose and given to the entity.
+        let root = self.root_motion.then(|| self.root_of(animator)).flatten().filter(|&root| root < pose.len());
+        let chain = root.map(|root| chain_of(&animator.skeleton, root)).unwrap_or_default();
+        let mut moved = Vec3::ZERO;
+        if root.is_some() {
+            moved = root_moved(&now, was, self.run.phase, laps, &chain, animator);
+            pin(&mut pose, &chain, root_at(&now, 0.0, &chain, animator));
+        }
         if let Some((from, phase)) = self.run.previous {
             self.run.faded += dt;
             let w = if self.run.fade > 0.0 { (self.run.faded / self.run.fade).min(1.0) } else { 1.0 };
@@ -232,21 +306,118 @@ impl AnimationGraph {
             } else {
                 let then = weights(&self.states[from]);
                 // Played on at its own speed while it fades.
-                let phase = phase + dt * speed(&self.states[from]) / cycle(&then);
-                self.run.previous = Some((from, phase));
-                let old = pose_of(&then, phase, animator);
+                let step = dt * speed(&self.states[from]) / cycle(&then);
+                let laps = (phase + step).floor();
+                let phase_now = wrap(phase + step);
+                self.run.previous = Some((from, phase_now));
+                let mut old = pose_of(&then, phase_now, animator);
                 let w = w * w * (3.0 - 2.0 * w);
+                if root.is_some() {
+                    pin(&mut old, &chain, root_at(&then, 0.0, &chain, animator));
+                    // Each state carries the entity as much as it is seen: no sliding as one
+                    // fades into the other.
+                    moved = moved * w + root_moved(&then, phase, phase_now, laps, &chain, animator) * (1.0 - w);
+                }
                 blend(&mut pose, &old, 1.0 - w);
             }
         }
         animator.pose = pose;
         animator.rebuild();
+        moved
     }
 }
 
-/// The clips a state plays at this value of its blend, each with how much.
-fn weights_of(state: &AnimationState, value: f32, animator: &Animator) -> Vec<(usize, f32)> {
+/// A phase kept within a cycle, 0 to 1.
+fn wrap(phase: f32) -> f32 {
+    let wrapped = phase.rem_euclid(1.0);
+    // rem_euclid of a hair below 0 can come out as 1 itself.
+    if wrapped >= 1.0 { 0.0 } else { wrapped }
+}
+
+/// The root bone and those above it, the root first.
+fn chain_of(skeleton: &super::Skeleton, root: usize) -> Vec<usize> {
+    let mut chain = vec![root];
+    while let Some(parent) = skeleton.parents.get(*chain.last().unwrap_or(&root)).copied().flatten() {
+        if chain.len() > skeleton.parents.len() {
+            break;
+        }
+        chain.push(parent);
+    }
+    chain
+}
+
+/// Where the root bone is in the model's space a part `f` (0 to 1) of the way through the
+/// clips, weighted: through every bone above it, as each is then.
+fn root_at(weights: &[(usize, f32)], f: f32, chain: &[usize], animator: &Animator) -> Vec3 {
+    let rest = &animator.skeleton.rest;
+    let mut at = Vec3::ZERO;
+    let mut total = 0.0;
+    for &(clip, w) in weights.iter().filter(|(_, w)| *w > 0.0) {
+        let clip = &animator.clips[clip];
+        // Just short of the end, which the clip would read as its start again.
+        let time = (f.clamp(0.0, 1.0) * clip.duration).min(clip.duration * (1.0 - 1e-5)).max(0.0);
+        let mut point = Vec3::ZERO;
+        for &node in chain {
+            let (t, r, s) = clip.sample_node(node, time, rest[node]);
+            point = t + r * (s * point);
+        }
+        at += point * w;
+        total += w;
+    }
+    if total > 0.0 {
+        at / total
+    } else {
+        chain.iter().fold(Vec3::ZERO, |point, &node| {
+            let (t, r, s) = rest[node];
+            t + r * (s * point)
+        })
+    }
+}
+
+/// How far the root bone went over the ground, in the model's space, from the phase `from`
+/// to the phase `to` (each 0 to 1), through `laps` ends of the cycle between (each the whole
+/// cycle's way again; less than none, played backwards).
+fn root_moved(weights: &[(usize, f32)], from: f32, to: f32, laps: f32, chain: &[usize], animator: &Animator) -> Vec3 {
+    let at = |phase: f32| root_at(weights, phase, chain, animator);
+    let lap = if laps != 0.0 { (at(1.0) - at(0.0)) * laps } else { Vec3::ZERO };
+    let moved = at(to) - at(from) + lap;
+    Vec3::new(moved.x, 0.0, moved.z)
+}
+
+/// Keeps a root bone over where it starts in the model's space, across the ground: its rise
+/// and fall are kept. `start` is where it starts, in the model's space.
+fn pin(pose: &mut [(Vec3, Quat, Vec3)], chain: &[usize], start: Vec3) {
+    let Some((&root, above)) = chain.split_first() else { return };
+    // The bones above, as posed: from the root's own space to the model's.
+    let parent = above.iter().fold(glam::Mat4::IDENTITY, |into, &node| {
+        let (t, r, s) = pose[node];
+        glam::Mat4::from_scale_rotation_translation(s, r, t) * into
+    });
+    let at = parent.transform_point3(pose[root].0);
+    let kept = Vec3::new(start.x, at.y, start.z);
+    let inverse = parent.inverse();
+    if inverse.is_finite() {
+        pose[root].0 = inverse.transform_point3(kept);
+    }
+}
+
+/// The clips a state plays at this value of its blend (and of its second signal), each with
+/// how much.
+fn weights_of(state: &AnimationState, (value, across): (f32, f32), animator: &Animator) -> Vec<(usize, f32)> {
     let clip = |name: &str| animator.clip(name);
+    if !state.blend.is_empty() && !state.across.is_empty() {
+        let points: Vec<(glam::Vec2, usize)> = state
+            .points
+            .iter()
+            .filter(|point| point.at.is_finite() && point.across.is_finite())
+            .filter_map(|point| Some((glam::Vec2::new(point.at, point.across), clip(&point.clip)?)))
+            .collect();
+        if !points.is_empty() {
+            let at = glam::Vec2::new(value, across);
+            let at = if at.is_finite() { at } else { points[0].0 };
+            return weights_2d(&points, at);
+        }
+    }
     let mut points: Vec<(f32, usize)> = state
         .points
         .iter()
@@ -268,6 +439,39 @@ fn weights_of(state: &AnimationState, value: f32, animator: &Animator) -> Vec<(u
             vec![(ca, 1.0 - t), (cb, t)]
         }
     }
+}
+
+/// Weights of points in two dimensions at `at`, by gradient bands: each point weighs as much as
+/// `at` is on its side of every other point (all of it at the point itself, none at or past
+/// another), and the weights are made to add up to one. Points at the same place count once.
+fn weights_2d(points: &[(glam::Vec2, usize)], at: glam::Vec2) -> Vec<(usize, f32)> {
+    let mut weights: Vec<(usize, f32)> = points
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, clip))| {
+            let w = points
+                .iter()
+                .enumerate()
+                .filter(|&(j, &(q, _))| j != i && q.distance_squared(p) > 1e-12)
+                .map(|(_, &(q, _))| {
+                    let edge = q - p;
+                    (1.0 - (at - p).dot(edge) / edge.length_squared()).clamp(0.0, 1.0)
+                })
+                .fold(1.0_f32, f32::min);
+            (clip, w)
+        })
+        .collect();
+    let total: f32 = weights.iter().map(|(_, w)| w).sum();
+    if total <= 1e-6 {
+        // Nowhere near any (which gradient bands don't leave, but be safe): the nearest.
+        let nearest = points.iter().min_by(|a, b| a.0.distance_squared(at).total_cmp(&b.0.distance_squared(at))).map_or(0, |(_, clip)| *clip);
+        return vec![(nearest, 1.0)];
+    }
+    for (_, w) in &mut weights {
+        *w /= total;
+    }
+    weights.retain(|(_, w)| *w > 0.0);
+    weights
 }
 
 /// The pose of these clips, weighted, each at the same part of its own cycle: so a walk and a
@@ -301,6 +505,9 @@ fn blend(pose: &mut [(Vec3, Quat, Vec3)], other: &[(Vec3, Quat, Vec3)], w: f32) 
     }
 }
 
+/// An animated entity, as the graph system reaches it: placed and interpolated if it is.
+type Graphed = (Entity, &'static mut AnimationGraph, &'static mut Animator, Option<&'static mut Transform>, Option<&'static mut Interpolate>);
+
 /// Advances every animation graph and poses its animator.
 ///
 /// Where each graph is in its states is kept here too: a graph set from outside (by an
@@ -310,18 +517,27 @@ fn blend(pose: &mut [(Vec3, Quat, Vec3)], other: &[(Vec3, Quat, Vec3)], w: f32) 
 pub(crate) fn run_animation_graphs(
     time: Res<Time>,
     signals: Option<Res<Signals>>,
-    mut graphs: Query<(Entity, &mut AnimationGraph, &mut Animator)>,
+    mut graphs: Query<Graphed>,
     mut runs: Local<std::collections::HashMap<Entity, Run>>,
 ) {
     let dt = time.delta_secs();
     let mut seen = std::collections::HashMap::with_capacity(runs.len());
-    for (entity, mut graph, mut animator) in &mut graphs {
+    for (entity, mut graph, mut animator, placed, interpolated) in &mut graphs {
         if let Some(run) = runs.remove(&entity) {
             if graph.run.current.is_none() {
                 graph.run = run;
             }
         }
-        graph.advance(dt, signals.as_deref(), &mut animator);
+        let moved = graph.advance(dt, signals.as_deref(), &mut animator);
+        if let Some(mut placed) = placed.filter(|_| moved != Vec3::ZERO && moved.is_finite()) {
+            let step = placed.rotation * (moved * placed.scale);
+            placed.translation += step;
+            // An entity drawn between its fixed steps is put back to them each frame: they
+            // move with it, or the step would be undone.
+            if let Some(mut interpolated) = interpolated {
+                interpolated.shift(step);
+            }
+        }
         seen.insert(entity, graph.run.clone());
     }
     // Those of graphs gone are let go.
@@ -507,6 +723,184 @@ mod tests {
         assert!(graph.run.previous.is_some(), "fading from where it was");
         let height = app.world.get::<Animator>(entity).unwrap().pose[0].0.y;
         assert!(height < 9.9, "not yet all the way to the jump: {height}");
+    }
+
+    /// Four walks blended in two dimensions: each plays alone at its point, halfway between
+    /// two they share, and in the middle of all four each has a quarter.
+    #[test]
+    fn a_blend_in_two_dimensions_follows_both_signals() {
+        let mut animator = animator();
+        animator.clips = vec![clip("Forward", 1.0, 1.0, 0.0), clip("Back", -1.0, 1.0, 0.0), clip("Left", 2.0, 1.0, 0.0), clip("Right", -2.0, 1.0, 0.0)];
+        let mut graph = AnimationGraph::new("move").with_state(AnimationState::blend_2d(
+            "move",
+            "forward",
+            "sideways",
+            [(1.0, 0.0, "Forward"), (-1.0, 0.0, "Back"), (0.0, -1.0, "Left"), (0.0, 1.0, "Right")],
+        ));
+        let mut signals = Signals::default();
+        for ((forward, sideways), expected) in [((1.0, 0.0), 1.0), ((-1.0, 0.0), -1.0), ((0.0, -1.0), 2.0), ((0.0, 1.0), -2.0), ((0.0, 0.0), 0.0), ((3.0, 0.0), 1.0)] {
+            say(&mut signals, "forward", forward);
+            say(&mut signals, "sideways", sideways);
+            graph.advance(0.01, Some(&signals), &mut animator);
+            assert!((height(&animator) - expected).abs() < 1e-3, "at ({forward}, {sideways}): {}", height(&animator));
+        }
+        let state = &graph.states[0];
+        let weights = weights_of(state, (0.5, 0.5), &animator);
+        let total: f32 = weights.iter().map(|(_, w)| w).sum();
+        assert!((total - 1.0).abs() < 1e-5);
+        assert!(weights.iter().all(|&(clip, _)| clip == 0 || clip == 3), "forward and right only: {weights:?}");
+        // A signal that is no number leaves it at a point, not nowhere.
+        say(&mut signals, "forward", f64::NAN);
+        graph.advance(0.01, Some(&signals), &mut animator);
+        assert!(height(&animator).is_finite());
+    }
+
+    /// With root motion, the walk's way over the ground moves the entity, a whole cycle's way
+    /// for each cycle played, and the root bone stays over it; its rise is kept.
+    #[test]
+    fn root_motion_moves_the_entity_and_not_the_root() {
+        // A walk that carries the root 2 m forward (along z) over its second, rising 1 m.
+        let walking = || {
+            let mut animator = animator();
+            animator.clips = vec![Arc::new(AnimationClip {
+                name: "Walk".to_owned(),
+                duration: 1.0,
+                channels: vec![Channel {
+                    node: 0,
+                    property: Property::Translation,
+                    times: vec![0.0, 1.0],
+                    values: vec![[0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 2.0, 0.0]],
+                    step: false,
+                }],
+            })];
+            animator
+        };
+        let mut animator = walking();
+        let mut graph = AnimationGraph::new("walk").with_state(AnimationState::clip("walk", "Walk")).with_root_motion("");
+        let mut went = Vec3::ZERO;
+        for _ in 0..25 {
+            went += graph.advance(0.1, None, &mut animator);
+        }
+        // Two and a half cycles: 5 m, though the clip itself starts again twice.
+        assert!((went.z - 5.0).abs() < 1e-3, "{went}");
+        assert_eq!(went.y, 0.0);
+        let root = animator.pose[0].0;
+        assert!(root.z.abs() < 1e-5, "the root stays over the entity: {root}");
+        assert!((root.y - 0.5).abs() < 1e-3, "its rise is kept: {root}");
+
+        // Run by the engine, the entity is moved, turned as it is.
+        use crate::{app::App, time::Time};
+        let mut app = App::new();
+        app.init_resource::<Time>().add_systems(crate::app::Stage::PostUpdate, run_animation_graphs);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(100)));
+        let turned = Transform { rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), ..Transform::IDENTITY };
+        let fresh = AnimationGraph::new("walk").with_state(AnimationState::clip("walk", "Walk")).with_root_motion("");
+        let walker = app.world.spawn((fresh, walking(), turned));
+        for _ in 0..10 {
+            app.update();
+        }
+        let at = app.world.get::<Transform>(walker).unwrap().translation;
+        assert!((at.x - 2.0).abs() < 0.25 && at.z.abs() < 1e-3, "turned a quarter, forward is +x: {at}");
+    }
+
+    /// A walk whose root goes 2 m forward (along z) a second, rising 1 m.
+    fn walk_clip(name: &str, node: usize, by: Vec3) -> Arc<AnimationClip> {
+        Arc::new(AnimationClip {
+            name: name.to_owned(),
+            duration: 1.0,
+            channels: vec![Channel {
+                node,
+                property: Property::Translation,
+                times: vec![0.0, 1.0],
+                values: vec![[0.0, 0.0, 0.0, 0.0], [by.x, by.y, by.z, 0.0]],
+                step: false,
+            }],
+        })
+    }
+
+    /// A root bone below a still armature node that is turned and scaled, as a model from
+    /// Blender has: the motion is read in the model's space, through the node above, and the
+    /// bone a clip moves is the one taken when none is named.
+    #[test]
+    fn root_motion_is_read_through_the_bones_above() {
+        let skeleton = Skeleton {
+            names: vec!["Armature".into(), "Hips".into()],
+            parents: vec![None, Some(0)],
+            rest: vec![(Vec3::ZERO, Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), Vec3::splat(0.01)), (Vec3::ZERO, Quat::IDENTITY, Vec3::ONE)],
+            order: vec![0, 1],
+            joints: vec![0, 1],
+            inverse_bind: vec![Mat4::IDENTITY, Mat4::IDENTITY],
+        };
+        // In the hips' own space, forward is +y (turned to +z... -90 about x takes +y to -z).
+        let mut animator = Animator::new(Arc::new(skeleton), vec![walk_clip("Walk", 1, Vec3::new(0.0, 200.0, 0.0))]);
+        let mut graph = AnimationGraph::new("walk").with_state(AnimationState::clip("walk", "Walk")).with_root_motion("");
+        let mut went = Vec3::ZERO;
+        for _ in 0..10 {
+            went += graph.advance(0.1, None, &mut animator);
+        }
+        let expected = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2) * Vec3::new(0.0, 2.0, 0.0);
+        assert!((went - Vec3::new(expected.x, 0.0, expected.z)).length() < 1e-3, "{went} for {expected}");
+        // The hips are kept over the entity, in the model's space.
+        let hips = animator.skeleton.globals(&animator.pose)[1].transform_point3(Vec3::ZERO);
+        assert!(hips.x.abs() < 1e-4 && hips.z.abs() < 1e-4, "{hips}");
+    }
+
+    /// Fading from a walk to standing, the entity slows as the walk fades, rather than
+    /// stopping dead while the legs still walk.
+    #[test]
+    fn root_motion_fades_with_the_states() {
+        let mut animator = animator();
+        animator.clips = vec![walk_clip("Walk", 0, Vec3::new(0.0, 0.0, 2.0)), clip("Idle", 0.0, 1.0, 0.0)];
+        let mut graph = AnimationGraph::new("walk")
+            .with_state(AnimationState::clip("walk", "Walk"))
+            .with_state(AnimationState::clip("idle", "Idle"))
+            .with_transition(AnimationTransition::new("walk", "idle", "stop").with_fade(1.0))
+            .with_root_motion("");
+        let mut signals = Signals::default();
+        graph.advance(0.25, Some(&signals), &mut animator);
+        say(&mut signals, "stop", true);
+        let mut went = Vec3::ZERO;
+        for _ in 0..5 {
+            went += graph.advance(0.1, Some(&signals), &mut animator);
+        }
+        assert!(went.z > 0.4 && went.z < 1.0, "half a second of a fading walk: {}", went.z);
+    }
+
+    /// Played for days, a state keeps its pace: its phase is kept within a cycle.
+    #[test]
+    fn root_motion_keeps_its_pace_however_long_it_plays() {
+        let mut animator = animator();
+        animator.clips = vec![walk_clip("Walk", 0, Vec3::new(0.0, 0.0, 2.0))];
+        let mut graph = AnimationGraph::new("walk").with_state(AnimationState::clip("walk", "Walk")).with_root_motion("");
+        let dt = 1.0 / 60.0;
+        // Ten minutes of frames, summed as the entity would be moved.
+        let frames = 36_000;
+        let mut went = 0.0_f64;
+        for _ in 0..frames {
+            went += f64::from(graph.advance(dt, None, &mut animator).z);
+            assert!((0.0..1.0).contains(&graph.run.phase));
+        }
+        let expected = 2.0 * f64::from(dt) * f64::from(frames);
+        assert!((went - expected).abs() < 0.001 * expected, "{went} for {expected}");
+    }
+
+    /// An entity drawn between fixed steps (`Interpolate`) is moved by root motion too, not
+    /// put back to its steps each frame.
+    #[test]
+    fn root_motion_moves_an_interpolated_entity() {
+        use crate::{app::App, transform::{Interpolate, TransformPlugin}};
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(TransformPlugin).add_systems(crate::app::Stage::PostUpdate, run_animation_graphs);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(16)));
+        let mut animator = animator();
+        animator.clips = vec![walk_clip("Walk", 0, Vec3::new(0.0, 0.0, 2.0))];
+        let graph = AnimationGraph::new("walk").with_state(AnimationState::clip("walk", "Walk")).with_root_motion("");
+        let walker = app.world.spawn((graph, animator, Transform::IDENTITY, Interpolate::default()));
+        for _ in 0..30 {
+            app.update();
+        }
+        let at = app.world.get::<Transform>(walker).unwrap().translation;
+        assert!(at.z > 0.5, "{at}");
     }
 
     #[test]

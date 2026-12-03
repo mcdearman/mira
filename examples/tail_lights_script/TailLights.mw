@@ -190,9 +190,9 @@ fun setf (sys : M.System) (i : Int) (x : Float) : () ! Process = M.writeFloat32 
 -- ---------------------------------------------------------------------------------------
 -- Numbers
 
-fun minF (a : Float) (b : Float) : Float = if a <. b then a else b
-fun maxF (a : Float) (b : Float) : Float = if a >. b then a else b
-fun clampF (lo : Float) (hi : Float) (v : Float) : Float = if v <. lo then lo else if v >. hi then hi else v
+fun minF (a : Float) (b : Float) : Float = if a < b then a else b
+fun maxF (a : Float) (b : Float) : Float = if a > b then a else b
+fun clampF (lo : Float) (hi : Float) (v : Float) : Float = if v < lo then lo else if v > hi then hi else v
 fun minI (a : Int) (b : Int) : Int = if a < b then a else b
 fun maxI (a : Int) (b : Int) : Int = if a > b then a else b
 fun isJust (m : Maybe a) : Bool = match m with | Just x -> True | None -> False
@@ -202,7 +202,7 @@ fun wrapI (a : Int) (m : Int) : Int = let r = a % m in if r < 0 then r + m else 
 
 -- A row of the world, counted from the verge the squirrel starts on: rows up to nought are
 -- grass, rows 1 to the number of lanes are road, and after them is the far verge.
-fun rowZ (row : Int) : Float = 0.0 -. toFloat row *. square
+fun rowZ (row : Int) : Float = 0.0 - toFloat row * square
 
 -- A number from nought up to one that is always the same for the same two numbers: what
 -- scatters the specks on a tile, and the grit of the tune's ticks. Worked as the Rust game
@@ -210,11 +210,11 @@ fun rowZ (row : Int) : Float = 0.0 -. toFloat row *. square
 fun scatter (a : Int) (b : Int) : Float =
   let n0 = (a * 374761393 + b * 668265263) % 4294967296 in
   let n1 = (bitXor n0 (n0 >> 13)) * 1274126177 % 4294967296 in
-  toFloat (bitAnd (bitXor n1 (n1 >> 16)) 65535) /. 65536.0
+  toFloat (bitAnd (bitXor n1 (n1 >> 16)) 65535) / 65536.0
 
 -- A number that is always the same for the same square: which tile it is, where a tree is.
 fun chance (x : Int) (row : Int) (of : Int) : Float =
-  toFloat (wrapI (x * 7919 + row * 104729 + of * 31) 1009) /. 1009.0
+  toFloat (wrapI (x * 7919 + row * 104729 + of * 31) 1009) / 1009.0
 
 -- ---------------------------------------------------------------------------------------
 -- The roads
@@ -232,12 +232,12 @@ fun lanesOf (level : Int) : [Lane] =
   map (\lane ->
       -- The same road every time it is played, and no two lanes alike.
       let seed = toFloat (level * 31 + lane * 17) in
-      let vary = \by -> F.sin (seed *. by) *. 0.5 +. 0.5 in
-      let fast = 2.65 +. on *. 0.2 +. vary 1.7 *. (1.75 +. on *. 0.1) in
-      let lorries = vary 2.9 >. 0.75 in
+      let vary = \by -> F.sin (seed * by) * 0.5 + 0.5 in
+      let fast = 2.65 + on * 0.2 + vary 1.7 * (1.75 + on * 0.1) in
+      let lorries = vary 2.9 > 0.75 in
       let length = if lorries then 4.4 else 2.4 in
-      let speed = minF fast 13.0 *. (if lane % 2 == 0 then 1.0 else 0.0 -. 1.0) in
-      let spacing = maxF (length +. 3.4 +. vary 4.3 *. 5.0 -. minF (0.18 +. on *. 0.08) 1.6) (length +. 2.8) in
+      let speed = minF fast 13.0 * (if lane % 2 == 0 then 1.0 else -1.0) in
+      let spacing = maxF (length + 3.4 + vary 4.3 * 5.0 - minF (0.18 + on * 0.08) 1.6) (length + 2.8) in
       Lane speed spacing lorries)
     (range 0 count)
 
@@ -246,9 +246,9 @@ data Car = Car Float Float Float Float
 
 -- Where a car is after `dt` more seconds of driving: off one end, on at the other.
 fun driven (x : Float) (speed : Float) (dt : Float) : Float =
-  let n = x +. speed *. dt in
-  if n >. carsTurnBack then n -. carsTurnBack *. 2.0
-  else if n <. 0.0 -. carsTurnBack then n +. carsTurnBack *. 2.0
+  let n = x + speed * dt in
+  if n > carsTurnBack then n - carsTurnBack * 2.0
+  else if n < 0.0 - carsTurnBack then n + carsTurnBack * 2.0
   else n
 
 -- ---------------------------------------------------------------------------------------
@@ -277,8 +277,8 @@ fun tile (kind : Int) (ground : (Int, Int, Int)) (dark : (Int, Int, Int)) (light
   generated 16 16 (\x y ->
     let speck = scatter (x + kind * 97) (y + kind * 31) in
     if dash and y == 0 and x >= 2 and x < 12 then (226, 222, 204, 255)
-    else if speck >. 0.93 then solid dark
-    else if speck <. 0.06 then solid light
+    else if speck > 0.93 then solid dark
+    else if speck < 0.06 then solid light
     else solid ground)
 
 -- The squirrel's colours: an outline, three browns of fur, the cream of its cheeks, the tail
@@ -582,42 +582,42 @@ def rate : Int = 44100
 
 -- So many seconds of sound, from what the wave is at each moment.
 fun made (seconds : Float) (wave : Float -> Float) : [Float] =
-  map (\i -> clampF (0.0 -. 1.0) 1.0 (wave (toFloat i /. toFloat rate))) (range 0 (floor (seconds *. toFloat rate)))
+  map (\i -> clampF (-1.0) 1.0 (wave (toFloat i / toFloat rate))) (range 0 (floor (seconds * toFloat rate)))
 
 -- A quick rising chirp: a hop.
 fun hopSound () : [Float] =
   made 0.07 (\t ->
-    let pitch = 520.0 +. t /. 0.07 *. 420.0 in
-    F.sin (t *. pitch *. F.tau) *. 0.4 *. clampF 0.0 1.0 (minF (1.0 -. t /. 0.07) (t /. 0.004)))
+    let pitch = 520.0 + t / 0.07 * 420.0 in
+    F.sin (t * pitch * F.tau) * 0.4 * clampF 0.0 1.0 (minF (1.0 - t / 0.07) (t / 0.004)))
 
 -- Three rising notes run together: across the road.
 fun acrossSound () : [Float] =
   made 0.5 (\t ->
-    let note = floor (minF (t /. 0.14) 2.0) in
-    let into = t -. toFloat (floor (t /. 0.14)) *. 0.14 in
+    let note = floor (minF (t / 0.14) 2.0) in
+    let into = t - toFloat (floor (t / 0.14)) * 0.14 in
     let hertz = if note == 0 then 523.25 else if note == 1 then 659.25 else 783.99 in
-    let fade = if note >= 2 then clampF 0.0 1.0 (1.0 -. (t -. 0.28) /. 0.22) else clampF 0.2 1.0 (1.0 -. into /. 0.14) in
-    (F.sin (t *. hertz *. F.tau) +. 0.3 *. F.sin (t *. hertz *. 2.0 *. F.tau)) *. 0.3 *. fade)
+    let fade = if note >= 2 then clampF 0.0 1.0 (1.0 - (t - 0.28) / 0.22) else clampF 0.2 1.0 (1.0 - into / 0.14) in
+    (F.sin (t * hertz * F.tau) + 0.3 * F.sin (t * hertz * 2.0 * F.tau)) * 0.3 * fade)
 
 -- A splat: a thump as the wheel comes down, a burst of wet noise that dulls as it dies away,
 -- and a squelch under it.
 fun splatSound () : [Float] =
-  let frames = floor (0.45 *. toFloat rate) in
+  let frames = floor (0.45 * toFloat rate) in
   let worked = V.foldl (\so i ->
       let (seed, dulled, samples) = so in
-      let t = toFloat i /. toFloat rate in
+      let t = toFloat i / toFloat rate in
       let next = (seed * 1664525 + 1013904223) % 4294967296 in
-      let noise = toFloat (next >> 8) /. 8388608.0 -. 1.0 in
+      let noise = toFloat (next >> 8) / 8388608.0 - 1.0 in
       -- Bright at first and duller with every moment: the noise is let through less and
       -- less quickly.
-      let through = 0.55 *. F.exp (0.0 -. t *. 14.0) +. 0.04 in
-      let duller = dulled +. (noise -. dulled) *. through in
-      let wet = duller *. F.exp (0.0 -. t *. 9.0) *. 1.6 in
+      let through = 0.55 * F.exp (0.0 - t * 14.0) + 0.04 in
+      let duller = dulled + (noise - dulled) * through in
+      let wet = duller * F.exp (0.0 - t * 9.0) * 1.6 in
       -- The thump falls in pitch as it fades.
-      let thump = F.sin (t *. maxF (120.0 -. t *. 160.0) 45.0 *. F.tau) *. F.exp (0.0 -. t *. 16.0) *. 0.9 in
+      let thump = F.sin (t * maxF (120.0 - t * 160.0) 45.0 * F.tau) * F.exp (0.0 - t * 16.0) * 0.9 in
       -- The squelch: the dulled noise again, opening and closing thirty times a second.
-      let squelch = duller *. (0.5 +. 0.5 *. F.sin (t *. 30.0 *. F.tau)) *. F.exp (0.0 -. F.abs (t -. 0.08) *. 12.0) *. 1.2 in
-      (next, duller, V.pushBack samples (clampF (0.0 -. 1.0) 1.0 (wet +. thump +. squelch) *. 0.8)))
+      let squelch = duller * (0.5 + 0.5 * F.sin (t * 30.0 * F.tau)) * F.exp (0.0 - F.abs (t - 0.08) * 12.0) * 1.2 in
+      (next, duller, V.pushBack samples (clampF (-1.0) 1.0 (wet + thump + squelch) * 0.8)))
     (625341585, 0.0, []) (range 0 frames)
   in
   let (seed, dulled, samples) = worked in
@@ -626,8 +626,8 @@ fun splatSound () : [Float] =
 -- A low hum with a rattle in it: an engine.
 fun engineSound () : [Float] =
   made 1.0 (\t ->
-    let turn = t *. F.tau in
-    (F.sin (turn *. 64.0) *. 0.5 +. F.sin (turn *. 128.0) *. 0.25 +. F.sin (turn *. 192.0) *. 0.12) *. (0.8 +. 0.2 *. F.sin (turn *. 16.0)) *. 0.5)
+    let turn = t * F.tau in
+    (F.sin (turn * 64.0) * 0.5 + F.sin (turn * 128.0) * 0.25 + F.sin (turn * 192.0) * 0.12) * (0.8 + 0.2 * F.sin (turn * 16.0)) * 0.5)
 
 -- The tune that plays behind the game: eight bars that go round, a plucked melody skipping
 -- about over a bass that steps from foot to foot, with a tick on the off beats. The melody
@@ -650,16 +650,16 @@ def bass : [Int] = [
   ]
 
 -- A note by its number, sixty-nine being the A above middle C; nought for a rest.
-fun hertz (note : Int) : Float = if note == 0 then 0.0 else 440.0 *. F.pow 2.0 (toFloat (note - 69) /. 12.0)
+fun hertz (note : Int) : Float = if note == 0 then 0.0 else 440.0 * F.pow 2.0 (toFloat (note - 69) / 12.0)
 
 -- A beat is a quarter note, at 132 to the minute.
-def beat : Float = 60.0 /. 132.0
+def beat : Float = 60.0 / 132.0
 
 fun tune () : [Float] =
-  let frames = floor (32.0 *. beat *. toFloat rate) in
+  let frames = floor (32.0 * beat * toFloat rate) in
   let high = map hertz melody in
   let low = map hertz bass in
-  map (\i -> clampF (0.0 -. 1.0) 1.0 (tuneAt frames high low i)) (range 0 frames)
+  map (\i -> clampF (-1.0) 1.0 (tuneAt frames high low i)) (range 0 frames)
 
 -- How long ago a sound began that began at `start`: each note runs on past the end of the
 -- tune into its beginning, so that it goes round without a seam.
@@ -670,47 +670,47 @@ fun since (i : Int) (start : Int) (frames : Int) : Int = wrapI (i - start) frame
 -- one or two of each can be.
 fun tuneAt (frames : Int) (high : [Float]) (low : [Float]) (i : Int) : Float =
   let r = toFloat rate in
-  let t = toFloat i /. r in
-  let half = beat *. 0.5 in
-  let k = floor (t /. half) in
-  let b = floor (t /. beat) in
+  let t = toFloat i / r in
+  let half = beat * 0.5 in
+  let k = floor (t / half) in
+  let b = floor (t / beat) in
   let plucked = V.foldl (\so d ->
       let slot = wrapI (k + d) 64 in
       let pitch = V.getOr 0.0 high slot in
-      let ago = since i (floor (toFloat slot *. half *. r)) frames in
-      if pitch == 0.0 or ago >= floor (0.45 *. r) then so else so +. pluck pitch (toFloat ago /. r))
+      let ago = since i (floor (toFloat slot * half * r)) frames in
+      if pitch == 0.0 or ago >= floor (0.45 * r) then so else so + pluck pitch (toFloat ago / r))
     0.0 [1, 0, 0 - 1]
   in
   let thrummed = V.foldl (\so d ->
       let slot = wrapI (b + d) 32 in
       let pitch = V.getOr 0.0 low slot in
-      let ago = since i (floor (toFloat slot *. beat *. r)) frames in
-      if pitch == 0.0 or ago >= floor (0.4 *. r) then so else so +. thrum pitch (toFloat ago /. r))
+      let ago = since i (floor (toFloat slot * beat * r)) frames in
+      if pitch == 0.0 or ago >= floor (0.4 * r) then so else so + thrum pitch (toFloat ago / r))
     0.0 [1, 0]
   in
   let ticked = V.foldl (\so d ->
       let slot = wrapI (k + d) 64 in
       let loud = if slot % 4 == 2 then 0.1 else if slot % 4 == 0 then 0.0 else 0.03 in
-      let ago = since i (floor (toFloat slot *. half *. r)) frames in
-      if loud == 0.0 or ago >= floor (0.05 *. r) then so else so +. tick slot ago loud)
+      let ago = since i (floor (toFloat slot * half * r)) frames in
+      if loud == 0.0 or ago >= floor (0.05 * r) then so else so + tick slot ago loud)
     0.0 [1, 0]
   in
-  plucked +. thrummed +. ticked
+  plucked + thrummed + ticked
 
 -- Plucked: bright at once and soon gone, with a little wobble as it rings.
 fun pluck (pitch : Float) (t : Float) : Float =
-  let wobble = 1.0 +. 0.004 *. F.sin (t *. 6.0 *. F.tau) in
-  let ring = F.sin (t *. pitch *. wobble *. F.tau) +. 0.4 *. F.sin (t *. pitch *. 2.0 *. F.tau) +. 0.18 *. F.sin (t *. pitch *. 3.0 *. F.tau) in
-  ring *. F.exp (0.0 -. t *. 9.0) *. minF (t /. 0.004) 1.0 *. 0.2
+  let wobble = 1.0 + 0.004 * F.sin (t * 6.0 * F.tau) in
+  let ring = F.sin (t * pitch * wobble * F.tau) + 0.4 * F.sin (t * pitch * 2.0 * F.tau) + 0.18 * F.sin (t * pitch * 3.0 * F.tau) in
+  ring * F.exp (0.0 - t * 9.0) * minF (t / 0.004) 1.0 * 0.2
 
 fun thrum (pitch : Float) (t : Float) : Float =
-  let tone = F.sin (t *. pitch *. F.tau) +. 0.25 *. F.sin (t *. pitch *. 3.0 *. F.tau) in
-  tone *. F.exp (0.0 -. t *. 6.0) *. minF (t /. 0.006) 1.0 *. 0.26
+  let tone = F.sin (t * pitch * F.tau) + 0.25 * F.sin (t * pitch * 3.0 * F.tau) in
+  tone * F.exp (0.0 - t * 6.0) * minF (t / 0.006) 1.0 * 0.26
 
 fun tick (slot : Int) (ago : Int) (loud : Float) : Float =
-  let t = toFloat ago /. toFloat rate in
-  let grit = scatter ago slot *. 2.0 -. 1.0 in
-  (grit *. 0.6 +. F.sin (t *. 1800.0 *. F.tau) *. 0.4) *. F.exp (0.0 -. t *. 90.0) *. loud
+  let t = toFloat ago / toFloat rate in
+  let grit = scatter ago slot * 2.0 - 1.0 in
+  (grit * 0.6 + F.sin (t * 1800.0 * F.tau) * 0.4) * F.exp (0.0 - t * 90.0) * loud
 
 -- ---------------------------------------------------------------------------------------
 -- The start
@@ -757,7 +757,7 @@ fun tail_setup (s : Int) (user : Int) : () ! Process =
   let e0 = M.insertFloats sys squirrel (M.kept sys thingAt) [toFloat isSquirrel, 0.0, 0.0, 0.0] in
   let e1 = seti sys pictureShownI (geti sys squirrelI) in
   let eye = M.spawn sys in
-  let e2 = M.insertTransform sys eye transform (0.0, 20.0, 0.0) (M.around (1.0, 0.0, 0.0) (0.0 -. F.pi /. 2.0)) (1.0, 1.0, 1.0) in
+  let e2 = M.insertTransform sys eye transform (0.0, 20.0, 0.0) (M.around (1.0, 0.0, 0.0) (0.0 - F.pi / 2.0)) (1.0, 1.0, 1.0) in
   let e3 = M.setCameraOrthographic sys eye 13.2 0.1 60.0 in
   let e4 = M.setListener sys eye in
   let e5 = M.insertFloats sys eye (M.kept sys thingAt) [toFloat isEye, 0.0, 0.0, 0.0] in
@@ -786,7 +786,7 @@ fun flat (sys : M.System) (image : Int) (at : (Float, Float, Float)) (size : (Fl
   let (across, deep) = size in
   -- The engine's plane has a picture's top along its own x: a quarter turn stands it the way
   -- a picture is looked at from above.
-  let u1 = M.insertTransform sys entity (M.kept sys transformAt) at (M.around (0.0, 1.0, 0.0) (turn +. F.pi /. 2.0)) (deep, 1.0, across) in
+  let u1 = M.insertTransform sys entity (M.kept sys transformAt) at (M.around (0.0, 1.0, 0.0) (turn + F.pi / 2.0)) (deep, 1.0, across) in
   let u2 = M.setMesh sys entity (geti sys tileI) in
   let u3 = M.setTextures sys entity image 0 0 in
   let u4 = M.setAlphaCutoff sys entity 0.5 in
@@ -820,10 +820,10 @@ fun layOut (sys : M.System) : () ! Process =
             if row >= 1 and row <= count then
               -- The line between two lanes is along the upper edge of the nearer one's tiles.
               (if row < count and wrapI x 2 == 0 then geti sys dashedI
-               else geti sys (roadI + floor (chance x row 1 *. 2.0) % 2))
-            else geti sys (grassI + floor (chance x row 2 *. 3.0) % 3)
+               else geti sys (roadI + floor (chance x row 1 * 2.0) % 2))
+            else geti sys (grassI + floor (chance x row 2 * 3.0) % 3)
           in
-          let e = ofTheRoad sys picture (toFloat x *. square, 0.0, rowZ row) (square, square) 0.0 in
+          let e = ofTheRoad sys picture (toFloat x * square, 0.0, rowZ row) (square, square) 0.0 in
           ())
         (range (0 - wide) (wide + 1)))
     (range (0 - 5) (far + 8))
@@ -832,9 +832,9 @@ fun layOut (sys : M.System) : () ! Process =
   -- Trees on both verges, clear of the squares the squirrel begins and ends on.
   let u4 = V.forEach (\row ->
       V.forEach (\x ->
-          if chance x row 3 <. 0.2 then
-            (let at = (toFloat x *. square +. chance x row 4 *. 0.5, treeUp, rowZ row +. chance x row 5 *. 0.4) in
-             let size = 1.7 +. chance x row 6 *. 0.7 in
+          if chance x row 3 < 0.2 then
+            (let at = (toFloat x * square + chance x row 4 * 0.5, treeUp, rowZ row + chance x row 5 * 0.4) in
+             let size = 1.7 + chance x row 6 * 0.7 in
              let e = ofTheRoad sys (geti sys treeI) at (size, size) 0.0 in
              ())
           else ())
@@ -845,7 +845,7 @@ fun layOut (sys : M.System) : () ! Process =
   -- An acorn on the far verge for each road reached.
   let acorns = minI level 13 in
   let u5 = V.forEach (\n ->
-      let at = ((toFloat n -. toFloat (acorns - 1) *. 0.5) *. 0.7, acornUp, rowZ far) in
+      let at = ((toFloat n - toFloat (acorns - 1) * 0.5) * 0.7, acornUp, rowZ far) in
       let e = ofTheRoad sys (geti sys acornI) at (0.6, 0.6) 0.0 in
       ())
     (range 0 acorns)
@@ -857,15 +857,15 @@ fun layOut (sys : M.System) : () ! Process =
       | Lane speed spacing lorries ->
           let z = rowZ (lane + 1) in
           let length = if lorries then 4.4 else 2.4 in
-          let cars = maxI (floor (carsTurnBack *. 2.0 /. spacing)) 1 in
+          let cars = maxI (floor (carsTurnBack * 2.0 / spacing)) 1 in
           V.forEach (\n ->
-              let x = (0.0 -. carsTurnBack) +. toFloat n *. spacing +. F.abs (F.sin (toFloat lane *. 2.7)) *. spacing in
+              let x = (0.0 - carsTurnBack) + toFloat n * spacing + F.abs (F.sin (toFloat lane * 2.7)) * spacing in
               let paint = (lane * 3 + n * 5 + level) % len paints in
               let picture = geti sys ((if lorries then lorriesI else carsI) + paint) in
               -- Drawn driving to the right; turned about to drive to the left.
-              let turn = if speed >. 0.0 then 0.0 else F.pi in
+              let turn = if speed > 0.0 then 0.0 else F.pi in
               let e = ofTheRoad sys picture (x, carUp, z) (length, 1.2) turn in
-              let v1 = M.insertFloats sys e (M.kept sys thingAt) [toFloat isCar, speed, length *. 0.5, 0.0] in
+              let v1 = M.insertFloats sys e (M.kept sys thingAt) [toFloat isCar, speed, length * 0.5, 0.0] in
               M.setSoundSource sys e (geti sys engineSoundI) 0.16 6.0 True)
             (range 0 cars))
     (range 0 count)
@@ -877,7 +877,7 @@ fun layOut (sys : M.System) : () ! Process =
 
 -- The squirrel's square, in metres.
 fun placeOf (sys : M.System) : (Float, Float) ! Process =
-  (toFloat (geti sys cellXI) *. square, rowZ (geti sys cellYI))
+  (toFloat (geti sys cellXI) * square, rowZ (geti sys cellYI))
 
 -- Back to the near verge, to look at the road before setting out on it; a key held since
 -- before does not hop until it has been let go.
@@ -924,11 +924,11 @@ fun hop (sys : M.System) (dt : Float) (auto : Maybe (Int, Int)) : () ! Process =
   if M.actionPressed sys "restart" then startOver sys
   else if geti sys deadI == 1 then
     (let lain = getf sys lainF in
-     let u1 = setf sys lainF (lain +. dt) in
-     if lain <. deadSeconds then () else startOver sys)
+     let u1 = setf sys lainF (lain + dt) in
+     if lain < deadSeconds then () else startOver sys)
   else if geti sys hoppingI == 1 then
-    (let through = getf sys throughF +. dt /. hopSeconds in
-     if through <. 1.0 then setf sys throughF through
+    (let through = getf sys throughF + dt / hopSeconds in
+     if through < 1.0 then setf sys throughF through
      else
        -- Landed. Ten for every row further than it has been on this road.
        let u1 = seti sys hoppingI 0 in
@@ -954,7 +954,7 @@ fun setOut (sys : M.System) (dt : Float) (auto : Maybe (Int, Int)) : () ! Proces
   let held = V.find (\way -> let (action, step) = way in M.actionHeld sys action) ways in
   let u1 = if geti sys heldOverI == 1 and not (isJust held) then seti sys heldOverI 0 else () in
   let wait = getf sys waitF in
-  if wait >. 0.0 then setf sys waitF (wait -. dt)
+  if wait > 0.0 then setf sys waitF (wait - dt)
   else
     let anew = V.find (\way -> let (action, step) = way in M.actionPressed sys action) ways in
     let keyed = match anew with
@@ -978,7 +978,7 @@ fun setOut (sys : M.System) (dt : Float) (auto : Maybe (Int, Int)) : () ! Proces
           let v2 = setf sys fromZF fz in
           let v3 = seti sys cellXI x in
           let v4 = seti sys cellYI y in
-          let v5 = setf sys facingF (F.atan2 (0.0 -. toFloat across) (toFloat forward)) in
+          let v5 = setf sys facingF (F.atan2 (0.0 - toFloat across) (toFloat forward)) in
           let v6 = seti sys hoppingI 1 in
           let v7 = setf sys throughF 0.0 in
           play sys hopSoundI 0.35
@@ -988,23 +988,23 @@ fun clearOf (cars : [Car]) (across : Float) (row : Int) (seconds : Float) : Bool
   not (V.any (\c ->
       match c with
       | Car x z speed half ->
-          let reach = half +. 0.7 in
-          let now = x -. across in
-          let later = x +. speed *. seconds -. across in
-          F.abs (z -. rowZ row) <. 0.5 and (F.abs now <. reach or F.abs later <. reach or (now <. 0.0) != (later <. 0.0)))
+          let reach = half + 0.7 in
+          let now = x - across in
+          let later = x + speed * seconds - across in
+          F.abs (z - rowZ row) < 0.5 and (F.abs now < reach or F.abs later < reach or (now < 0.0) != (later < 0.0)))
     cars)
 
 -- Plays the game by itself, as a careful squirrel would: it hops on when the lane ahead will
 -- be clear for long enough, and back when the lane it is in will not, with a moment between
 -- hops, as fingers have.
 fun watching (sys : M.System) (cars : [Car]) : Maybe (Int, Int) ! Process =
-  if not (M.signalIsTrue sys "tail.watch") or geti sys deadI == 1 or geti sys hoppingI == 1 or getf sys waitF >. 0.0 then None
+  if not (M.signalIsTrue sys "tail.watch") or geti sys deadI == 1 or geti sys hoppingI == 1 or getf sys waitF > 0.0 then None
   else
     let waited = geti sys waitedI + 1 in
     let u = seti sys waitedI waited in
     if waited < 4 then None
     else
-      let across = toFloat (geti sys cellXI) *. square in
+      let across = toFloat (geti sys cellXI) * square in
       let row = geti sys cellYI in
       let step =
         if clearOf cars across (row + 1) 0.55 then Just (0, 1)
@@ -1020,17 +1020,17 @@ fun squirrelLook (sys : M.System) : (Float, Float, Int, Float, Float) ! Process 
   let (cx, cz) = placeOf sys in
   let hopped = geti sys hoppingI == 1 in
   let through = getf sys throughF in
-  let px = if hopped then getf sys fromXF +. (cx -. getf sys fromXF) *. through else cx in
-  let pz = if hopped then getf sys fromZF +. (cz -. getf sys fromZF) *. through else cz in
-  let stretched = if hopped then F.sin (through *. F.pi) else 0.0 in
+  let px = if hopped then getf sys fromXF + (cx - getf sys fromXF) * through else cx in
+  let pz = if hopped then getf sys fromZF + (cz - getf sys fromZF) * through else cz in
+  let stretched = if hopped then F.sin (through * F.pi) else 0.0 in
   if geti sys deadI == 1 then
     -- Dead, it is the splat, a moment at a time: spreading, and then lying there.
     let lain = getf sys lainF in
-    let frame = minI (floor (lain /. 0.07)) 3 in
-    (px, pz, geti sys (splatI + frame), 1.5 +. 0.7 *. minF (lain /. 0.21) 1.0, splatUp)
+    let frame = minI (floor (lain / 0.07)) 3 in
+    (px, pz, geti sys (splatI + frame), 1.5 + 0.7 * minF (lain / 0.21) 1.0, splatUp)
   else
     -- A hop is drawn stretched out, and a little larger at its height, as if nearer.
-    (px, pz, geti sys (squirrelI + (if stretched >. 0.2 then 1 else 0)), 1.5 +. 0.22 *. stretched, squirrelUp)
+    (px, pz, geti sys (squirrelI + (if stretched > 0.2 then 1 else 0)), 1.5 + 0.22 * stretched, squirrelUp)
 
 -- The end of the squirrel, and of its run.
 fun squashed (sys : M.System) : () ! Process =
@@ -1070,7 +1070,7 @@ fun tail_play (s : Int) (user : Int) : () ! Process =
   let look = squirrelLook sys in
   let (px, pz, picture, size, up) = look in
   -- A car where the squirrel is is the end of it.
-  let hit = moving and V.any (\c -> match c with | Car x z speed half -> F.abs (driven x speed dt -. px) <. half +. 0.3 and F.abs (z -. pz) <. 0.5 +. 0.3) cars in
+  let hit = moving and V.any (\c -> match c with | Car x z speed half -> F.abs (driven x speed dt - px) < half + 0.3 and F.abs (z - pz) < 0.5 + 0.3) cars in
   let u3 = if hit then squashed sys else () in
 
   -- The eye keeps the squirrel a little below the middle of the picture and comes to it
@@ -1078,15 +1078,15 @@ fun tail_play (s : Int) (user : Int) : () ! Process =
   -- of a second.
   let (ex, ez) = eye in
   let (cx, cz) = placeOf sys in
-  let ease = 1.0 -. F.exp (0.0 -. dt *. 6.0) in
+  let ease = 1.0 - F.exp (0.0 - dt * 6.0) in
   let lain = getf sys lainF in
   let (jx, jz) =
-    if geti sys deadI == 1 and lain <. 0.35 then
-      (let still = 1.0 -. lain /. 0.35 in (F.sin (lain *. 71.0) *. 0.22 *. still, F.cos (lain *. 93.0) *. 0.22 *. still))
+    if geti sys deadI == 1 and lain < 0.35 then
+      (let still = 1.0 - lain / 0.35 in (F.sin (lain * 71.0) * 0.22 * still, F.cos (lain * 93.0) * 0.22 * still))
     else (0.0, 0.0)
   in
-  let eyeX = ex +. (0.0 -. ex) *. ease +. jx in
-  let eyeZ = ez +. ((cz -. 3.4) -. ez) *. ease +. jz in
+  let eyeX = ex + (0.0 - ex) * ease + jx in
+  let eyeZ = ez + ((cz - 3.4) - ez) * ease + jz in
 
   let u4 = title sys in
   let u5 = board sys pieces (eyeX, eyeZ) in
@@ -1100,11 +1100,11 @@ fun tail_play (s : Int) (user : Int) : () ! Process =
         (if moving then (let (x, y, z) = M.translation tr in M.setTranslation tr (driven x (M.readFloat32 thing 1) dt, y, z)) else ())
       else if kind == isSquirrel then
         (let v1 = M.setTranslation tr (px, up, pz) in
-         let v2 = M.setRotation tr (M.around (0.0, 1.0, 0.0) (facing +. F.pi /. 2.0)) in
+         let v2 = M.setRotation tr (M.around (0.0, 1.0, 0.0) (facing + F.pi / 2.0)) in
          let v3 = M.setScale tr (size, 1.0, size) in
          if picture == shown then () else (let v4 = seti sys pictureShownI picture in M.setTextures sys entity picture 0 0))
       else if kind == isEye then M.setTranslation tr (eyeX, 20.0, eyeZ)
-      else if kind == isBoard then M.setTranslation tr (eyeX +. M.readFloat32 thing 1, M.readFloat32 thing 2, eyeZ +. M.readFloat32 thing 3)
+      else if kind == isBoard then M.setTranslation tr (eyeX + M.readFloat32 thing 1, M.readFloat32 thing 2, eyeZ + M.readFloat32 thing 3)
       else ())
   in
 
@@ -1119,7 +1119,7 @@ fun tail_play (s : Int) (user : Int) : () ! Process =
   let s8 = M.setSignalNumber sys "tail.runs_ended" (toFloat (geti sys runsI)) in
   let s9 = M.setSignal sys "tail.dead" (geti sys deadI == 1) in
   let s10 = M.setSignal sys "tail.hopping" (geti sys hoppingI == 1) in
-  let s11 = M.setSignal sys "tail.waiting" (getf sys waitF >. 0.0) in
+  let s11 = M.setSignal sys "tail.waiting" (getf sys waitF > 0.0) in
   M.setSignal sys "tail.board" (geti sys boardI == 1)
 
 -- The title says how the run is going.
@@ -1139,7 +1139,7 @@ fun title (sys : M.System) : () ! Process =
 -- being looked at, it says only which road it is, small and toward the top, clear of the
 -- road about to be crossed.
 fun board (sys : M.System) (pieces : [Int]) (eye : (Float, Float)) : () ! Process =
-  let announcing = geti sys boardI == 0 and getf sys waitF >. 0.0 and geti sys deadI == 0 in
+  let announcing = geti sys boardI == 0 and getf sys waitF > 0.0 and geti sys deadI == 0 in
   let mode = if geti sys boardI == 1 then 2 else if announcing then 1 else 0 in
   let level = geti sys levelI in
   let score = geti sys scoreI in
@@ -1158,7 +1158,7 @@ fun board (sys : M.System) (pieces : [Int]) (eye : (Float, Float)) : () ! Proces
     else
       let lines = if mode == 1 then ["ROAD ${level}"] else ["SCORE ${score}", "ROAD ${level}", "BEST ${best}", "BEST ROAD ${bestLevel}"] in
       let rows = toFloat (len lines) in
-      let down = if mode == 1 then 0.0 -. 4.4 else 0.0 in
+      let down = if mode == 1 then -4.4 else 0.0 in
       let size = if mode == 1 then (5.4, 1.9) else (9.6, 6.0) in
       let u7 = piece sys eye (geti sys boardImageI) (0.0, boardUp, down) size in
       -- A letter is three pixels by five, with a pixel between one and the next.
@@ -1167,15 +1167,15 @@ fun board (sys : M.System) (pieces : [Int]) (eye : (Float, Float)) : () ! Proces
       V.forEach (\row ->
           let line = V.getOr "" lines row in
           let chars = S.chars line in
-          let across = toFloat (len chars) *. 4.0 *. pixel in
+          let across = toFloat (len chars) * 4.0 * pixel in
           V.forEach (\place ->
               let code = C.code (V.getOr (C.fromCode 32) chars place) in
               let image = if code > 32 and code < 96 then M.readInt32At letters (code - 32) else 0 in
               if image == 0 then ()
               else
-                let x = 0.0 -. across *. 0.5 +. (toFloat place *. 4.0 +. 1.5) *. pixel in
-                let z = down +. (toFloat row -. (rows -. 1.0) *. 0.5) *. 7.5 *. pixel in
-                piece sys eye image (x, boardUp +. 0.05, z) (3.0 *. pixel, 5.0 *. pixel))
+                let x = 0.0 - across * 0.5 + (toFloat place * 4.0 + 1.5) * pixel in
+                let z = down + (toFloat row - (rows - 1.0) * 0.5) * 7.5 * pixel in
+                piece sys eye image (x, boardUp + 0.05, z) (3.0 * pixel, 5.0 * pixel))
             (range 0 (len chars)))
         (range 0 (len lines))
 
@@ -1183,5 +1183,5 @@ fun board (sys : M.System) (pieces : [Int]) (eye : (Float, Float)) : () ! Proces
 fun piece (sys : M.System) (eye : (Float, Float)) (image : Int) (off : (Float, Float, Float)) (size : (Float, Float)) : () ! Process =
   let (ex, ez) = eye in
   let (dx, y, dz) = off in
-  let entity = flat sys image (ex +. dx, y, ez +. dz) size 0.0 in
+  let entity = flat sys image (ex + dx, y, ez + dz) size 0.0 in
   M.insertFloats sys entity (M.kept sys thingAt) [toFloat isBoard, dx, y, dz]
