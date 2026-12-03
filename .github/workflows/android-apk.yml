@@ -97,7 +97,7 @@ jobs:
         - { game: nine-greens, script: examples/nine_greens/Greens.mw, lib: Greens, crate: nine_greens, id: dev.mira.ninegreens }
     name: ${{ matrix.game }}
     env:
-      MEADOWBOOT_RELEASE: v0.4.0
+      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.5
     steps:
     - uses: actions/checkout@v4
     - name: Rust
@@ -109,7 +109,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p 'meadowboot-x86_64-unknown-linux-gnu.tar.gz' -D "$RUNNER_TEMP/meadowboot"
+        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p 'meadow-x86_64-unknown-linux-gnu.tar.gz' -D "$RUNNER_TEMP/meadowboot"
         tar -xzf "$RUNNER_TEMP"/meadowboot/*.tar.gz -C "$RUNNER_TEMP/meadowboot"
         echo "MIRA_MEADOWBOOT=$(find "$RUNNER_TEMP/meadowboot" -name MeadowBoot -type f | head -n 1)" >> "$GITHUB_ENV"
     - name: The game, for a phone and for the emulator

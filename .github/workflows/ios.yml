@@ -78,7 +78,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 50
     env:
-      MEADOWBOOT_RELEASE: v0.4.0
+      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.5
       IPHONEOS_DEPLOYMENT_TARGET: '16.0'
       CARGO_PROFILE_DEV_OPT_LEVEL: 3
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -97,7 +97,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p 'meadowboot-aarch64-apple-darwin.tar.gz' -D "$RUNNER_TEMP/meadowboot"
+        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p 'meadow-aarch64-apple-darwin.tar.gz' -D "$RUNNER_TEMP/meadowboot"
         tar -xzf "$RUNNER_TEMP"/meadowboot/*.tar.gz -C "$RUNNER_TEMP/meadowboot"
         echo "MIRA_MEADOWBOOT=$(find "$RUNNER_TEMP/meadowboot" -name MeadowBoot -type f | head -n 1)" >> "$GITHUB_ENV"
     - name: The game, for a phone and for the simulator
