@@ -200,7 +200,9 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [ ] The rules' text beside their graph in the panel; where boxes sit kept with the text
 - [x] Events pushed, not polled, over the debug connection: failures, signal changes, pauses
       (`watch`, `mira-debug events`)
-- [ ] The same events through MCP; log lines and plugin reloads as events
+- [x] The same events through MCP: a stream (Streamable HTTP's GET) tells failures, signal
+      changes and pauses as log messages (see [MCP.md](MCP.md#told-as-it-happens))
+- [ ] Log lines and plugin reloads as events; the same over `mira-mcp`'s standard output
 - [x] Running to a condition: step frames and wait for them, or run until a signal is true
 - [x] Input from the agent: keys and mouse injected as if played, so an agent can play-test
       what it built
@@ -209,10 +211,12 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] Running with the window hidden (`MIRA_HIDDEN=1`), rendering off screen; a game an
       agent launches is hidden by default
 - [ ] Rendering on a machine with no display; seeding; gamepad and text input
-- [ ] Editing through the same door: write a prefab or a scene, define signals, build and
-      reload a plugin, and see the result, without leaving the conversation
-- [ ] The same tools from inside the editor (Phase 5), so a person and an agent can work on
-      one running game
+- [x] Editing through the same door: scripts read and written (and built while the game
+      runs), prefabs saved from what is in the world and placed, scenes saved and loaded,
+      signals defined, plugins reloaded, without leaving the conversation
+- [x] The same tools from inside the editor (Phase 5), so a person and an agent can work on
+      one running game: the engine app's agent is given the game's own MCP, with a token, and
+      asks the person before anything that writes files, loads code or ends the game
 
 **Exit test:** an agent with only the MCP tools is asked to "make the red team win faster in
 the sacred-site game and show me": it finds the rule in the signal graph, changes it, steps
