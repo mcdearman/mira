@@ -139,6 +139,34 @@ impl AnimationClip {
         let t = if self.duration > 0.0 { time.rem_euclid(self.duration) } else { 0.0 };
         for c in &self.channels {
             let Some(target) = pose.get_mut(c.node) else { continue };
+            c.apply(t, target);
+        }
+    }
+
+    /// One node's translation, rotation and scale at `time` (not looped: `time` is taken as it
+    /// is, between 0 and the clip's length), starting from `rest`.
+    pub(crate) fn sample_node(&self, node: usize, time: f32, rest: (Vec3, Quat, Vec3)) -> (Vec3, Quat, Vec3) {
+        let mut local = rest;
+        for c in self.channels.iter().filter(|c| c.node == node) {
+            c.apply(time, &mut local);
+        }
+        local
+    }
+
+    /// Whether this clip moves `node` from place to place.
+    pub(crate) fn moves(&self, node: usize) -> bool {
+        self.channels.iter().any(|c| c.node == node && c.property == Property::Translation)
+    }
+}
+
+impl Channel {
+    /// Sets `target`'s part this channel animates to its value at `t`.
+    fn apply(&self, t: f32, target: &mut (Vec3, Quat, Vec3)) {
+        let c = self;
+        if c.times.is_empty() || c.values.len() < c.times.len() {
+            return;
+        }
+        {
             let i = c.times.partition_point(|&k| k <= t).clamp(1, c.times.len().max(1)) - 1;
             let j = (i + 1).min(c.times.len() - 1);
             let f = if j == i || c.step { 0.0 } else { ((t - c.times[i]) / (c.times[j] - c.times[i])).clamp(0.0, 1.0) };

@@ -171,6 +171,15 @@ pub struct Interpolate {
 impl Component for Interpolate {}
 
 impl Interpolate {
+    /// Moves the recorded steps by `by`, for something that moves the entity outside its
+    /// fixed steps (root motion) and would otherwise be put back.
+    pub fn shift(&mut self, by: Vec3) {
+        if let Some((previous, current)) = &mut self.steps {
+            previous.translation += by;
+            current.translation += by;
+        }
+    }
+
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
     pub fn reset(&mut self) {
         self.steps = None;
