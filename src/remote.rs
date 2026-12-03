@@ -2314,7 +2314,10 @@ Content-Length: 17
             }
         });
         let mut most = 0;
-        for _ in 0..2000 {
+        // Until the writer is done and the client let go, by time and not by a count of
+        // frames: under load the frames can run out first.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
             app.update();
             let server = app.debug.as_ref().unwrap();
             most = most.max(server.clients.iter().map(|client| client.unread.len()).sum::<usize>());
@@ -2322,9 +2325,13 @@ Content-Length: 17
                 break;
             }
         }
+        let let_go = app.debug.as_ref().unwrap().clients.is_empty();
+        // The server goes before the writer is waited for: a writer still writing to a
+        // connection nobody reads would otherwise be waited for for ever.
+        drop(app);
         let _ = writer.join();
         assert!(most <= MAX_LINE + 4096 + 4096, "{most}");
-        assert!(app.debug.as_ref().unwrap().clients.is_empty());
+        assert!(let_go, "the client was never let go");
     }
 
     #[test]
