@@ -268,6 +268,9 @@ impl App {
             .filter(|path| path.extension().is_some_and(|ends| ends == "hs" || ends == "mw"))
             .collect();
         sources.sort();
+        if !self.native.script_folders.iter().any(|known| known == folder) {
+            self.native.script_folders.push(folder.to_owned());
+        }
         let mut names = std::collections::HashSet::new();
         for source in sources {
             // Two scripts of one name (`Chase.hs` and `chase.mw`) would be built into one
@@ -320,6 +323,68 @@ impl App {
         self.native.scripts.iter().map(|script| (script.source.as_path(), script.problem.as_deref(), script.building.is_some()))
     }
 
+    /// The text of the script `name`: its file's name (`Greens.mw`) or the plugin's
+    /// (`greens`). Only a script the engine keeps built is read, never any other file.
+    pub fn script_text(&self, name: &str) -> Result<(PathBuf, String), String> {
+        let script = self.script_named(name).ok_or_else(|| self.no_script_called(name))?;
+        let text = std::fs::read_to_string(&script.source).map_err(|err| format!("can't read {}: {err}", script.source.display()))?;
+        Ok((script.source.clone(), text))
+    }
+
+    /// Writes the script `name` (its file's name, as `Greens.mw`, or a script's plugin name)
+    /// as `text`, and has it built again (it is taken up while the game runs once it builds;
+    /// [`scripts`](Self::scripts) says when). A name that is no script yet makes a new one, in
+    /// the folder the game's scripts were loaded from: then it must be a plain file name
+    /// ending `.mw` (Meadow) or `.hs` (Haskell). Nothing outside that folder is written.
+    /// Returns the file written, and whether it is a new script.
+    pub fn write_script(&mut self, name: &str, text: &str) -> Result<(PathBuf, bool), String> {
+        if text.len() > MAX_SCRIPT {
+            return Err(format!("a script is at most {} MiB", MAX_SCRIPT >> 20));
+        }
+        if let Some(source) = self.script_named(name).map(|script| script.source.clone()) {
+            written_whole(&source, text)?;
+            // Built again even if the file's time and length come out as they were.
+            if let Some(script) = self.native.scripts.iter_mut().find(|script| script.source == source) {
+                script.built = None;
+            }
+            return Ok((source, false));
+        }
+        let plain = super::api::plain_file_name(name) && name.split('.').count() == 2;
+        let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
+        if !plain || !matches!(kind.as_deref(), Some("mw" | "hs")) {
+            return Err(format!("{}; a new script is a plain file name ending `.mw` (Meadow) or `.hs` (Haskell), as `Chase.mw`", self.no_script_called(name)));
+        }
+        let folder = match self.native.script_folders.as_slice() {
+            [folder] => folder.clone(),
+            [] => return Err("this game loads no folder of scripts, so there is nowhere to put a new one".to_owned()),
+            _ => return Err("this game loads scripts from more than one folder, so where a new one goes isn't known".to_owned()),
+        };
+        let source = folder.join(name);
+        // A file of that name the engine doesn't keep built (made since the game began) is
+        // someone's own, and not written over.
+        if source.exists() {
+            return Err(format!("{} is there and is not one of the game's scripts; it is left as it is", source.display()));
+        }
+        let plugin = name.split('.').next().unwrap_or_default().to_lowercase();
+        written_whole(&source, text)?;
+        // Built on the next frame, as a script saved since it was last built is.
+        self.native.scripts.push(Script { name: plugin, source: source.clone(), out: folder.join(".mira").join("build"), built: None, building: None, problem: None });
+        Ok((source, true))
+    }
+
+    fn script_named(&self, name: &str) -> Option<&Script> {
+        let file = |script: &&Script| script.source.file_name().and_then(|file| file.to_str()) == Some(name);
+        self.native.scripts.iter().find(file).or_else(|| self.native.scripts.iter().find(|script| script.name == name))
+    }
+
+    fn no_script_called(&self, name: &str) -> String {
+        let known: Vec<String> = self.native.scripts.iter().filter_map(|script| Some(script.source.file_name()?.to_string_lossy().into_owned())).collect();
+        match known.is_empty() {
+            true => format!("there is no script called `{name}`, and the game has none"),
+            false => format!("there is no script called `{name}`; the game's are {}", known.join(", ")),
+        }
+    }
+
     /// Whether any script is being built at this moment.
     pub fn scripts_building(&self) -> bool {
         self.native.scripts.iter().any(|script| script.building.is_some())
@@ -370,6 +435,22 @@ impl App {
         scripts.append(&mut self.native.scripts);
         self.native.scripts = scripts;
     }
+}
+
+/// The longest script that may be written through [`App::write_script`].
+const MAX_SCRIPT: usize = 4 << 20;
+
+/// Writes `text` to `path` whole: to a file beside it first, then put in its place, so a
+/// build that begins meanwhile never reads half of it.
+fn written_whole(path: &Path, text: &str) -> Result<(), String> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".writing");
+    let beside = PathBuf::from(beside);
+    std::fs::write(&beside, text).map_err(|err| format!("can't write {}: {err}", beside.display()))?;
+    std::fs::rename(&beside, path).map_err(|err| {
+        let _ = std::fs::remove_file(&beside);
+        format!("can't write {}: {err}", path.display())
+    })
 }
 
 #[cfg(test)]

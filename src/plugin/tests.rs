@@ -2178,6 +2178,60 @@ fn a_meadow_script_is_built_loaded_and_kept_built() {
     assert_eq!(position(&app, entity).z, 2.0, "loaded twice");
     assert!(app.script_problems().next().is_none());
 }
+
+/// An agent writes the game's scripts: a new one is made in the scripts' folder, built while
+/// the game runs and taken up; one that is there is read back and written again, and built
+/// again. A name that would reach outside the folder, or isn't a script's, or is a file the
+/// game doesn't keep built, is refused and nothing is written.
+#[test]
+fn an_agent_writes_the_games_scripts() {
+    let workspace = Workspace::new("write-scripts");
+    let mut app = app();
+    app.load_scripts(&workspace.dir).unwrap();
+    // A file made since the game began is someone's own, not one of its scripts.
+    std::fs::write(workspace.dir.join("Notes.mw"), "someone's own").unwrap();
+    for refused in ["../Away.mw", "sub/Away.mw", "Away.txt", "Away", "Away.x.mw", "CON.mw", ".mw", "Notes.mw"] {
+        assert!(app.write_script(refused, "x").is_err(), "{refused} was let through");
+    }
+    assert!(!workspace.dir.parent().unwrap().join("Away.mw").exists());
+    assert_eq!(std::fs::read_to_string(workspace.dir.join("Notes.mw")).unwrap(), "someone's own");
+    assert!(app.write_script("Big.mw", &"x".repeat(5 << 20)).is_err(), "too long");
+    assert!(app.script_text("Chase.mw").unwrap_err().contains("none"));
+
+    let (made, new) = app.write_script("Counter.mw", &MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    assert!(new);
+    assert_eq!(made, workspace.dir.join("Counter.mw"));
+    assert_eq!(app.script_text("counter").unwrap().1, MEADOW_COUNTER.replace("STEP", "1.0"));
+    assert_eq!(app.script_text("Counter.mw").unwrap().0, made);
+    assert!(!workspace.dir.join("Counter.mw.writing").exists());
+    assert!(app.script_text("Notes.mw").is_err(), "not a script the game keeps built");
+    let (again, new) = app.write_script("counter", &MEADOW_COUNTER.replace("STEP", "2.0")).unwrap();
+    assert_eq!((again, new), (made.clone(), false));
+
+    if !have_meadowboot() {
+        return;
+    }
+    let entity = app.world.spawn(Transform::IDENTITY);
+    frames_until(&mut app, "the new script to be built and loaded", |app| app.native_plugins().loaded().any(|(name, _)| name == "counter"));
+    // Adopted, then stepped by the script as last written.
+    app.update();
+    let before = position(&app, entity).x;
+    app.update();
+    assert_eq!(position(&app, entity).x - before, 2.0);
+    assert!(app.script_problems().next().is_none());
+}
+
+/// Two script folders leave a new script nowhere to go; a game with none, likewise.
+#[test]
+fn a_new_script_needs_one_folder_of_scripts() {
+    let mut app = app();
+    assert!(app.write_script("Chase.mw", "x").unwrap_err().contains("no folder"));
+    let (one, two) = (Workspace::new("folder-one"), Workspace::new("folder-two"));
+    app.load_scripts(&one.dir).unwrap().load_scripts(&two.dir).unwrap();
+    assert!(app.write_script("Chase.mw", "x").unwrap_err().contains("more than one"));
+    assert!(!one.dir.join("Chase.mw").exists() && !two.dir.join("Chase.mw").exists());
+}
+
 /// A Meadow system that fails is told of as any system that fails is, with its message, and
 /// the game is not ended by it.
 #[test]
