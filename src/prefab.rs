@@ -50,6 +50,44 @@ struct Entry {
 }
 
 /// Every prefab by name. A resource.
+/// Saves `root`, with everything under it, as the prefab `prefabs/<name>.json` in the game's
+/// asset folder, where [`PrefabInstance`]s find it by that name; and returns the name. `name`
+/// is a plain name (letters, digits, dashes, underscores and spaces within), so nothing is
+/// written anywhere else. A prefab already there is saved over only if `replace`.
+pub fn save_prefab(world: &mut World, root: Entity, name: &str, replace: bool) -> Result<(String, usize), String> {
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+        && !name.starts_with(' ')
+        && !name.ends_with(' ');
+    let upper = name.to_ascii_uppercase();
+    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT")) && upper.len() == 4 && upper.as_bytes()[3].is_ascii_digit());
+    if !plain || device {
+        return Err(format!("`{name}` is not a plain name for a prefab: letters, digits, dashes, underscores and spaces, with no folders"));
+    }
+    if !world.contains_entity(root) {
+        return Err(format!("there is no entity {}", root.to_bits()));
+    }
+    let prefab = format!("prefabs/{name}.json");
+    let path = match world.get_resource::<AssetServer>() {
+        Some(server) => server.path(&prefab),
+        None => PathBuf::from(&prefab),
+    };
+    if path.exists() && !replace {
+        return Err(format!("{prefab} is there already; say `replace` to save over it"));
+    }
+    let Some(registry) = world.get_resource::<TypeRegistry>() else {
+        return Err("the game has nothing registered, so there is nothing to save".to_owned());
+    };
+    let scene = Scene::capture_tree(world, registry, root);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
+    }
+    scene.save(&path).map_err(|err| format!("{err:#}"))?;
+    Ok((prefab, scene.entities.len()))
+}
+
 pub struct Prefabs {
     entries: HashMap<String, Entry>,
     last_check: Option<Instant>,

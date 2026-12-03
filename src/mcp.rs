@@ -307,6 +307,15 @@ const TOOLS: &[Tool] = &[
         arguments: &["path: string: where to write the file"],
     },
     Tool {
+        command: "save_prefab",
+        about: "Saves an entity, with everything under it, as a prefab in the game's asset folder (`prefabs/<name>.json`), to be placed again with `mira_spawn_prefab`. Returns the prefab's name and how many entities it holds.",
+        arguments: &[
+            "entity: integer: the entity at the top of what to save",
+            "name: string: the prefab's name: letters, digits, dashes, underscores and spaces",
+            "replace?: boolean: save over a prefab of that name already there (default false)",
+        ],
+    },
+    Tool {
         command: "load_scene",
         about: "Puts a JSON scene file's entities into the world, beside what is there (references among them kept, assets loaded by name). Returns the new entities, and what of the file could not be loaded and why.",
         arguments: &["path: string: the scene file"],
@@ -530,6 +539,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "quit",
     "save_scene",
     "load_scene",
+    "save_prefab",
     "signals_save",
     "signals_load",
     "reload_plugins",
