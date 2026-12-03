@@ -21,12 +21,20 @@ own [signals](SIGNALS.md).
   (`blend` and `points`): an idle at 0, a walk at 1.5 and a run at 4, blended by
   `player.speed`. Blended clips are kept in step, each at the same part of its own cycle, so
   feet come down together; the state's cycle is between theirs. `speed` scales it.
+- **In two dimensions**, a state blends by two signals (`blend` and `across`), each point
+  at a value of both (`at` and `across`): walks forward, back and to each side, blended by
+  how fast the character goes forward and sideways. Points may be anywhere; each weighs
+  more the nearer it is, and plays alone at its own point.
 - **A transition** goes from a state (`from`; empty or `*` for any) to another (`to`) when
   the signal `when` is true, once `after` of the state's cycle has played (0 for any time,
   0.9 to finish a swing first), cross-fading over `fade` seconds. The first that may be
   taken is.
 - **`state`** is the state it is in, kept up to date. Set it (from a scene file, the engine
-  app, an agent) and the graph goes there.
+  app, an agent) and the graph goes there, fading as a transition does.
+- **`root_motion`**: on, how the clips move the root bone over the ground (`root_bone`;
+  empty for the skeleton's first root) moves the entity instead, turned and scaled as the
+  entity is. A walk carries the character as far as its feet go, with no sliding, and the
+  root stays over the entity; its rise and fall stay in the pose.
 
 ```rust
 use mira::render::{AnimationGraph, AnimationState, AnimationTransition};
@@ -37,6 +45,12 @@ let graph = AnimationGraph::new("ground")
     .with_transition(AnimationTransition::new("ground", "air", "player.airborne").with_fade(0.1))
     .with_transition(AnimationTransition::new("air", "ground", "player.on_ground"));
 commands.entity(character).insert(graph);
+
+let strafing = AnimationGraph::new("move")
+    .with_state(AnimationState::blend_2d("move", "player.forward", "player.sideways", [
+        (0.0, 0.0, "Idle"), (1.0, 0.0, "Walk"), (-1.0, 0.0, "WalkBack"), (0.0, -1.0, "StrafeLeft"), (0.0, 1.0, "StrafeRight"),
+    ]))
+    .with_root_motion("Hips");
 ```
 
 From a Meadow script it is the same as JSON:
@@ -55,6 +69,6 @@ procedural motion, and `gait::walk` for feet that keep to the ground.
 
 ## Not yet
 
-Blends in two dimensions, layers and masks in the graph, retargeting a clip from one
-skeleton to another, and root motion driving the character are still to come
-([ROADMAP.md](ROADMAP.md)).
+Layers and masks in the graph (an upper body that waves while the legs walk), root motion
+turning the character as well as moving it, and retargeting a clip from one skeleton to
+another are still to come ([ROADMAP.md](ROADMAP.md)).
