@@ -532,3 +532,13 @@ fn an_orthographic_camera_does_not_shrink_what_is_far() {
     let old = Value::Map(vec![("fov_y".into(), Value::Float(1.0))]);
     assert_eq!(Camera::from_value(&old).unwrap().orthographic_height, None);
 }
+
+/// Half of a surrogate pair followed by an escape that is not the other half: neither a panic
+/// nor the second escape lost.
+#[test]
+fn a_lone_high_surrogate_does_not_eat_the_next_escape() {
+    assert_eq!(json::parse(r#""\ud800A""#).unwrap(), Value::Text("\u{fffd}A".into()));
+    assert_eq!(json::parse(r#""\ud800A""#).unwrap(), Value::Text("\u{fffd}A".into()));
+    assert_eq!(json::parse(r#""😀""#).unwrap(), Value::Text("\u{1f600}".into()));
+    assert_eq!(json::parse(r#""\ude00""#).unwrap(), Value::Text("\u{fffd}".into()));
+}

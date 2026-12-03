@@ -68,12 +68,21 @@ impl Transform {
         self
     }
 
-    /// Rotates so that `forward()` points at `target`.
+    /// Rotates so that `forward()` points at `target`, with `up` as near up as it can be. Looking
+    /// straight along `up` (a camera looking straight down) turns the shortest way instead;
+    /// looking at the very point it is at leaves it as it was.
     pub fn looking_at(mut self, target: Vec3, up: Vec3) -> Self {
-        let forward = (target - self.translation).normalize();
-        let right = forward.cross(up).normalize();
-        let up = right.cross(forward);
-        self.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, -forward));
+        let forward = (target - self.translation).normalize_or_zero();
+        if forward == Vec3::ZERO || !forward.is_finite() {
+            return self;
+        }
+        let right = forward.cross(up).normalize_or_zero();
+        self.rotation = if right == Vec3::ZERO || !right.is_finite() {
+            Quat::from_rotation_arc(Vec3::NEG_Z, forward)
+        } else {
+            let up = right.cross(forward);
+            Quat::from_mat3(&Mat3::from_cols(right, up, -forward))
+        };
         self
     }
 
@@ -347,6 +356,21 @@ impl Plugin for TransformPlugin {
 mod tests {
     use super::*;
     use crate::app::App;
+
+    /// Looking straight down (along `up`), or at the point it is at, is a rotation, never NaN.
+    #[test]
+    fn looking_straight_down_or_at_itself_is_not_nan() {
+        let down = Transform::from_xyz(0.0, 10.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
+        assert!(down.rotation.is_finite());
+        assert!(down.forward().abs_diff_eq(Vec3::NEG_Y, 1e-4), "{:?}", down.forward());
+        let up = Transform::from_xyz(0.0, -10.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
+        assert!(up.forward().abs_diff_eq(Vec3::Y, 1e-4));
+        assert_eq!(Transform::IDENTITY.looking_at(Vec3::ZERO, Vec3::Y).rotation, Quat::IDENTITY);
+        // The ordinary case is as it was.
+        let ahead = Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y);
+        assert!(ahead.forward().abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert!(ahead.up().abs_diff_eq(Vec3::Y, 1e-5));
+    }
 
     fn app() -> App {
         let mut app = App::new();

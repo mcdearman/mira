@@ -79,6 +79,9 @@ pub struct RigidBody {
     idle: f32,
     #[reflect(skip)]
     sleeping: bool,
+    /// Where it was when it went to sleep: moved from there by the game, it wakes.
+    #[reflect(skip)]
+    slept_at: Option<(Vec3, Quat)>,
 }
 
 impl Component for RigidBody {}
@@ -108,6 +111,7 @@ impl RigidBody {
             impulse: Vec3::ZERO,
             idle: 0.0,
             sleeping: false,
+            slept_at: None,
         }
     }
 
@@ -155,6 +159,7 @@ impl RigidBody {
     pub fn wake(&mut self) {
         self.sleeping = false;
         self.idle = 0.0;
+        self.slept_at = None;
     }
 
     pub fn is_sleeping(&self) -> bool {
@@ -311,6 +316,11 @@ pub struct PhysicsWorld {
     pub sensor_overlaps: Vec<(Entity, Entity)>,
     pub(crate) colliders: Vec<ColliderRecord>,
     cache: HashMap<(Entity, Entity, u32), Vec<CachedPoint>>,
+    /// Each weld's relative orientation when it was first seen, which it keeps.
+    weld_rest: HashMap<Entity, Quat>,
+    /// What last step had to rest on: when it changes (a floor despawned, gravity turned),
+    /// what sleeps wakes to find out whether it still rests.
+    last_world: (usize, Vec3),
 }
 
 impl Default for PhysicsWorld {
@@ -322,6 +332,8 @@ impl Default for PhysicsWorld {
             sensor_overlaps: Vec::new(),
             colliders: Vec::new(),
             cache: HashMap::new(),
+            weld_rest: HashMap::new(),
+            last_world: (0, Vec3::ZERO),
         }
     }
 }
@@ -449,16 +461,35 @@ fn step(
     mut world: ResMut<PhysicsWorld>,
     mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
-    joints: Query<&Joint>,
+    joints: Query<(Entity, &Joint)>,
 ) {
     let dt = fixed.timestep_secs();
     let gravity = world.gravity;
+    // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
+    let statics_now = statics.iter().count();
+    let changed_under = statics_now < world.last_world.0 || gravity != world.last_world.1;
+    world.last_world = (statics_now, gravity);
 
     // ---- Gather.
     let mut list: Vec<Body> = Vec::new();
     let mut index: HashMap<Entity, usize> = HashMap::new();
     let mut records: Vec<ColliderRecord> = Vec::new();
-    for (entity, transform, mut body, collider) in &mut bodies {
+    for (entity, mut transform, mut body, collider) in &mut bodies {
+        // A rotation that is not one (all zeros, or scaled) is made one.
+        let length = transform.rotation.length();
+        if !(length.is_finite() && (length - 1.0).abs() < 1e-3) {
+            transform.rotation = if length.is_finite() && length > 1e-6 { transform.rotation / length } else { Quat::IDENTITY };
+        }
+        // Asleep, and given a velocity or moved by the game, or with the world changed under
+        // it: awake.
+        if body.sleeping {
+            let moved = body.slept_at.is_some_and(|(at, facing)| {
+                at.distance_squared(transform.translation) > 1e-8 || facing.angle_between(transform.rotation) > 1e-4
+            });
+            if changed_under || moved || body.linear_velocity != Vec3::ZERO || body.angular_velocity != Vec3::ZERO {
+                body.wake();
+            }
+        }
         let (mass, inertia) = if body.mass > 0.0 {
             let (m0, i0) = collider.mass_properties(1.0);
             let scale = if m0 > 0.0 { body.mass / m0 } else { 0.0 };
@@ -657,7 +688,12 @@ fn step(
     }
 
     // ---- Joints.
-    let mut joint_rows: Vec<JointRow> = joints.iter().filter_map(|j| JointRow::new(j, &index, &list, dt)).collect();
+    let rests = &mut world.weld_rest;
+    rests.retain(|joint, _| joints.get(*joint).is_some());
+    let mut joint_rows: Vec<JointRow> = joints
+        .iter()
+        .filter_map(|(entity, j)| JointRow::new(j, entity, rests, &index, &list, dt))
+        .collect();
     for row in &mut joint_rows {
         if let Some(a) = row.a {
             list[a].sleeping = false;
@@ -755,6 +791,7 @@ fn step(
                     body.sleeping = true;
                     body.linear_velocity = Vec3::ZERO;
                     body.angular_velocity = Vec3::ZERO;
+                    body.slept_at = Some((transform.translation, transform.rotation));
                 }
             } else {
                 body.idle = 0.0;
@@ -833,7 +870,7 @@ struct JointRow {
 }
 
 impl JointRow {
-    fn new(j: &Joint, index: &HashMap<Entity, usize>, list: &[Body], dt: f32) -> Option<Self> {
+    fn new(j: &Joint, entity: Entity, rests: &mut HashMap<Entity, Quat>, index: &HashMap<Entity, usize>, list: &[Body], dt: f32) -> Option<Self> {
         let a = Some(*index.get(&j.a)?);
         let b = match j.b {
             Some(e) => Some(*index.get(&e)?),
@@ -869,23 +906,33 @@ impl JointRow {
         };
         match j.kind {
             JointKind::Hinge { axis_a, axis_b, limits } => {
-                let (wa, wb) = ((qa * axis_a).normalize(), (qb * axis_b).normalize());
+                // An axis that is no direction (zero, or not a number) makes no hinge.
+                let (Some(wa), Some(wb)) = ((qa * axis_a).try_normalize(), (qb * axis_b).try_normalize()) else {
+                    log::error!("a hinge has an axis that is no direction ({axis_a}, {axis_b}); it holds nothing");
+                    return None;
+                };
                 row.hinge_axis = wa;
                 // Turn the axes back into line.
                 row.angular_bias = wa.cross(wb) * (0.2 / dt);
                 if let Some((lo, hi)) = limits {
-                    // The angle about the axis between reference directions perpendicular to it.
-                    let refa = qa * axis_a.any_orthonormal_vector();
-                    let refb = qb * axis_a.any_orthonormal_vector();
+                    // The angle about the axis between a direction across it on each body: on
+                    // b, the one a's is when b's axis is turned onto a's, so that the two are
+                    // across the hinge, and the same, when it is at nought, whatever ways the
+                    // axes were given.
+                    let across = axis_a.any_orthonormal_vector();
+                    let refa = qa * across;
+                    let refb = qb * (Quat::from_rotation_arc(axis_a.normalize(), axis_b.normalize()) * across);
                     let angle = wa.dot(refa.cross(refb)).atan2(refa.dot(refb));
                     row.limit = Some((lo, hi, angle));
                 }
             }
             JointKind::Fixed => {
-                let rel = qb * qa.inverse();
-                let (axis, angle) = rel.to_axis_angle();
+                // Kept as it was when the weld was first seen.
+                let now = qb * qa.inverse();
+                let rest = *rests.entry(entity).or_insert(now);
+                let (axis, angle) = (now * rest.inverse()).to_axis_angle();
                 let angle = if angle > std::f32::consts::PI { angle - std::f32::consts::TAU } else { angle };
-                row.angular_bias = -axis * angle * (0.2 / dt);
+                row.angular_bias = axis * angle * (0.2 / dt);
             }
             JointKind::Distance { min, max } => {
                 let d = error.length();

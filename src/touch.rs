@@ -132,6 +132,11 @@ impl Touches {
         self.down.retain(|touch| touch.id != id);
     }
 
+    /// Every finger is taken away, as when the app loses the screen: none did anything.
+    pub fn cancel_all(&mut self) {
+        self.down.clear();
+    }
+
     /// The fingers that are down.
     pub fn iter(&self) -> impl Iterator<Item = &Touch> {
         self.down.iter()
@@ -227,6 +232,20 @@ pub(crate) fn mouse_as_a_finger(mut touches: ResMut<Touches>, buttons: Res<Butto
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fingers down when the app loses the screen are not down when it comes back, and did
+    /// nothing; nor does the mouse button standing for one, let go by losing the window.
+    #[test]
+    fn fingers_taken_away_with_the_screen_did_nothing() {
+        let mut touches = Touches::default();
+        touches.began(1, Vec2::new(10.0, 10.0));
+        touches.began(MOUSE, Vec2::new(20.0, 10.0));
+        assert!(touches.held(None));
+        touches.cancel_all();
+        assert!(!touches.held(None));
+        touches.ended(MOUSE, Vec2::new(20.0, 10.0));
+        assert!(touches.gestures().is_empty(), "{:?}", touches.gestures());
+    }
 
     #[test]
     fn a_finger_that_goes_far_enough_has_swiped_the_way_it_went_furthest() {

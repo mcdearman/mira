@@ -163,6 +163,8 @@ struct Loaded {
     rejected: Option<Stamp>,
     /// Runtime-defined components whose destructors live in `library`.
     components: Vec<u32>,
+    /// The components its systems read or write, whose layout other plugins may not change.
+    uses: Vec<crate::ecs::ComponentKey>,
     generation: u32,
     /// The plugin asked never to be unmapped (`MIRA_PLUGIN_KEEP_LOADED`).
     keep_loaded: bool,
@@ -190,7 +192,10 @@ pub struct NativePlugins {
     plugins: Vec<Loaded>,
     /// The scripts the engine builds itself, and keeps built.
     scripts: Vec<scripts::Script>,
-    states: HashMap<String, StateBlock>,
+    /// The folders scripts were loaded from, where a new one is written.
+    script_folders: Vec<PathBuf>,
+    /// Each plugin's state blocks, by its name and theirs.
+    states: HashMap<(String, String), StateBlock>,
     last_check: Option<Instant>,
     /// How often plugin files are checked for changes.
     pub check_interval: Duration,
@@ -200,6 +205,16 @@ pub struct NativePlugins {
 
 impl Drop for Loaded {
     fn drop(&mut self) {
+        // The app is ending (its world went first): the plugin is told, as on a reload, so
+        // that it can finish what it was doing (write a file, stop its runtime).
+        if let Some(library) = &self.library {
+            // SAFETY: calling into the plugin, as trusted as when it was loaded.
+            unsafe {
+                if let Ok(unload) = library.get::<unsafe extern "C" fn()>(b"mira_plugin_unload\0") {
+                    unload();
+                }
+            }
+        }
         self.close();
     }
 }
@@ -209,6 +224,7 @@ impl Default for NativePlugins {
         Self {
             plugins: Vec::new(),
             scripts: Vec::new(),
+            script_folders: Vec::new(),
             states: HashMap::new(),
             last_check: None,
             check_interval: Duration::from_millis(200),
@@ -251,6 +267,7 @@ impl App {
             settling: None,
             rejected: None,
             components: Vec::new(),
+            uses: Vec::new(),
             generation: 0,
             keep_loaded: false,
             linked: false,
@@ -314,6 +331,7 @@ impl App {
             settling: None,
             rejected: None,
             components: Vec::new(),
+            uses: Vec::new(),
             generation: 0,
             keep_loaded: false,
             linked: false,
@@ -403,8 +421,8 @@ fn install(app: &mut App, plugin: &mut Loaded) -> anyhow::Result<()> {
     let version =
         stamp(&plugin.source).with_context(|| format!("can't read {}", plugin.source.display()))?;
 
-    let dir = std::env::temp_dir().join("mira-plugins");
-    std::fs::create_dir_all(&dir)?;
+    // This user's alone: a library put where this is about to open one would run as the game.
+    let dir = crate::private_temp::private_temp("mira-plugins")?;
     static SWEEP: std::sync::Once = std::sync::Once::new();
     SWEEP.call_once(|| sweep_stale_copies(&dir));
     // Never reuse a name: overwriting a library that is loaded (even by another app in this
@@ -465,17 +483,26 @@ fn start(app: &mut App, plugin: &mut Loaded, library: Option<Library>, load: Loa
     plugin.current = version;
     plugin.rejected = None;
 
+    let used_elsewhere = app
+        .native
+        .plugins
+        .iter()
+        .filter(|other| other.name != plugin.name)
+        .flat_map(|other| other.uses.iter().copied())
+        .collect();
     let mut registrar = Registrar {
         world: &mut app.world,
         states: &mut app.native.states,
         plugin: &plugin.name,
+        used_elsewhere,
         systems: Vec::new(),
         components: Vec::new(),
         orders: Vec::new(),
         required: Vec::new(),
     };
     // SAFETY: as above. The registrar outlives the call, and the plugin may not keep it.
-    let status = unsafe { load(&api::API, (&raw mut registrar).cast()) };
+    let at: *mut std::ffi::c_void = (&raw mut registrar).cast();
+    let status = api::while_loading(at, || unsafe { load(&api::API, at.cast()) });
     let Registrar {
         systems,
         components,
@@ -499,6 +526,7 @@ fn start(app: &mut App, plugin: &mut Loaded, library: Option<Library>, load: Loa
         bail!("its load function failed (returned {status})");
     }
 
+    plugin.uses = systems.iter().flat_map(|(_, system)| system.component_keys()).collect();
     let mut by_stage: HashMap<Stage, Vec<BoxedSystem>> = HashMap::new();
     // Each system's order as this load of the plugin gave it; a system it said nothing
     // about is given none, so that a constraint taken out of the code goes away on reload.

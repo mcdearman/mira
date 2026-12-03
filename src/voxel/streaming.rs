@@ -4,7 +4,7 @@ use glam::{IVec3, Vec3Swizzles};
 
 use super::{
     block::{BlockId, BlockRegistry},
-    chunk::{chunk_of, ChunkData},
+    chunk::{chunk_of, ChunkData, CHUNK_SIZE},
     generator::ChunkGenerator,
     mesher::{mesh_chunk, ChunkMesh, PaddedChunk},
     world::VoxelWorld,
@@ -53,11 +53,36 @@ impl VoxelSettings {
 pub struct ChunkStreaming {
     generating: HashSet<IVec3>,
     meshing: HashSet<IVec3>,
-    generated: Mailbox<(IVec3, ChunkData)>,
-    meshed: Mailbox<(IVec3, ChunkMesh)>,
+    /// What each job made, or nothing if it failed.
+    generated: Mailbox<(IVec3, Option<ChunkData>)>,
+    meshed: Mailbox<(IVec3, Option<ChunkMesh>)>,
     /// Drained by the renderer's prepare system.
     pub(crate) uploads: Vec<(IVec3, ChunkMesh)>,
     pub(crate) removals: Vec<IVec3>,
+    /// Whether a renderer takes the meshes: with none, no chunk is meshed (nothing would
+    /// take the meshes, and they would pile up).
+    pub(crate) drawn: bool,
+    /// Chunks whose generation failed, and when to try them again.
+    failed: std::collections::HashMap<IVec3, std::time::Instant>,
+}
+
+/// How long a chunk whose generation failed waits before it is tried again.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The furthest a viewer is taken to be from the origin, in chunks: blocks there still have
+/// coordinates an `i32` holds.
+const FURTHEST: i32 = i32::MAX / CHUNK_SIZE - 64;
+
+/// Runs a job, catching a panic in it (a game's generator with a bug in it, say), so that the
+/// chunk it was for is not left waiting for it for ever.
+fn caught<T>(chunk: IVec3, what: &str, job: impl FnOnce() -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(made) => Some(made),
+        Err(_) => {
+            log::error!("{what} chunk {chunk} failed; it will be tried again");
+            None
+        }
+    }
 }
 
 impl ChunkStreaming {
@@ -66,8 +91,9 @@ impl ChunkStreaming {
     }
 }
 
-fn horizontal_distance_squared(a: IVec3, b: IVec3) -> i32 {
-    (a.xz() - b.xz()).length_squared()
+/// In `i64`, which holds the square of any distance between two chunks.
+fn horizontal_distance_squared(a: IVec3, b: IVec3) -> i64 {
+    (a.xz().as_i64vec2() - b.xz().as_i64vec2()).length_squared()
 }
 
 /// Requests generation for missing chunks near the viewer and drops chunks far from it.
@@ -83,16 +109,27 @@ pub(crate) fn stream_chunks(
     let Some(viewer) = viewers.iter().next() else {
         return;
     };
-    let center = chunk_of(viewer.translation().floor().as_ivec3());
+    // A viewer somewhere that is not a place (flung to infinity by an explosion, say) moves
+    // nothing; one very far away is taken to be at the edge of what can be held.
+    let at = viewer.translation();
+    if !at.is_finite() {
+        return;
+    }
+    let center = chunk_of(at.floor().as_ivec3()).clamp(IVec3::splat(-FURTHEST), IVec3::splat(FURTHEST));
     // Data extends one chunk past the visible radius, because a chunk can only be meshed
     // once all of its neighbours exist. Unloading waits a little further out so that
     // pacing back and forth across a chunk border doesn't thrash.
     let load_radius = settings.view_radius + 1;
     let unload_radius = load_radius + 2;
 
+    let (load_reach, unload_reach) = (i64::from(load_radius).pow(2), i64::from(unload_radius).pow(2));
     while let Ok((chunk, data)) = streaming.generated.try_recv() {
         streaming.generating.remove(&chunk);
-        if horizontal_distance_squared(chunk, center) <= unload_radius * unload_radius {
+        let Some(data) = data else {
+            streaming.failed.insert(chunk, std::time::Instant::now() + RETRY_AFTER);
+            continue;
+        };
+        if horizontal_distance_squared(chunk, center) <= unload_reach {
             // Not `insert_chunk`: edits loaded from a file while this chunk was being
             // generated must win over what the generator made.
             world.insert_generated(chunk, data);
@@ -101,12 +138,11 @@ pub(crate) fn stream_chunks(
 
     let stale: Vec<IVec3> = world
         .chunk_positions()
-        .filter(|c| horizontal_distance_squared(*c, center) > unload_radius * unload_radius)
+        .filter(|c| horizontal_distance_squared(*c, center) > unload_reach)
         .collect();
     for chunk in stale {
         // Keeps the chunk's blocks if they were edited, since generating can't bring those back.
         world.unload_chunk(chunk);
-        streaming.removals.push(chunk);
     }
 
     // Keep the queue short so requests stay near the viewer as it moves.
@@ -114,15 +150,17 @@ pub(crate) fn stream_chunks(
     if budget == 0 {
         return;
     }
+    let now = std::time::Instant::now();
+    streaming.failed.retain(|_, until| *until > now);
     let mut missing = Vec::new();
     for x in -load_radius..=load_radius {
         for z in -load_radius..=load_radius {
-            if x * x + z * z > load_radius * load_radius {
+            if i64::from(x * x + z * z) > load_reach {
                 continue;
             }
             for y in settings.min_chunk_y..=settings.max_chunk_y {
                 let chunk = IVec3::new(center.x + x, y, center.z + z);
-                if world.contains_chunk(chunk) || streaming.generating.contains(&chunk) {
+                if world.contains_chunk(chunk) || streaming.generating.contains(&chunk) || streaming.failed.contains_key(&chunk) {
                     continue;
                 }
                 // An edited chunk comes back as it was left, without a trip to the generator.
@@ -137,7 +175,7 @@ pub(crate) fn stream_chunks(
         streaming.generating.insert(chunk);
         let generator = generator.clone();
         pool.spawn(&streaming.generated.sender, move || {
-            (chunk, (generator.0)(chunk))
+            (chunk, caught(chunk, "generating", || (generator.0)(chunk)))
         });
     }
 }
@@ -152,11 +190,28 @@ pub(crate) fn remesh_chunks(
     viewers: Query<&GlobalTransform, With<ChunkViewer>>,
 ) {
     let streaming = &mut *streaming;
+    // The meshes of chunks taken out (by streaming, or by the game itself) go, and any mesh
+    // of theirs still waiting to be drawn with them.
+    for chunk in std::mem::take(&mut world.gone) {
+        streaming.uploads.retain(|(waiting, _)| *waiting != chunk);
+        streaming.removals.push(chunk);
+    }
     while let Ok((chunk, mesh)) = streaming.meshed.try_recv() {
         streaming.meshing.remove(&chunk);
-        if world.contains_chunk(chunk) {
-            streaming.uploads.push((chunk, mesh));
+        match mesh {
+            Some(mesh) if world.contains_chunk(chunk) => streaming.uploads.push((chunk, mesh)),
+            Some(_) => {}
+            // Meshed again when next it can be.
+            None => {
+                world.dirty.insert(chunk);
+            }
         }
+    }
+    // With nothing to draw them, chunks are not meshed, and what was let go of is told to no
+    // one.
+    if !streaming.drawn {
+        streaming.removals.clear();
+        return;
     }
     if world.dirty.is_empty() {
         return;
@@ -188,10 +243,10 @@ pub(crate) fn remesh_chunks(
             continue;
         }
         streaming.meshing.insert(chunk);
-        let padded = PaddedChunk::capture(&world, chunk);
+        let padded = PaddedChunk::capture_under(&world, chunk, Some(settings.max_chunk_y));
         let registry = registry.clone();
         pool.spawn(&streaming.meshed.sender, move || {
-            (chunk, mesh_chunk(&padded, &registry, chunk))
+            (chunk, caught(chunk, "meshing", || mesh_chunk(&padded, &registry, chunk)))
         });
     }
 }

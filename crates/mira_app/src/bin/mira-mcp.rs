@@ -25,7 +25,6 @@ use mira::{
 
 struct Remote {
     address: String,
-    shots: u32,
     /// A game this server started, and where what it prints is kept.
     child: Option<(std::process::Child, PathBuf)>,
 }
@@ -86,7 +85,8 @@ impl Game for Remote {
             .map_err(|err| format!("can't find a free port: {err}"))?
             .port();
         let address = format!("127.0.0.1:{port}");
-        let log = std::env::temp_dir().join(format!("mira-mcp-{}-game.log", std::process::id()));
+        let logs = mira::private_temp::private_temp("mira-mcp").map_err(|err| format!("no folder for the game's log: {err}"))?;
+        let log = logs.join(format!("mira-mcp-{}-game.log", std::process::id()));
         let out = std::fs::File::create(&log)
             .map_err(|err| format!("can't write {}: {err}", log.display()))?;
         let err = out.try_clone().map_err(|err| err.to_string())?;
@@ -164,53 +164,12 @@ impl Game for Remote {
     }
 
     fn screenshot(&mut self, width: u32) -> Result<Vec<u8>, String> {
-        self.shots += 1;
-        let path: PathBuf = std::env::temp_dir().join(format!(
-            "mira-mcp-{}-{}.png",
-            std::process::id(),
-            self.shots
-        ));
-        let _ = std::fs::remove_file(&path);
-        let request = Value::Map(vec![
-            ("cmd".to_owned(), Value::Text("screenshot".to_owned())),
-            ("path".to_owned(), Value::Text(path.display().to_string())),
-        ]);
-        self.ask(&request)?;
-        // The game saves the frame after the one it is on; wait for the whole file.
-        let started = Instant::now();
-        let mut last = None;
-        while started.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(50));
-            let size = std::fs::metadata(&path).ok().map(|meta| meta.len());
-            if size.is_some_and(|size| size > 0) && size == last {
-                let frame =
-                    image::open(&path).map_err(|err| format!("can't read the frame: {err}"));
-                let _ = std::fs::remove_file(&path);
-                return shrink(frame?, width);
-            }
-            last = size;
-        }
-        Err(
-            "the game didn't draw a frame in ten seconds (is its window hidden or minimised?)"
-                .to_owned(),
-        )
+        mira::mcp::screenshot_through_file(self, width)
     }
-}
 
-/// A full-size frame is megabytes, most of it more detail than whoever asked can use.
-fn shrink(frame: image::DynamicImage, width: u32) -> Result<Vec<u8>, String> {
-    let frame = if frame.width() > width {
-        let height = (frame.height() as u64 * width as u64 / frame.width() as u64).max(1) as u32;
-        frame.resize_exact(width, height, image::imageops::FilterType::Triangle)
-    } else {
-        frame
-    };
-    let mut png = std::io::Cursor::new(Vec::new());
-    frame
-        .to_rgb8()
-        .write_to(&mut png, image::ImageFormat::Png)
-        .map_err(|err| format!("can't encode the frame: {err}"))?;
-    Ok(png.into_inner())
+    fn launches(&self) -> bool {
+        true
+    }
 }
 
 fn main() {
@@ -223,18 +182,23 @@ fn main() {
     }
     let mut game = Remote {
         address,
-        shots: 0,
         child: None,
     };
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else {
-            break;
-        };
+    let mut input = std::io::stdin().lock();
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match input.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // A line that is not UTF-8 is answered as one that is not JSON, and the server goes on.
+        let line = String::from_utf8_lossy(&bytes);
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(answer) = handle_message(&line, &mut game) {
+        if let Some(answer) = handle_message(line.trim(), &mut game) {
             // Standard output carries the protocol and nothing else.
             if writeln!(out, "{answer}")
                 .and_then(|()| out.flush())

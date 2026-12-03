@@ -602,3 +602,127 @@ fn truncated_or_garbage_edits_are_refused_and_change_nothing() {
     // And the untouched data still loads.
     assert_eq!(world.load_edits_from_bytes(&bytes).unwrap(), 2);
 }
+
+use std::sync::{atomic::Ordering, Arc};
+
+use glam::Mat4;
+
+use crate::{app::{App, Stage}, tasks::TaskPool, transform::GlobalTransform};
+
+/// A streaming world with no renderer, a viewer at the origin, and the given generator.
+fn streaming_app(generator: impl Fn(IVec3) -> ChunkData + Send + Sync + 'static) -> (App, crate::ecs::Entity) {
+    let mut app = App::new();
+    app.insert_resource(VoxelSettings { view_radius: 1, min_chunk_y: 0, max_chunk_y: 0 })
+        .insert_resource(ChunkGenerator::new(generator))
+        .insert_resource(TaskPool::new(2))
+        .insert_resource(crate::voxel::BlockRegistry::default())
+        .init_resource::<VoxelWorld>()
+        .init_resource::<ChunkStreaming>()
+        .add_systems(Stage::PostUpdate, (streaming::stream_chunks, streaming::remesh_chunks));
+    let viewer = app.world.spawn((GlobalTransform(Mat4::IDENTITY), ChunkViewer));
+    (app, viewer)
+}
+
+fn run_until_world(app: &mut App, what: &str, done: impl Fn(&VoxelWorld) -> bool) {
+    for _ in 0..10_000 {
+        app.update();
+        if done(app.world.resource::<VoxelWorld>()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("streaming never got there: {what}");
+}
+
+/// A chunk whose generation panicked (a game's generator with a bug) is tried again, and
+/// generation goes on for the others meanwhile.
+#[test]
+fn a_chunk_whose_generation_panicked_is_tried_again() {
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = failed.clone();
+    let (mut app, _) = streaming_app(move |chunk| {
+        if chunk == IVec3::ZERO && !once.swap(true, Ordering::SeqCst) {
+            panic!("a bug in the generator");
+        }
+        ChunkData::default()
+    });
+    run_until_world(&mut app, "the chunk that failed, generated after all", |world| world.contains_chunk(IVec3::ZERO));
+    assert!(failed.load(Ordering::SeqCst));
+    assert!(app.world.resource::<VoxelWorld>().contains_chunk(IVec3::X));
+}
+
+/// With no renderer, no meshes are made to pile up for one.
+#[test]
+fn with_nothing_to_draw_them_no_meshes_pile_up() {
+    let (mut app, _) = streaming_app(|_| ChunkData::default());
+    run_until_world(&mut app, "the chunks near the viewer", |world| world.contains_chunk(IVec3::ZERO) && world.contains_chunk(IVec3::X));
+    let stone = BlockId(1);
+    for at in 0..50 {
+        app.world.resource_mut::<VoxelWorld>().set_block(IVec3::new(at % 30, 1, 3), stone);
+        app.update();
+    }
+    for _ in 0..50 {
+        app.update();
+    }
+    let streaming = app.world.resource::<ChunkStreaming>();
+    assert!(streaming.uploads.is_empty() && streaming.removals.is_empty());
+}
+
+/// A viewer very far away, or nowhere at all, neither overflows nor stops the world.
+#[test]
+fn a_viewer_very_far_away_or_nowhere_is_no_overflow() {
+    let (mut app, viewer) = streaming_app(|_| ChunkData::default());
+    run_until_world(&mut app, "the chunk at the origin", |world| world.contains_chunk(IVec3::ZERO));
+    app.world.get_mut::<GlobalTransform>(viewer).unwrap().0 = Mat4::from_translation(Vec3::new(2.0e9, 0.0, 0.0));
+    run_until_world(&mut app, "the origin let go of", |world| !world.contains_chunk(IVec3::ZERO));
+    app.world.get_mut::<GlobalTransform>(viewer).unwrap().0 = Mat4::from_translation(Vec3::new(f32::INFINITY, 0.0, f32::NAN));
+    for _ in 0..10 {
+        app.update();
+    }
+}
+
+/// Blocks at the top of the highest chunks have their tops drawn: above them is sky, not a
+/// chunk still to come.
+#[test]
+fn the_tops_of_the_highest_blocks_are_drawn() {
+    let (registry, stone) = registry();
+    let mut world = VoxelWorld::default();
+    for z in -1..=1 {
+        for x in -1..=1 {
+            world.insert_chunk(IVec3::new(x, 0, z), ChunkData::default());
+        }
+    }
+    let top = IVec3::new(5, CHUNK_SIZE - 1, 5);
+    world.set_block(top, stone);
+    let ups = |mesh: &ChunkMesh| {
+        mesh.indices
+            .chunks(3)
+            .filter(|tri| FACES[(mesh.vertices[tri[0] as usize].packed & 7) as usize].0 == IVec3::Y)
+            .count()
+    };
+    let unbounded = mesh_chunk(&PaddedChunk::capture(&world, IVec3::ZERO), &registry, IVec3::ZERO);
+    assert_eq!(ups(&unbounded), 0, "with chunks above to come, the top waits for them");
+    let under_the_sky = mesh_chunk(&PaddedChunk::capture_under(&world, IVec3::ZERO, Some(0)), &registry, IVec3::ZERO);
+    assert_eq!(ups(&under_the_sky), 2, "the top of the highest block is drawn");
+}
+
+/// A chunk the game takes out itself has its mesh taken out with it: none is left drawn.
+#[test]
+fn a_chunk_the_game_removes_takes_its_mesh_with_it() {
+    let (mut app, _) = streaming_app(|_| ChunkData::default());
+    app.world.resource_mut::<ChunkStreaming>().drawn = true;
+    run_until_world(&mut app, "the chunks near the viewer", |world| world.contains_chunk(IVec3::ZERO) && world.contains_chunk(IVec3::X));
+    // Its mesh is made and waits to be drawn (no renderer takes it here).
+    for _ in 0..200 {
+        app.update();
+        if app.world.resource::<ChunkStreaming>().uploads.iter().any(|(chunk, _)| *chunk == IVec3::ZERO) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    app.world.resource_mut::<VoxelWorld>().remove_chunk(IVec3::ZERO);
+    app.update();
+    let streaming = app.world.resource::<ChunkStreaming>();
+    assert!(streaming.removals.contains(&IVec3::ZERO), "the renderer is told");
+    assert!(!streaming.uploads.iter().any(|(chunk, _)| *chunk == IVec3::ZERO), "its old mesh is not drawn after");
+}

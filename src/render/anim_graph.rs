@@ -1,0 +1,521 @@
+//! An animation graph: the states an animated model can be in (standing, walking, running,
+//! jumping), what it plays in each, and when it goes from one to another, as plain data that a
+//! scene saves, the engine app shows and an agent can read and change.
+//!
+//! A state plays one clip, or blends several by a number (a blend tree in one dimension: a
+//! walk at 1 and a run at 4, blended by the character's speed), keeping their steps in time.
+//! A transition goes from a state (or from any) to another when a [signal](crate::signal) is
+//! true, optionally only once enough of the state has played, cross-fading over `fade`
+//! seconds. So what drives the animation is the game's own rules: `player.speed`,
+//! `player.on_ground`, `player.jumped`.
+//!
+//! ```
+//! use mira::render::{AnimationGraph, AnimationState, AnimationTransition, BlendPoint};
+//! let graph = AnimationGraph::new("ground")
+//!     .with_state(AnimationState::blend("ground", "player.speed", [(0.0, "Idle"), (1.5, "Walk"), (4.0, "Run")]))
+//!     .with_state(AnimationState::clip("air", "Jump"))
+//!     .with_transition(AnimationTransition::new("ground", "air", "player.airborne").with_fade(0.1))
+//!     .with_transition(AnimationTransition::new("air", "ground", "player.on_ground"));
+//! ```
+//!
+//! Put it beside a [`Model`](crate::asset_server::Model) (or any entity with an
+//! [`Animator`]): the animator then plays what the graph says, and not a
+//! [`Playing`](super::Playing). `state` says which state it is in, kept up to date; set it
+//! and the graph goes there.
+
+use glam::{Quat, Vec3};
+
+use super::animation::{AnimationClip, Animator};
+use crate::{
+    ecs::{Component, Entity, Local, Query, Res},
+    reflect::Reflect,
+    signal::Signals,
+    time::Time,
+};
+
+/// What a state plays at one value of its blend.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(name = "mira.BlendPoint", default)]
+pub struct BlendPoint {
+    /// The value of the blend's signal at which this clip plays alone.
+    pub at: f32,
+    pub clip: String,
+}
+
+/// One state of an [`AnimationGraph`].
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.AnimationState", default)]
+pub struct AnimationState {
+    pub name: String,
+    /// The clip it plays, when it blends nothing.
+    pub clip: String,
+    /// The signal whose number blends `points`; empty to play `clip`.
+    pub blend: String,
+    /// The clips it blends, each at a value of `blend`.
+    pub points: Vec<BlendPoint>,
+    /// How fast it plays: 1 as authored.
+    pub speed: f32,
+}
+
+impl Default for AnimationState {
+    fn default() -> Self {
+        Self { name: String::new(), clip: String::new(), blend: String::new(), points: Vec::new(), speed: 1.0 }
+    }
+}
+
+impl AnimationState {
+    /// A state that plays one clip.
+    pub fn clip(name: &str, clip: &str) -> Self {
+        Self { name: name.to_owned(), clip: clip.to_owned(), ..Default::default() }
+    }
+
+    /// A state that blends clips by the number a signal holds: each clip plays alone at its
+    /// value, and between two values the two are blended.
+    pub fn blend<'a>(name: &str, signal: &str, points: impl IntoIterator<Item = (f32, &'a str)>) -> Self {
+        let points = points.into_iter().map(|(at, clip)| BlendPoint { at, clip: clip.to_owned() }).collect();
+        Self { name: name.to_owned(), blend: signal.to_owned(), points, ..Default::default() }
+    }
+
+    pub fn with_speed(mut self, speed: f32) -> Self {
+        self.speed = speed;
+        self
+    }
+}
+
+/// When an [`AnimationGraph`] goes from one state to another.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.AnimationTransition", default)]
+pub struct AnimationTransition {
+    /// The state it goes from: empty, or `*`, for any.
+    pub from: String,
+    pub to: String,
+    /// The signal that, true, makes it go.
+    pub when: String,
+    /// Seconds the two states are blended over.
+    pub fade: f32,
+    /// How much of the state must have played (as a part of its cycle, 0 to 1) before it may
+    /// go: 0 for any time, 0.9 to finish a swing first.
+    pub after: f32,
+}
+
+impl Default for AnimationTransition {
+    fn default() -> Self {
+        Self { from: String::new(), to: String::new(), when: String::new(), fade: 0.2, after: 0.0 }
+    }
+}
+
+impl AnimationTransition {
+    pub fn new(from: &str, to: &str, when: &str) -> Self {
+        Self { from: from.to_owned(), to: to.to_owned(), when: when.to_owned(), ..Default::default() }
+    }
+
+    pub fn with_fade(mut self, fade: f32) -> Self {
+        self.fade = fade;
+        self
+    }
+
+    pub fn after(mut self, part: f32) -> Self {
+        self.after = part;
+        self
+    }
+}
+
+/// The states of an animated entity and when it goes between them. See the module.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(name = "mira.AnimationGraph", default)]
+pub struct AnimationGraph {
+    pub states: Vec<AnimationState>,
+    pub transitions: Vec<AnimationTransition>,
+    /// The state it is in, kept up to date; set it and the graph goes there. Empty: the first.
+    pub state: String,
+    #[reflect(skip)]
+    run: Run,
+}
+
+impl Component for AnimationGraph {}
+
+/// Where the graph is in its states.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Run {
+    /// The state it is in, by its place, once it has started.
+    current: Option<usize>,
+    /// How far through its cycle the state is, 0 to 1 (and on, as it loops).
+    phase: f32,
+    /// The state being faded from, and how far through its cycle that is.
+    previous: Option<(usize, f32)>,
+    faded: f32,
+    fade: f32,
+}
+
+impl AnimationGraph {
+    /// A graph that starts in the state `start`.
+    pub fn new(start: &str) -> Self {
+        Self { state: start.to_owned(), ..Default::default() }
+    }
+
+    pub fn with_state(mut self, state: AnimationState) -> Self {
+        self.states.push(state);
+        self
+    }
+
+    pub fn with_transition(mut self, transition: AnimationTransition) -> Self {
+        self.transitions.push(transition);
+        self
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.states.iter().position(|state| state.name == name)
+    }
+
+    /// Goes to the state at `to`, blending over `fade` seconds.
+    fn go(&mut self, to: usize, fade: f32) {
+        if self.run.current == Some(to) {
+            return;
+        }
+        self.run.previous = self.run.current.map(|from| (from, self.run.phase));
+        self.run.current = Some(to);
+        self.run.phase = 0.0;
+        self.run.faded = 0.0;
+        self.run.fade = fade.max(0.0);
+        self.state = self.states[to].name.clone();
+    }
+
+    /// Advances the graph by `dt` seconds and poses the animator: the transitions whose
+    /// signals are true are taken, and the state (and the one it is fading from) sampled.
+    pub fn advance(&mut self, dt: f32, signals: Option<&Signals>, animator: &mut Animator) {
+        if self.states.is_empty() || animator.clips.is_empty() {
+            return;
+        }
+        // States taken away from outside since: what was playing is no longer there.
+        let gone = |at: usize| at >= self.states.len();
+        if self.run.current.is_some_and(gone) || self.run.previous.is_some_and(|(from, _)| gone(from)) {
+            self.run = Run::default();
+        }
+        // Started, or sent somewhere else from outside (a scene file, an agent).
+        let asked = if self.state.is_empty() { Some(0) } else { self.find(&self.state) };
+        match (self.run.current, asked) {
+            (None, _) => {
+                let start = asked.unwrap_or(0);
+                self.run.current = Some(start);
+                self.state = self.states[start].name.clone();
+            }
+            (Some(current), Some(asked)) if asked != current => self.go(asked, 0.2),
+            _ => {}
+        }
+        let current = self.run.current.unwrap_or(0);
+        // The first transition that may be taken, is.
+        let truth = |name: &str| signals.is_some_and(|signals| signals.is_true(name));
+        let taken = self.transitions.iter().find_map(|transition| {
+            let from_here = transition.from.is_empty() || transition.from == "*" || transition.from == self.states[current].name;
+            let to = self.find(&transition.to)?;
+            // How much has played, forwards or (at a speed below nothing) backwards.
+            (from_here && to != current && self.run.phase.abs() >= transition.after && truth(&transition.when)).then_some((to, transition.fade))
+        });
+        if let Some((to, fade)) = taken {
+            self.go(to, fade);
+        }
+        let current = self.run.current.unwrap_or(0);
+
+        // On through the cycle, at the length of what the state plays now.
+        let number = |name: &str| signals.map_or(0.0, |signals| signals.number(name) as f32);
+        let weights = |state: &AnimationState| -> Vec<(usize, f32)> { weights_of(state, number(&state.blend), animator) };
+        let cycle = |at: &[(usize, f32)]| at.iter().map(|&(clip, w)| animator.clips[clip].duration * w).sum::<f32>().max(1e-3);
+        let now = weights(&self.states[current]);
+        let speed = |state: &AnimationState| if state.speed.is_finite() { state.speed } else { 1.0 };
+        self.run.phase += dt * speed(&self.states[current]) / cycle(&now);
+        let mut pose = pose_of(&now, self.run.phase, animator);
+        if let Some((from, phase)) = self.run.previous {
+            self.run.faded += dt;
+            let w = if self.run.fade > 0.0 { (self.run.faded / self.run.fade).min(1.0) } else { 1.0 };
+            if w >= 1.0 {
+                self.run.previous = None;
+            } else {
+                let then = weights(&self.states[from]);
+                // Played on at its own speed while it fades.
+                let phase = phase + dt * speed(&self.states[from]) / cycle(&then);
+                self.run.previous = Some((from, phase));
+                let old = pose_of(&then, phase, animator);
+                let w = w * w * (3.0 - 2.0 * w);
+                blend(&mut pose, &old, 1.0 - w);
+            }
+        }
+        animator.pose = pose;
+        animator.rebuild();
+    }
+}
+
+/// The clips a state plays at this value of its blend, each with how much.
+fn weights_of(state: &AnimationState, value: f32, animator: &Animator) -> Vec<(usize, f32)> {
+    let clip = |name: &str| animator.clip(name);
+    let mut points: Vec<(f32, usize)> = state
+        .points
+        .iter()
+        .filter(|point| point.at.is_finite())
+        .filter_map(|point| Some((point.at, clip(&point.clip)?)))
+        .collect();
+    if state.blend.is_empty() || points.is_empty() {
+        return clip(&state.clip).or(points.first().map(|(_, clip)| *clip)).map_or_else(|| vec![(0, 1.0)], |clip| vec![(clip, 1.0)]);
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let value = if value.is_finite() { value } else { points[0].0 };
+    let after = points.partition_point(|(at, _)| *at <= value);
+    match after {
+        0 => vec![(points[0].1, 1.0)],
+        n if n == points.len() => vec![(points[n - 1].1, 1.0)],
+        n => {
+            let ((a, ca), (b, cb)) = (points[n - 1], points[n]);
+            let t = ((value - a) / (b - a).max(1e-6)).clamp(0.0, 1.0);
+            vec![(ca, 1.0 - t), (cb, t)]
+        }
+    }
+}
+
+/// The pose of these clips, weighted, each at the same part of its own cycle: so a walk and a
+/// run blended put their feet down together.
+fn pose_of(weights: &[(usize, f32)], phase: f32, animator: &Animator) -> Vec<(Vec3, Quat, Vec3)> {
+    let rest = &animator.skeleton.rest;
+    let sample = |clip: &AnimationClip| {
+        let mut pose = rest.clone();
+        clip.sample(phase.rem_euclid(1.0) * clip.duration, &mut pose);
+        pose
+    };
+    let mut weights = weights.iter().filter(|(_, w)| *w > 0.0);
+    let Some(&(first, mut total)) = weights.next() else {
+        return rest.clone();
+    };
+    let mut pose = sample(&animator.clips[first]);
+    for &(clip, w) in weights {
+        let other = sample(&animator.clips[clip]);
+        total += w;
+        blend(&mut pose, &other, w / total);
+    }
+    pose
+}
+
+/// Moves `pose` toward `other` by `w`, 0 leaving it and 1 making it `other`.
+fn blend(pose: &mut [(Vec3, Quat, Vec3)], other: &[(Vec3, Quat, Vec3)], w: f32) {
+    for (p, o) in pose.iter_mut().zip(other) {
+        p.0 = p.0.lerp(o.0, w);
+        p.1 = p.1.slerp(o.1, w).normalize();
+        p.2 = p.2.lerp(o.2, w);
+    }
+}
+
+/// Advances every animation graph and poses its animator.
+///
+/// Where each graph is in its states is kept here too: a graph set from outside (by an
+/// agent, the inspector or a script, which each make the component again from its data) has
+/// lost its place, and is given it back, so that setting its `state` fades there as a
+/// transition does, and changing a transition doesn't start the clip again.
+pub(crate) fn run_animation_graphs(
+    time: Res<Time>,
+    signals: Option<Res<Signals>>,
+    mut graphs: Query<(Entity, &mut AnimationGraph, &mut Animator)>,
+    mut runs: Local<std::collections::HashMap<Entity, Run>>,
+) {
+    let dt = time.delta_secs();
+    let mut seen = std::collections::HashMap::with_capacity(runs.len());
+    for (entity, mut graph, mut animator) in &mut graphs {
+        if let Some(run) = runs.remove(&entity) {
+            if graph.run.current.is_none() {
+                graph.run = run;
+            }
+        }
+        graph.advance(dt, signals.as_deref(), &mut animator);
+        seen.insert(entity, graph.run.clone());
+    }
+    // Those of graphs gone are let go.
+    *runs = seen;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use glam::Mat4;
+
+    use super::*;
+    use crate::render::{animation::Channel, animation::Property, Skeleton};
+
+    /// One bone, and clips that each hold it at a height: `name` at `height`, over `length`
+    /// seconds, rising by `rise` through the clip.
+    fn clip(name: &str, height: f32, length: f32, rise: f32) -> Arc<AnimationClip> {
+        Arc::new(AnimationClip {
+            name: name.to_owned(),
+            duration: length,
+            channels: vec![Channel {
+                node: 0,
+                property: Property::Translation,
+                times: vec![0.0, length],
+                values: vec![[0.0, height, 0.0, 0.0], [0.0, height + rise, 0.0, 0.0]],
+                step: false,
+            }],
+        })
+    }
+
+    fn animator() -> Animator {
+        let skeleton = Skeleton {
+            names: vec!["root".into()],
+            parents: vec![None],
+            rest: vec![(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE)],
+            order: vec![0],
+            joints: vec![0],
+            inverse_bind: vec![Mat4::IDENTITY],
+        };
+        Animator::new(Arc::new(skeleton), vec![clip("Idle", 0.0, 1.0, 0.0), clip("Walk", 1.0, 1.0, 0.0), clip("Run", 3.0, 0.5, 0.0), clip("Jump", 10.0, 2.0, 0.0)])
+    }
+
+    /// Sets a signal, and has the signals worked out again, as a frame does.
+    fn say(signals: &mut Signals, name: &str, value: impl Into<crate::signal::Signal>) {
+        signals.set(name, value);
+        signals.update(&mut crate::ecs::World::new(), 0.0);
+    }
+
+    fn height(animator: &Animator) -> f32 {
+        animator.pose[0].0.y
+    }
+
+    fn graph() -> AnimationGraph {
+        AnimationGraph::new("ground")
+            .with_state(AnimationState::blend("ground", "speed", [(0.0, "Idle"), (1.0, "Walk"), (3.0, "Run")]))
+            .with_state(AnimationState::clip("air", "Jump"))
+            .with_transition(AnimationTransition::new("ground", "air", "airborne").with_fade(0.0))
+            .with_transition(AnimationTransition::new("air", "ground", "landed").with_fade(0.5).after(0.5))
+    }
+
+    #[test]
+    fn a_blend_follows_its_signal_between_its_clips() {
+        let (mut graph, mut animator, mut signals) = (graph(), animator(), Signals::default());
+        for (speed, expected) in [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0), (9.0, 3.0), (-1.0, 0.0)] {
+            say(&mut signals, "speed", speed);
+            graph.advance(0.01, Some(&signals), &mut animator);
+            assert!((height(&animator) - expected).abs() < 1e-4, "at speed {speed}: {}", height(&animator));
+        }
+        assert_eq!(graph.state, "ground");
+    }
+
+    #[test]
+    fn a_transition_is_taken_when_its_signal_is_true_and_after_enough_has_played() {
+        let (mut graph, mut animator, mut signals) = (graph(), animator(), Signals::default());
+        say(&mut signals, "speed", 1.0);
+        graph.advance(0.1, Some(&signals), &mut animator);
+        say(&mut signals, "airborne", true);
+        graph.advance(0.1, Some(&signals), &mut animator);
+        assert_eq!(graph.state, "air");
+        assert!((height(&animator) - 10.0).abs() < 1e-4, "no fade: straight to the jump");
+        // Landed early: not until half the jump has played.
+        say(&mut signals, "airborne", false);
+        say(&mut signals, "landed", true);
+        graph.advance(0.5, Some(&signals), &mut animator);
+        assert_eq!(graph.state, "air", "a quarter of the jump");
+        graph.advance(0.6, Some(&signals), &mut animator);
+        graph.advance(0.01, Some(&signals), &mut animator);
+        assert_eq!(graph.state, "ground");
+        // Faded over half a second, from the jump's height to the walk's.
+        let mid = height(&animator);
+        assert!(mid > 1.5 && mid < 10.0, "fading: {mid}");
+        for _ in 0..60 {
+            graph.advance(0.02, Some(&signals), &mut animator);
+        }
+        assert!((height(&animator) - 1.0).abs() < 1e-3, "{}", height(&animator));
+    }
+
+    #[test]
+    fn setting_the_state_from_outside_goes_there() {
+        let (mut graph, mut animator) = (graph(), animator());
+        graph.advance(0.1, None, &mut animator);
+        graph.state = "air".to_owned();
+        for _ in 0..30 {
+            graph.advance(0.02, None, &mut animator);
+        }
+        assert!((height(&animator) - 10.0).abs() < 1e-3);
+        // A state that isn't there leaves it where it is.
+        graph.state = "swimming".to_owned();
+        graph.advance(0.02, None, &mut animator);
+        assert!((height(&animator) - 10.0).abs() < 1e-3);
+    }
+
+    /// Clips of different lengths blended keep in step: the blend's cycle is between theirs.
+    #[test]
+    fn clips_blended_keep_in_step() {
+        let mut animator = animator();
+        animator.clips = vec![clip("Walk", 0.0, 1.0, 1.0), clip("Run", 0.0, 0.5, 1.0)];
+        let mut graph = AnimationGraph::new("go").with_state(AnimationState::blend("go", "speed", [(0.0, "Walk"), (1.0, "Run")]));
+        let mut signals = Signals::default();
+        say(&mut signals, "speed", 0.5);
+        // Halfway through the blended cycle of 0.75 s, both clips are halfway through theirs.
+        graph.advance(0.375, Some(&signals), &mut animator);
+        assert!((height(&animator) - 0.5).abs() < 1e-3, "{}", height(&animator));
+    }
+
+    /// A state played backwards still leaves by its transitions: how much of it has played
+    /// counts, whichever way.
+    #[test]
+    fn a_state_played_backwards_still_leaves() {
+        let mut graph = AnimationGraph::new("rewind")
+            .with_state(AnimationState::clip("rewind", "Walk").with_speed(-1.0))
+            .with_state(AnimationState::clip("idle", "Idle"))
+            .with_transition(AnimationTransition::new("rewind", "idle", "stop").with_fade(0.0));
+        let (mut animator, mut signals) = (animator(), Signals::default());
+        graph.advance(0.5, Some(&signals), &mut animator);
+        say(&mut signals, "stop", true);
+        graph.advance(0.01, Some(&signals), &mut animator);
+        assert_eq!(graph.state, "idle");
+    }
+
+    /// The state faded from plays on at its own speed, so a run doesn't slow as it fades.
+    #[test]
+    fn the_state_faded_from_keeps_its_speed() {
+        let mut animator = animator();
+        animator.clips = vec![clip("Rise", 0.0, 1.0, 1.0), clip("Still", 0.0, 1.0, 0.0)];
+        let mut graph = AnimationGraph::new("fast")
+            .with_state(AnimationState::clip("fast", "Rise").with_speed(2.0))
+            .with_state(AnimationState::clip("still", "Still"))
+            .with_transition(AnimationTransition::new("fast", "still", "stop").with_fade(1.0));
+        let mut signals = Signals::default();
+        graph.advance(0.1, Some(&signals), &mut animator);
+        say(&mut signals, "stop", true);
+        graph.advance(0.0, Some(&signals), &mut animator);
+        let at = |graph: &AnimationGraph| graph.run.previous.expect("fading").1;
+        let before = at(&graph);
+        graph.advance(0.1, Some(&signals), &mut animator);
+        assert!((at(&graph) - before - 0.2).abs() < 1e-5, "{} after {before}", at(&graph));
+    }
+
+    /// A graph made again from its data, as setting it from outside does, is given back its
+    /// place by the system that runs it: its `state` set elsewhere is faded to, not jumped to.
+    #[test]
+    fn a_graph_set_from_outside_keeps_its_place() {
+        use crate::{app::App, time::Time};
+        let mut app = App::new();
+        app.init_resource::<Time>().add_systems(crate::app::Stage::PostUpdate, run_animation_graphs);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(20)));
+        let entity = app.world.spawn((graph(), animator()));
+        for _ in 0..5 {
+            app.update();
+        }
+        assert!(app.world.get::<AnimationGraph>(entity).unwrap().run.current.is_some());
+        let mut value = app.world.get::<AnimationGraph>(entity).unwrap().to_value();
+        if let crate::reflect::Value::Map(fields) = &mut value {
+            fields.retain(|(key, _)| key != "state");
+            fields.push(("state".to_owned(), crate::reflect::Value::Text("air".to_owned())));
+        }
+        app.world.insert(entity, AnimationGraph::from_value(&value).unwrap());
+        app.update();
+        let graph = app.world.get::<AnimationGraph>(entity).unwrap();
+        assert_eq!(graph.state, "air");
+        assert!(graph.run.previous.is_some(), "fading from where it was");
+        let height = app.world.get::<Animator>(entity).unwrap().pose[0].0.y;
+        assert!(height < 9.9, "not yet all the way to the jump: {height}");
+    }
+
+    #[test]
+    fn a_graph_is_saved_and_read_as_data() {
+        let graph = graph();
+        let value = graph.to_value();
+        let back = AnimationGraph::from_value(&value).unwrap();
+        assert_eq!(back.states, graph.states);
+        assert_eq!(back.transitions, graph.transitions);
+        assert_eq!(back.state, "ground");
+    }
+}

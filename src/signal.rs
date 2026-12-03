@@ -192,6 +192,8 @@ struct Node {
     /// When set, the node's output is this whatever it would work out.
     forced: Option<Signal>,
     changed: bool,
+    /// Whether its truth changed on the last update: what an edge is.
+    flipped: bool,
     problem: Option<String>,
 }
 
@@ -217,6 +219,12 @@ pub struct SignalChanged {
     pub name: String,
     pub value: Signal,
 }
+
+/// Where every signal stood at a moment: each one's value, what its timer had run, and what
+/// a fact or a constant was told to be. Taken with [`Signals::now`], gone back to with
+/// [`Signals::go_back_to`]; the rules themselves are not part of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignalsAt(Vec<(String, Signal, f64, Option<Signal>)>);
 
 /// Every signal. A resource.
 #[derive(Default)]
@@ -264,6 +272,7 @@ impl Signals {
                     seconds: 0.0,
                     forced: None,
                     changed: false,
+                    flipped: false,
                     problem: None,
                 });
             }
@@ -316,6 +325,50 @@ impl Signals {
             Some(&index) if matches!(self.nodes[index].kind, Kind::Fact(_)) => self.nodes[index].kind = Kind::Fact(value),
             _ => self.put(name, Kind::Fact(value), Vec::new()),
         }
+    }
+
+    /// Where every signal stands now, to go back to.
+    pub fn now(&self) -> SignalsAt {
+        SignalsAt(
+            self.nodes
+                .iter()
+                .map(|node| {
+                    let told = match &node.kind {
+                        Kind::Fact(value) | Kind::Op(Op::Constant(value)) => Some(*value),
+                        _ => None,
+                    };
+                    (node.name.clone(), node.value, node.seconds, told)
+                })
+                .collect(),
+        )
+    }
+
+    /// Goes back to where the signals stood at `at`: each one's value and timer, and each
+    /// fact and constant as it was told then. Facts and constants told first since are
+    /// taken away; rules made since are left, as rules are not part of a moment.
+    pub fn go_back_to(&mut self, at: &SignalsAt) {
+        let then: HashMap<&str, (Signal, f64, Option<Signal>)> = at.0.iter().map(|(name, value, seconds, told)| (name.as_str(), (*value, *seconds, *told))).collect();
+        let told_since: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|node| !then.contains_key(node.name.as_str()) && matches!(node.kind, Kind::Fact(_) | Kind::Op(Op::Constant(_))))
+            .map(|node| node.name.clone())
+            .collect();
+        for name in told_since {
+            self.remove(&name);
+        }
+        for node in &mut self.nodes {
+            let Some(&(value, seconds, told)) = then.get(node.name.as_str()) else { continue };
+            node.value = value;
+            node.seconds = seconds;
+            node.changed = false;
+            node.flipped = false;
+            match (&mut node.kind, told) {
+                (Kind::Fact(now), Some(told)) | (Kind::Op(Op::Constant(now)), Some(told)) => *now = told,
+                _ => {}
+            }
+        }
+        self.changes.clear();
     }
 
     /// What a fact was last told to be, if the named signal is one.
@@ -503,14 +556,21 @@ impl Signals {
             .is_some_and(|&index| self.nodes[index].changed)
     }
 
-    /// Whether a signal went from false to true on the last update.
+    /// Whether a signal went from false to true on the last update. A number going from 1 to
+    /// 2 changes, and stays true: it doesn't become true.
     pub fn became_true(&self, name: &str) -> bool {
-        self.changed(name) && self.is_true(name)
+        self.flipped(name) && self.is_true(name)
     }
 
     /// Whether a signal went from true to false on the last update.
     pub fn became_false(&self, name: &str) -> bool {
-        self.changed(name) && !self.is_true(name)
+        self.flipped(name) && !self.is_true(name)
+    }
+
+    fn flipped(&self, name: &str) -> bool {
+        self.names
+            .get(name)
+            .is_some_and(|&index| self.nodes[index].flipped)
     }
 
     /// The whole graph, in the order nodes were defined.
@@ -704,26 +764,45 @@ impl Signals {
     /// placed where the circle was noticed, and reads last update's value of the input that
     /// closes it.
     fn sort(&mut self) {
+        // Depth first, with a stack of its own rather than the program's: a chain of rules
+        // as long as anyone likes is sorted without running out of stack.
         fn visit(
-            index: usize,
+            start: usize,
             signals: &Signals,
             state: &mut [u8],
             order: &mut Vec<usize>,
             circles: &mut Vec<usize>,
         ) {
-            match state[index] {
+            match state[start] {
                 2 => return,
-                1 => return circles.push(index),
+                1 => return circles.push(start),
                 _ => {}
             }
-            state[index] = 1;
-            for input in &signals.nodes[index].inputs {
-                if let Some(&input) = signals.names.get(input) {
-                    visit(input, signals, state, order, circles);
+            state[start] = 1;
+            // Each node being visited, with how many of its inputs have been gone into.
+            let mut stack = vec![(start, 0usize)];
+            while let Some(&(index, next)) = stack.last() {
+                let inputs = &signals.nodes[index].inputs;
+                if next < inputs.len() {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 += 1;
+                    }
+                    if let Some(&input) = signals.names.get(&inputs[next]) {
+                        match state[input] {
+                            2 => {}
+                            1 => circles.push(input),
+                            _ => {
+                                state[input] = 1;
+                                stack.push((input, 0));
+                            }
+                        }
+                    }
+                } else {
+                    state[index] = 2;
+                    order.push(index);
+                    stack.pop();
                 }
             }
-            state[index] = 2;
-            order.push(index);
         }
         let mut state = vec![0u8; self.nodes.len()];
         let (mut order, mut circles) = (Vec::new(), Vec::new());
@@ -825,7 +904,13 @@ impl Signals {
                 node.problem = missing;
             }
             let value = node.forced.unwrap_or(worked_out);
-            node.changed = value != node.value;
+            // Not a number is the same as not a number, or a measure of nothing would change
+            // every frame.
+            node.changed = match (value, node.value) {
+                (Signal::Number(now), Signal::Number(was)) => !(now == was || (now.is_nan() && was.is_nan())),
+                (now, was) => now != was,
+            };
+            node.flipped = value.is_true() != node.value.is_true();
             node.value = value;
             if node.changed {
                 self.changes.push(SignalChanged {
@@ -905,9 +990,72 @@ impl Plugin for SignalPlugin {
 mod tests {
     use std::time::Duration;
 
+    /// An edge is a change of truth: a number going from 1 to 2 changes but was already true;
+    /// a measure that is not a number doesn't change every frame.
+    #[test]
+    fn staying_true_is_not_becoming_true() {
+        let (mut world, mut signals) = (crate::ecs::World::new(), Signals::default());
+        signals.set("n", 1.0);
+        signals.update(&mut world, 0.0);
+        assert!(signals.became_true("n"));
+        signals.set("n", 2.0);
+        signals.update(&mut world, 0.0);
+        assert!(signals.changed("n"));
+        assert!(!signals.became_true("n"), "1 to 2 is no edge");
+        signals.set("n", 0.0);
+        signals.update(&mut world, 0.0);
+        assert!(signals.became_false("n"));
+        signals.set("n", f64::NAN);
+        signals.update(&mut world, 0.0);
+        signals.update(&mut world, 0.0);
+        assert!(!signals.changed("n"), "NaN to NaN is no change");
+    }
+
+    /// A chain of rules longer than the program's stack is deep is still put in order.
+    #[test]
+    fn a_very_long_chain_of_rules_is_sorted() {
+        let mut signals = Signals::default();
+        signals.set("s0", true);
+        let length = 200_000;
+        for at in 1..=length {
+            signals.define(&format!("s{at}"), Op::Not, [format!("s{}", at - 1)]);
+        }
+        signals.update(&mut crate::ecs::World::new(), 0.0);
+        // An even number of `not`s from `s0`.
+        assert!(signals.is_true(&format!("s{length}")));
+        assert!(!signals.is_true(&format!("s{}", length - 1)));
+    }
+
     use glam::Vec3;
 
     use super::*;
+
+    /// Going back to a moment puts back values, timers, facts and constants as they were,
+    /// and takes away those told first since; rules made since stay.
+    #[test]
+    fn the_signals_go_back_to_a_moment() {
+        let mut signals = Signals::default();
+        let mut world = World::new();
+        signals.set("speed", 1.0);
+        signals.set_fact("door.open", false);
+        signals.update(&mut world, 0.1);
+        let then = signals.now();
+        signals.set("speed", 5.0);
+        signals.set_fact("door.open", true);
+        signals.set_fact("found.key", true);
+        signals.set("score", 10.0);
+        signals.define("fast", Op::Compare(Compare::Greater), ["speed".to_owned(), "two".to_owned()]);
+        signals.update(&mut world, 0.1);
+        signals.go_back_to(&then);
+        assert_eq!(signals.constant("speed"), Some(Signal::Number(1.0)));
+        assert_eq!(signals.get("speed"), Some(Signal::Number(1.0)));
+        assert_eq!(signals.fact("door.open"), Some(Signal::Bool(false)));
+        assert_eq!(signals.get("found.key"), None);
+        assert_eq!(signals.get("score"), None);
+        assert!(signals.op("fast").is_some(), "a rule made since stays");
+        signals.update(&mut world, 0.1);
+        assert_eq!(signals.number("speed"), 1.0);
+    }
     use crate::{
         ecs::{Component, Entity, EventReader, Query, ResMut},
         time::TimePlugin,

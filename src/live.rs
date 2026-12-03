@@ -115,7 +115,7 @@ impl Live {
     /// Runs this many frames of the simulation, each `step` long, and pauses again.
     pub fn step_frames(&mut self, frames: u32) {
         self.paused = true;
-        self.steps += frames;
+        self.steps = self.steps.saturating_add(frames);
     }
 
     /// Runs the simulation until the named signal is true, or for `max_frames` frames if it
@@ -439,6 +439,34 @@ mod tests {
         ecs::{IntoSystem, Res, ResMut, Schedule},
         time::{FixedTime, Time, TimePlugin},
     };
+
+    /// Going back despawns what was made since, and only that: an entity that was saved and
+    /// has since been put under a new one comes back as it was, the same entity.
+    #[test]
+    fn rewinding_keeps_what_was_saved_though_it_was_put_under_something_new() {
+        use crate::transform::{Parent, Transform, TransformPlugin};
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_plugins(TransformPlugin);
+        app.world.init_resource::<History>();
+        let kept = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+        app.update();
+        History::snapshot(&mut app.world);
+        let holder = app.world.spawn(Transform::IDENTITY);
+        app.world.insert(kept, Parent(holder));
+        app.update();
+        History::rewind_to(&mut app.world, u64::MAX).expect("a moment to go back to");
+        assert!(app.world.contains_entity(kept), "the same entity, not a new one");
+        assert!(!app.world.contains_entity(holder));
+        assert!(app.world.get::<Parent>(kept).is_none());
+        assert_eq!(app.world.get::<Transform>(kept).map(|t| t.translation.x), Some(1.0));
+    }
+
+    #[test]
+    fn stepping_more_frames_than_there_are_does_not_overflow() {
+        let mut live = Live::default();
+        live.step_frames(u32::MAX);
+        live.step_frames(u32::MAX);
+    }
 
     #[derive(Default)]
     struct Counts {

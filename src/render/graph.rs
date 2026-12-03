@@ -159,6 +159,9 @@ impl Pass {
     }
 }
 
+/// The longest side a target may have: what every graphics card mira asks for takes.
+pub const LARGEST_TARGET: u32 = 8192;
+
 /// What a target the graph makes is like. Its size is the frame's, times `scale`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetDesc {
@@ -205,9 +208,11 @@ impl TargetDesc {
         self
     }
 
-    /// The size of the target for a frame of this size: never less than one pixel.
+    /// The size of the target for a frame of this size: never less than one pixel, nor more
+    /// than [`LARGEST_TARGET`]; a scale that is not a number is taken as one.
     pub fn size(&self, width: u32, height: u32) -> (u32, u32) {
-        let of = |length: u32| ((length as f32 * self.scale).round() as u32).max(1);
+        let scale = if self.scale.is_finite() && self.scale > 0.0 { self.scale } else { 1.0 };
+        let of = |length: u32| ((length as f32 * scale).round().min(LARGEST_TARGET as f32) as u32).clamp(1, LARGEST_TARGET);
         (of(width), of(height))
     }
 }
@@ -216,13 +221,22 @@ impl TargetDesc {
 struct Target {
     slot: Slot,
     desc: TargetDesc,
-    /// By size, most lately used last. More than one view of the scene may be drawn in a
-    /// frame, each at its own size, so a few are kept.
-    made: Vec<((u32, u32), wgpu::TextureView)>,
+    /// By size, most lately used last, each with when it was last used. More than one view of
+    /// the scene may be drawn in a frame, each at its own size, so a few are kept.
+    made: Vec<((u32, u32), wgpu::TextureView, u64)>,
 }
 
 /// How many sizes of one target are kept before the least lately used is let go.
 const SIZES_KEPT: usize = 8;
+
+/// How many times the graph's views may be asked for without a size being used before it is
+/// let go: a window dragged through many sizes doesn't keep the card's memory for each.
+const UNUSED_FOR: u64 = 240;
+
+/// Lets go of the sizes not used lately.
+fn let_go_of_stale<T>(made: &mut Vec<((u32, u32), T, u64)>, now: u64) {
+    made.retain(|(_, _, used)| used + UNUSED_FOR >= now);
+}
 
 /// The passes were asked to run in a circle: each of these waits on the one before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,6 +273,8 @@ pub struct RenderGraph {
     took: HashMap<&'static str, std::time::Duration>,
     /// How long the card took over each pass, the last time it said.
     on_card: HashMap<&'static str, std::time::Duration>,
+    /// How many times the views have been asked for: the clock targets' sizes are kept by.
+    asked: u64,
 }
 
 impl RenderGraph {
@@ -339,11 +355,15 @@ impl RenderGraph {
     /// none yet.
     pub(crate) fn views(&mut self, device: &wgpu::Device, (width, height): (u32, u32), scene: (u32, u32)) -> HashMap<Slot, wgpu::TextureView> {
         let mut views = HashMap::new();
+        self.asked += 1;
+        let now = self.asked;
         for target in &mut self.targets {
             let size = if target.desc.of_scene { target.desc.size(scene.0, scene.1) } else { target.desc.size(width, height) };
-            let view = match target.made.iter().position(|(made, _)| *made == size) {
+            let_go_of_stale(&mut target.made, now);
+            let view = match target.made.iter().position(|(made, _, _)| *made == size) {
                 Some(at) => {
-                    let found = target.made.remove(at);
+                    let mut found = target.made.remove(at);
+                    found.2 = now;
                     target.made.push(found);
                     target.made.last().unwrap().1.clone()
                 }
@@ -363,7 +383,7 @@ impl RenderGraph {
                     if target.made.len() == SIZES_KEPT {
                         target.made.remove(0);
                     }
-                    target.made.push((size, view.clone()));
+                    target.made.push((size, view.clone(), now));
                     view
                 }
             };
@@ -436,6 +456,35 @@ fn circle(passes: &[Pass], waits: &[HashSet<usize>], done: &[bool]) -> Vec<&'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sizes of a target not used lately are let go; those in use are kept.
+    #[test]
+    fn sizes_left_behind_are_let_go() {
+        let mut made: Vec<((u32, u32), u32, u64)> = Vec::new();
+        // A window dragged through twenty sizes, then left at the last.
+        for (now, width) in (100..120u32).enumerate() {
+            made.push(((width, 100), width, now as u64));
+        }
+        let mut now = 20;
+        for _ in 0..UNUSED_FOR + 1 {
+            now += 1;
+            let_go_of_stale(&mut made, now);
+            if let Some(last) = made.iter_mut().find(|(size, _, _)| *size == (119, 100)) {
+                last.2 = now;
+            }
+        }
+        assert_eq!(made.iter().map(|(size, _, _)| *size).collect::<Vec<_>>(), [(119, 100)]);
+    }
+
+    /// A target is never larger than a graphics card takes, whatever its scale says.
+    #[test]
+    fn a_target_never_outgrows_the_card() {
+        for scale in [f32::INFINITY, f32::NAN, 1e9, -1.0, 0.0] {
+            let (w, h) = TargetDesc::new(wgpu::TextureFormat::Rgba16Float).scale(scale).size(1920, 1080);
+            assert!((1..=LARGEST_TARGET).contains(&w) && (1..=LARGEST_TARGET).contains(&h), "{scale}: {w}x{h}");
+        }
+        assert_eq!(TargetDesc::new(wgpu::TextureFormat::Rgba16Float).size(100_000, 1), (LARGEST_TARGET, 1));
+    }
 
     fn nothing(_: &mut World, _: &mut PassContext) {}
 

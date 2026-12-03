@@ -149,10 +149,11 @@ The agent is a program of its own that the window runs, behind a small interface
 `Editor::with_agent`. The one the app starts with is Claude Code (`agent::ClaudeCode`), run
 once for each thing asked and resuming the same conversation. It is found at `MIRA_AGENT`,
 else `~/.local/bin/claude`, else `claude` on the path. It is given mira's own tools
-(`mira_*`, served by `mira-mcp`: found at `MIRA_MCP`, else beside the app) attached to the
-game in the window, so it sees the frame, reads every entity and signal, and can pause,
-step and change the game, the same as an agent outside ([MCP.md](MCP.md)). It may also read
-the project's files.
+(`mira_*`), which the game in the window serves itself over MCP, on a port and with a token of
+its own, so it sees the frame, reads every entity and signal, and can pause, step and change
+the game, the same as an agent outside ([MCP.md](MCP.md)). It may also read the project's
+files. The tools that write or read files the game names, load code or end the game ask you
+first, as below.
 
 When it wants to do something that needs a yes from you, such as changing a file or running
 a command, the question appears in the conversation with **Allow** and **Refuse**; it waits
@@ -173,6 +174,21 @@ It needs a graphics card, so it runs when asked:
 MIRA_FRAME_TESTS=1 cargo test -p mira_app --test editor
 MIRA_FRAME_TESTS=1 MIRA_EDITOR_SHOT=window.png cargo test -p mira_app --test editor   # and a picture
 ```
+
+## Playing from the scene as edited
+
+The round Play button in the bar plays the game from the scene as it was edited, as in
+Unity or Unreal; pressed again, it stops it and has the scene back as it was. Whatever the
+game made while it played is gone, whatever it changed is as it was, and whatever it took
+away is back, with the entities it was edited as. What was changed by hand while the game
+played goes with the rest, and is not left to undo: playing is for trying things, and
+editing is done with the game stopped. What there was to undo and redo when play began is
+there again, whatever was undone while playing. Saving while playing saves the scene as it
+was edited, not as the game has made it. The pause and step buttons work within a play as
+outside one. What the scene holds is what [scenes](SCENES.md) save: every registered
+component and setting. The [signals](SIGNALS.md) go back too: each one's value and timer,
+and the facts and values the game told them, those told first while playing taken away.
+What a plugin keeps to itself (its own state blocks) stays as the play left it.
 
 ## The game inside another program
 

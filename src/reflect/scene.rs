@@ -181,8 +181,10 @@ impl Scene {
                 }
             }
         }
+        // Each one by itself: what was saved and has since been put under one of them stays,
+        // to be put back where it was saved.
         for entity in made_since {
-            crate::transform::despawn_recursive(world, entity);
+            world.despawn(entity);
         }
         let entities: Vec<Entity> = self
             .entities
@@ -240,9 +242,15 @@ impl Scene {
                     ));
                     continue;
                 }
-                // Load the assets it names, and put their handles in place of the names.
+                // Load the assets it names, and put their handles in place of the names. A
+                // prefab instance keeps the names in its overrides, to be saved by them again;
+                // they are loaded when the overrides are applied.
                 let mut unloaded = None;
+                let keeps_names = name == "mira.PrefabInstance";
                 value.for_each_asset(&mut |asset| {
+                    if keeps_names {
+                        return;
+                    }
                     let Value::Asset { kind, name } = &*asset else {
                         return;
                     };
@@ -355,10 +363,25 @@ impl Scene {
     }
 
     /// Writes the scene to a file as JSON.
+    /// Writes the scene to a JSON file: beside it first, then put in its place whole, so a save
+    /// cut short (a full disk, a crash) leaves the file there as it was.
     pub fn save(&self, path: impl AsRef<std::path::Path>) -> anyhow::Result<()> {
+        use std::io::Write;
         let path = path.as_ref();
-        std::fs::write(path, self.to_json())
-            .map_err(|err| anyhow::anyhow!("can't write {}: {err}", path.display()))
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(".writing");
+        let beside = std::path::PathBuf::from(beside);
+        let written = (|| {
+            let mut file = std::fs::File::create(&beside)?;
+            file.write_all(self.to_json().as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&beside, path)
+        })();
+        written.map_err(|err| {
+            let _ = std::fs::remove_file(&beside);
+            anyhow::anyhow!("can't write {}: {err}", path.display())
+        })
     }
 
     /// Reads a scene from a JSON file.

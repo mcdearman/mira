@@ -62,6 +62,9 @@ pub enum Message {
     Input(ViewportEvent),
     /// Pause the game, or let it run again.
     Pause,
+    /// Play the game from the scene as edited; or stop it, and have the scene back as it was
+    /// edited, whatever the game did to it.
+    PlayInEditor,
     /// Run a paused game one frame on.
     Step,
     /// What the pointer does in the picture of the game from now on.
@@ -246,6 +249,16 @@ struct Change {
     path: Vec<String>,
     before: Option<Value>,
     after: Option<Value>,
+}
+
+/// What the editor keeps while the game is played from it, to have back when it stops: the
+/// scene as it was edited, what there was to undo and redo then, and where the signals
+/// stood (they are the game's state as much as its components are).
+struct Played {
+    scene: Scene,
+    done: Vec<Change>,
+    undone: Vec<Change>,
+    signals: Option<mira::signal::SignalsAt>,
 }
 
 /// A frame of the game, and the picture of it the window draws.
@@ -458,6 +471,8 @@ pub struct Editor {
     /// What has been changed from the app, newest last, and what has been taken back.
     done: Vec<Change>,
     undone: Vec<Change>,
+    /// While the game is played from the editor: what to have back when it stops.
+    played_from: Option<Played>,
     /// Whether a drag on a field is under way, and whether the next change belongs with
     /// the last one (the same drag, or the same run of typing).
     scrubbing: bool,
@@ -465,6 +480,12 @@ pub struct Editor {
     changed_at: Option<Instant>,
     /// Where the scene is kept, and what the bar last had to say about it.
     scene: std::path::PathBuf,
+    /// Whether this app has saved to `scene` itself: a file there it neither opened whole nor
+    /// made is not saved over.
+    saved_scene: bool,
+    /// The prefab file each entity was saved as here: saving it again updates that file, and
+    /// another entity of the same name gets a file of its own.
+    prefab_files: std::collections::HashMap<Entity, std::path::PathBuf>,
     told: String,
     /// The entity whose name is being typed in the tree, and what has been typed.
     naming: Option<(Entity, String)>,
@@ -531,10 +552,13 @@ impl Editor {
             shut: Vec::new(),
             done: Vec::new(),
             undone: Vec::new(),
+            played_from: None,
             scrubbing: false,
             joins: false,
             changed_at: None,
             scene: "scene.json".into(),
+            saved_scene: false,
+            prefab_files: std::collections::HashMap::new(),
             told: String::new(),
             naming: None,
             graph: Default::default(),
@@ -567,7 +591,19 @@ impl Editor {
     /// Says where the scene is kept: what Save writes.
     pub fn with_scene(mut self, scene: impl Into<std::path::PathBuf>) -> Self {
         self.scene = scene.into();
+        self.saved_scene = false;
         self
+    }
+
+    /// Why the scene file must not be saved over, if it mustn't.
+    fn why_not_save_over(&self) -> Option<String> {
+        if self.saved_scene || !self.scene.exists() {
+            return None;
+        }
+        match self.game.world.get_resource::<OpenedScene>() {
+            Some(opened) if opened.path == self.scene => opened.problem.clone(),
+            _ => Some("it was not opened here".to_owned()),
+        }
     }
 
     /// A component of an entity as plain data, if it has it.
@@ -638,7 +674,12 @@ impl Editor {
         let world = &self.game.world;
         let mut kept = Vec::new();
         let mut next = vec![entity];
+        // Each once, should the hierarchy have a circle in it.
+        let mut been = std::collections::HashSet::new();
         while let Some(entity) = next.pop() {
+            if !been.insert(entity) {
+                continue;
+            }
             let mut parts = vec![(WAS.to_owned(), Value::Entity(entity.to_bits()))];
             if let Some(registry) = world.get_resource::<TypeRegistry>() {
                 for kind in registry.iter() {
@@ -896,6 +937,86 @@ impl Editor {
         }
     }
 
+    /// Whether the game is being played from the scene as edited (and will be had back).
+    pub fn is_playing_in_editor(&self) -> bool {
+        self.played_from.is_some()
+    }
+
+    /// Plays the game from the scene as edited, or stops it and has the scene back.
+    ///
+    /// Play keeps the scene (every registered component and setting) and lets the game run.
+    /// Stop pauses it and puts the scene back as it was: what the game made is gone, what it
+    /// changed is as it was, what it took away is back, and the signals stand where they
+    /// did. What was changed by hand while it played goes too, and the history is as it was
+    /// when play began: playing is trying, and editing is done with the game stopped.
+    fn play_in_editor(&mut self) {
+        match self.played_from.take() {
+            None => {
+                let world = &self.game.world;
+                let Some(registry) = world.get_resource::<TypeRegistry>() else {
+                    self.told = "the game has nothing registered, so nothing could be had back: not played".to_owned();
+                    return;
+                };
+                let scene = Scene::capture(world, registry);
+                let signals = world.get_resource::<mira::signal::Signals>().map(mira::signal::Signals::now);
+                self.played_from = Some(Played { scene, done: self.done.clone(), undone: self.undone.clone(), signals });
+                if let Some(live) = self.resource::<Live>() {
+                    live.resume();
+                }
+                self.tool = Tool::Play;
+                self.told = "playing: stop to have the scene back as it was edited".to_owned();
+            }
+            Some(Played { scene, done, undone, signals }) => {
+                if let Some(live) = self.resource::<Live>() {
+                    live.pause();
+                }
+                let world = &mut self.game.world;
+                let restored = world.resource_scope(|world, registry: &mut TypeRegistry| scene.restore(world, registry));
+                if let (Some(signals), Some(at)) = (world.get_resource_mut::<mira::signal::Signals>(), &signals) {
+                    signals.go_back_to(at);
+                }
+                let left_out = restored.skipped.len();
+                // The history as it was when play began, whatever was undone or done since.
+                self.done = done;
+                self.undone = undone;
+                // What the game took away is back, under new ids: what the editor knows of it
+                // follows it there.
+                let moved: std::collections::HashMap<Entity, Entity> = scene
+                    .entities
+                    .iter()
+                    .zip(&restored.entities)
+                    .map(|(saved, &now)| (Entity::from_bits(saved.id), now))
+                    .filter(|(was, now)| was != now)
+                    .collect();
+                if !moved.is_empty() {
+                    let follow = |entity: &mut Entity| *entity = moved.get(entity).copied().unwrap_or(*entity);
+                    for change in self.done.iter_mut().chain(self.undone.iter_mut()) {
+                        if let Some(entity) = &mut change.entity {
+                            follow(entity);
+                        }
+                    }
+                    if let Some(chosen) = &mut self.chosen {
+                        follow(chosen);
+                    }
+                    self.shut.iter_mut().for_each(follow);
+                    self.prefab_files = std::mem::take(&mut self.prefab_files)
+                        .into_iter()
+                        .map(|(mut entity, path)| {
+                            follow(&mut entity);
+                            (entity, path)
+                        })
+                        .collect();
+                }
+                self.chosen = self.chosen.filter(|entity| self.game.world.contains_entity(*entity));
+                self.tool = Tool::Move;
+                self.told = match left_out {
+                    0 => "stopped: the scene is as it was edited".to_owned(),
+                    left => format!("stopped: the scene is as it was edited, but for {left} part(s) that could not be put back"),
+                };
+            }
+        }
+    }
+
     /// Saves the chosen entity, with everything under it, as a prefab: a scene file in the
     /// project's `prefabs` folder, called after the entity.
     fn save_prefab(&mut self) {
@@ -918,13 +1039,26 @@ impl Editor {
                 }
             })
             .collect();
+        let file = if file.trim_matches('-').is_empty() { format!("entity-{}", entity.index()) } else { file };
         let folder = self.assets_root().join("prefabs");
-        let path = folder.join(format!("{file}.json"));
+        // The file it was saved as before; else the first of its name not taken already, so
+        // that another prefab is never saved over.
+        let path = match self.prefab_files.get(&entity) {
+            Some(path) => path.clone(),
+            None => (1..)
+                .map(|n| folder.join(if n == 1 { format!("{file}.json") } else { format!("{file}-{n}.json") }))
+                .find(|path| !path.exists())
+                .expect("a free name"),
+        };
         let saved = std::fs::create_dir_all(&folder)
             .map_err(anyhow::Error::from)
             .and_then(|()| Scene::capture_tree(world, registry, entity).save(&path));
+        let shown = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         self.told = match saved {
-            Ok(()) => format!("saved prefabs/{file}.json"),
+            Ok(()) => {
+                self.prefab_files.insert(entity, path.clone());
+                format!("saved prefabs/{shown}")
+            }
             Err(why) => format!("not saved: {why}"),
         };
         if self.files.is_some() {
@@ -934,7 +1068,32 @@ impl Editor {
 
     /// Changes a component of an entity, and remembers it so that it can be taken back.
     fn change(&mut self, entity: Entity, component: &str, path: Vec<String>, to: Option<Value>) {
+        // An entity is never put inside itself, or inside what is inside it: the hierarchy
+        // would be a circle, which nothing could walk to its end.
+        if let (true, Some(Value::Entity(bits))) = (component == "mira.Parent", &to) {
+            if self.is_within(Entity::from_bits(*bits), entity) {
+                self.told = "an entity can't be put inside itself, or inside what is inside it".to_owned();
+                return;
+            }
+        }
         self.change_of(Some(entity), component, path, to);
+    }
+
+    /// Whether `place` is `entity` or somewhere inside it.
+    fn is_within(&self, place: Entity, entity: Entity) -> bool {
+        let world = &self.game.world;
+        let mut at = place;
+        // Bounded, in case the hierarchy already has a circle in it.
+        for _ in 0..4096 {
+            if at == entity {
+                return true;
+            }
+            match world.get::<Parent>(at) {
+                Some(parent) => at = parent.0,
+                None => return false,
+            }
+        }
+        true
     }
 
     /// Changes a component of an entity, or a setting, and remembers it so that it can be
@@ -2376,6 +2535,7 @@ impl App for Editor {
                     }
                 }
             }
+            Message::PlayInEditor => self.play_in_editor(),
             Message::Step => {
                 if let Some(live) = self.resource::<Live>() {
                     live.step_frames(1);
@@ -2543,14 +2703,29 @@ impl App for Editor {
                 }
             }
             Message::Save => {
-                let world = &self.game.world;
-                let saved = match world.get_resource::<TypeRegistry>() {
-                    Some(registry) => Scene::capture(world, registry).save(&self.scene),
-                    None => Err(anyhow::anyhow!("the game has nothing registered to save")),
+                // A file this app didn't open whole, or make, is not saved over: what it has
+                // that the world doesn't (parts that didn't load, a level never opened) would
+                // be lost. The scene is saved beside it instead.
+                let held_back = self.why_not_save_over();
+                let to = match &held_back {
+                    Some(_) => beside(&self.scene),
+                    None => self.scene.clone(),
                 };
-                self.told = match saved {
-                    Ok(()) => format!("saved {}", self.scene.display()),
-                    Err(why) => format!("not saved: {why}"),
+                // While the game plays, the scene as it was edited is what is saved, not what the
+                // game has made of it.
+                let world = &self.game.world;
+                let saved = match (&self.played_from, world.get_resource::<TypeRegistry>()) {
+                    (Some(played), _) => played.scene.save(&to),
+                    (None, Some(registry)) => Scene::capture(world, registry).save(&to),
+                    (None, None) => Err(anyhow::anyhow!("the game has nothing registered to save")),
+                };
+                self.told = match (saved, held_back) {
+                    (Ok(()), None) => {
+                        self.saved_scene = true;
+                        format!("saved {}", to.display())
+                    }
+                    (Ok(()), Some(why)) => format!("saved {} and not over {}: {why}", to.display(), self.scene.display()),
+                    (Err(why), _) => format!("not saved: {why}"),
                 };
             }
             Message::Naming(edit) => match edit {
@@ -2662,6 +2837,14 @@ impl App for Editor {
                     .on_press(Message::Pause),
             )
             .push(tool(icons::STEP_FORWARD, paused.then_some(Message::Step)))
+            // Play from the scene as edited, and stop to have it back.
+            .push(
+                tool(
+                    if self.played_from.is_some() { icons::CIRCLE_STOP } else { icons::CIRCLE_PLAY },
+                    Some(Message::PlayInEditor),
+                )
+                .selected(self.played_from.is_some()),
+            )
             .push(gap())
             .push(tool(icons::UNDO_2, undo.then_some(Message::Undo)))
             .push(tool(icons::REDO_2, redo.then_some(Message::Redo)))
@@ -2757,25 +2940,45 @@ impl App for Editor {
     }
 }
 
-/// Where `mira-mcp` is: `MIRA_MCP` if set, else beside this program (or one folder up, where
-/// an example finds it), else whatever the system finds by that name.
-fn tools_program() -> std::path::PathBuf {
-    if let Some(given) = std::env::var_os("MIRA_MCP") {
-        return given.into();
-    }
-    let beside = std::env::current_exe().ok().and_then(|program| {
-        let folder = program.parent()?;
-        [folder.join("mira-mcp"), folder.parent()?.join("mira-mcp")]
-            .into_iter()
-            .find(|there| there.exists())
-    });
-    beside.unwrap_or_else(|| "mira-mcp".into())
+/// The scene file the game was opened from, and what kept it from being opened whole, if
+/// anything did: parts that could not be loaded (components no plugin registered), or a file
+/// that could not be read. The engine app won't save over such a file.
+pub struct OpenedScene {
+    pub path: std::path::PathBuf,
+    pub problem: Option<String>,
+}
+
+/// Opens a scene file into the world, and records how that went as [`OpenedScene`].
+pub fn open_scene(world: &mut mira::ecs::World, path: &std::path::Path) {
+    let problem = match Scene::load(path) {
+        Ok(scene) => {
+            let spawned = world.resource_scope(|world, registry: &mut TypeRegistry| scene.spawn(world, registry));
+            for skipped in &spawned.skipped {
+                log::warn!("{}: {skipped}", path.display());
+            }
+            match spawned.skipped.len() {
+                0 => None,
+                left => Some(format!("{left} part(s) of it could not be loaded, and would be lost (first: {})", spawned.skipped[0])),
+            }
+        }
+        Err(why) => {
+            log::error!("can't open {}: {why}", path.display());
+            Some(format!("it could not be read: {why}"))
+        }
+    };
+    world.insert_resource(OpenedScene { path: path.to_owned(), problem });
+}
+
+/// Where a scene goes that must not go over `scene`: beside it, as `<name>.saved.json`.
+fn beside(scene: &std::path::Path) -> std::path::PathBuf {
+    let stem = scene.file_stem().map_or("scene".into(), |stem| stem.to_string_lossy().into_owned());
+    scene.with_file_name(format!("{stem}.saved.json"))
 }
 
 /// Opens the engine app on a game, and returns when its window is closed.
 ///
-/// The app's agent is Claude Code, given the game's tools: the game is made to listen for
-/// them on a port of its own if it is not listening already. See [`agent::ClaudeCode`].
+/// The app's agent is Claude Code, given the game's tools: the game serves them itself over
+/// MCP, on a port of its own and with a token of its own. See [`agent::ClaudeCode`].
 pub fn run(game: mira::app::App) -> Result<(), Box<dyn std::error::Error>> {
     app(game).run()
 }
@@ -2783,17 +2986,21 @@ pub fn run(game: mira::app::App) -> Result<(), Box<dyn std::error::Error>> {
 /// The engine app on a game, with its agent, not yet opened: for saying more about it
 /// first (`with_scene`, `with_agent`) and then [`Editor::run`].
 pub fn app(mut game: mira::app::App) -> Editor {
-    let listening = match game.debugger_address() {
-        Some(address) => Some(address),
-        None => game.listen_for_debugger("127.0.0.1:0").ok(),
-    };
+    // The game serves the agent's tools itself, with a token of its own so that nothing else
+    // on the machine drives it through them. Another MCP server the game was started with
+    // (`MIRA_MCP`) is replaced: the agent's must be the one that asks for its token.
+    let token = mira::mcp_http::new_token();
+    let serving = game.serve_mcp_with_token("127.0.0.1:0", &token);
     let editor = Editor::new(game);
-    match listening {
-        Some(address) => {
-            editor.with_agent(agent::ClaudeCode::new(tools_program(), address.to_string()))
+    match serving {
+        Ok(address) => {
+            editor.with_agent(agent::ClaudeCode::new(format!("http://{address}/mcp"), token))
         }
         // An agent with no way to the game would only guess: better none.
-        None => editor,
+        Err(err) => {
+            log::error!("the agent can't be given the game's tools: {err}");
+            editor
+        }
     }
 }
 
@@ -3469,6 +3676,234 @@ mod tests {
         assert!(editor.on_key(&key("q", false)).is_none());
     }
 
+    /// An entity is never put inside itself or what is inside it; and deleting one whose
+    /// hierarchy has a circle anyway (from a file) still ends.
+    #[test]
+    fn an_entity_is_never_put_inside_itself() {
+        use mira::prelude::*;
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::transform::TransformPlugin);
+        let tank = game.world.spawn(Transform::IDENTITY);
+        let turret = game.world.spawn((Transform::IDENTITY, Parent(tank)));
+        let gun = game.world.spawn((Transform::IDENTITY, Parent(turret)));
+        let mut editor = Editor::new(game);
+        editor.update(Message::Moved(tank, gun, Place::Into));
+        editor.update(Message::Moved(tank, turret, Place::Into));
+        editor.update(Message::Moved(tank, tank, Place::Into));
+        assert_eq!(editor.game.world.get::<Parent>(tank), None);
+        assert!(editor.told.contains("inside itself"), "{}", editor.told);
+        // A move that makes no circle is made.
+        editor.update(Message::Moved(gun, tank, Place::Into));
+        assert_eq!(editor.game.world.get::<Parent>(gun), Some(&Parent(tank)));
+        // A circle made some other way is walked once.
+        editor.game.world.insert(tank, Parent(gun));
+        editor.game.update();
+        let kept = editor.whole(tank);
+        assert!(matches!(kept, Value::List(ref parts) if parts.len() <= 3));
+    }
+
+    /// A scene file that wasn't opened whole, or wasn't opened at all, is not saved over: the
+    /// scene goes beside it.
+    #[test]
+    fn a_scene_file_not_opened_whole_is_not_saved_over() {
+        use mira::prelude::*;
+        let file = std::env::temp_dir().join(format!("mira-not-whole-{}.json", std::process::id()));
+        let beside = file.with_file_name(format!("mira-not-whole-{}.saved.json", std::process::id()));
+        let level = r#"{"version": 1, "entities": [{"id": 1, "components": {"game.Score": {"n": 3}}}]}"#;
+        std::fs::write(&file, level).unwrap();
+        let build = || {
+            let mut game = mira::app::App::new();
+            game.add_plugins(mira::transform::TransformPlugin);
+            game
+        };
+        // Opened, with a part no plugin registered.
+        let mut game = build();
+        open_scene(&mut game.world, &file);
+        game.world.spawn(Transform::IDENTITY);
+        let mut editor = Editor::new(game).with_scene(&file);
+        editor.update(Message::Save);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), level, "{}", editor.told);
+        assert!(beside.exists() && editor.told.contains("not over"), "{}", editor.told);
+        // Never opened: not saved over either.
+        let mut editor = Editor::new(build()).with_scene(&file);
+        editor.update(Message::Save);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), level);
+        // A file this app made itself is saved over as often as it likes.
+        let _ = std::fs::remove_file(&file);
+        let mut editor = Editor::new(build()).with_scene(&file);
+        editor.update(Message::Save);
+        editor.update(Message::Save);
+        assert!(editor.told.starts_with("saved ") && !editor.told.contains("not over"), "{}", editor.told);
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&beside);
+    }
+
+    /// Played from the editor, the game changes the scene as it likes; stopped, the scene is
+    /// back as it was edited, and what was done while it played is not left to undo.
+    #[test]
+    fn a_game_played_in_the_editor_leaves_the_scene_as_it_was_edited() {
+        use mira::{app::Stage, ecs::{Commands, Query, With}, prelude::*};
+        #[derive(Clone, Copy, Debug, Default, PartialEq, mira::reflect::Reflect)]
+        #[reflect(name = "test.Mover")]
+        struct Mover;
+        impl mira::ecs::Component for Mover {}
+        fn moves(mut movers: Query<&mut Transform, With<Mover>>, mut commands: Commands) {
+            for mut at in &mut movers {
+                at.translation.x += 1.0;
+            }
+            commands.spawn((Transform::IDENTITY, Name::new("Made while playing")));
+        }
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin).add_plugins(mira::transform::TransformPlugin);
+        game.register_type::<Mover>().add_systems(Stage::Update, moves);
+        let mover = game.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Mover, Name::new("Crate")));
+        game.world.resource_mut::<Live>().pause();
+        game.update();
+        let mut editor = Editor::new(game);
+        // Edited by hand, before playing: that stays.
+        editor.update(Message::Chosen(mover));
+        editor.update(Message::Edited("mira.Transform".into(), vec!["translation".into(), "1".into()], Value::Float(5.0)));
+        let edited = editor.game.world.get::<Transform>(mover).unwrap().translation;
+        assert_eq!(edited.y, 5.0);
+        let (done, entities) = (editor.done.len(), editor.game.world.entity_count());
+
+        editor.update(Message::PlayInEditor);
+        assert!(editor.is_playing_in_editor());
+        for _ in 0..5 {
+            editor.game.update();
+        }
+        // Changed by hand while playing: that goes with the rest.
+        editor.update(Message::Edited("mira.Transform".into(), vec!["translation".into(), "2".into()], Value::Float(9.0)));
+        assert!(editor.game.world.get::<Transform>(mover).unwrap().translation.x >= 5.0);
+        assert!(editor.game.world.entity_count() > entities);
+
+        editor.update(Message::PlayInEditor);
+        assert!(!editor.is_playing_in_editor());
+        assert!(editor.game.world.resource::<Live>().is_paused());
+        assert_eq!(editor.game.world.get::<Transform>(mover).map(|at| at.translation), Some(edited));
+        assert_eq!(editor.game.world.entity_count(), entities, "what was made while playing is gone");
+        assert_eq!(editor.done.len(), done, "what was done while playing is not left to undo");
+        assert!(editor.told.starts_with("stopped"), "{}", editor.told);
+        // The edit made before playing can still be undone.
+        editor.update(Message::Undo);
+        assert_eq!(editor.game.world.get::<Transform>(mover).unwrap().translation.y, 0.0);
+    }
+
+    /// A game to play in the editor: a crate the game moves a step a frame and, given the
+    /// word, takes away; and the crate.
+    fn moving_game() -> (mira::app::App, Entity) {
+        use mira::{app::Stage, ecs::{Commands, Entity, Query, Res, With}, prelude::*, signal::Signals};
+        #[derive(Clone, Copy, Debug, Default, PartialEq, mira::reflect::Reflect)]
+        #[reflect(name = "test.Mover")]
+        struct Mover;
+        impl mira::ecs::Component for Mover {}
+        fn moves(mut movers: Query<(Entity, &mut Transform), With<Mover>>, signals: Res<Signals>, mut commands: Commands) {
+            for (entity, mut at) in &mut movers {
+                at.translation.x += 1.0;
+                if signals.is_true("take.away") {
+                    commands.despawn(entity);
+                }
+            }
+        }
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin).add_plugins(mira::transform::TransformPlugin);
+        game.register_type::<Mover>().add_systems(Stage::Update, moves);
+        let mover = game.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Mover, Name::new("Crate")));
+        game.world.resource_mut::<Live>().pause();
+        game.update();
+        (game, mover)
+    }
+
+    fn edit_y(editor: &mut Editor, entity: Entity, y: f64) {
+        editor.update(Message::Chosen(entity));
+        editor.update(Message::Scrub(false));
+        editor.update(Message::Edited("mira.Transform".into(), vec!["translation".into(), "1".into()], Value::Float(y)));
+        editor.update(Message::Scrub(false));
+    }
+
+    fn y(editor: &Editor, entity: Entity) -> f32 {
+        editor.game.world.get::<mira::transform::Transform>(entity).unwrap().translation.y
+    }
+
+    /// Undone and edited while playing, the history is as it was when play began once it
+    /// stops: every edit before playing can be undone, to the value it had.
+    #[test]
+    fn the_history_is_had_back_whole_when_play_stops() {
+        let (game, mover) = moving_game();
+        let mut editor = Editor::new(game);
+        // Two edits apart (typing into one field soon after joins them into one).
+        edit_y(&mut editor, mover, 1.0);
+        editor.update(Message::Edited("mira.Transform".into(), vec!["translation".into(), "2".into()], Value::Float(6.0)));
+        edit_y(&mut editor, mover, 2.0);
+        assert_eq!(editor.done.len(), 3);
+        editor.update(Message::PlayInEditor);
+        editor.game.update();
+        editor.update(Message::Undo);
+        edit_y(&mut editor, mover, 7.0);
+        editor.update(Message::PlayInEditor);
+        assert_eq!(y(&editor, mover), 2.0);
+        assert_eq!(editor.done.len(), 3);
+        editor.update(Message::Undo);
+        assert_eq!(y(&editor, mover), 1.0, "the last edit taken back");
+        // And made again as it was made, not as it was changed while playing.
+        editor.update(Message::Redo);
+        assert_eq!(y(&editor, mover), 2.0, "the edit made before playing, made again");
+        editor.update(Message::Undo);
+        editor.update(Message::Undo);
+        editor.update(Message::Undo);
+        assert_eq!(y(&editor, mover), 0.0, "and the first");
+    }
+
+    /// Saved while playing, the file holds the scene as it was edited, not as played.
+    #[test]
+    fn saving_while_playing_saves_the_scene_as_edited() {
+        let (game, mover) = moving_game();
+        let file = std::env::temp_dir().join(format!("mira-editor-play-save-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut editor = Editor::new(game).with_scene(&file);
+        edit_y(&mut editor, mover, 3.0);
+        editor.update(Message::PlayInEditor);
+        for _ in 0..5 {
+            editor.game.update();
+        }
+        assert!(editor.game.world.get::<mira::transform::Transform>(mover).unwrap().translation.x > 0.0);
+        editor.update(Message::Save);
+        let saved = Scene::load(&file).unwrap();
+        let text = saved.to_json();
+        assert!(text.contains("3"), "{text}");
+        let crate_at = &saved.entities.iter().find(|entity| entity.components.iter().any(|(name, _)| name == "test.Mover")).unwrap().components;
+        let at = crate_at.iter().find(|(name, _)| name == "mira.Transform").unwrap().1.get_path("translation").cloned();
+        assert_eq!(at, Some(Value::List(vec![Value::Float(0.0), Value::Float(3.0), Value::Float(0.0)])), "{text}");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Taken away by the game while playing, an entity comes back when play stops, and an
+    /// edit made to it before can still be undone; and the signals are back as they were.
+    #[test]
+    fn what_the_game_took_away_comes_back_with_its_history() {
+        use mira::signal::Signals;
+        let (mut game, mover) = moving_game();
+        game.world.resource_mut::<Signals>().set_fact("door.open", false);
+        game.update();
+        let mut editor = Editor::new(game);
+        edit_y(&mut editor, mover, 4.0);
+        editor.update(Message::PlayInEditor);
+        editor.game.world.resource_mut::<Signals>().set_fact("door.open", true);
+        editor.game.world.resource_mut::<Signals>().set("take.away", true);
+        for _ in 0..3 {
+            editor.game.update();
+        }
+        assert!(!editor.game.world.contains_entity(mover));
+        editor.update(Message::PlayInEditor);
+        let back = editor.game.world.query::<(Entity, &mira::transform::Name)>().iter().find(|(_, name)| name.0 == "Crate").expect("the crate is back").0;
+        assert_eq!(y(&editor, back), 4.0);
+        editor.update(Message::Undo);
+        assert_eq!(y(&editor, back), 0.0, "the edit before playing undone, on the crate as it is now");
+        let signals = editor.game.world.resource::<Signals>();
+        assert_eq!(signals.fact("door.open"), Some(mira::signal::Signal::Bool(false)));
+        assert_eq!(signals.get("take.away"), None);
+    }
+
     #[test]
     fn the_scene_is_saved_and_can_be_spawned_again() {
         use mira::prelude::*;
@@ -3984,6 +4419,15 @@ mod tests {
         // Taken back as one thing.
         editor.update(Message::Undo);
         assert_eq!(editor.game().world.entity_count(), 2);
+        // Saved again, the same tank updates its file; another of the same name gets its own.
+        editor.update(Message::Chosen(tank));
+        editor.update(Message::SavePrefab);
+        assert_eq!(editor.told, "saved prefabs/light-tank.json");
+        let twin = editor.game.world.spawn((Transform::IDENTITY, Name::new("Light Tank")));
+        editor.update(Message::Chosen(twin));
+        editor.update(Message::SavePrefab);
+        assert_eq!(editor.told, "saved prefabs/light-tank-2.json");
+        editor.game.world.despawn(twin);
         // A file that is no scene says so and adds nothing.
         std::fs::write(root.join("prefabs/broken.json"), "not a scene").unwrap();
         editor.update(Message::PlaceScene("prefabs/broken.json".into()));

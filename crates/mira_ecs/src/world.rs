@@ -203,7 +203,9 @@ impl World {
         &mut self,
         hook: impl Fn(&mut World, Entity) + Send + Sync + 'static,
     ) {
-        let now = self.change_tick();
+        // Past this moment, so that the next system to run writes after it: a system's writes
+        // carry the tick it was given, which would otherwise be this one, and not be told.
+        let now = self.increment_change_tick();
         let hooks = self.hooks.entry(ComponentKey::of::<C>()).or_default();
         hooks.on_change.push(std::sync::Arc::new(hook));
         if hooks.written.is_none() {
@@ -232,18 +234,24 @@ impl World {
         for (key, written, told) in watched {
             let entities = written(self, told);
             let hooks = self.hooks.get(&key).map_or(Vec::new(), |hooks| hooks.on_change.clone());
-            for entity in entities {
-                for hook in &hooks {
-                    // A hook before this one may have removed it, or the entity.
-                    if self.storages.get(&key).is_some_and(|s| s.contains(entity)) {
-                        hook(self, entity);
+            let telling = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for entity in entities {
+                    for hook in &hooks {
+                        // A hook before this one may have removed it, or the entity.
+                        if self.storages.get(&key).is_some_and(|s| s.contains(entity)) {
+                            hook(self, entity);
+                        }
                     }
                 }
-            }
-            // Past whatever the hooks wrote, so they are not told of their own writing.
+            }));
+            // Past whatever the hooks wrote, so they are not told of their own writing; and
+            // past a hook that failed, so the same writes are not told (and fail) again.
             let now = self.increment_change_tick();
             if let Some(hooks) = self.hooks.get_mut(&key) {
                 hooks.told = now;
+            }
+            if let Err(failure) = telling {
+                std::panic::resume_unwind(failure);
             }
         }
     }
@@ -323,17 +331,26 @@ impl World {
     /// Tells the hooks about what has arrived since this last ran.
     fn run_arrivals(&mut self) {
         while !self.arrived.is_empty() {
-            for (key, entity) in std::mem::take(&mut self.arrived) {
-                let hooks = self
-                    .hooks
-                    .get(&key)
-                    .map_or(Vec::new(), |h| h.on_add.clone());
-                for hook in hooks {
-                    // A hook before this one may have removed it again, or the entity.
-                    if self.storages.get(&key).is_some_and(|s| s.contains(entity)) {
-                        hook(self, entity);
+            let mut waiting = std::mem::take(&mut self.arrived).into_iter();
+            let telling = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for (key, entity) in waiting.by_ref() {
+                    let hooks = self
+                        .hooks
+                        .get(&key)
+                        .map_or(Vec::new(), |h| h.on_add.clone());
+                    for hook in hooks {
+                        // A hook before this one may have removed it again, or the entity.
+                        if self.storages.get(&key).is_some_and(|s| s.contains(entity)) {
+                            hook(self, entity);
+                        }
                     }
                 }
+            }));
+            if let Err(failure) = telling {
+                // The rest of what arrived with it are still told of, when this next runs.
+                let rest: Vec<_> = waiting.collect();
+                self.arrived.splice(0..0, rest);
+                std::panic::resume_unwind(failure);
             }
         }
     }
@@ -354,13 +371,19 @@ impl World {
         }
         let hooks = hooks.on_remove.clone();
         self.departing.push((key, entity));
-        for hook in hooks {
-            // An earlier hook may have taken it away already.
-            if self.storages.get(&key).is_some_and(|s| s.contains(entity)) {
-                hook(self, entity);
+        let telling = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for hook in hooks {
+                // An earlier hook may have taken it away already.
+                if self.storages.get(&key).is_some_and(|s| s.contains(entity)) {
+                    hook(self, entity);
+                }
             }
-        }
+        }));
+        // Whether or not a hook failed: it is no longer leaving, so a later removal is told.
         self.departing.retain(|leaving| *leaving != (key, entity));
+        if let Err(failure) = telling {
+            std::panic::resume_unwind(failure);
+        }
     }
 
     pub fn spawn_empty(&mut self) -> Entity {
@@ -575,7 +598,13 @@ impl World {
         let Some(storage) = self.storages.get_mut(&key) else {
             return false;
         };
+        let new = !storage.contains(entity);
         storage.insert_raw(entity, src, tick);
+        // An arrival, as a typed insert's is: told to the component's `on_add` hooks.
+        if new {
+            self.arrived(key, entity);
+            self.run_arrivals();
+        }
         true
     }
 
@@ -597,6 +626,14 @@ impl World {
         let mut access = FilteredAccess::default();
         D::access(&mut access);
         F::access(&mut access);
+        // As a system's query is checked when it starts: one that would hand out a component
+        // mutably beside another reference to it is refused, not run.
+        if let Some(name) = access.conflict() {
+            panic!(
+                "`{}` accesses `{name}` both mutably and immutably",
+                std::any::type_name::<D>()
+            );
+        }
         let ticks = SystemTicks {
             last_run: 0,
             this_run: self.increment_change_tick(),
@@ -710,13 +747,29 @@ impl World {
     }
 
     /// Temporarily removes a resource so it can be used alongside `&mut World`.
+    /// The resource is put back afterwards even if `f` panics, so one failure doesn't take
+    /// it away from everything after.
     pub fn resource_scope<R: 'static, T>(&mut self, f: impl FnOnce(&mut World, &mut R) -> T) -> T {
-        let mut resource = self
-            .remove_resource::<R>()
+        let cell = self
+            .resources
+            .remove(&TypeId::of::<R>())
             .unwrap_or_else(|| panic!("resource `{}` does not exist", type_name::<R>()));
-        let out = f(self, &mut resource);
+        let added = cell.ticks.into_inner().added;
+        let mut resource = *cell
+            .value
+            .into_inner()
+            .downcast::<R>()
+            .unwrap_or_else(|_| panic!("resource `{}` is of another type", type_name::<R>()));
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, &mut resource)));
         self.insert_resource(resource);
-        out
+        // It was here all along: added when it first was, changed now (it was lent mutably).
+        if let Some(cell) = self.resources.get_mut(&TypeId::of::<R>()) {
+            cell.ticks.get_mut().added = added;
+        }
+        match out {
+            Ok(out) => out,
+            Err(failure) => std::panic::resume_unwind(failure),
+        }
     }
 
     pub fn resource_cell<R: 'static>(&self) -> Option<&ResourceCell> {

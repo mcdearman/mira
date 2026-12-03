@@ -198,9 +198,12 @@ pub(crate) struct Instances {
     /// Instances whose mesh was not on the card when they were last looked at.
     unsized_yet: Vec<u32>,
     sights_buffer: Option<wgpu::Buffer>,
-    /// A number for every batch there has been, which it keeps: the card files what it sees
-    /// under these.
+    /// A number for every batch there is, which it keeps while it has instances: the card files
+    /// what it sees under these. A batch that empties gives its number back, to be reused.
     batch_numbers: HashMap<BatchKey, u32>,
+    free_batch_numbers: Vec<u32>,
+    /// How many batch numbers there have ever been at once: the card has room for that many.
+    batch_room: u32,
     /// The instances that moved in the frame being brought up to date.
     moved_now: Vec<u32>,
     /// The frame entities were last brought up to date in.
@@ -254,9 +257,9 @@ impl Instances {
         self.slots.len()
     }
 
-    /// How many numbers have been given to batches.
+    /// How many numbers batches may have: one more than the highest given.
     pub fn batch_numbers(&self) -> usize {
-        self.batch_numbers.len()
+        self.batch_room as usize
     }
 
     /// The batches in the order they are drawn, each with its number and how many instances
@@ -280,8 +283,17 @@ impl Instances {
             self.sized.resize(at + 1, u32::MAX);
         }
         let part = &self.slots[at].as_ref().expect("an instance to be sighted is there").part;
-        let next = self.batch_numbers.len() as u32;
-        let batch = *self.batch_numbers.entry(part.key).or_insert(next);
+        let batch = match self.batch_numbers.get(&part.key) {
+            Some(&batch) => batch,
+            None => {
+                let batch = self.free_batch_numbers.pop().unwrap_or_else(|| {
+                    self.batch_room += 1;
+                    self.batch_room - 1
+                });
+                self.batch_numbers.insert(part.key, batch);
+                batch
+            }
+        };
         let mut sight = SightRaw {
             center: self.card_sights[at].center,
             radius: self.card_sights[at].radius,
@@ -462,6 +474,7 @@ impl Instances {
         }
         if before.key != part.key {
             Self::unlist(&mut self.batches, before.key, number);
+            self.forget_batch_if_empty(before.key);
             self.batches.entry(part.key).or_default().push(number);
         }
         self.resight(number);
@@ -471,6 +484,7 @@ impl Instances {
     fn release(&mut self, number: u32) {
         if let Some(slot) = self.slots[number as usize].take() {
             Self::unlist(&mut self.batches, slot.part.key, number);
+            self.forget_batch_if_empty(slot.part.key);
             self.free.push(number);
             // Seen from nowhere, until the number is taken again.
             self.sight[number as usize].seen = (f32::INFINITY, f32::INFINITY);
@@ -485,6 +499,36 @@ impl Instances {
     fn changed_for_tracing(&mut self, number: u32) {
         if self.traced {
             self.for_tracing.push(number);
+        }
+    }
+
+    /// The mesh `mesh` has changed in place: every instance drawn with it is sized again, as it
+    /// was when the mesh first came, by its new bounds.
+    pub fn remeshed(&mut self, mesh: u32) {
+        let numbers: Vec<u32> = self
+            .batches
+            .iter()
+            .filter(|(key, _)| key.mesh() == mesh)
+            .flat_map(|(_, numbers)| numbers.iter().copied())
+            .collect();
+        for number in numbers {
+            let at = number as usize;
+            self.sight[at].radius = -1.0;
+            if at < self.sized.len() {
+                self.sized[at] = u32::MAX;
+            }
+            self.resight(number);
+        }
+    }
+
+    /// Gives back the number of a batch that has no instances left: a game that makes many
+    /// meshes over time (debris, pieces made as it goes) doesn't make the card's lists grow
+    /// without end.
+    fn forget_batch_if_empty(&mut self, key: BatchKey) {
+        if !self.batches.contains_key(&key) {
+            if let Some(number) = self.batch_numbers.remove(&key) {
+                self.free_batch_numbers.push(number);
+            }
         }
     }
 
@@ -822,6 +866,38 @@ mod tests {
         assert_eq!(seen.moved.len(), 2);
         assert_eq!(seen.moved[0].was, Mat4::from_translation(ahead));
         assert_eq!(scene.batches.len(), 2);
+    }
+
+    /// A mesh changed in place is seen by its new size, on the processor and on the card.
+    #[test]
+    fn a_mesh_that_grows_in_place_is_seen_by_its_new_size() {
+        let mut world = World::new();
+        let mut scene = Instances::default();
+        // Well off to the side of the view, unless its mesh is very large.
+        scene.set(world.spawn(()), &[part(1, Vec3::new(30.0, 0.0, -5.0))]);
+        let small = |_| Some((Vec3::ZERO, 1.0));
+        let large = |_| Some((Vec3::ZERO, 40.0));
+        assert!(scene.seen(&viewpoint(), small).numbers.is_empty());
+        // Without being told, the old size stands.
+        assert!(scene.seen(&viewpoint(), large).numbers.is_empty());
+        scene.remeshed(1);
+        assert!(!scene.seen(&viewpoint(), large).numbers.is_empty());
+    }
+
+    /// A batch that has no instances left gives its number back.
+    #[test]
+    fn batch_numbers_are_given_back() {
+        let mut world = World::new();
+        let mut scene = Instances::default();
+        let entity = world.spawn(());
+        for mesh in 0..1000 {
+            scene.set(entity, &[part(mesh, Vec3::ZERO)]);
+        }
+        assert!(scene.batch_numbers() <= 2, "{}", scene.batch_numbers());
+        scene.forget(entity);
+        let other = world.spawn(());
+        scene.set(other, &[part(5000, Vec3::ZERO), part(5001, Vec3::ZERO)]);
+        assert!(scene.batch_numbers() <= 2, "{}", scene.batch_numbers());
     }
 
     #[test]

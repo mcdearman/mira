@@ -30,22 +30,36 @@ use crate::{
     transform::despawn_recursive,
 };
 
+/// The longest request line taken; a client that sends more without a newline is dropped.
+const MAX_LINE: usize = 4 * 1024 * 1024;
+/// The most answers kept for a client that isn't reading them; past this it is dropped.
+const MAX_OUTGOING: usize = 64 * 1024 * 1024;
+/// The most frames one `input` command may play over.
+const MAX_INPUT_FRAMES: u32 = 36_000;
+
 struct Client {
     stream: TcpStream,
     unread: Vec<u8>,
+    /// Answers not yet taken by the client, sent as it reads without holding up the game.
+    outgoing: Vec<u8>,
+    /// Hung up, broke the protocol, or fell too far behind: dropped once what it is owed is
+    /// sent, if it is still reading.
+    gone: bool,
+    /// Frames since it went, so one that never reads what it is owed is let go in the end.
+    gone_for: u32,
     /// What this client last knew, if it asked to be told of changes.
     watching: Option<Known>,
 }
 
 /// The state a watching client has been told of, to tell it only what is new.
-struct Known {
+pub(crate) struct Known {
     failures: usize,
     paused: bool,
     signals: Vec<(String, Signal)>,
 }
 
 impl Known {
-    fn of(app: &App) -> Self {
+    pub(crate) fn of(app: &App) -> Self {
         let live = app.world.resource::<Live>();
         Self {
             failures: live.failures().len(),
@@ -64,7 +78,7 @@ impl Known {
     }
 
     /// What has happened since this was last brought up to date, oldest first.
-    fn news(&mut self, app: &App) -> Vec<Value> {
+    pub(crate) fn news(&mut self, app: &App) -> Vec<Value> {
         let now = Self::of(app);
         let mut news = Vec::new();
         let event = |kind: &str, mut fields: Vec<(&'static str, Value)>| {
@@ -81,7 +95,13 @@ impl Known {
                 .iter()
                 .find(|(known, _)| known == name)
                 .map(|(_, v)| *v);
-            if before != Some(*value) {
+            // The same, whatever it is: a number that is no number (NaN) is not news again
+            // every frame.
+            let same = |a: Signal, b: Signal| match (a, b) {
+                (Signal::Number(a), Signal::Number(b)) => a == b || (a.is_nan() && b.is_nan()),
+                (a, b) => a == b,
+            };
+            if !before.is_some_and(|before| same(before, *value)) {
                 let value = match value {
                     Signal::Bool(b) => Value::Bool(*b),
                     Signal::Number(n) => Value::Float(*n),
@@ -130,6 +150,13 @@ pub struct DebugServer {
 impl DebugServer {
     fn bind(address: &str) -> std::io::Result<Self> {
         let listener = TcpListener::bind(address)?;
+        let bound = listener.local_addr()?;
+        if !bound.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("debuggers are answered on this machine only (a loopback address), not on {bound}"),
+            ));
+        }
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
@@ -146,25 +173,36 @@ impl DebugServer {
                 self.clients.push(Client {
                     stream,
                     unread: Vec::new(),
+                    outgoing: Vec::new(),
+                    gone: false,
+                    gone_for: 0,
                     watching: None,
                 });
             }
         }
         let mut requests = Vec::new();
-        let mut gone = Vec::new();
         for (index, client) in self.clients.iter_mut().enumerate() {
+            if client.gone {
+                continue;
+            }
             let mut chunk = [0u8; 4096];
             loop {
                 match client.stream.read(&mut chunk) {
                     Ok(0) => {
-                        gone.push(index);
+                        client.gone = true;
                         break;
                     }
-                    Ok(count) => client.unread.extend_from_slice(&chunk[..count]),
+                    Ok(count) => {
+                        client.unread.extend_from_slice(&chunk[..count]);
+                        if client.unread.len() > MAX_LINE + 4096 {
+                            break;
+                        }
+                    }
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                     Err(err) if err.kind() == ErrorKind::Interrupted => {}
                     Err(_) => {
-                        gone.push(index);
+                        client.gone = true;
+                        client.outgoing.clear();
                         break;
                     }
                 }
@@ -172,17 +210,25 @@ impl DebugServer {
             while let Some(end) = client.unread.iter().position(|&byte| byte == b'\n') {
                 let line: Vec<u8> = client.unread.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line).trim().to_owned();
-                if !line.is_empty() {
-                    requests.push((index, line));
+                if line.is_empty() {
+                    continue;
                 }
+                // Every request is a JSON object. Anything else (an HTTP request a web page
+                // has been made to send here, say) ends the connection before any line after
+                // it, such as a request's body, is carried out.
+                if !line.starts_with('{') {
+                    client.outgoing.extend_from_slice(b"{\"error\": \"a request is a JSON object on one line\"}\n");
+                    client.gone = true;
+                    break;
+                }
+                requests.push((index, line));
             }
-        }
-        // A client that has hung up is dropped once its last requests are answered.
-        for index in gone {
-            self.clients[index].unread.clear();
-            let _ = self.clients[index]
-                .stream
-                .shutdown(std::net::Shutdown::Read);
+            if client.gone {
+                client.unread.clear();
+            } else if client.unread.len() > MAX_LINE {
+                client.gone = true;
+                client.unread.clear();
+            }
         }
         requests
     }
@@ -191,26 +237,46 @@ impl DebugServer {
         let Some(client) = self.clients.get_mut(client) else {
             return;
         };
-        let mut bytes = line.as_bytes().to_vec();
-        bytes.push(b'\n');
-        let mut sent = 0;
-        let mut waited = 0;
-        while sent < bytes.len() {
-            match client.stream.write(&bytes[sent..]) {
-                Ok(count) => sent += count,
-                // The other end is slow to read: give it a moment, not the whole game.
-                Err(err) if err.kind() == ErrorKind::WouldBlock && waited < 200 => {
-                    waited += 1;
-                    std::thread::sleep(Duration::from_millis(1));
+        client.outgoing.extend_from_slice(line.as_bytes());
+        client.outgoing.push(b'\n');
+        if client.outgoing.len() > MAX_OUTGOING {
+            // It isn't reading what it asked for; the game won't keep it all.
+            client.outgoing.clear();
+            client.gone = true;
+        }
+    }
+
+    /// Sends each client what it can take now, never waiting for one that is slow to read.
+    fn flush(&mut self) {
+        for client in &mut self.clients {
+            while !client.outgoing.is_empty() {
+                match client.stream.write(&client.outgoing) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        client.outgoing.drain(..count);
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        client.outgoing.clear();
+                        client.gone = true;
+                    }
                 }
-                Err(err) if err.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
             }
         }
     }
 
     fn drop_closed(&mut self) {
-        self.clients.retain(|client| {
+        self.flush();
+        self.clients.retain_mut(|client| {
+            if client.gone {
+                client.gone_for += 1;
+                if client.outgoing.is_empty() || client.gone_for > 600 {
+                    let _ = client.stream.shutdown(std::net::Shutdown::Both);
+                }
+                // What it is owed goes first, if it is still taking it.
+                return !client.outgoing.is_empty() && client.gone_for <= 600;
+            }
             let mut probe = [0u8; 1];
             !matches!(client.stream.peek(&mut probe), Ok(0))
         });
@@ -644,7 +710,7 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 .field("frames")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0)
-                .max(1.0) as u32;
+                .clamp(1.0, f64::from(MAX_INPUT_FRAMES)) as u32;
             let action = match request.field("action") {
                 Some(Value::Text(action)) => action.as_str(),
                 None => "tap",
@@ -742,6 +808,9 @@ fn handle(app: &mut App, request: &Value) -> Answer {
         }
         "time_scale" => {
             let scale = number(request, "scale")? as f32;
+            if !scale.is_finite() {
+                return Err("`scale` must be a finite number".to_owned());
+            }
             app.world
                 .get_resource_mut::<Time>()
                 .ok_or("this app keeps no time")?
@@ -1034,6 +1103,23 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             // The frame after this request is the one saved.
             Ok(map([("path", Value::Text(path.to_owned()))]))
         }
+        "screenshot_from" => {
+            // A picture from anywhere, with a camera of its own: the window's view stays.
+            let path = text(request, "path")?.to_owned();
+            let point = |key: &str| -> Result<glam::Vec3, String> {
+                match request.field(key) {
+                    Some(Value::List(xyz)) if xyz.len() == 3 => {
+                        let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or(format!("`{key}` is three numbers"));
+                        Ok(glam::Vec3::new(n(0)?, n(1)?, n(2)?))
+                    }
+                    _ => Err(format!("this command needs `{key}`, three numbers")),
+                }
+            };
+            let (from, at) = (point("from")?, point("at")?);
+            let size = |key: &str, default: u32| request.field(key).and_then(Value::as_f64).map_or(default, |n| n.clamp(16.0, 8192.0) as u32);
+            app.shoot_from(path.clone(), from, at, (size("width", 1280), size("height", 720)))?;
+            Ok(map([("path", Value::Text(path))]))
+        }
         "entities" => {
             // Entities by what they have, optionally only those with one component.
             let with = match request.field("with") {
@@ -1175,6 +1261,76 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                     Ok(Value::Bool(true))
                 }),
             }
+        }
+        "scripts" => {
+            // The game's scripts, as the engine keeps them built, and the plugins loaded.
+            let scripts = app
+                .scripts()
+                .map(|(source, problem, building)| {
+                    map([
+                        ("script", Value::Text(source.display().to_string())),
+                        ("builds", Value::Bool(problem.is_none())),
+                        ("building", Value::Bool(building)),
+                        ("problem", problem.map_or(Value::Null, |said| Value::Text(said.to_owned()))),
+                    ])
+                })
+                .collect();
+            let plugins = app
+                .native_plugins()
+                .loaded()
+                .map(|(name, generation)| map([("plugin", Value::Text(name.to_owned())), ("loads", Value::Int(i64::from(generation)))]))
+                .collect();
+            Ok(map([("scripts", Value::List(scripts)), ("plugins", Value::List(plugins))]))
+        }
+        "script_read" => {
+            // A script's text, by its file's name or its plugin's.
+            let (source, text) = app.script_text(text(request, "script")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("text", Value::Text(text))]))
+        }
+        "script_write" => {
+            // A script written, or a new one made, and built again on the next frame.
+            let name = text(request, "script")?.to_owned();
+            let (source, new) = app.write_script(&name, text(request, "text")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("new", Value::Bool(new))]))
+        }
+        "spawn_prefab" => {
+            // An instance of a prefab, at a place: built from the prefab's file the next frame.
+            let name = text(request, "prefab")?.to_owned();
+            let at = match request.field("at") {
+                Some(Value::List(xyz)) if xyz.len() == 3 => {
+                    let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or("`at` is three numbers");
+                    glam::Vec3::new(n(0)?, n(1)?, n(2)?)
+                }
+                None => glam::Vec3::ZERO,
+                Some(_) => return Err("`at` is three numbers".to_owned()),
+            };
+            if !app.world.contains_resource::<crate::prefab::Prefabs>() {
+                return Err("this game has no prefabs (no PrefabPlugin)".to_owned());
+            }
+            let entity = app
+                .world
+                .spawn((crate::transform::Transform::from_translation(at), crate::prefab::PrefabInstance::new(name)));
+            Ok(Value::Int(entity.to_bits() as i64))
+        }
+        "save_prefab" => {
+            // An entity and what is under it, saved as a prefab to place again.
+            let root = entity(app, request)?;
+            let name = text(request, "name")?.to_owned();
+            let replace = matches!(request.field("replace"), Some(Value::Bool(true)));
+            let (prefab, entities) = crate::prefab::save_prefab(&mut app.world, root, &name, replace)?;
+            Ok(map([("prefab", Value::Text(prefab)), ("entities", Value::Int(entities as i64))]))
+        }
+        "load_scene" => {
+            // A scene file's entities put into the world, beside what is there.
+            let path = text(request, "path")?;
+            let scene = Scene::load(path).map_err(|err| format!("{err:#}"))?;
+            with_registry(app, |world, registry| {
+                let spawned = scene.spawn(world, registry);
+                Ok(map([
+                    ("entities", Value::List(spawned.entities.iter().map(|entity| Value::Int(entity.to_bits() as i64)).collect())),
+                    ("left_out", Value::List(spawned.skipped.into_iter().map(Value::Text).collect())),
+                ]))
+            })
         }
         "save_scene" => {
             let path = text(request, "path")?;
@@ -1932,6 +2088,239 @@ mod tests {
         );
         assert!(drawn.contains("├─ ") && drawn.contains("└─ "), "{drawn}");
         assert_eq!(signals_text(&Value::Null), "");
+    }
+
+    /// A picture from a viewpoint is refused, saying why, by a game that draws nothing, or
+    /// asked for from nowhere in particular.
+    #[test]
+    fn a_picture_from_a_viewpoint_says_why_it_cant_be() {
+        let mut app = app();
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5, 5], 'at': [0, 0, 0]}").contains("draws nothing"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5], 'at': [0, 0, 0]}").contains("three numbers"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'at': [0, 0, 0]}").contains("`from`"));
+    }
+
+    /// A signal that is no number (NaN) is told of once, not again every frame.
+    #[test]
+    fn a_signal_that_is_no_number_is_news_once() {
+        let mut app = app();
+        app.world.resource_mut::<Signals>().set("speed", f64::NAN);
+        app.update();
+        let mut known = Known::of(&app);
+        // News of the speed only: the test's game has signals of its own.
+        let mut news = move |app: &App| known.news(app).into_iter().filter(|event| event.field("name") == Some(&Value::Text("speed".to_owned()))).count();
+        app.world.resource_mut::<Signals>().set("speed", 1.0);
+        app.update();
+        assert_eq!(news(&app), 1, "a change is news");
+        app.world.resource_mut::<Signals>().set("speed", f64::NAN);
+        app.update();
+        assert_eq!(news(&app), 1, "and back");
+        app.update();
+        assert_eq!(news(&app), 0, "the same NaN is no news");
+        app.update();
+        assert_eq!(news(&app), 0);
+    }
+
+    /// An agent reads and writes the game's scripts by name, and only those: a new one is
+    /// made in the scripts' folder, and a name reaching elsewhere is refused.
+    #[test]
+    fn scripts_are_read_and_written_by_name() {
+        let mut app = app();
+        let folder = std::env::temp_dir().join(format!("mira-remote-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_scripts(&folder).unwrap();
+        let written = ask(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw', 'text': 'use Mira as M'}");
+        assert_eq!(written.field("new"), Some(&Value::Bool(true)));
+        let read = ask(&mut app, "{'cmd': 'script_read', 'script': 'chase'}");
+        assert_eq!(read.field("text"), Some(&Value::Text("use Mira as M".to_owned())));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': '../Chase.mw', 'text': 'x'}").contains(".mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw'}").contains("`text`"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// An agent saves what is in the world as a prefab and places it again; a name that
+    /// would reach out of the prefabs' folder is refused, and one there already is saved
+    /// over only when asked.
+    #[test]
+    fn what_is_in_the_world_is_saved_as_a_prefab() {
+        use crate::prefab::{PrefabInstance, PrefabPlugin, Prefabs};
+        let mut app = app();
+        let root = std::env::temp_dir().join(format!("mira-save-prefab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        app.world.insert_resource(crate::asset_server::AssetServer::new(&root));
+        app.register_type::<crate::transform::Name>().register_type::<crate::transform::Parent>();
+        let cart = app.world.spawn((Transform::from_xyz(1.0, 0.0, 0.0), crate::transform::Name::new("Cart")));
+        app.world.spawn((Transform::from_xyz(0.0, 1.0, 0.0), crate::transform::Name::new("Wheel"), crate::transform::Parent(cart)));
+        app.update();
+        let bits = cart.to_bits();
+        for bad in ["../away", "a/b", "a.json", "", "CON", " x"] {
+            let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': '{bad}'}}"));
+            assert!(why.contains("plain name"), "{bad}: {why}");
+        }
+        assert!(!root.parent().unwrap().join("away.json").exists());
+        let saved = ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart'}}"));
+        assert_eq!(saved.field("prefab"), Some(&Value::Text("prefabs/cart.json".to_owned())));
+        assert_eq!(saved.field("entities"), Some(&Value::Int(2)));
+        assert!(root.join("prefabs").join("cart.json").exists());
+        let again = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart'}}"));
+        assert!(again.contains("replace"), "{again}");
+        ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart', 'replace': true}}"));
+
+        // Placed again, it is built from the file: the cart and its wheel.
+        app.add_plugins(PrefabPlugin);
+        assert!(app.world.contains_resource::<Prefabs>());
+        let placed = ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/cart.json', 'at': [5, 0, 0]}");
+        let instance = Entity::from_bits(placed.as_f64().unwrap() as u64);
+        assert!(app.world.get::<PrefabInstance>(instance).is_some());
+        let names = |app: &mut App| app.world.query::<&crate::transform::Name>().iter().filter(|name| name.0 == "Wheel").count();
+        let before = names(&mut app);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(names(&mut app), before + 1, "the wheel came with it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An agent puts a scene file into the world, places a prefab, and reads how the game's
+    /// scripts stand.
+    #[test]
+    fn scenes_prefabs_and_scripts_are_reached() {
+        use crate::prefab::{PrefabInstance, Prefabs};
+        let mut app = app();
+        app.register_type::<crate::transform::Name>();
+        let file = std::env::temp_dir().join(format!("mira-load-scene-{}.json", std::process::id()));
+        std::fs::write(
+            &file,
+            r#"{"version": 1, "entities": [{"id": 1, "components": {"mira.Name": "Crate", "mira.Transform": {"translation": [1, 2, 3], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}}, {"id": 2, "components": {"game.Unknown": 1}}]}"#,
+        )
+        .unwrap();
+        let before = app.world.entity_count();
+        let loaded = ask(&mut app, &format!("{{'cmd': 'load_scene', 'path': '{}'}}", file.display().to_string().replace('\\', "/")));
+        assert_eq!(app.world.entity_count(), before + 2);
+        assert!(matches!(loaded.field("entities"), Some(Value::List(made)) if made.len() == 2));
+        assert!(matches!(loaded.field("left_out"), Some(Value::List(left)) if left.len() == 1), "{loaded:?}");
+        assert!(refused(&mut app, "{'cmd': 'load_scene', 'path': 'no/such/scene.json'}").contains("no/such"));
+        let _ = std::fs::remove_file(&file);
+
+        app.init_resource::<Prefabs>();
+        let placed = ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/crate.json', 'at': [4, 0, 2]}");
+        let entity = Entity::from_bits(placed.as_f64().unwrap() as u64);
+        assert_eq!(app.world.get::<PrefabInstance>(entity).map(|instance| instance.prefab.as_str()), Some("prefabs/crate.json"));
+        assert_eq!(app.world.get::<Transform>(entity).unwrap().translation, glam::Vec3::new(4.0, 0.0, 2.0));
+        assert!(refused(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'x', 'at': [1, 2]}").contains("three numbers"));
+
+        let scripts = ask(&mut app, "{'cmd': 'scripts'}");
+        assert_eq!(scripts.field("scripts"), Some(&Value::List(Vec::new())));
+        assert_eq!(scripts.field("plugins"), Some(&Value::List(Vec::new())));
+    }
+
+    #[test]
+    fn a_command_in_an_http_body_is_not_carried_out() {
+        // What a web page's `fetch` to this port would send: the headers fail as JSON, and
+        // the body must not then be run as a command.
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .write_all(b"POST / HTTP/1.1
+Host: 127.0.0.1
+Content-Type: text/plain
+Content-Length: 17
+
+{\"cmd\": \"pause\"}
+")
+            .unwrap();
+        for _ in 0..50 {
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!app.world.resource::<Live>().is_paused());
+        // And the connection was let go.
+        assert!(app.debug.as_ref().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn debuggers_are_answered_on_this_machine_only() {
+        let refused = app().listen_for_debugger("0.0.0.0:0").unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_huge_time_scale_does_not_stop_the_game() {
+        let mut app = app();
+        app.world.resource_mut::<Time>().set_fixed_step(None);
+        app.update();
+        assert!(refused(&mut app, "{'cmd': 'time_scale', 'scale': 1e300}").contains("finite"));
+        ask(&mut app, "{'cmd': 'time_scale', 'scale': 1e30}");
+        for _ in 0..3 {
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let scale = app.world.resource::<Time>().scale();
+        assert!(scale.is_finite() && scale <= Time::MAX_SCALE, "{scale}");
+    }
+
+    #[test]
+    fn a_long_swipe_is_kept_to_a_bound() {
+        let mut app = app();
+        app.add_plugins(crate::input::InputPlugin);
+        app.update();
+        let started = std::time::Instant::now();
+        ask(&mut app, "{'cmd': 'input', 'touch': [0, 0], 'touch_to': [9, 0], 'frames': 1e12}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_line_with_no_end_is_not_kept_forever() {
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            let block = vec![b'x'; 1 << 20];
+            for _ in 0..(MAX_LINE >> 20) + 8 {
+                if stream.write_all(&block).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut most = 0;
+        for _ in 0..2000 {
+            app.update();
+            let server = app.debug.as_ref().unwrap();
+            most = most.max(server.clients.iter().map(|client| client.unread.len()).sum::<usize>());
+            if writer.is_finished() && server.clients.is_empty() {
+                break;
+            }
+        }
+        let _ = writer.join();
+        assert!(most <= MAX_LINE + 4096 + 4096, "{most}");
+        assert!(app.debug.as_ref().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn a_client_that_never_reads_does_not_hold_up_the_game() {
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        // Enough answers to fill the connection's buffers many times over: waiting on each
+        // once they are full, as the server once did, would take minutes.
+        let requests = "{\"cmd\": \"systems\"}
+".repeat(1000);
+        let writer = std::thread::spawn(move || {
+            let _ = stream.write_all(requests.as_bytes());
+            // Kept open, and never read.
+            std::thread::sleep(Duration::from_secs(5));
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        drop(writer);
     }
 
     #[test]

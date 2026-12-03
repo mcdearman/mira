@@ -867,6 +867,29 @@ impl System {
 
     /// Where the pointer (the mouse, or else the first finger) points on the level plane at
     /// `height`, as the camera sees it; None with no pointer or camera.
+    /// Sets a component the engine registered, by its name (`mira.AnimationGraph`), to `json`:
+    /// the component as a scene file writes it. Takes effect when the system's work is
+    /// applied. False if no such component is registered or `json` is not JSON.
+    pub fn set_value(&self, entity: Entity, component: &str, json: &str) -> bool {
+        // SAFETY: called inside the system, with lengths that are the strings'.
+        unsafe { (api().component_set_value)(self.raw, entity.0, component.as_ptr(), component.len(), json.as_ptr(), json.len()) == 0 }
+    }
+
+    /// An entity's component, by its name, as JSON; none if it has no such component.
+    pub fn value(&self, entity: Entity, component: &str) -> Option<String> {
+        let mut out = vec![0u8; 256];
+        loop {
+            // SAFETY: as above; the engine writes no more than `out.len()` bytes.
+            let whole = unsafe { (api().component_get_value)(self.raw, entity.0, component.as_ptr(), component.len(), out.as_mut_ptr(), out.len()) };
+            let whole = usize::try_from(whole).ok()?;
+            if whole <= out.len() {
+                out.truncate(whole);
+                return String::from_utf8(out).ok();
+            }
+            out.resize(whole, 0);
+        }
+    }
+
     pub fn pointer_on_ground(&self, height: f32) -> Option<[f32; 3]> {
         let mut at = [0.0f32; 3];
         // SAFETY: called inside the system; the engine writes three floats into `at`.
@@ -1406,7 +1429,12 @@ pub unsafe fn __load(
     app: *mut sys::MiraApp,
     load: fn(&mut App) -> Result<(), Error>,
 ) -> i32 {
-    if api.is_null() || (*api).abi_version != sys::MIRA_ABI_VERSION {
+    // The table grows at its end within an interface version: an engine older than these
+    // bindings has a shorter one, and calling past its end would jump anywhere.
+    if api.is_null()
+        || (*api).abi_version != sys::MIRA_ABI_VERSION
+        || ((*api).size as usize) < std::mem::size_of::<sys::MiraApi>()
+    {
         return -1;
     }
     API.store(api.cast_mut(), Ordering::Relaxed);

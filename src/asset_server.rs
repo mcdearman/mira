@@ -194,6 +194,21 @@ impl Default for AssetServer {
 }
 
 /// A file name without the `?how` or `#part` after it.
+/// Whether a relative path stays inside the folder it is relative to.
+pub(crate) fn within(path: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = 0usize;
+    for part in path.components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
 fn file_part(name: &str) -> &str {
     name.split(['?', '#']).next().unwrap_or(name)
 }
@@ -203,6 +218,18 @@ impl AssetServer {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let mut resolvers: HashMap<&'static str, Resolver> = HashMap::new();
         resolvers.insert("image", |server, world, name| {
+            // A picture inside a model file: load the file, which names its pictures.
+            if name.contains('#') {
+                world.resource_scope(|world, meshes: &mut Assets<Mesh>| {
+                    world.resource_scope(|_, images: &mut Assets<Image>| {
+                        server.load_gltf(file_part(name), meshes, images)
+                    })
+                })?;
+                return server
+                    .find::<Image>(name)
+                    .map(|handle| handle.id())
+                    .with_context(|| format!("there is no picture named `{name}`"));
+            }
             let images = world
                 .get_resource_mut::<Assets<Image>>()
                 .context("this app has no image assets")?;
@@ -265,9 +292,28 @@ impl AssetServer {
         self.root = root.into();
     }
 
-    /// Where the file behind a name is.
+    /// Where the file behind a name is. A name is within the root: one that is absolute, or
+    /// climbs out with `..`, names no file (a scene from anywhere can name assets, and must
+    /// not reach the rest of the disk through them).
     pub fn path(&self, name: &str) -> PathBuf {
-        self.root.join(file_part(name))
+        let file = file_part(name);
+        if !within(Path::new(file)) {
+            log::warn!("`{name}` is outside the game's folder, so it is not read");
+            return self.root.join(".mira").join("outside");
+        }
+        self.root.join(file)
+    }
+
+    /// What a handle is saved as: `{"$asset": kind, "name": …}` if this server knows its name,
+    /// for a value that must mean the same asset in a later run (such as a prefab override,
+    /// set with [`PrefabInstance::set_override`](crate::prefab::PrefabInstance::set_override)).
+    /// None for an asset with no name, which only a run that makes it the same way has.
+    pub fn reference<T: 'static>(&self, handle: Handle<T>) -> Option<crate::reflect::Value> {
+        let (kind, name) = self.names.get(&(TypeId::of::<T>(), handle.id()))?;
+        Some(crate::reflect::Value::Asset {
+            kind: (*kind).to_owned(),
+            name: name.clone(),
+        })
     }
 
     /// Makes a handle findable under a name, and so savable in scenes. `kind` is what scene
@@ -806,7 +852,7 @@ impl AssetServer {
         meshes: &mut Assets<Mesh>,
         images: &mut Assets<Image>,
     ) -> anyhow::Result<Arc<GltfScene>> {
-        let (first_mesh, first_image) = (meshes.next_id(), images.next_id());
+        let first_mesh = meshes.next_id();
         let scene = Arc::new(GltfScene::build(imported, meshes, images)?);
         // Whatever the loader added is this file's, in an order that depends only on the file.
         let mut parts = Vec::new();
@@ -815,9 +861,17 @@ impl AssetServer {
             self.name("mesh", Handle::<Mesh>::from_id(id), part.clone());
             parts.push(part);
         }
-        for id in first_image..images.next_id() {
-            let part = format!("{name}#image{}", id - first_image);
-            self.name("image", Handle::<Image>::from_id(id), part.clone());
+        // Pictures by their place in the file, which doesn't change from one run to the next
+        // (the order images are made in does: one may be shared with a file loaded earlier).
+        // A picture used both as colour and as data is two images; the second is `-linear`.
+        let mut named = std::collections::HashSet::new();
+        for (index, srgb, handle) in &scene.images {
+            let part = if named.insert(*index) {
+                format!("{name}#image{index}")
+            } else {
+                format!("{name}#image{index}-{}", if *srgb { "srgb" } else { "linear" })
+            };
+            self.name("image", *handle, part.clone());
             parts.push(part);
         }
         // The file needs its parts and each part the file: a model stays or goes whole.
@@ -1092,6 +1146,19 @@ pub(crate) fn show_models(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name in a scene can't reach a file outside the game's folder.
+    #[test]
+    fn names_outside_the_root_name_no_file() {
+        let server = AssetServer::new("game");
+        assert_eq!(server.path("models/tree.glb#mesh0"), Path::new("game").join("models/tree.glb"));
+        assert_eq!(server.path("a/../b.png"), Path::new("game").join("a/../b.png"));
+        for outside in ["../secret.txt", "a/../../secret.txt", "/etc/passwd", "C:\\Windows\\win.ini", "\\\\server\\share\\x"] {
+            let path = server.path(outside);
+            assert!(path.starts_with("game"), "{outside}: {}", path.display());
+            assert!(!path.to_string_lossy().contains("secret") && !path.to_string_lossy().contains("passwd"), "{outside}");
+        }
+    }
     use crate::{
         reflect::{Scene, TypeRegistry},
         render::{Material, Mesh3d},
@@ -1324,6 +1391,37 @@ mod tests {
         ] {
             assert!(server.shape(&mut meshes, bad).is_err(), "{bad}");
         }
+    }
+
+    /// A picture inside a model file, as a saved scene names it, is found in a run that has
+    /// not loaded the file: the name loads it. And the name is the picture's place in the
+    /// file, so it is the same whichever files were loaded first.
+    #[test]
+    fn a_picture_in_a_model_file_is_found_by_its_name_in_a_new_run() {
+        let hen = Path::new(env!("CARGO_MANIFEST_DIR")).join("res/paris/models/animals/hen_white.glb");
+        let dir = std::env::temp_dir().join(format!("mira-assets-{}-pictures", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&hen, dir.join("a.glb")).unwrap();
+        std::fs::copy(&hen, dir.join("b.glb")).unwrap();
+
+        // One run loads `a` and then `b`, which holds the same pictures and so shares them.
+        let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
+        let mut server = AssetServer::new(&dir);
+        server.load_gltf("a.glb", &mut meshes, &mut images).unwrap();
+        let b = server.load_gltf("b.glb", &mut meshes, &mut images).unwrap();
+        let (index, _, picture) = b.images[0];
+        assert_eq!(server.name_of(picture), Some(format!("b.glb#image{index}").as_str()));
+
+        // A new run, with nothing loaded, finds it by that name.
+        let mut world = World::new();
+        world.insert_resource(AssetServer::new(&dir));
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<Image>>();
+        let id = AssetServer::resolve(&mut world, "image", &format!("b.glb#image{index}")).unwrap();
+        let found = world.resource::<Assets<Image>>().get_by_id(id).expect("the picture is there");
+        let first = images.get(picture).unwrap();
+        assert_eq!((found.width, found.height), (first.width, first.height));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

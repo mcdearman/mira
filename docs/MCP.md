@@ -1,24 +1,76 @@
 # Agents at the controls (MCP)
 
-`mira-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server for a running
-game. With it an AI agent can do what a developer at the game can: look at the scene, read
-and change any registered state, stop and step time, go back, read failures with their
-stacks, watch and rewire the game's rules, and reload plugins.
+The engine is a [Model Context Protocol](https://modelcontextprotocol.io) server. A running
+game serves MCP itself, so an AI agent can do what a developer at the game can, with nothing
+else started: look at the scene, read and change any registered state, stop and step time,
+go back, read failures with their stacks, watch and rewire the game's rules, and reload
+plugins.
 
 ## Setting it up
 
-Start a game that listens for debuggers, and tell the agent's host about the server:
+A game played with `mira-play` serves MCP at `http://127.0.0.1:7880/mcp` (or on a free port if
+that one is taken; it prints where). Tell the agent's host about it:
+
+```sh
+cargo run --bin mira-play -- examples/sacred_sites
+claude mcp add --transport http mira http://127.0.0.1:7880/mcp
+```
+
+Any game made with `DefaultPlugins` does the same when `MIRA_MCP` is set
+(`MIRA_MCP=127.0.0.1:7880`), and any app can call `App::serve_mcp(address)`. The engine app
+serves its game's tools to its own agent this way, with a token of its own. `mira-play
+--no-mcp` turns it off.
+
+The server speaks the protocol's HTTP transport ("Streamable HTTP", revisions 2024-11-05 to
+2025-06-18): one JSON-RPC message, or a batch, POSTed to `/mcp`, and the answer in the
+response. It doesn't open a stream of its own, so a GET is answered 405, as the protocol
+allows.
+
+### For clients that only start a program
+
+`mira-mcp` is the same server as a separate program, for MCP clients that start a server and
+speak to it over standard input and output. It reaches the game over its
+[debug connection](LIVE.md#the-debug-connection):
 
 ```sh
 MIRA_DEBUG=127.0.0.1:7878 cargo run --example host -- chase
 claude mcp add mira -- cargo run --quiet --manifest-path /path/to/mira/Cargo.toml --bin mira-mcp
 ```
 
-Any MCP client works the same way: it runs `mira-mcp` and speaks to it over standard input
-and output. `mira-mcp` finds the game at `--at address`, else at `MIRA_DEBUG`, else at
-127.0.0.1:7878. The game need not be running when the server starts; each tool call connects
-afresh and says so plainly if nothing answers. `examples/sacred_sites` is a game with no
-window to try the tools on.
+`mira-mcp` finds the game at `--at address`, else at `MIRA_DEBUG`, else at 127.0.0.1:7878.
+The game need not be running when the server starts; each tool call connects afresh and says
+so plainly if nothing answers. It is also the server that can start a game itself
+(`mira_launch`, below).
+
+### Told as it happens
+
+A client that opens a stream (a GET to `/mcp` asking for `text/event-stream`, as the
+protocol's HTTP transport has clients do) is told what happens in the game as it happens,
+without asking: a system failing (with where and its stack), a signal changing, the game
+paused or going on. Each comes as a log message (`notifications/message`, logger `mira`),
+at the level of error for a failure and of information for the rest, with the event as its
+data, the same as the debug connection's `watch` gives. An agent that has stepped the game,
+or is waiting for a rule to come true, hears of it rather than asking again and again.
+
+## Keeping it to this machine
+
+Anyone who can reach the server can change the game, so:
+
+- It listens on a loopback address only (127.0.0.1 or ::1); any other is refused, and so is
+  any other for the debug connection.
+- A request must name this machine as its `Host`, so a web page whose name has been pointed
+  here (DNS rebinding) is turned away; a request from a web page elsewhere (its `Origin`) is
+  turned away; a body must be `application/json`, which a page can't send without asking
+  first, and nothing here answers its asking.
+- The debug connection ends a connection at its first line that isn't a JSON object, so an
+  HTTP request a page sends to that port can't have its body run as a command.
+- With `MIRA_MCP_TOKEN` set, a request must carry `Authorization: Bearer <that token>`. The
+  engine app always gives its game a token, and tells it only to its agent.
+- The engine app's agent may use the tools that look at and play the game without asking;
+  those that write or read files the game names, load code or end the game (`mira_save_scene`,
+  `mira_signals_save`, `mira_signals_load`, `mira_load_scene`, `mira_save_prefab`, `mira_script_write`,
+  `mira_reload_plugins`, `mira_quit`) are put to the
+  person at the app first, like any change to a file.
 
 ## The tools
 
@@ -27,9 +79,9 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 
 | Tools | For |
 | --- | --- |
-| `mira_launch`, `mira_log`, `mira_quit` | starting a game for the other tools to drive, reading what it prints, stopping it |
+| `mira_launch`, `mira_log`, `mira_quit` | starting a game for the other tools to drive, reading what it prints, stopping it (`mira_launch` and `mira_log` only from `mira-mcp`) |
 | `mira_status` | where the game is: frame, time, paused, failures, entity count |
-| `mira_screenshot` | **seeing the scene**: the next rendered frame as an image, scaled to `width` (1024) |
+| `mira_screenshot` | **seeing the scene**: the next rendered frame as an image, scaled to `width` (1024); or, given `from` and `at`, the scene from anywhere, with a camera of the game's own made for it (drawn a few frames to settle, then let go), so what the game shows is left as it is |
 | `mira_describe` | the scene in words: the camera, and what there is, things on screen first and nearest first, with where on the screen each appears |
 | `mira_entities`, `mira_get`, `mira_set`, `mira_remove`, `mira_spawn`, `mira_despawn` | entities and their components, by name |
 | `mira_resource` | game-wide settings, read or set |
@@ -42,14 +94,17 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 | `mira_input` | **playing the game**: keys, mouse buttons, mouse motion, position and wheel, and text typed into the interface, as if at the keyboard |
 | `mira_record`, `mira_history`, `mira_rewind` | going back |
 | `mira_signals`, `mira_signal_set`, `mira_signal_force`, `mira_signal_connect`, `mira_signal_define`, `mira_signal_rename`, `mira_signal_remove` | the [signal graph](SIGNALS.md): the game's rules, drawn and listed, and changed live |
-| `mira_reload_plugins`, `mira_save_scene` | code and data |
+| `mira_reload_plugins`, `mira_save_scene`, `mira_load_scene` | code and data: a scene file saved, or put into the world beside what is there |
+| `mira_spawn_prefab`, `mira_save_prefab` | a prefab placed at a point, built from its file and rebuilt when it changes; and an entity with what is under it saved as a prefab (`prefabs/<name>.json` in the asset folder, never over one there unless asked), to be placed again |
+| `mira_scripts` | the game's scripts as the engine keeps them built: which build, what the compiler said of those that don't, which are being built now; and the plugins loaded. An agent that has changed a script waits here for it to be built again |
+| `mira_script_read`, `mira_script_write` | **changing the game itself**: a script's text, by its file's name or its plugin's; and a script written, or a new one made beside the others, built while the game runs and taken up once it builds. Only the game's own scripts are read or written, and a new one only in their folder |
 
 A command the game refuses comes back as a tool result marked as an error, with the reason in
 words, so the agent can read it and try something else.
 
 ## Owning a game
 
-An agent doesn't need a person to start the game for it. `mira_launch` runs a command line in
+An agent doesn't need a person to start the game for it. Through `mira-mcp`, `mira_launch` runs a command line in
 the project's folder, tells the game where to listen, and waits until it answers, however long
 the build takes; `mira_log` reads the last lines the game printed, which is where a failed
 launch explains itself; `mira_quit` asks it to stop and makes sure it has. A game the server
@@ -98,14 +153,13 @@ well as the game's. A plugin's components appear once the plugin
 
 ## What isn't here yet
 
-- The screenshot is the game's own view. A chosen camera or free viewpoint, and overlays
-  (entity ids, colliders, the signal graph), are to come.
+- Overlays on a screenshot (entity ids, colliders, the signal graph) are to come.
 - `mira_describe` places things by their origin; it doesn't know their size, or what hides
   what.
-- Nothing is pushed through MCP: an agent finds out about a failure or a signal changing by
-  asking. (The debug connection itself can push; see [LIVE.md](LIVE.md).)
+- What is told as it happens is told over HTTP only: `mira-mcp` (standard input and output)
+  doesn't pass it on yet.
 - A hidden game still needs a display to make its (unseen) window on, so it can't yet run
   on a machine with none. Stepped frames are each `Live::step` long (1/60 s), so a stepped
   run is repeatable as far as the game itself is.
 - Input is keys, mouse buttons and mouse movement; no gamepad, no text entry.
-- Anyone who can reach the debug address can do all of this. Keep it on the machine.
+- Without a token, any program on the machine can reach the server; see above.

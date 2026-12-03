@@ -47,10 +47,17 @@ fun mira_plugin_abi_version () : UInt32 = abiVersion ()
 -- else to refuse to load.
 @pub fun load (apiAt : Int) (appAt : Int) (body : Plugin -> Int ! { Process | e }) : Int32 ! { Process | e } =
   let api = Ptr apiAt in
-  let mine = Ffi.alloc (Ffi.sizeOf (StructOf block)) in
-  let u1 = Ffi.writePtr (Ffi.field mine block 0) api in
-  let u2 = Ffi.writePtr (Ffi.field mine block 1) Ffi.null in
-  toInt32 (body (Plugin api appAt mine))
+  -- An engine older than these bindings has a shorter table of functions: calling past its
+  -- end would jump anywhere, so such an engine is refused.
+  if ok (Ffi.readInt (Ffi.offset api 4) U32) < 8 + 8 * (lastSlot () + 1) then toInt32 (0 - 1)
+  else
+    let mine = Ffi.alloc (Ffi.sizeOf (StructOf block)) in
+    let u1 = Ffi.writePtr (Ffi.field mine block 0) api in
+    let u2 = Ffi.writePtr (Ffi.field mine block 1) Ffi.null in
+    toInt32 (body (Plugin api appAt mine))
+
+-- The last place in the engine's table of functions that these bindings call.
+fun lastSlot () = 83
 
 -- The run of a system, from what mira called the system's function with.
 @pub fun system (s : Int) (user : Int) : System ! { Process | e } =
@@ -294,9 +301,14 @@ fun mira_meadow_run (s : Int) (user : Int) : () ! Process =
 @pub fun forEach (sys : System) (count : Int) (body : Int -> [Ptr] -> () ! { Process | e }) : () ! { Process | e } =
   visiting sys count (\entity found -> body entity (map (\i -> pointerAt found i) (range 0 count)))
 
+-- Room for the pointers the engine writes for each entity: never less than for 32, so that
+-- a count smaller than the query has (`foldIn1` on a query that reads one component and
+-- writes another, say) cannot have it write past the end.
+fun pointerRoom (count : Int) : Int = 8 * max 32 count
+
 -- Each entity the system visits, with the buffer the engine wrote its components' pointers to.
 fun visiting sys count body =
-  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (8 * max 1 count) (\found -> visit sys e found body))
+  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (pointerRoom count) (\found -> visit sys e found body))
 
 -- The same, for a system with no component to read or write, one, two or three: each pointer
 -- is handed over by itself.
@@ -353,7 +365,7 @@ fun visit sys e found body =
 -- Query `q` from its start, with the buffer the engine writes each entity's pointers to.
 fun folding sys q count start body =
   let u = callUnit sys 16 [Arg.Int q] in
-  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (8 * max 1 count) (\found -> foldVisit sys q e found start body))
+  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (pointerRoom count) (\found -> foldVisit sys q e found start body))
 
 fun foldVisit sys q e found so body =
   if call sys 14 [Arg.Int q, Arg.Ptr e, Arg.Ptr found] % 256 == 0 then so
@@ -827,7 +839,7 @@ fun defining sys name op param inputs =
   let (x, y, z) = at in
   call sys 65 [Arg.Int x, Arg.Int y, Arg.Int z] % 4294967296 != 0
 
--- The first solid block along a ray from origin the way of direction, within each.
+-- The first solid block along a ray from origin the way of direction, within `reach`.
 @pub fun voxelRaycast (sys : System) (origin : (Float, Float, Float)) (direction : (Float, Float, Float)) (reach : Float) : Maybe VoxelHit ! { Process | e } =
   let (ox, oy, oz) = origin in
   let (dx, dy, dz) = direction in
@@ -854,7 +866,7 @@ fun known (block : Int) : Maybe Int =
 -- The pointers to an entity's components, as query `q` of the system would give them, if
 -- it matches the query.
 @pub fun getIn (sys : System) (q : Int) (entity : Int) (count : Int) : Maybe [Ptr] ! { Process | e } =
-  Ffi.withBuffer (8 * max 1 count) (\found ->
+  Ffi.withBuffer (pointerRoom count) (\found ->
     if call sys 15 [Arg.Int q, Arg.Int entity, Arg.Ptr found] % 256 == 0 then None
     else Just (map (\i -> pointerAt found i) (range 0 count)))
 
@@ -1102,7 +1114,9 @@ fun actionBits (sys : System) (action : String) : Int ! { Process | e } =
     else
       Ffi.withBuffer (max 1 size) (\out ->
         let got = call sys 80 [Arg.Ptr g, Arg.Int gn, Arg.Ptr f, Arg.Int fn, Arg.Ptr out, Arg.Int size] in
-        Just (Ffi.readText out (if got < size then got else size)))))
+        -- Gone since it was measured: no file, rather than a read of -1 bytes.
+        if got < 0 then None
+        else Just (Ffi.readText out (if got < size then got else size)))))
 
 -- ---------------------------------------------------------------------------------------
 -- The pointer
@@ -1114,3 +1128,23 @@ fun actionBits (sys : System) (action : String) : Int ! { Process | e } =
   Ffi.withBuffer 12 (\out ->
     if call sys 81 [Arg.Float32 height, Arg.Ptr out] % 256 == 0 then None
     else Just (readFloat32 out 0, readFloat32 out 1, readFloat32 out 2))
+
+-- ---------------------------------------------------------------------------------------
+-- Any component the engine registered, as data: what a scene file writes of it.
+
+-- Sets a component, by its name ("mira.AnimationGraph", "mira.Playing"), to JSON. Takes
+-- effect when the system's work is applied. Answers whether the engine took it.
+@pub fun setComponentValue (sys : System) (entity : Int) (component : String) (json : String) : Bool ! { Process | e } =
+  Ffi.withText component (\c cn -> Ffi.withText json (\j jn ->
+    signed32 (call sys 82 [Arg.Int entity, Arg.Ptr c, Arg.Int cn, Arg.Ptr j, Arg.Int jn]) == 0))
+
+-- An entity's component, by its name, as JSON, if it has it.
+@pub fun componentValue (sys : System) (entity : Int) (component : String) : Maybe String ! { Process | e } =
+  Ffi.withText component (\c cn ->
+    let size = call sys 83 [Arg.Int entity, Arg.Ptr c, Arg.Int cn, Arg.Ptr Ffi.null, Arg.Int 0] in
+    if size < 0 then None
+    else
+      Ffi.withBuffer (max 1 size) (\out ->
+        let got = call sys 83 [Arg.Int entity, Arg.Ptr c, Arg.Int cn, Arg.Ptr out, Arg.Int size] in
+        if got < 0 then None
+        else Just (Ffi.readText out (if got < size then got else size))))
