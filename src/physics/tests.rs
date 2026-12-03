@@ -480,3 +480,154 @@ fn a_level_of_colliders_is_made_into_somewhere_to_walk() {
     assert!(way.iter().any(|point| point.z > 2.0), "{way:?}");
     assert!(way.iter().all(|point| point.y < 0.5), "{way:?}");
 }
+
+/// A weld keeps the orientation it was made with: a tilt neither grows nor is snapped away.
+#[test]
+fn a_welded_body_holds_its_orientation() {
+    let mut sim = Sim::new();
+    let tilted = Quat::from_rotation_z(0.1);
+    let b = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 2.0, 0.0), rotation: tilted, scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::splat(0.25)),
+        RigidBody::dynamic(),
+    ));
+    sim.world.spawn(Joint { a: b, b: None, anchor_a: Vec3::ZERO, anchor_b: Vec3::new(0.0, 2.0, 0.0), kind: JointKind::Fixed });
+    for _ in 0..90 {
+        sim.run(1.0 / 60.0);
+        let turned = sim.world.get::<Transform>(b).unwrap().rotation.angle_between(tilted);
+        assert!(turned <= 0.02, "the weld let it turn by {turned}");
+    }
+}
+
+/// A sleeping body wakes when the game gives it a velocity or moves it, and when what it
+/// rests on goes.
+#[test]
+fn a_sleeping_body_wakes_when_the_game_moves_it_or_its_floor_goes() {
+    let mut sim = Sim::new();
+    let floor = sim.ground();
+    let ball = sim.body(Vec3::new(0.0, 0.5, 0.0), Collider::sphere(0.5), RigidBody::dynamic());
+    sim.run(2.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.get_mut::<RigidBody>(ball).unwrap().linear_velocity = Vec3::Y * 5.0;
+    sim.run(0.2);
+    assert!(sim.at(ball).y > 1.0, "thrown up, at {}", sim.at(ball));
+    sim.run(3.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.get_mut::<Transform>(ball).unwrap().translation.y = 3.0;
+    sim.run(0.5);
+    assert!(sim.at(ball).y < 2.5, "put up high, it should fall, at {}", sim.at(ball));
+    sim.run(3.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.despawn(floor);
+    sim.run(0.5);
+    assert!(sim.at(ball).y < 0.0, "with its floor gone, it should fall, at {}", sim.at(ball));
+}
+
+/// A hinge whose axis is no direction holds nothing, and does no harm.
+#[test]
+fn a_hinge_with_a_zero_axis_does_not_poison_its_body() {
+    let mut sim = Sim::new();
+    let door = sim.body(Vec3::new(0.5, 1.0, 0.0), Collider::cuboid(Vec3::new(0.5, 1.0, 0.05)), RigidBody::dynamic());
+    sim.world.spawn(Joint {
+        a: door,
+        b: None,
+        anchor_a: Vec3::new(-0.5, 0.0, 0.0),
+        anchor_b: Vec3::new(0.0, 1.0, 0.0),
+        kind: JointKind::Hinge { axis_a: Vec3::ZERO, axis_b: Vec3::Y, limits: None },
+    });
+    sim.run(0.5);
+    assert!(sim.at(door).is_finite());
+}
+
+/// A body whose rotation is not one (all zeros, say, from scene data) is given one.
+#[test]
+fn a_body_with_a_rotation_of_zeros_is_not_poisoned() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let ball = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 2.0, 0.0), rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::sphere(0.5),
+        RigidBody::dynamic(),
+    ));
+    sim.world.get_mut::<RigidBody>(ball).unwrap().angular_velocity = Vec3::Y;
+    sim.run(0.5);
+    let at = sim.world.get::<Transform>(ball).unwrap();
+    assert!(at.translation.is_finite() && at.rotation.is_finite());
+    assert!((at.rotation.length() - 1.0).abs() < 1e-3);
+}
+
+/// Water of no width, or of cells of no size, is still water to read.
+#[test]
+fn a_surface_of_no_size_reads_its_level() {
+    assert_eq!(WaterSurface::new(0.0, 4.0, 0.5).height_at(Vec3::ZERO), 0.0);
+    assert_eq!(WaterSurface::new(4.0, 4.0, 0.0).height_at(Vec3::ZERO), 0.0);
+    assert_eq!(WaterSurface::new(f32::INFINITY, -1.0, 0.5).height_at(Vec3::ZERO), 0.0);
+}
+
+/// An emitter with a rate without end fills the fluid and stops, rather than hang the step.
+#[test]
+fn an_endless_emitter_rate_does_not_hang() {
+    for rate in [f32::INFINITY, 1e12, f32::NAN] {
+        let mut fluid = ParticleFluid::new(0.1).with_emitter(Emitter {
+            origin: Vec3::ZERO,
+            velocity: Vec3::Y,
+            rate,
+            spread: 0.0,
+            radius: 0.0,
+            pulse: 0.0,
+        });
+        fluid.max_particles = 10;
+        fluid.step(1.0 / 60.0, Vec3::NEG_Y * 9.81, None, &mut []);
+        assert!(fluid.positions.len() <= 10, "{rate}");
+    }
+}
+
+/// A character that falls a long way lands, rather than going through the ground at the speed
+/// it has reached: falling has a speed it doesn't pass, and the move is cut into pieces small
+/// enough at any speed.
+#[test]
+fn a_character_falling_a_long_way_lands() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let faller = sim.world.spawn((Transform::from_xyz(0.0, 2000.0, 0.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    let far_up = sim.world.spawn((Transform::from_xyz(50.0, 1.0e6, 0.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    sim.run(45.0);
+    let at = sim.at(faller);
+    assert!(at.y > 0.0 && at.y < 1.5, "landed at {at}");
+    let speed = sim.world.get::<CharacterController>(faller).unwrap().vertical_velocity;
+    assert!(speed.abs() < 1.0, "standing, not falling at {speed}");
+    let falling = sim.world.get::<super::CharacterController>(far_up).unwrap().vertical_velocity;
+    assert!((falling + super::query::MAX_FALL_SPEED).abs() < 1e-3, "falls no faster than it can: {falling}");
+}
+
+/// A hinge's limits are about the way it was made, whatever ways its axes were given: a door
+/// hung from a level hinge, its axis given in the door's own terms and the world's, swings no
+/// further than its limits from where it started.
+#[test]
+fn a_hinges_limits_are_from_where_it_was_made() {
+    let mut sim = Sim::new();
+    // The door's own x is the world's z.
+    let turned = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    let door = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 1.0, 0.0), rotation: turned, scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.05, 0.5, 0.5)),
+        RigidBody::dynamic(),
+    ));
+    sim.world.spawn(Joint {
+        a: door,
+        b: None,
+        anchor_a: Vec3::new(0.0, 0.5, 0.0),
+        anchor_b: Vec3::new(0.0, 1.5, 0.0),
+        kind: JointKind::Hinge { axis_a: Vec3::X, axis_b: Vec3::Z, limits: Some((-0.1, 0.1)) },
+    });
+    // Pushed to swing, it is held within its limits.
+    sim.world.get_mut::<RigidBody>(door).unwrap().angular_velocity = Vec3::Z * 3.0;
+    for _ in 0..60 {
+        sim.run(1.0 / 60.0);
+        let swung = sim.world.get::<Transform>(door).unwrap().rotation.angle_between(turned);
+        assert!(swung < 0.2, "swung {swung} past limits of 0.1");
+    }
+}

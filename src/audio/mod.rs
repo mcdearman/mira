@@ -185,14 +185,22 @@ impl Audio {
         let mut mixer = mixer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         self.music.retain_mut(|music| {
             let rate = music.reader.ident_hdr.audio_sample_rate as usize;
+            // Rounds gone again from the beginning without a sample heard: a piece with no
+            // sound in it would otherwise be gone round for ever.
+            let mut silent_rounds = 0;
             while !music.done && mixer.queued(music.voice).is_some_and(|queued| queued < rate) {
                 match music.reader.read_dec_packet_itl() {
                     Ok(Some(packet)) => {
+                        if !packet.is_empty() {
+                            silent_rounds = 0;
+                        }
                         let samples: Vec<f32> = packet.into_iter().map(|sample| sample as f32 / 32_768.0).collect();
                         mixer.feed(music.voice, &samples, false);
                     }
                     // The end: round again from the beginning, or no more.
-                    Ok(None) if music.looping && music.reader.seek_absgp_pg(0).is_ok() => {}
+                    Ok(None) if music.looping && silent_rounds < 2 && music.reader.seek_absgp_pg(0).is_ok() => {
+                        silent_rounds += 1;
+                    }
                     Ok(None) => music.done = true,
                     Err(err) => {
                         log::error!("music stopped: {err}");
@@ -463,6 +471,34 @@ mod tests {
             // And what was reading it is let go of the next time the music is looked to.
             audio.feed();
             assert!(audio.music.is_empty());
+
+            // Its first pages alone (the headers, whose granule positions are 0): music with
+            // no sound in it, played round and round, ends rather than holding the game.
+            let bytes = std::fs::read(&path).unwrap();
+            let mut at = 0;
+            while at + 27 <= bytes.len() && &bytes[at..at + 4] == b"OggS" {
+                let granule = u64::from_le_bytes(bytes[at + 6..at + 14].try_into().unwrap());
+                if granule != 0 {
+                    break;
+                }
+                let segments = bytes[at + 26] as usize;
+                let body: usize = bytes[at + 27..at + 27 + segments].iter().map(|&len| len as usize).sum();
+                at += 27 + segments + body;
+            }
+            let silent = std::env::temp_dir().join(format!("mira-silent-{}.ogg", std::process::id()));
+            std::fs::write(&silent, &bytes[..at]).unwrap();
+            let (done, finished) = std::sync::mpsc::channel();
+            let file = silent.clone();
+            std::thread::spawn(move || {
+                let mut audio = Audio::default();
+                let played = audio.play_music(&file, Playback { looping: true, ..Default::default() });
+                if played.is_ok() {
+                    audio.feed();
+                }
+                let _ = done.send(());
+            });
+            assert!(finished.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "looping silence held the game");
+            let _ = std::fs::remove_file(&silent);
         }
     }
 

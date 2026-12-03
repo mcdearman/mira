@@ -131,6 +131,9 @@ module Mira
   , actionState
   , actionValue
   , pointerOnGround
+    -- * Any registered component, as data
+  , setComponentValue
+  , componentValue
     -- * Pictures and sounds made from code
   , createImage
   , pixelated
@@ -226,6 +229,8 @@ import Foreign
   )
 import qualified Foreign
 import Foreign.C.String (withCStringLen)
+import qualified GHC.Foreign
+import GHC.IO.Encoding (utf8)
 import Foreign.C.Types (CChar, CDouble (..), CFloat (..), CInt (..), CSize (..))
 import Foreign.StablePtr (StablePtr, castPtrToStablePtr, castStablePtrToPtr, deRefStablePtr, freeStablePtr, newStablePtr)
 import System.IO.Unsafe (unsafePerformIO)
@@ -1540,6 +1545,32 @@ pointerOnGround (System system) height = allocaArray 3 $ \out -> do
       pure (Just (V3 x y z))
 
 foreign import ccall unsafe "mira_hs_pointer_on_ground" c_pointer_on_ground :: Ptr () -> CFloat -> Ptr CFloat -> IO Word8
+
+-- | Sets a component the engine registered, by its name (@mira.AnimationGraph@,
+-- @mira.Playing@), to JSON: the component as a scene file writes it. Takes effect when the
+-- system's work is applied. 'False' if no such component is registered or it is not JSON.
+setComponentValue :: System -> Entity -> String -> String -> IO Bool
+setComponentValue (System system) (Entity entity) component json =
+  GHC.Foreign.withCStringLen utf8 component $ \(c, clen) -> GHC.Foreign.withCStringLen utf8 json $ \(j, jlen) ->
+    (== 0) <$> c_component_set_value system entity c (fromIntegral clen) j (fromIntegral jlen)
+
+-- | An entity's component, by its name, as JSON, if it has it.
+componentValue :: System -> Entity -> String -> IO (Maybe String)
+componentValue (System system) (Entity entity) component =
+  GHC.Foreign.withCStringLen utf8 component $ \(c, clen) -> do
+    size <- c_component_get_value system entity c (fromIntegral clen) Foreign.nullPtr 0
+    if size < 0
+      then pure Nothing
+      else allocaArray (max 1 (fromIntegral size)) $ \out -> do
+        got <- c_component_get_value system entity c (fromIntegral clen) out (fromIntegral size)
+        if got < 0
+          then pure Nothing
+          else Just <$> GHC.Foreign.peekCStringLen utf8 (out, fromIntegral (min size got))
+
+foreign import ccall unsafe "mira_hs_component_set_value"
+  c_component_set_value :: Ptr () -> Word64 -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO CInt
+foreign import ccall unsafe "mira_hs_component_get_value"
+  c_component_get_value :: Ptr () -> Word64 -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO Int64
 
 -- | Where an axis is, from -1 to 1.
 actionValue :: System -> String -> IO Float

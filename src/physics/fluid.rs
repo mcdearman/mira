@@ -52,7 +52,11 @@ impl Component for WaterSurface {}
 impl WaterSurface {
     /// A rectangle of water `width` by `depth` metres.
     pub fn new(width: f32, depth: f32, cell: f32) -> Self {
-        let size = ((width / cell).ceil() as usize + 1, (depth / cell).ceil() as usize + 1);
+        // At least a cell each way, and cells of some size: a surface of nothing, or of
+        // cells of no size, would have no corners to read heights between.
+        let cell = if cell.is_finite() && cell > 1e-4 { cell } else { 1.0 };
+        let cells = |across: f32| if across.is_finite() { (across.max(0.0) / cell).ceil().min(4096.0) as usize } else { 1 };
+        let size = (cells(width).max(1) + 1, cells(depth).max(1) + 1);
         Self {
             size,
             cell,
@@ -276,6 +280,10 @@ impl ParticleFluid {
             let e = self.emitters[k];
             let pulse = 1.0 + e.pulse * ((self.clock * 5.3 + k as f32 * 1.7).sin() * 0.6 + (self.clock * 13.1 + k as f32).sin() * 0.4);
             self.owed[k] += e.rate * pulse.max(0.0) * dt;
+            // No more owed than there is room for: a rate without end (or not a number) can't
+            // keep this loop going.
+            let room = self.max_particles.saturating_sub(self.positions.len()) as f32;
+            self.owed[k] = if self.owed[k].is_nan() { 0.0 } else { self.owed[k].min(room + 0.999) };
             while self.owed[k] >= 1.0 {
                 self.owed[k] -= 1.0;
                 let (a, r) = (self.random() * std::f32::consts::TAU, self.random().sqrt() * e.radius);

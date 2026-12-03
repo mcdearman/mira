@@ -170,9 +170,14 @@ pub(crate) fn simulate(time: Res<Time>, mut particles: ResMut<Particles>, mut em
     let dt = time.delta_secs();
     for (mut emitter, at) in &mut emitters {
         emitter.owed += emitter.rate.max(0.0) * dt;
+        // No more owed than there is room for (a rate without end, or not a number, would
+        // otherwise keep this going for ever).
+        let room = MAX_PARTICLES.saturating_sub(particles.len()) as f32;
+        emitter.owed = if emitter.owed.is_nan() { 0.0 } else { emitter.owed.min(room + 0.999) };
         let (_, turn, position) = at.0.to_scale_rotation_translation();
-        while emitter.owed >= 1.0 {
-            emitter.owed -= 1.0;
+        let due = emitter.owed.floor() as usize;
+        emitter.owed -= due as f32;
+        for _ in 0..due {
             let aside = Vec3::new(particles.random() - 0.5, particles.random() - 0.5, particles.random() - 0.5) * 2.0 * emitter.scatter;
             let like = emitter.particle;
             let born = particles.puff(position, turn_by(turn, like.velocity) + aside);
@@ -365,6 +370,28 @@ pub(crate) fn draw(world: &World, pass: &mut wgpu::RenderPass<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An emitter with a rate without end lets out what there is room for, and the frame goes on.
+    #[test]
+    fn an_endless_rate_does_not_hang() {
+        let (sent, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use crate::app::{App, Stage};
+            let mut app = App::new();
+            app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
+            app.init_resource::<Particles>().add_systems(Stage::Last, simulate);
+            app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(20)));
+            for rate in [f32::INFINITY, 1e30, f32::NAN] {
+                app.world.spawn((crate::transform::Transform::default(), ParticleEmitter::new(rate, Particle::default())));
+            }
+            for _ in 0..3 {
+                app.update();
+            }
+            let _ = sent.send(app.world.resource::<Particles>().len());
+        });
+        let count = heard.recv_timeout(std::time::Duration::from_secs(20)).expect("letting particles out hung");
+        assert!(count <= MAX_PARTICLES);
+    }
 
     #[test]
     fn a_particle_slows_rises_is_carried_and_goes() {

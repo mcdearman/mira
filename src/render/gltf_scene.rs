@@ -56,6 +56,10 @@ pub struct GltfScene {
     /// The skeleton skinned parts bind to, and the file's animations, if it has them.
     pub skeleton: Option<std::sync::Arc<Skeleton>>,
     pub clips: Vec<std::sync::Arc<AnimationClip>>,
+    /// The file's pictures as its materials use them: the picture's place in the file, whether
+    /// it is used as colour (sRGB), and the image made of it, in that order. An image may be
+    /// shared with another file that holds the same picture.
+    pub images: Vec<(usize, bool, Handle<Image>)>,
 }
 
 impl GltfScene {
@@ -166,8 +170,12 @@ impl GltfScene {
                 }
             })
             .collect();
+        let mut used: Vec<(usize, bool, Handle<Image>)> =
+            uploaded.into_iter().map(|((index, srgb), handle)| (index, srgb, handle)).collect();
+        used.sort_by_key(|(index, srgb, _)| (*index, !*srgb));
 
         let mut scene = GltfScene {
+            images: used,
             parts: Vec::new(),
             min: Vec3::splat(f32::MAX),
             max: Vec3::splat(f32::MIN),
@@ -179,6 +187,7 @@ impl GltfScene {
             .or_else(|| document.scenes().next())
             .context("the file has no scenes")?;
         let mut stack: Vec<(gltf::Node, Mat4)> = root.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
+        let mut visited: std::collections::HashSet<usize> = root.nodes().map(|n| n.index()).collect();
         let mut loaded: HashMap<(usize, usize), Handle<Mesh>> = HashMap::new();
         while let Some((node, parent)) = stack.pop() {
             let transform = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
@@ -221,7 +230,13 @@ impl GltfScene {
                     });
                 }
             }
-            stack.extend(node.children().map(|c| (c, transform)));
+            // A node is visited once: a file whose nodes are their own children, or share
+            // one, would otherwise be walked for ever.
+            stack.extend(
+                node.children()
+                    .filter(|child| visited.insert(child.index()))
+                    .map(|c| (c, transform)),
+            );
         }
         Ok(scene)
     }
@@ -311,7 +326,12 @@ fn read_skeleton(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> O
     // Parents before children: walk down from the roots.
     let mut order = Vec::with_capacity(count);
     let mut stack: Vec<usize> = (0..count).filter(|&i| parents[i].is_none()).collect();
+    let mut visited = vec![false; count];
     while let Some(i) = stack.pop() {
+        // Each once, however the file links them (a node its own child, say).
+        if std::mem::replace(&mut visited[i], true) {
+            continue;
+        }
         order.push(i);
         stack.extend(document.nodes().nth(i).into_iter().flat_map(|n| n.children().map(|c| c.index())));
     }
@@ -396,6 +416,11 @@ fn read_primitive(primitive: &gltf::Primitive, buffers: &[gltf::buffer::Data]) -
         Some(i) => i.into_u32().collect(),
         None => (0..positions.len() as u32).collect(),
     };
+    // A file can say anything: every index must name a vertex, and every attribute have one
+    // value for each vertex, or the mesh is refused rather than read past its end.
+    if let Some(index) = indices.iter().find(|&&index| index as usize >= positions.len()) {
+        anyhow::bail!("a mesh's index {index} is past its {} vertices", positions.len());
+    }
     let normals: Vec<Vec3> = match reader.read_normals() {
         Some(n) => n.map(Vec3::from).collect(),
         None => flat_normals(&positions, &indices),
@@ -405,6 +430,14 @@ fn read_primitive(primitive: &gltf::Primitive, buffers: &[gltf::buffer::Data]) -
         .map(|t| t.into_f32().map(Vec2::from).collect())
         .unwrap_or_else(|| vec![Vec2::ZERO; positions.len()]);
     let colors: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|c| c.into_rgba_f32().collect());
+    let counts = [("normals", normals.len()), ("texture coordinates", uvs.len())]
+        .into_iter()
+        .chain(colors.as_ref().map(|colors| ("colours", colors.len())));
+    for (what, count) in counts {
+        if count != positions.len() {
+            anyhow::bail!("a mesh has {count} {what} for its {} vertices", positions.len());
+        }
+    }
     let vertices = positions
         .iter()
         .enumerate()
@@ -423,6 +456,9 @@ fn read_primitive(primitive: &gltf::Primitive, buffers: &[gltf::buffer::Data]) -
 fn flat_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     let mut normals = vec![Vec3::ZERO; positions.len()];
     for t in indices.as_chunks::<3>().0 {
+        if t.iter().any(|&i| i as usize >= positions.len()) {
+            continue;
+        }
         let [a, b, c] = [t[0], t[1], t[2]].map(|i| positions[i as usize]);
         let n = (b - a).cross(c - a);
         for i in t {
@@ -466,4 +502,91 @@ fn content_hash(pixels: &[u8], width: u32, height: u32) -> u64 {
         h = (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model file of a triangle, written out with whatever the test makes of its parts: the
+    /// buffer's bytes, the accessors and the nodes.
+    fn file(name: &str, bytes: &[u8], accessors: &str, attributes: &str, indices: &str, nodes: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("mira-gltf-{name}-{}.gltf", std::process::id()));
+        let text = format!(
+            r#"{{"asset": {{"version": "2.0"}},
+              "buffers": [{{"byteLength": {len}, "uri": "data:application/octet-stream;base64,{data}"}}],
+              "bufferViews": [{{"buffer": 0, "byteOffset": 0, "byteLength": {len}}}],
+              "accessors": [{accessors}],
+              "meshes": [{{"primitives": [{{"attributes": {{{attributes}}}{indices}}}]}}],
+              "nodes": [{nodes}],
+              "scenes": [{{"nodes": [0]}}], "scene": 0}}"#,
+            len = bytes.len(),
+            data = crate::mcp::base64(bytes),
+        );
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn positions(count: usize) -> String {
+        format!(r#"{{"bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": {count}, "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0]}}"#)
+    }
+
+    fn load(path: &std::path::Path) -> anyhow::Result<GltfScene> {
+        let result = GltfScene::load(path, &mut Assets::default(), &mut Assets::default());
+        let _ = std::fs::remove_file(path);
+        result
+    }
+
+    #[test]
+    fn normals_fewer_than_the_vertices_are_refused_not_a_panic() {
+        let normals = r#"{"bufferView": 0, "byteOffset": 36, "componentType": 5126, "count": 1, "type": "VEC3"}"#;
+        let path = file(
+            "normals",
+            &[0; 48],
+            &format!("{}, {normals}", positions(3)),
+            r#""POSITION": 0, "NORMAL": 1"#,
+            "",
+            r#"{"mesh": 0}"#,
+        );
+        let error = load(&path).expect_err("refused");
+        assert!(format!("{error:#}").contains("normals"), "{error:#}");
+    }
+
+    #[test]
+    fn indices_past_the_vertices_are_refused_not_a_panic() {
+        // Three positions (36 bytes of zeros), then indices 0, 1, 7.
+        let mut bytes = vec![0u8; 36];
+        bytes.extend([0, 0, 1, 0, 7, 0]);
+        let indices = r#"{"bufferView": 0, "byteOffset": 36, "componentType": 5123, "count": 3, "type": "SCALAR"}"#;
+        let path = file(
+            "indices",
+            &bytes,
+            &format!("{}, {indices}", positions(3)),
+            r#""POSITION": 0"#,
+            r#", "indices": 1"#,
+            r#"{"mesh": 0}"#,
+        );
+        let error = load(&path).expect_err("refused");
+        assert!(format!("{error:#}").contains("index 7"), "{error:#}");
+        // And the normals made for a file without them skip what is out of range.
+        assert_eq!(flat_normals(&[Vec3::ZERO; 3], &[0, 1, 7]).len(), 3);
+    }
+
+    #[test]
+    fn nodes_that_are_their_own_children_are_walked_once() {
+        let started = std::time::Instant::now();
+        let path = file(
+            "cycle",
+            &[0; 36],
+            &positions(3),
+            r#""POSITION": 0"#,
+            "",
+            r#"{"mesh": 0, "children": [0, 1]}, {"children": [0, 1, 1]}"#,
+        );
+        // Either refused by the reader or loaded with each part once; never walked for ever.
+        if let Ok(scene) = load(&path) {
+            assert_eq!(scene.parts.len(), 1);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
 }

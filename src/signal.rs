@@ -192,6 +192,8 @@ struct Node {
     /// When set, the node's output is this whatever it would work out.
     forced: Option<Signal>,
     changed: bool,
+    /// Whether its truth changed on the last update: what an edge is.
+    flipped: bool,
     problem: Option<String>,
 }
 
@@ -264,6 +266,7 @@ impl Signals {
                     seconds: 0.0,
                     forced: None,
                     changed: false,
+                    flipped: false,
                     problem: None,
                 });
             }
@@ -503,14 +506,21 @@ impl Signals {
             .is_some_and(|&index| self.nodes[index].changed)
     }
 
-    /// Whether a signal went from false to true on the last update.
+    /// Whether a signal went from false to true on the last update. A number going from 1 to
+    /// 2 changes, and stays true: it doesn't become true.
     pub fn became_true(&self, name: &str) -> bool {
-        self.changed(name) && self.is_true(name)
+        self.flipped(name) && self.is_true(name)
     }
 
     /// Whether a signal went from true to false on the last update.
     pub fn became_false(&self, name: &str) -> bool {
-        self.changed(name) && !self.is_true(name)
+        self.flipped(name) && !self.is_true(name)
+    }
+
+    fn flipped(&self, name: &str) -> bool {
+        self.names
+            .get(name)
+            .is_some_and(|&index| self.nodes[index].flipped)
     }
 
     /// The whole graph, in the order nodes were defined.
@@ -704,26 +714,45 @@ impl Signals {
     /// placed where the circle was noticed, and reads last update's value of the input that
     /// closes it.
     fn sort(&mut self) {
+        // Depth first, with a stack of its own rather than the program's: a chain of rules
+        // as long as anyone likes is sorted without running out of stack.
         fn visit(
-            index: usize,
+            start: usize,
             signals: &Signals,
             state: &mut [u8],
             order: &mut Vec<usize>,
             circles: &mut Vec<usize>,
         ) {
-            match state[index] {
+            match state[start] {
                 2 => return,
-                1 => return circles.push(index),
+                1 => return circles.push(start),
                 _ => {}
             }
-            state[index] = 1;
-            for input in &signals.nodes[index].inputs {
-                if let Some(&input) = signals.names.get(input) {
-                    visit(input, signals, state, order, circles);
+            state[start] = 1;
+            // Each node being visited, with how many of its inputs have been gone into.
+            let mut stack = vec![(start, 0usize)];
+            while let Some(&(index, next)) = stack.last() {
+                let inputs = &signals.nodes[index].inputs;
+                if next < inputs.len() {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 += 1;
+                    }
+                    if let Some(&input) = signals.names.get(&inputs[next]) {
+                        match state[input] {
+                            2 => {}
+                            1 => circles.push(input),
+                            _ => {
+                                state[input] = 1;
+                                stack.push((input, 0));
+                            }
+                        }
+                    }
+                } else {
+                    state[index] = 2;
+                    order.push(index);
+                    stack.pop();
                 }
             }
-            state[index] = 2;
-            order.push(index);
         }
         let mut state = vec![0u8; self.nodes.len()];
         let (mut order, mut circles) = (Vec::new(), Vec::new());
@@ -825,7 +854,13 @@ impl Signals {
                 node.problem = missing;
             }
             let value = node.forced.unwrap_or(worked_out);
-            node.changed = value != node.value;
+            // Not a number is the same as not a number, or a measure of nothing would change
+            // every frame.
+            node.changed = match (value, node.value) {
+                (Signal::Number(now), Signal::Number(was)) => !(now == was || (now.is_nan() && was.is_nan())),
+                (now, was) => now != was,
+            };
+            node.flipped = value.is_true() != node.value.is_true();
             node.value = value;
             if node.changed {
                 self.changes.push(SignalChanged {
@@ -904,6 +939,42 @@ impl Plugin for SignalPlugin {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    /// An edge is a change of truth: a number going from 1 to 2 changes but was already true;
+    /// a measure that is not a number doesn't change every frame.
+    #[test]
+    fn staying_true_is_not_becoming_true() {
+        let (mut world, mut signals) = (crate::ecs::World::new(), Signals::default());
+        signals.set("n", 1.0);
+        signals.update(&mut world, 0.0);
+        assert!(signals.became_true("n"));
+        signals.set("n", 2.0);
+        signals.update(&mut world, 0.0);
+        assert!(signals.changed("n"));
+        assert!(!signals.became_true("n"), "1 to 2 is no edge");
+        signals.set("n", 0.0);
+        signals.update(&mut world, 0.0);
+        assert!(signals.became_false("n"));
+        signals.set("n", f64::NAN);
+        signals.update(&mut world, 0.0);
+        signals.update(&mut world, 0.0);
+        assert!(!signals.changed("n"), "NaN to NaN is no change");
+    }
+
+    /// A chain of rules longer than the program's stack is deep is still put in order.
+    #[test]
+    fn a_very_long_chain_of_rules_is_sorted() {
+        let mut signals = Signals::default();
+        signals.set("s0", true);
+        let length = 200_000;
+        for at in 1..=length {
+            signals.define(&format!("s{at}"), Op::Not, [format!("s{}", at - 1)]);
+        }
+        signals.update(&mut crate::ecs::World::new(), 0.0);
+        // An even number of `not`s from `s0`.
+        assert!(signals.is_true(&format!("s{length}")));
+        assert!(!signals.is_true(&format!("s{}", length - 1)));
+    }
 
     use glam::Vec3;
 

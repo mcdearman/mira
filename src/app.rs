@@ -68,6 +68,18 @@ impl<F: Fn(&mut App)> Plugin for F {
     }
 }
 
+/// Whether the event buffers move on this frame; see `App::settle_events_due`.
+pub struct EventsDue(pub bool);
+
+impl Default for EventsDue {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The most frames events are kept waiting for a fixed step.
+const MAX_FRAMES_HOLDING_EVENTS: u32 = 600;
+
 /// Send this event to shut the app down at the end of the frame.
 #[derive(Clone, Copy, Debug)]
 pub struct AppExit;
@@ -76,7 +88,11 @@ pub struct App {
     pub world: World,
     schedules: HashMap<Stage, Schedule>,
     started: bool,
+    /// Whether a fixed step has run since the event buffers last moved on.
+    fixed_ran: bool,
+    frames_without_fixed: u32,
     pub(crate) debug: Option<crate::remote::DebugServer>,
+    pub(crate) mcp: Option<crate::mcp_http::McpEndpoint>,
     // Last, so it is dropped last: the world's values may have destructors in plugin code.
     pub(crate) native: NativePlugins,
 }
@@ -93,7 +109,10 @@ impl App {
             world: World::new(),
             schedules: HashMap::new(),
             started: false,
+            fixed_ran: false,
+            frames_without_fixed: 0,
             debug: None,
+            mcp: None,
             native: NativePlugins::default(),
         };
         app.add_event::<AppExit>();
@@ -192,7 +211,11 @@ impl App {
     pub fn add_event<E: 'static>(&mut self) -> &mut Self {
         if !self.world.contains_resource::<Events<E>>() {
             self.world.init_resource::<Events<E>>();
-            self.add_systems(Stage::First, event_update_system::<E>);
+            self.world.init_resource::<EventsDue>();
+            self.add_systems(
+                Stage::First,
+                event_update_system::<E>.run_if(|due: crate::ecs::Res<EventsDue>| due.0),
+            );
         }
         self
     }
@@ -217,6 +240,7 @@ impl App {
         self.startup();
         self.check_native_plugins();
         self.serve_debuggers();
+        self.answer_mcp();
         let started = std::time::Instant::now();
         self.world
             .resource_mut::<crate::live::FrameStats>()
@@ -229,6 +253,7 @@ impl App {
 
     fn run_frame(&mut self) {
         let frame = self.begin_live_frame();
+        self.settle_events_due(frame);
         let mut fixed_steps = 0;
         if let Some(time) = self.world.get_resource_mut::<Time>() {
             match frame {
@@ -252,6 +277,9 @@ impl App {
                 self.run_stage(stage);
             }
         }
+        if fixed_steps > 0 {
+            self.fixed_ran = true;
+        }
         for stage in LATE_STAGES {
             // A paused game doesn't simulate, and does everything else.
             if stage == Stage::Update && frame == Frame::Hold {
@@ -259,8 +287,34 @@ impl App {
             }
             self.run_stage(stage);
         }
-        // Cameras that draw into pictures of their own, now that the frame is drawn.
+        // Cameras that draw into pictures of their own, now that the frame is drawn; and the
+        // pictures asked for from a viewpoint, once theirs have settled.
         crate::render::draw_extra_views(self);
+        crate::render::take_view_shots(self);
+    }
+
+    /// Settles whether events sent before this frame are let go of now. An event is kept for
+    /// two updates of its buffers, so that every reader sees it; a reader in the fixed stages
+    /// runs only on frames with a fixed step, so while there are any, the buffers move on
+    /// only once a fixed step has run since they last did. A paused game, or one that has
+    /// waited many frames for a step, lets them go anyway, so they don't pile up.
+    fn settle_events_due(&mut self, frame: Frame) {
+        let fixed_readers = FIXED_STAGES
+            .iter()
+            .any(|stage| self.schedules.get(stage).is_some_and(|schedule| !schedule.is_empty()));
+        let due = !fixed_readers
+            || self.fixed_ran
+            || frame == Frame::Hold
+            || self.frames_without_fixed >= MAX_FRAMES_HOLDING_EVENTS;
+        if due {
+            self.fixed_ran = false;
+            self.frames_without_fixed = 0;
+        } else {
+            self.frames_without_fixed += 1;
+        }
+        if let Some(events_due) = self.world.get_resource_mut::<EventsDue>() {
+            events_due.0 = due;
+        }
     }
 
     /// Settles what this frame does about the simulation: runs, steps or holds.
@@ -374,5 +428,50 @@ impl Plugin for DefaultPlugins {
             .add_plugins(crate::audio::AudioPlugin)
             .add_plugins(crate::nav::NavPlugin);
         app.listen_for_debugger_from_env();
+        app.serve_mcp_from_env();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::ecs::{EventReader, EventWriter, ResMut};
+
+    #[derive(Default)]
+    struct Got(u32);
+    struct Ping;
+
+    /// Events sent in `Update` reach readers in the fixed stages, however few frames have a
+    /// fixed step.
+    #[test]
+    fn fixed_readers_see_every_event() {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_event::<Ping>().init_resource::<Got>();
+        // Frames of 20 ms, and a fixed step every 100 ms: one frame in five has one.
+        app.world.resource_mut::<Time>().set_fixed_step(Some(Duration::from_millis(20)));
+        app.world.insert_resource(FixedTime::from_hz(10.0));
+        app.add_systems(Stage::Update, |mut ping: EventWriter<Ping>| ping.send(Ping))
+            .add_systems(Stage::FixedUpdate, |mut pings: EventReader<Ping>, mut got: ResMut<Got>| {
+                got.0 += pings.read().count() as u32;
+            });
+        for _ in 0..51 {
+            app.update();
+        }
+        // 50 sent before the last fixed step could have run; all but the last few are read.
+        assert!(app.world.resource::<Got>().0 >= 45, "{}", app.world.resource::<Got>().0);
+    }
+
+    /// With no readers in the fixed stages, events go after two frames as before.
+    #[test]
+    fn without_fixed_readers_events_are_let_go() {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_event::<Ping>();
+        app.add_systems(Stage::Update, |mut ping: EventWriter<Ping>| ping.send(Ping));
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(app.world.resource::<Events<Ping>>().len() <= 2);
     }
 }

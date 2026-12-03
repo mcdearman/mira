@@ -345,9 +345,16 @@ impl Parser<'_> {
                             let code = if (0xd800..0xdc00).contains(&first)
                                 && self.text[self.at..].starts_with("\\u")
                             {
+                                let before = self.at;
                                 self.at += 2;
                                 let second = self.hex4()?;
-                                0x10000 + ((first - 0xd800) << 10) + second.wrapping_sub(0xdc00)
+                                if (0xdc00..0xe000).contains(&second) {
+                                    0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00)
+                                } else {
+                                    // Half a pair, then an escape of its own: read it as one.
+                                    self.at = before;
+                                    first
+                                }
                             } else {
                                 first
                             };

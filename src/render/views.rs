@@ -96,6 +96,70 @@ pub fn view_texture(world: &World, camera: Entity) -> Option<wgpu::Texture> {
     view.offscreen.as_ref().map(|offscreen| offscreen.0.clone())
 }
 
+/// A picture to be taken from a viewpoint, on a camera made for it: drawn a few frames first,
+/// for what is built up over frames (the blend over time, shadows) to settle; then saved to
+/// `path`, and the camera let go. See [`App::shoot_from`].
+pub(crate) struct ShotFrom {
+    path: std::path::PathBuf,
+    frames: u32,
+}
+
+impl Component for ShotFrom {}
+
+/// How many frames a camera made for a picture is drawn before the picture is taken.
+const SETTLING_FRAMES: u32 = 8;
+
+impl App {
+    /// Takes a picture of the scene from `from`, looking at `at`, `width` by `height` pixels,
+    /// and saves it to `path` as a PNG a few frames later: with a camera of its own, so the
+    /// view the window shows is left as it is. Fails in a game that draws nothing.
+    pub fn shoot_from(&mut self, path: impl Into<std::path::PathBuf>, from: glam::Vec3, at: glam::Vec3, (width, height): (u32, u32)) -> Result<Entity, String> {
+        if !self.world.contains_resource::<Gpu>() || !self.world.contains_resource::<ExtraViews>() {
+            return Err("this game draws nothing (it has no renderer), so there is nothing to see".to_owned());
+        }
+        if !(from.is_finite() && at.is_finite()) || from.distance(at) < 1e-4 {
+            return Err("a picture is taken from one place looking at another".to_owned());
+        }
+        let largest = super::graph::LARGEST_TARGET;
+        let size = (width.clamp(16, largest), height.clamp(16, largest));
+        let camera = Camera { active: false, ..Camera::default() };
+        let placed = crate::transform::Transform::from_translation(from).looking_at(at, glam::Vec3::Y);
+        Ok(self.world.spawn((
+            placed,
+            crate::transform::GlobalTransform(placed.matrix()),
+            camera,
+            ViewTarget::new(size.0, size.1),
+            ShotFrom { path: path.into(), frames: SETTLING_FRAMES },
+        )))
+    }
+}
+
+/// Saves the pictures whose cameras have settled, and lets those cameras go. Called once the
+/// extra views are drawn.
+pub(crate) fn take_shots(app: &mut App) {
+    let world = &mut app.world;
+    let waiting: Vec<Entity> = world.query::<(Entity, &ShotFrom)>().iter().map(|(entity, _)| entity).collect();
+    for camera in waiting {
+        let Some(shot) = world.get_mut::<ShotFrom>(camera) else { continue };
+        shot.frames = shot.frames.saturating_sub(1);
+        if shot.frames > 0 {
+            continue;
+        }
+        let path = shot.path.clone();
+        if let (Some(texture), Some(gpu)) = (view_texture(world, camera), world.get_resource::<Gpu>()) {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("picture from a viewpoint") });
+            if let Some(readback) = super::screenshot::copy_to_buffer(gpu, &mut encoder, &texture) {
+                gpu.queue.submit([encoder.finish()]);
+                match super::screenshot::save(gpu, readback, &path) {
+                    Ok(()) => log::info!("saved a picture from a viewpoint to {}", path.display()),
+                    Err(err) => log::error!("failed to save a picture from a viewpoint: {err:#}"),
+                }
+            }
+        }
+        world.despawn(camera);
+    }
+}
+
 /// Draws every camera that has a target of its own. Called once the frame is drawn.
 pub(crate) fn draw(app: &mut App) {
     let world = &mut app.world;
@@ -105,7 +169,11 @@ pub(crate) fn draw(app: &mut App) {
     let wanted: Vec<(Entity, (u32, u32))> = world
         .query::<(Entity, &Camera, &ViewTarget)>()
         .iter()
-        .map(|(entity, _, target)| (entity, (target.width.max(1), target.height.max(1))))
+        .map(|(entity, _, target)| {
+            // No larger than a graphics card takes.
+            let side = |length: u32| length.clamp(1, super::graph::LARGEST_TARGET);
+            (entity, (side(target.width), side(target.height)))
+        })
         .collect();
     let mut views = std::mem::take(&mut world.resource_mut::<ExtraViews>().0);
     views.retain(|camera, _| wanted.iter().any(|(entity, _)| entity == camera));

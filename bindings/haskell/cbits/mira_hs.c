@@ -27,6 +27,11 @@ MIRA_EXPORT uint32_t mira_plugin_abi_version(void) { return MIRA_ABI_VERSION; }
 MIRA_EXPORT uint32_t mira_plugin_flags(void) { return MIRA_PLUGIN_KEEP_LOADED; }
 
 MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *engine, MiraApp *app) {
+    /* An engine older than this header has a shorter table; calling past its end would jump
+     * anywhere. */
+    if (!engine || engine->abi_version != MIRA_ABI_VERSION || engine->size < sizeof(MiraApi)) {
+        return -1;
+    }
     api = engine;
     if (!runtime_started) {
         /* The runtime is shared by every Haskell plugin and every reloaded version (they link
@@ -454,4 +459,14 @@ int64_t mira_hs_file_read(MiraSystem *system, const char *game, size_t game_len,
 
 uint8_t mira_hs_pointer_on_ground(MiraSystem *system, float height, float *out) {
     return api->pointer_on_ground(system, height, out);
+}
+
+int32_t mira_hs_component_set_value(MiraSystem *system, MiraEntity entity, const char *component,
+                                    size_t component_len, const char *json, size_t json_len) {
+    return api->component_set_value(system, entity, component, component_len, json, json_len);
+}
+
+int64_t mira_hs_component_get_value(MiraSystem *system, MiraEntity entity, const char *component,
+                                    size_t component_len, char *out, size_t capacity) {
+    return api->component_get_value(system, entity, component, component_len, out, capacity);
 }

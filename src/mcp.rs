@@ -1,18 +1,27 @@
 //! The Model Context Protocol face of the engine: what lets an AI agent drive a running game
 //! as a developer would, seeing the scene and reading and changing all of its state.
 //!
-//! An MCP client (an agent's host) starts `mira-mcp` and speaks JSON-RPC to it over standard
-//! input and output, one message per line. Every tool is one command of the
-//! [debug connection](crate::remote), which `mira-mcp` reaches over the game's local socket;
-//! `screenshot` also reads the saved frame back and returns it as an image.
+//! The engine serves it itself: a game started with `MIRA_MCP=127.0.0.1:7880` (or
+//! [`App::serve_mcp`](crate::app::App::serve_mcp)), and the engine app always, answer MCP
+//! clients over HTTP at `/mcp` (see [`crate::mcp_http`]). For clients that only start a program
+//! and speak to it over standard input and output, `mira-mcp` does the same as a separate
+//! process and reaches the game over its [debug connection](crate::remote); it can also launch
+//! the game. Every tool is one command of the debug connection; `screenshot` also reads the
+//! saved frame back and returns it as an image.
 //!
 //! This module is the protocol with the transport left out, so it can be tested without
 //! processes or sockets: [`handle_message`] takes a line and a way to ask the game.
 
 use crate::reflect::{json, Value};
 
-/// The protocol revision this speaks.
-const PROTOCOL: &str = "2024-11-05";
+/// The protocol revisions this speaks, newest first. What this serves (tools, text and image
+/// content) is the same in each, so a client is answered in the one it asks for.
+const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Whether this speaks a revision of the protocol.
+pub fn speaks(revision: &str) -> bool {
+    PROTOCOLS.contains(&revision)
+}
 
 /// A tool: a debug command, what it is for, and its arguments as
 /// `name: type: description`, with `?` after the name of an optional one.
@@ -58,7 +67,11 @@ const TOOLS: &[Tool] = &[
     Tool {
         command: "screenshot",
         about: "See the scene: returns the game's next rendered frame as an image. Works while paused. Fails for a game with no window.",
-        arguments: &["width?: integer: how many pixels wide the image should be (default 1024; the frame is scaled down to it, never up)"],
+        arguments: &[
+            "width?: integer: how many pixels wide the image should be (default 1024; the frame is scaled down to it, never up)",
+            "from?: array: to see the scene from somewhere else: where from, as [x, y, z] (with `at`); the game's own view is left as it is",
+            "at?: array: and the point looked at, as [x, y, z]",
+        ],
     },
     Tool {
         command: "describe",
@@ -293,6 +306,24 @@ const TOOLS: &[Tool] = &[
         about: "Saves every entity's registered components, and the registered resources, to a JSON scene file. Returns how many entities were saved.",
         arguments: &["path: string: where to write the file"],
     },
+    Tool {
+        command: "load_scene",
+        about: "Puts a JSON scene file's entities into the world, beside what is there (references among them kept, assets loaded by name). Returns the new entities, and what of the file could not be loaded and why.",
+        arguments: &["path: string: the scene file"],
+    },
+    Tool {
+        command: "spawn_prefab",
+        about: "Places an instance of a prefab (a scene file in the game's asset folder, or one the game named) at a point: built from the prefab the next frame, and rebuilt when its file changes. Returns the instance's entity.",
+        arguments: &[
+            "prefab: string: the prefab's name, as `prefabs/crate.json`",
+            "at?: array: where, as [x, y, z] (default the origin)",
+        ],
+    },
+    Tool {
+        command: "scripts",
+        about: "The game's scripts, as the engine keeps them built: each one's file, whether it builds (or what the compiler said), whether it is being built now; and the plugins loaded, with how many times each has been. After changing a script, wait until it is built again here.",
+        arguments: &[],
+    },
 ];
 
 fn map(fields: Vec<(&str, Value)>) -> Value {
@@ -340,10 +371,12 @@ fn input_schema(tool: &Tool) -> Value {
     ])
 }
 
-fn tool_list() -> Value {
+/// The tools for a game reached this way: `launch` and `log` only where games can be launched.
+fn tool_list(launches: bool) -> Value {
     Value::List(
         TOOLS
             .iter()
+            .filter(|tool| launches || !LAUNCHING.contains(&tool.command))
             .map(|tool| {
                 map(vec![
                     ("name", text(format!("mira_{}", tool.command))),
@@ -365,6 +398,91 @@ fn content(parts: Vec<Value>, failed: bool) -> Value {
 
 fn words(words: impl Into<String>) -> Value {
     map(vec![("type", text("text")), ("text", text(words))])
+}
+
+/// Takes a screenshot as the debug connection does, by asking the game to save its next frame
+/// to a file of this server's choosing, then waiting for the whole file and reading it back
+/// as a PNG no more than `width` pixels wide.
+pub fn screenshot_through_file(game: &mut dyn Game, width: u32) -> Result<Vec<u8>, String> {
+    picture_through_file(game, width, |path| map(vec![("cmd", text("screenshot")), ("path", text(path))]))
+}
+
+/// Asks the game for a picture saved to a file of this server's choosing (`request` says
+/// how, given the file's path), waits for the whole file, and reads it back as a PNG no more
+/// than `width` pixels wide.
+fn picture_through_file(game: &mut dyn Game, width: u32, request: impl Fn(String) -> Value) -> Result<Vec<u8>, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+    static SHOTS: AtomicU64 = AtomicU64::new(0);
+    let folder = crate::private_temp::private_temp("mira-mcp").map_err(|err| format!("no folder for the screenshot: {err}"))?;
+    let path = folder.join(format!(
+        "mira-mcp-{}-{}.png",
+        std::process::id(),
+        SHOTS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&path);
+    game.ask(&request(path.display().to_string()))?;
+    // The game saves the frame after the one it is on; wait for the whole file.
+    let started = Instant::now();
+    let mut last = None;
+    while started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+        let size = std::fs::metadata(&path).ok().map(|meta| meta.len());
+        if size.is_some_and(|size| size > 0) && size == last {
+            let frame = image::open(&path).map_err(|err| format!("can't read the frame: {err}"));
+            let _ = std::fs::remove_file(&path);
+            return shrink(frame?, width);
+        }
+        last = size;
+    }
+    Err("the game didn't draw a frame in ten seconds (is its window hidden or minimised?)".to_owned())
+}
+
+/// As [`screenshot_through_file`], from a viewpoint: the game takes the picture with a camera of
+/// its own at `from` looking at `at` (each [x, y, z]), so its own view stays as it is.
+pub fn screenshot_from_through_file(game: &mut dyn Game, width: u32, from: &Value, at: &Value) -> Result<Vec<u8>, String> {
+    let height = (width * 9 / 16).max(16);
+    picture_through_file(game, width, |path| {
+        map(vec![
+            ("cmd", text("screenshot_from")),
+            ("path", text(path)),
+            ("from", from.clone()),
+            ("at", at.clone()),
+            ("width", Value::Int(i64::from(width))),
+            ("height", Value::Int(i64::from(height))),
+        ])
+    })
+}
+
+/// A full-size frame is megabytes, most of it more detail than whoever asked can use.
+fn shrink(frame: image::DynamicImage, width: u32) -> Result<Vec<u8>, String> {
+    let frame = if frame.width() > width {
+        let height = (frame.height() as u64 * width as u64 / frame.width() as u64).max(1) as u32;
+        frame.resize_exact(width, height, image::imageops::FilterType::Triangle)
+    } else {
+        frame
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    frame
+        .to_rgb8()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|err| format!("can't encode the frame: {err}"))?;
+    Ok(png.into_inner())
+}
+
+/// What happened in the game (an event as the debug connection's `watch` tells it: a failure,
+/// a signal changing, a pause) as an MCP notification: a log message, at the level of error
+/// for a failure and of information for the rest.
+pub fn notification(event: &Value) -> String {
+    let level = match event.field("event") {
+        Some(Value::Text(kind)) if kind == "failure" => "error",
+        _ => "info",
+    };
+    json::to_line(&map(vec![
+        ("jsonrpc", text("2.0")),
+        ("method", text("notifications/message")),
+        ("params", map(vec![("level", text(level)), ("logger", text("mira")), ("data", event.clone())])),
+    ]))
 }
 
 /// Standard base64, for sending an image as text.
@@ -389,7 +507,34 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// How `mira-mcp` reaches the game and the files it writes.
+/// The tools that are about a game this server started.
+const LAUNCHING: &[&str] = &["launch", "log"];
+
+/// The tools that write or read files the game names, run programs, load code or end the game:
+/// an agent working for a person should have their yes before each use of one.
+pub const ASKS_FIRST: &[&str] = &[
+    "launch",
+    "quit",
+    "save_scene",
+    "load_scene",
+    "signals_save",
+    "signals_load",
+    "reload_plugins",
+    "approve",
+];
+
+/// The names of the tools (`mira_status` and so on) an agent may use without asking, for a
+/// server that can (`launches`) or can't start games.
+pub fn tools_used_unasked(launches: bool) -> Vec<String> {
+    TOOLS
+        .iter()
+        .filter(|tool| launches || !LAUNCHING.contains(&tool.command))
+        .filter(|tool| !ASKS_FIRST.contains(&tool.command))
+        .map(|tool| format!("mira_{}", tool.command))
+        .collect()
+}
+
+/// How the server reaches the game and the files it writes.
 pub trait Game {
     /// Sends one debug command (an object with `cmd` and its arguments) and returns what the
     /// game answered under `ok`, or why it refused.
@@ -410,6 +555,10 @@ pub trait Game {
         Err("this server can't launch games".to_owned())
     }
 
+    /// Whether this can start games, and so has `mira_launch` and `mira_log` to offer.
+    fn launches(&self) -> bool {
+        false
+    }
     /// The last `lines` lines the launched game printed.
     fn log(&mut self, _lines: usize) -> Result<String, String> {
         Err("no game was launched from here, so there is no log".to_owned())
@@ -423,6 +572,7 @@ fn call(game: &mut dyn Game, name: &str, arguments: Option<&Value>) -> Value {
     let Some(tool) = name
         .strip_prefix("mira_")
         .and_then(|command| TOOLS.iter().find(|tool| tool.command == command))
+        .filter(|tool| game.launches() || !LAUNCHING.contains(&tool.command))
     else {
         return content(vec![words(format!("there is no tool `{name}`"))], true);
     };
@@ -431,7 +581,17 @@ fn call(game: &mut dyn Game, name: &str, arguments: Option<&Value>) -> Value {
             .and_then(|arguments| arguments.field("width"))
             .and_then(Value::as_f64)
             .map_or(1024, |width| width.clamp(16.0, 8192.0) as u32);
-        return match game.screenshot(width) {
+        // From a viewpoint of the agent's choosing, or as the game shows it.
+        let viewpoint = (
+            arguments.and_then(|arguments| arguments.field("from")),
+            arguments.and_then(|arguments| arguments.field("at")),
+        );
+        let taken = match viewpoint {
+            (Some(from), Some(at)) => screenshot_from_through_file(game, width, from, at),
+            (None, None) => game.screenshot(width),
+            _ => Err("a viewpoint is `from` and `at`, both".to_owned()),
+        };
+        return match taken {
             Ok(png) => content(
                 vec![map(vec![
                     ("type", text("image")),
@@ -604,8 +764,18 @@ pub fn handle_message(line: &str, game: &mut dyn Game) -> Option<String> {
     let params = message.field("params");
     let result = match method {
         "initialize" => map(vec![
-            ("protocolVersion", text(PROTOCOL)),
-            ("capabilities", map(vec![("tools", Value::Map(Vec::new()))])),
+            (
+                "protocolVersion",
+                // The client's own revision if this speaks it; otherwise the newest, and the
+                // client decides whether it can go on.
+                text(match params.and_then(|params| params.field("protocolVersion")) {
+                    Some(Value::Text(asked)) if speaks(asked) => asked.as_str(),
+                    _ => PROTOCOLS[0],
+                }),
+            ),
+            // Logging: what happens in the game (a failure, a signal changing, a pause) is
+            // sent as log messages on the stream a client opens with a GET.
+            ("capabilities", map(vec![("tools", Value::Map(Vec::new())), ("logging", Value::Map(Vec::new()))])),
             (
                 "serverInfo",
                 map(vec![("name", text("mira")), ("version", text(env!("CARGO_PKG_VERSION")))]),
@@ -616,7 +786,9 @@ pub fn handle_message(line: &str, game: &mut dyn Game) -> Option<String> {
             ),
         ]),
         "ping" => Value::Map(Vec::new()),
-        "tools/list" => map(vec![("tools", tool_list())]),
+        // Every level is sent: what is sent is what happened, and there is little of it.
+        "logging/setLevel" => Value::Map(Vec::new()),
+        "tools/list" => map(vec![("tools", tool_list(game.launches()))]),
         "tools/call" => {
             let name = match params.and_then(|params| params.field("name")) {
                 Some(Value::Text(name)) => name.as_str(),
@@ -717,7 +889,11 @@ mod tests {
             "initialize",
             r#"{"protocolVersion": "2024-11-05", "capabilities": {}}"#,
         );
-        assert_eq!(hello.field("protocolVersion"), Some(&text(PROTOCOL)));
+        assert_eq!(hello.field("protocolVersion"), Some(&text("2024-11-05")));
+        let newer = rpc(&mut game, "initialize", r#"{"protocolVersion": "2025-06-18"}"#);
+        assert_eq!(newer.field("protocolVersion"), Some(&text("2025-06-18")));
+        let unknown = rpc(&mut game, "initialize", r#"{"protocolVersion": "1999-01-01"}"#);
+        assert_eq!(unknown.field("protocolVersion"), Some(&text(PROTOCOLS[0])));
         assert!(hello.get_path("capabilities.tools").is_some());
         assert_eq!(hello.get_path("serverInfo.name"), Some(&text("mira")));
         // A notification gets no answer; nor does one this doesn't know.
@@ -737,7 +913,9 @@ mod tests {
         else {
             panic!("a list of tools");
         };
-        assert_eq!(tools.len(), TOOLS.len());
+        // This game can't be launched from here, so the tools for that are not offered.
+        assert_eq!(tools.len(), TOOLS.len() - LAUNCHING.len());
+        assert!(!tools.iter().any(|tool| tool.field("name") == Some(&text("mira_launch"))));
         let set = tools
             .iter()
             .find(|tool| tool.field("name") == Some(&text("mira_set")))

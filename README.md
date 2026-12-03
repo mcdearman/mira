@@ -76,6 +76,11 @@ in `examples/tail_lights/art.rs`, and every sound, the tune with them, is made t
 nothing. A small game made from the engine's parts: keys bound by name, sounds heard from
 where they are, and a folder of the game's own for what it keeps.
 
+The same game is a Meadow script too, every picture and sound in it made in the script:
+[`examples/tail_lights_script/TailLights.mw`](examples/tail_lights_script/TailLights.mw),
+played with `cargo run --bin mira-play -- examples/tail_lights_script`. It keeps its best in
+the same place as the Rust one, and the signal `tail.watch` has it play itself.
+
 ```
 cargo run --release --example napoleonic
 ```

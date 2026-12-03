@@ -16,6 +16,17 @@ impl Screenshot {
     }
 }
 
+/// Whether a format is four bytes of colour a pixel, the only ones screenshots read: and if
+/// so, whether blue comes first.
+fn eight_bit(format: wgpu::TextureFormat) -> Option<bool> {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Bgra8Unorm | F::Bgra8UnormSrgb => Some(true),
+        F::Rgba8Unorm | F::Rgba8UnormSrgb => Some(false),
+        _ => None,
+    }
+}
+
 pub(crate) struct Readback {
     buffer: wgpu::Buffer,
     width: u32,
@@ -30,10 +41,14 @@ pub(crate) fn copy_to_buffer(
     encoder: &mut wgpu::CommandEncoder,
     texture: &wgpu::Texture,
 ) -> Option<Readback> {
-    if !gpu.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+    if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
         log::warn!("screenshots aren't supported on this surface");
         return None;
     }
+    let Some(bgra) = eight_bit(texture.format()) else {
+        log::warn!("screenshots are taken of surfaces of 8-bit colour, and this one is {:?}", texture.format());
+        return None;
+    };
     let (width, height) = (texture.width(), texture.height());
     // Rows in the destination buffer must be padded to a multiple of 256 bytes.
     let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -54,10 +69,6 @@ pub(crate) fn copy_to_buffer(
             },
         },
         texture.size(),
-    );
-    let bgra = matches!(
-        texture.format(),
-        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
     );
     Some(Readback {
         buffer,
@@ -98,4 +109,17 @@ pub(crate) fn save(gpu: &Gpu, readback: Readback, path: &Path) -> anyhow::Result
     };
     image.save(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_eight_bit_colour_is_read() {
+        assert_eq!(eight_bit(wgpu::TextureFormat::Bgra8UnormSrgb), Some(true));
+        assert_eq!(eight_bit(wgpu::TextureFormat::Rgba8Unorm), Some(false));
+        assert_eq!(eight_bit(wgpu::TextureFormat::Rgba16Float), None);
+        assert_eq!(eight_bit(wgpu::TextureFormat::Rgb10a2Unorm), None);
+    }
 }
