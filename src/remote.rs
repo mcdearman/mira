@@ -1282,6 +1282,17 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 .collect();
             Ok(map([("scripts", Value::List(scripts)), ("plugins", Value::List(plugins))]))
         }
+        "script_read" => {
+            // A script's text, by its file's name or its plugin's.
+            let (source, text) = app.script_text(text(request, "script")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("text", Value::Text(text))]))
+        }
+        "script_write" => {
+            // A script written, or a new one made, and built again on the next frame.
+            let name = text(request, "script")?.to_owned();
+            let (source, new) = app.write_script(&name, text(request, "text")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("new", Value::Bool(new))]))
+        }
         "spawn_prefab" => {
             // An instance of a prefab, at a place: built from the prefab's file the next frame.
             let name = text(request, "prefab")?.to_owned();
@@ -1300,6 +1311,14 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 .world
                 .spawn((crate::transform::Transform::from_translation(at), crate::prefab::PrefabInstance::new(name)));
             Ok(Value::Int(entity.to_bits() as i64))
+        }
+        "save_prefab" => {
+            // An entity and what is under it, saved as a prefab to place again.
+            let root = entity(app, request)?;
+            let name = text(request, "name")?.to_owned();
+            let replace = matches!(request.field("replace"), Some(Value::Bool(true)));
+            let (prefab, entities) = crate::prefab::save_prefab(&mut app.world, root, &name, replace)?;
+            Ok(map([("prefab", Value::Text(prefab)), ("entities", Value::Int(entities as i64))]))
         }
         "load_scene" => {
             // A scene file's entities put into the world, beside what is there.
@@ -2100,6 +2119,69 @@ mod tests {
         assert_eq!(news(&app), 0, "the same NaN is no news");
         app.update();
         assert_eq!(news(&app), 0);
+    }
+
+    /// An agent reads and writes the game's scripts by name, and only those: a new one is
+    /// made in the scripts' folder, and a name reaching elsewhere is refused.
+    #[test]
+    fn scripts_are_read_and_written_by_name() {
+        let mut app = app();
+        let folder = std::env::temp_dir().join(format!("mira-remote-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_scripts(&folder).unwrap();
+        let written = ask(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw', 'text': 'use Mira as M'}");
+        assert_eq!(written.field("new"), Some(&Value::Bool(true)));
+        let read = ask(&mut app, "{'cmd': 'script_read', 'script': 'chase'}");
+        assert_eq!(read.field("text"), Some(&Value::Text("use Mira as M".to_owned())));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': '../Chase.mw', 'text': 'x'}").contains(".mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw'}").contains("`text`"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// An agent saves what is in the world as a prefab and places it again; a name that
+    /// would reach out of the prefabs' folder is refused, and one there already is saved
+    /// over only when asked.
+    #[test]
+    fn what_is_in_the_world_is_saved_as_a_prefab() {
+        use crate::prefab::{PrefabInstance, PrefabPlugin, Prefabs};
+        let mut app = app();
+        let root = std::env::temp_dir().join(format!("mira-save-prefab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        app.world.insert_resource(crate::asset_server::AssetServer::new(&root));
+        app.register_type::<crate::transform::Name>().register_type::<crate::transform::Parent>();
+        let cart = app.world.spawn((Transform::from_xyz(1.0, 0.0, 0.0), crate::transform::Name::new("Cart")));
+        app.world.spawn((Transform::from_xyz(0.0, 1.0, 0.0), crate::transform::Name::new("Wheel"), crate::transform::Parent(cart)));
+        app.update();
+        let bits = cart.to_bits();
+        for bad in ["../away", "a/b", "a.json", "", "CON", " x"] {
+            let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': '{bad}'}}"));
+            assert!(why.contains("plain name"), "{bad}: {why}");
+        }
+        assert!(!root.parent().unwrap().join("away.json").exists());
+        let saved = ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart'}}"));
+        assert_eq!(saved.field("prefab"), Some(&Value::Text("prefabs/cart.json".to_owned())));
+        assert_eq!(saved.field("entities"), Some(&Value::Int(2)));
+        assert!(root.join("prefabs").join("cart.json").exists());
+        let again = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart'}}"));
+        assert!(again.contains("replace"), "{again}");
+        ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart', 'replace': true}}"));
+
+        // Placed again, it is built from the file: the cart and its wheel.
+        app.add_plugins(PrefabPlugin);
+        assert!(app.world.contains_resource::<Prefabs>());
+        let placed = ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/cart.json', 'at': [5, 0, 0]}");
+        let instance = Entity::from_bits(placed.as_f64().unwrap() as u64);
+        assert!(app.world.get::<PrefabInstance>(instance).is_some());
+        let names = |app: &mut App| app.world.query::<&crate::transform::Name>().iter().filter(|name| name.0 == "Wheel").count();
+        let before = names(&mut app);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(names(&mut app), before + 1, "the wheel came with it");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// An agent puts a scene file into the world, places a prefab, and reads how the game's

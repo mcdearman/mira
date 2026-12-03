@@ -307,6 +307,15 @@ const TOOLS: &[Tool] = &[
         arguments: &["path: string: where to write the file"],
     },
     Tool {
+        command: "save_prefab",
+        about: "Saves an entity, with everything under it, as a prefab in the game's asset folder (`prefabs/<name>.json`), to be placed again with `mira_spawn_prefab`. Returns the prefab's name and how many entities it holds.",
+        arguments: &[
+            "entity: integer: the entity at the top of what to save",
+            "name: string: the prefab's name: letters, digits, dashes, underscores and spaces",
+            "replace?: boolean: save over a prefab of that name already there (default false)",
+        ],
+    },
+    Tool {
         command: "load_scene",
         about: "Puts a JSON scene file's entities into the world, beside what is there (references among them kept, assets loaded by name). Returns the new entities, and what of the file could not be loaded and why.",
         arguments: &["path: string: the scene file"],
@@ -323,6 +332,19 @@ const TOOLS: &[Tool] = &[
         command: "scripts",
         about: "The game's scripts, as the engine keeps them built: each one's file, whether it builds (or what the compiler said), whether it is being built now; and the plugins loaded, with how many times each has been. After changing a script, wait until it is built again here.",
         arguments: &[],
+    },
+    Tool {
+        command: "script_read",
+        about: "The text of one of the game's scripts (those `mira_scripts` lists), and where its file is.",
+        arguments: &["script: string: the script's file name, as `Greens.mw`, or its plugin's name, as `greens`"],
+    },
+    Tool {
+        command: "script_write",
+        about: "Writes one of the game's scripts with new text, or makes a new one beside them (a plain file name ending `.mw` for Meadow or `.hs` for Haskell). It is built again on the next frame and taken up while the game runs once it builds; until then the game goes on with what last did. Wait in `mira_scripts` to see it build, or what the compiler said. Returns the file written and whether the script is new.",
+        arguments: &[
+            "script: string: the script's file name, as `Greens.mw` (or its plugin's name, for one that exists)",
+            "text: string: the whole script",
+        ],
     },
 ];
 
@@ -517,9 +539,11 @@ pub const ASKS_FIRST: &[&str] = &[
     "quit",
     "save_scene",
     "load_scene",
+    "save_prefab",
     "signals_save",
     "signals_load",
     "reload_plugins",
+    "script_write",
     "approve",
 ];
 

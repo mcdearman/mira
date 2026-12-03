@@ -192,6 +192,8 @@ pub struct NativePlugins {
     plugins: Vec<Loaded>,
     /// The scripts the engine builds itself, and keeps built.
     scripts: Vec<scripts::Script>,
+    /// The folders scripts were loaded from, where a new one is written.
+    script_folders: Vec<PathBuf>,
     /// Each plugin's state blocks, by its name and theirs.
     states: HashMap<(String, String), StateBlock>,
     last_check: Option<Instant>,
@@ -222,6 +224,7 @@ impl Default for NativePlugins {
         Self {
             plugins: Vec::new(),
             scripts: Vec::new(),
+            script_folders: Vec::new(),
             states: HashMap::new(),
             last_check: None,
             check_interval: Duration::from_millis(200),
