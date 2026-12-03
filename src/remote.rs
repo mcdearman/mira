@@ -1276,6 +1276,17 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 .collect();
             Ok(map([("scripts", Value::List(scripts)), ("plugins", Value::List(plugins))]))
         }
+        "script_read" => {
+            // A script's text, by its file's name or its plugin's.
+            let (source, text) = app.script_text(text(request, "script")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("text", Value::Text(text))]))
+        }
+        "script_write" => {
+            // A script written, or a new one made, and built again on the next frame.
+            let name = text(request, "script")?.to_owned();
+            let (source, new) = app.write_script(&name, text(request, "text")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("new", Value::Bool(new))]))
+        }
         "spawn_prefab" => {
             // An instance of a prefab, at a place: built from the prefab's file the next frame.
             let name = text(request, "prefab")?.to_owned();
@@ -2073,6 +2084,25 @@ mod tests {
         assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5, 5], 'at': [0, 0, 0]}").contains("draws nothing"));
         assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5], 'at': [0, 0, 0]}").contains("three numbers"));
         assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'at': [0, 0, 0]}").contains("`from`"));
+    }
+
+    /// An agent reads and writes the game's scripts by name, and only those: a new one is
+    /// made in the scripts' folder, and a name reaching elsewhere is refused.
+    #[test]
+    fn scripts_are_read_and_written_by_name() {
+        let mut app = app();
+        let folder = std::env::temp_dir().join(format!("mira-remote-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_scripts(&folder).unwrap();
+        let written = ask(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw', 'text': 'use Mira as M'}");
+        assert_eq!(written.field("new"), Some(&Value::Bool(true)));
+        let read = ask(&mut app, "{'cmd': 'script_read', 'script': 'chase'}");
+        assert_eq!(read.field("text"), Some(&Value::Text("use Mira as M".to_owned())));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': '../Chase.mw', 'text': 'x'}").contains(".mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw'}").contains("`text`"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// An agent puts a scene file into the world, places a prefab, and reads how the game's

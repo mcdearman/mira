@@ -68,7 +68,7 @@ Anyone who can reach the server can change the game, so:
   engine app always gives its game a token, and tells it only to its agent.
 - The engine app's agent may use the tools that look at and play the game without asking;
   those that write or read files the game names, load code or end the game (`mira_save_scene`,
-  `mira_signals_save`, `mira_signals_load`, `mira_load_scene`, `mira_reload_plugins`, `mira_quit`) are put to the
+  `mira_signals_save`, `mira_signals_load`, `mira_load_scene`, `mira_script_write`, `mira_reload_plugins`, `mira_quit`) are put to the
   person at the app first, like any change to a file.
 
 ## The tools
@@ -96,6 +96,7 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 | `mira_reload_plugins`, `mira_save_scene`, `mira_load_scene` | code and data: a scene file saved, or put into the world beside what is there |
 | `mira_spawn_prefab` | a prefab placed at a point, built from its file and rebuilt when it changes |
 | `mira_scripts` | the game's scripts as the engine keeps them built: which build, what the compiler said of those that don't, which are being built now; and the plugins loaded. An agent that has changed a script waits here for it to be built again |
+| `mira_script_read`, `mira_script_write` | **changing the game itself**: a script's text, by its file's name or its plugin's; and a script written, or a new one made beside the others, built while the game runs and taken up once it builds. Only the game's own scripts are read or written, and a new one only in their folder |
 
 A command the game refuses comes back as a tool result marked as an error, with the reason in
 words, so the agent can read it and try something else.

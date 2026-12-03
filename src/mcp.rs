@@ -324,6 +324,19 @@ const TOOLS: &[Tool] = &[
         about: "The game's scripts, as the engine keeps them built: each one's file, whether it builds (or what the compiler said), whether it is being built now; and the plugins loaded, with how many times each has been. After changing a script, wait until it is built again here.",
         arguments: &[],
     },
+    Tool {
+        command: "script_read",
+        about: "The text of one of the game's scripts (those `mira_scripts` lists), and where its file is.",
+        arguments: &["script: string: the script's file name, as `Greens.mw`, or its plugin's name, as `greens`"],
+    },
+    Tool {
+        command: "script_write",
+        about: "Writes one of the game's scripts with new text, or makes a new one beside them (a plain file name ending `.mw` for Meadow or `.hs` for Haskell). It is built again on the next frame and taken up while the game runs once it builds; until then the game goes on with what last did. Wait in `mira_scripts` to see it build, or what the compiler said. Returns the file written and whether the script is new.",
+        arguments: &[
+            "script: string: the script's file name, as `Greens.mw` (or its plugin's name, for one that exists)",
+            "text: string: the whole script",
+        ],
+    },
 ];
 
 fn map(fields: Vec<(&str, Value)>) -> Value {
@@ -520,6 +533,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "signals_save",
     "signals_load",
     "reload_plugins",
+    "script_write",
     "approve",
 ];
 

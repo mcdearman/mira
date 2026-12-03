@@ -2071,7 +2071,7 @@ unsafe extern "C" fn action_value(system: *mut MiraSystem, axis: *const u8, len:
 
 /// A name a file can have on every system: letters, digits and `-_. `, not `.` or `..`,
 /// not beginning or ending with a dot or a space, and none that Windows keeps for devices.
-fn plain_file_name(name: &str) -> bool {
+pub(super) fn plain_file_name(name: &str) -> bool {
     let fine = !name.is_empty()
         && name.len() <= 128
         && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
