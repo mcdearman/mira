@@ -220,6 +220,12 @@ pub struct SignalChanged {
     pub value: Signal,
 }
 
+/// Where every signal stood at a moment: each one's value, what its timer had run, and what
+/// a fact or a constant was told to be. Taken with [`Signals::now`], gone back to with
+/// [`Signals::go_back_to`]; the rules themselves are not part of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignalsAt(Vec<(String, Signal, f64, Option<Signal>)>);
+
 /// Every signal. A resource.
 #[derive(Default)]
 pub struct Signals {
@@ -319,6 +325,50 @@ impl Signals {
             Some(&index) if matches!(self.nodes[index].kind, Kind::Fact(_)) => self.nodes[index].kind = Kind::Fact(value),
             _ => self.put(name, Kind::Fact(value), Vec::new()),
         }
+    }
+
+    /// Where every signal stands now, to go back to.
+    pub fn now(&self) -> SignalsAt {
+        SignalsAt(
+            self.nodes
+                .iter()
+                .map(|node| {
+                    let told = match &node.kind {
+                        Kind::Fact(value) | Kind::Op(Op::Constant(value)) => Some(*value),
+                        _ => None,
+                    };
+                    (node.name.clone(), node.value, node.seconds, told)
+                })
+                .collect(),
+        )
+    }
+
+    /// Goes back to where the signals stood at `at`: each one's value and timer, and each
+    /// fact and constant as it was told then. Facts and constants told first since are
+    /// taken away; rules made since are left, as rules are not part of a moment.
+    pub fn go_back_to(&mut self, at: &SignalsAt) {
+        let then: HashMap<&str, (Signal, f64, Option<Signal>)> = at.0.iter().map(|(name, value, seconds, told)| (name.as_str(), (*value, *seconds, *told))).collect();
+        let told_since: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|node| !then.contains_key(node.name.as_str()) && matches!(node.kind, Kind::Fact(_) | Kind::Op(Op::Constant(_))))
+            .map(|node| node.name.clone())
+            .collect();
+        for name in told_since {
+            self.remove(&name);
+        }
+        for node in &mut self.nodes {
+            let Some(&(value, seconds, told)) = then.get(node.name.as_str()) else { continue };
+            node.value = value;
+            node.seconds = seconds;
+            node.changed = false;
+            node.flipped = false;
+            match (&mut node.kind, told) {
+                (Kind::Fact(now), Some(told)) | (Kind::Op(Op::Constant(now)), Some(told)) => *now = told,
+                _ => {}
+            }
+        }
+        self.changes.clear();
     }
 
     /// What a fact was last told to be, if the named signal is one.
@@ -979,6 +1029,33 @@ mod tests {
     use glam::Vec3;
 
     use super::*;
+
+    /// Going back to a moment puts back values, timers, facts and constants as they were,
+    /// and takes away those told first since; rules made since stay.
+    #[test]
+    fn the_signals_go_back_to_a_moment() {
+        let mut signals = Signals::default();
+        let mut world = World::new();
+        signals.set("speed", 1.0);
+        signals.set_fact("door.open", false);
+        signals.update(&mut world, 0.1);
+        let then = signals.now();
+        signals.set("speed", 5.0);
+        signals.set_fact("door.open", true);
+        signals.set_fact("found.key", true);
+        signals.set("score", 10.0);
+        signals.define("fast", Op::Compare(Compare::Greater), ["speed".to_owned(), "two".to_owned()]);
+        signals.update(&mut world, 0.1);
+        signals.go_back_to(&then);
+        assert_eq!(signals.constant("speed"), Some(Signal::Number(1.0)));
+        assert_eq!(signals.get("speed"), Some(Signal::Number(1.0)));
+        assert_eq!(signals.fact("door.open"), Some(Signal::Bool(false)));
+        assert_eq!(signals.get("found.key"), None);
+        assert_eq!(signals.get("score"), None);
+        assert!(signals.op("fast").is_some(), "a rule made since stays");
+        signals.update(&mut world, 0.1);
+        assert_eq!(signals.number("speed"), 1.0);
+    }
     use crate::{
         ecs::{Component, Entity, EventReader, Query, ResMut},
         time::TimePlugin,

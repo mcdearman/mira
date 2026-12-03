@@ -95,7 +95,13 @@ impl Known {
                 .iter()
                 .find(|(known, _)| known == name)
                 .map(|(_, v)| *v);
-            if before != Some(*value) {
+            // The same, whatever it is: a number that is no number (NaN) is not news again
+            // every frame.
+            let same = |a: Signal, b: Signal| match (a, b) {
+                (Signal::Number(a), Signal::Number(b)) => a == b || (a.is_nan() && b.is_nan()),
+                (a, b) => a == b,
+            };
+            if !before.is_some_and(|before| same(before, *value)) {
                 let value = match value {
                     Signal::Bool(b) => Value::Bool(*b),
                     Signal::Number(n) => Value::Float(*n),
@@ -2073,6 +2079,27 @@ mod tests {
         assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5, 5], 'at': [0, 0, 0]}").contains("draws nothing"));
         assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5], 'at': [0, 0, 0]}").contains("three numbers"));
         assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'at': [0, 0, 0]}").contains("`from`"));
+    }
+
+    /// A signal that is no number (NaN) is told of once, not again every frame.
+    #[test]
+    fn a_signal_that_is_no_number_is_news_once() {
+        let mut app = app();
+        app.world.resource_mut::<Signals>().set("speed", f64::NAN);
+        app.update();
+        let mut known = Known::of(&app);
+        // News of the speed only: the test's game has signals of its own.
+        let mut news = move |app: &App| known.news(app).into_iter().filter(|event| event.field("name") == Some(&Value::Text("speed".to_owned()))).count();
+        app.world.resource_mut::<Signals>().set("speed", 1.0);
+        app.update();
+        assert_eq!(news(&app), 1, "a change is news");
+        app.world.resource_mut::<Signals>().set("speed", f64::NAN);
+        app.update();
+        assert_eq!(news(&app), 1, "and back");
+        app.update();
+        assert_eq!(news(&app), 0, "the same NaN is no news");
+        app.update();
+        assert_eq!(news(&app), 0);
     }
 
     /// An agent puts a scene file into the world, places a prefab, and reads how the game's

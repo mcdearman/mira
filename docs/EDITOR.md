@@ -182,9 +182,13 @@ Unity or Unreal; pressed again, it stops it and has the scene back as it was. Wh
 game made while it played is gone, whatever it changed is as it was, and whatever it took
 away is back, with the entities it was edited as. What was changed by hand while the game
 played goes with the rest, and is not left to undo: playing is for trying things, and
-editing is done with the game stopped. The pause and step buttons work within a play as
+editing is done with the game stopped. What there was to undo and redo when play began is
+there again, whatever was undone while playing. Saving while playing saves the scene as it
+was edited, not as the game has made it. The pause and step buttons work within a play as
 outside one. What the scene holds is what [scenes](SCENES.md) save: every registered
-component and setting.
+component and setting. The [signals](SIGNALS.md) go back too: each one's value and timer,
+and the facts and values the game told them, those told first while playing taken away.
+What a plugin keeps to itself (its own state blocks) stays as the play left it.
 
 ## The game inside another program
 

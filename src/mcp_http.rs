@@ -27,7 +27,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -58,12 +58,17 @@ pub(crate) struct Asked {
 pub(crate) struct McpEndpoint {
     asks: mpsc::Receiver<Asked>,
     /// Streams opened by clients to be told what happens, waiting to be taken up.
-    streams: mpsc::Receiver<mpsc::Sender<String>>,
+    streams: mpsc::Receiver<Stream>,
     /// The streams being told, each with what it has been told of so far.
-    watching: Vec<(crate::remote::Known, mpsc::Sender<String>)>,
+    watching: Vec<(crate::remote::Known, Stream)>,
     address: SocketAddr,
     stop: Arc<AtomicBool>,
 }
+
+/// A stream of what happens, as the game holds it: where to send each event, and whether the
+/// client has gone (said as soon as it is seen, so that the game stops working out news for
+/// a stream nobody reads, however quiet the game is).
+type Stream = (mpsc::Sender<String>, Arc<AtomicBool>);
 
 impl Drop for McpEndpoint {
     fn drop(&mut self) {
@@ -109,7 +114,7 @@ impl McpEndpoint {
     }
 }
 
-fn listen(listener: TcpListener, asks: mpsc::Sender<Asked>, streams: mpsc::Sender<mpsc::Sender<String>>, stop: Arc<AtomicBool>, rules: Rules) {
+fn listen(listener: TcpListener, asks: mpsc::Sender<Asked>, streams: mpsc::Sender<Stream>, stop: Arc<AtomicBool>, rules: Rules) {
     let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
@@ -253,7 +258,7 @@ fn send(stream: &mut TcpStream, answer: &Answer, closes: bool) -> std::io::Resul
 }
 
 /// Serves one connection until it closes, idles, or sends something this can't read.
-fn serve(mut stream: TcpStream, asks: mpsc::Sender<Asked>, streams: mpsc::Sender<mpsc::Sender<String>>, rules: &Rules) {
+fn serve(mut stream: TcpStream, asks: mpsc::Sender<Asked>, streams: mpsc::Sender<Stream>, rules: &Rules) {
     let _ = stream.set_read_timeout(Some(IDLE));
     let _ = stream.set_write_timeout(Some(IDLE));
     let _ = stream.set_nodelay(true);
@@ -286,27 +291,63 @@ const EVENT_STREAM: &str = "text/event-stream";
 /// How often a stream with nothing to say says it is still there.
 const STILL_HERE: Duration = Duration::from_secs(15);
 
+/// How often a quiet stream looks to see whether its client has gone.
+const STILL_THERE: Duration = Duration::from_millis(500);
+
 /// Keeps a stream of server-sent events open and sends it what happens in the game, until
 /// the client goes.
-fn tell(mut stream: TcpStream, streams: &mpsc::Sender<mpsc::Sender<String>>) {
+fn tell(mut stream: TcpStream, streams: &mpsc::Sender<Stream>) {
+    /// Says the client has gone, however the stream ends.
+    struct Gone(Arc<AtomicBool>);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {EVENT_STREAM}\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n");
     if stream.write_all(head.as_bytes()).and_then(|()| stream.flush()).is_err() {
         return;
     }
     let (told, news) = mpsc::channel();
-    if streams.send(told).is_err() {
+    let gone = Gone(Arc::new(AtomicBool::new(false)));
+    if streams.send((told, gone.0.clone())).is_err() {
         return;
     }
+    let mut last_said = Instant::now();
     loop {
-        let said = match news.recv_timeout(STILL_HERE) {
+        let said = match news.recv_timeout(STILL_THERE) {
             Ok(line) => format!("event: message\ndata: {line}\n\n"),
-            Err(mpsc::RecvTimeoutError::Timeout) => ": still here\n\n".to_owned(),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // The client says nothing more on a stream; the connection read as ended is
+                // the client gone.
+                if has_hung_up(&stream) {
+                    return;
+                }
+                if last_said.elapsed() < STILL_HERE {
+                    continue;
+                }
+                ": still here\n\n".to_owned()
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
         if stream.write_all(said.as_bytes()).and_then(|()| stream.flush()).is_err() {
             return;
         }
+        last_said = Instant::now();
     }
+}
+
+/// Whether the other end of a connection that is only written to has closed it.
+fn has_hung_up(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let ended = match stream.peek(&mut [0u8; 1]) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(err) => err.kind() != std::io::ErrorKind::WouldBlock,
+    };
+    ended || stream.set_nonblocking(false).is_err()
 }
 
 /// Hangs up after a refusal without throwing the refusal away: closing with what the client
@@ -628,8 +669,8 @@ impl App {
         while let Ok(stream) = endpoint.streams.try_recv() {
             endpoint.watching.push((crate::remote::Known::of(self), stream));
         }
-        endpoint.watching.retain_mut(|(known, stream)| {
-            known.news(self).iter().all(|event| stream.send(crate::mcp::notification(event)).is_ok())
+        endpoint.watching.retain_mut(|(known, (stream, gone))| {
+            !gone.load(Ordering::SeqCst) && known.news(self).iter().all(|event| stream.send(crate::mcp::notification(event)).is_ok())
         });
         self.mcp = Some(endpoint);
     }
@@ -813,6 +854,41 @@ mod tests {
         assert_eq!(message.get_path("params.data.event"), Some(&Value::Text("signal".into())));
         app.world.resource_mut::<crate::live::Live>().pause();
         wait_for(&mut app, "paused", &mut lines);
+    }
+
+    /// Streams whose clients have gone are let go even while nothing happens in the game,
+    /// rather than each frame working out news for every one ever opened.
+    #[test]
+    fn streams_whose_clients_have_gone_are_let_go() {
+        let mut app = game();
+        let address = app.serve_mcp("127.0.0.1:0").unwrap();
+        let watching = |app: &App| app.mcp.as_ref().unwrap().watching.len();
+        let open = || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n").unwrap();
+            stream
+        };
+        let kept = open();
+        let mut gone: Vec<TcpStream> = (0..10).map(|_| open()).collect();
+        let began = Instant::now();
+        while watching(&app) < 11 {
+            assert!(began.elapsed() < Duration::from_secs(20), "the streams were never taken up: {}", watching(&app));
+            app.update();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        gone.clear();
+        let began = Instant::now();
+        while watching(&app) > 1 {
+            assert!(began.elapsed() < Duration::from_secs(20), "streams nobody reads are still told: {}", watching(&app));
+            app.update();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The one still open is still told.
+        for _ in 0..20 {
+            app.update();
+        }
+        assert_eq!(watching(&app), 1);
+        drop(kept);
     }
 
     #[test]
