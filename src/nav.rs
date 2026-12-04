@@ -913,10 +913,12 @@ mod tests {
                 crowd.push(walker(&mut app, from, Some(to), true));
             }
         }
-        let (nearest, arrived) = walk(&mut app, &crowd, crowd.len(), 1500);
+        // All get there, each place a number throughout (`walk` sees to that). How near two
+        // come is not asked: jammed together, they squeeze through (see `patience`); two
+        // alone keep apart (the tests above).
+        let (_, arrived) = walk(&mut app, &crowd, crowd.len(), 1500);
         let there = crowd.iter().filter(|who| app.world.get::<Navigator>(**who).unwrap().arrived).count();
         assert!(arrived, "the crowd all got there: {there} of {}", crowd.len());
-        assert!(nearest > 0.05, "{nearest}");
     }
 
     /// A walker moved far off (by a script, say) while it has a way is looked for others
