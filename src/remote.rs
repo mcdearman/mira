@@ -1221,6 +1221,19 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             app.shoot_from(path.clone(), from, at, (size("width", 1280), size("height", 720)))?;
             Ok(map([("path", Value::Text(path))]))
         }
+        "changes" => {
+            // What changed since a mark (or, with none, a mark for how things are now).
+            let since = match request.field("since") {
+                None | Some(Value::Null) => None,
+                Some(mark) => Some(mark.as_f64().filter(|mark| *mark >= 0.0 && mark.fract() == 0.0).ok_or("`since` is a mark, as a `changes` answer gave")? as u64),
+            };
+            let limit = match request.field("limit") {
+                None | Some(Value::Null) => None,
+                Some(limit) => Some(limit.as_f64().filter(|limit| *limit >= 0.0).ok_or("`limit` is how many changes, at most")? as usize),
+            };
+            let values = !matches!(request.field("values"), Some(Value::Bool(false)));
+            crate::changes::changes(app, since, limit, values)
+        }
         "entities" => {
             // Entities by what they have, optionally only those with one component.
             let with = match request.field("with") {
@@ -1971,6 +1984,104 @@ mod tests {
         );
         let answer = json::parse(&respond(&mut app, r#"{"id": 12, "cmd": "status"}"#)).unwrap();
         assert_eq!(answer.field("id"), Some(&Value::Int(12)));
+    }
+
+    /// What changed since a mark: entities spawned and despawned, components added, removed
+    /// and changed (with what each is now), resources changed; each told once, from the mark
+    /// asked about, with only so many at a time and a mark too old to be kept refused.
+    #[test]
+    fn what_changed_since_a_mark_is_told() {
+        let mut app = app();
+        let still = app.world.spawn(Transform::from_xyz(0.0, 0.0, 0.0));
+        let moved = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+        let gone = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+        app.world.insert_resource(crate::render::Fog::default());
+        app.update();
+        let first = ask(&mut app, "{'cmd': 'changes'}");
+        let mark = first.field("mark").and_then(Value::as_f64).unwrap();
+        assert!(first.field("entities").and_then(Value::as_f64).unwrap() >= 3.0);
+        // Nothing done: nothing told.
+        let quiet = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}"));
+        for list in ["spawned", "despawned", "added", "removed", "changed"] {
+            assert_eq!(quiet.field(list), Some(&Value::List(Vec::new())), "{list}: {quiet:?}");
+        }
+        // Followed on from the mark that answer gave (the one asked from gave way to it).
+        let mark = quiet.field("mark").and_then(Value::as_f64).unwrap();
+        app.world.get_mut::<Transform>(moved).unwrap().translation.y = 5.0;
+        app.world.despawn(gone);
+        let new = app.world.spawn(Transform::from_xyz(9.0, 0.0, 0.0));
+        app.world.insert(still, RigidBody::kinematic());
+        let density = app.world.resource::<crate::render::Fog>().density;
+        app.world.resource_mut::<crate::render::Fog>().density = density + 0.125;
+        let told = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}"));
+        let has = |list: &str, entity: Entity, component: Option<&str>| match told.field(list) {
+            Some(Value::List(items)) => items.iter().any(|item| {
+                item.field("entity") == Some(&Value::Int(entity.to_bits() as i64)) && component.is_none_or(|name| item.field("component") == Some(&Value::Text(name.to_owned())))
+            }),
+            _ => false,
+        };
+        assert!(has("changed", moved, Some("mira.Transform")), "{told:?}");
+        let value = match told.field("changed") {
+            Some(Value::List(items)) => items.iter().find(|item| item.field("entity") == Some(&Value::Int(moved.to_bits() as i64))).and_then(|item| item.get_path("value.translation.1")).and_then(Value::as_f64),
+            _ => None,
+        };
+        assert_eq!(value, Some(5.0), "with what it is now");
+        assert!(has("spawned", new, None));
+        assert!(has("added", still, Some("mira.RigidBody")));
+        assert!(!has("changed", still, Some("mira.Transform")), "what didn't change isn't told");
+        assert!(matches!(told.field("despawned"), Some(Value::List(gone_list)) if gone_list.contains(&Value::Int(gone.to_bits() as i64))));
+        assert!(matches!(told.field("resources"), Some(Value::List(resources)) if resources.iter().any(|resource| resource.field("name") == Some(&Value::Text("mira.Fog".into())))));
+        // From the new mark, none of that again; the mark asked from gave way to it.
+        let next = told.field("mark").and_then(Value::as_f64).unwrap();
+        assert!(refused(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}")).contains("no mark"));
+        let after = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {next}, 'values': false, 'limit': null}}"));
+        assert_eq!(after.field("changed"), Some(&Value::List(Vec::new())));
+        // Only so many told at once, with how many more.
+        let base = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        for at in 0..4 {
+            app.world.spawn(Transform::from_xyz(at as f32, 1.0, 0.0));
+        }
+        let some = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {base}, 'limit': 1}}"));
+        assert_eq!(some.field("more"), Some(&Value::Int(3)), "{some:?}");
+        // One asker following the game, however often, holds one mark: another's stays.
+        let theirs = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        let mut mine = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        for _ in 0..3 * crate::changes::MOST_MARKS {
+            mine = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mine}}}")).field("mark").and_then(Value::as_f64).unwrap();
+        }
+        ask(&mut app, &format!("{{'cmd': 'changes', 'since': {theirs}}}"));
+        // Marks past the last kept are gone.
+        for _ in 0..crate::changes::MOST_MARKS {
+            ask(&mut app, "{'cmd': 'changes'}");
+        }
+        assert!(refused(&mut app, &format!("{{'cmd': 'changes', 'since': {mine}}}")).contains("no mark"));
+        assert!(refused(&mut app, "{'cmd': 'changes', 'since': -1}").contains("mark"));
+        assert!(refused(&mut app, "{'cmd': 'changes', 'limit': 'many'}").contains("limit"));
+    }
+
+    /// An entity that only loses (or gains) what can be told of it is not despawned (or
+    /// spawned); a resource taken away is told of.
+    #[test]
+    fn what_is_told_of_an_entity_alive_throughout_and_a_resource_taken_away() {
+        let mut app = app();
+        let bare = app.world.spawn(RigidBody::kinematic());
+        let empty = app.world.spawn_empty();
+        app.world.insert_resource(crate::render::Fog::default());
+        let mark = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        app.world.remove::<RigidBody>(bare);
+        app.world.insert(empty, RigidBody::kinematic());
+        app.world.remove_resource::<crate::render::Fog>();
+        let told = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}"));
+        let id = |e: Entity| Value::Int(e.to_bits() as i64);
+        let list = |name: &str| match told.field(name) {
+            Some(Value::List(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        assert!(!list("despawned").contains(&id(bare)), "still alive: {told:?}");
+        assert!(list("removed").iter().any(|item| item.field("entity") == Some(&id(bare))), "{told:?}");
+        assert!(!list("spawned").iter().any(|item| item.field("entity") == Some(&id(empty))), "it was there before: {told:?}");
+        assert!(list("added").iter().any(|item| item.field("entity") == Some(&id(empty))), "{told:?}");
+        assert!(list("resources").iter().any(|item| item.field("name") == Some(&Value::Text("mira.Fog".into())) && item.field("removed") == Some(&Value::Bool(true))), "{told:?}");
     }
 
     /// Two fingers played in at once pinch, and are bound as any finger is.

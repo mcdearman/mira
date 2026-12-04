@@ -185,7 +185,10 @@ game's state, change it, and control time and code. The means is the Model Conte
       bounds, colliders, the signal graph); loading a scene
 - [x] The scene in words: where the camera is and what there is, on screen first and nearest
       first (`describe`), for when an image is more than is needed
-- [ ] What changed since last asked; sizes and what hides what
+- [x] What changed since last asked: `changes`, from a mark to now (entities spawned and
+      despawned, components added, removed and changed, resources), for agents too
+      (`mira_changes`)
+- [ ] Sizes and what hides what
 - [x] The schema of every registered type, so an agent knows what it may read and write and
       in what shape
 - [x] A report of state that is not reflected, and so invisible (`unregistered`)
