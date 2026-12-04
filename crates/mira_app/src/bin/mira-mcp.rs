@@ -45,11 +45,14 @@ fn say(out: &Out, line: &str) -> bool {
 /// it again whenever it is started again, until `out` can't be written.
 fn watch(address: String, out: Out, begun: Arc<AtomicBool>) {
     loop {
-        if let Ok(mut stream) = TcpStream::connect(&address) {
-            let asked = stream.write_all(b"{\"cmd\": \"watch\"}\n").is_ok();
-            let mut lines = BufReader::new(stream);
+        // Watched until the game goes.
+        if let Some(mut lines) = TcpStream::connect(&address)
+            .ok()
+            .filter(|mut stream| stream.write_all(b"{\"cmd\": \"watch\"}\n").is_ok())
+            .map(BufReader::new)
+        {
             let mut line = String::new();
-            while asked {
+            loop {
                 line.clear();
                 match lines.read_line(&mut line) {
                     Ok(0) | Err(_) => break,

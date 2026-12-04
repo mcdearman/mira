@@ -59,7 +59,7 @@ fn what_happens_in_the_game_is_told_on_standard_output() {
     let mut seen = Vec::new();
     while began.elapsed() < std::time::Duration::from_secs(60) && told.is_none() {
         // The game runs, and a signal changes now and then, until it is heard of.
-        let flip = (began.elapsed().as_millis() / 300) % 2 == 0;
+        let flip = (began.elapsed().as_millis() / 300).is_multiple_of(2);
         app.world.resource_mut::<Signals>().set("lamp", flip);
         app.update();
         while let Ok(line) = lines.try_recv() {
@@ -72,6 +72,7 @@ fn what_happens_in_the_game_is_told_on_standard_output() {
     }
     drop(input);
     let _ = server.kill();
+    let _ = server.wait();
     let told = told.unwrap_or_else(|| panic!("nothing told; heard {seen:?}"));
     assert!(told.contains(r#""event": "signal""#) || told.contains(r#""event":"signal""#), "{told}");
     assert!(seen[0].contains(r#""id": 1"#) || seen[0].contains(r#""id":1"#), "the answer to beginning comes first: {seen:?}");
