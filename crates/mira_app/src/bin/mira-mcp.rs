@@ -118,6 +118,16 @@ impl Remote {
     /// Stops the game this server launched, if it is still going.
     fn stop_child(&mut self) {
         if let Some((mut child, _)) = self.child.take() {
+            // On Windows the shell's `exec` starts the game as a process of its own under the
+            // shell, which stopping the shell would leave running: the whole tree is stopped.
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -392,6 +402,47 @@ mod tests {
         assert!(!run_until(&mut app, &kept, Duration::from_secs(2), |told| told.contains("lamp")), "{}", kept.text());
         remote.set_log_level(0);
         assert!(run_until(&mut app, &kept, Duration::from_secs(30), |told| told.contains("lamp")));
+    }
+
+    /// A game stopped is stopped, not only the shell that started it: on Windows the shell's
+    /// `exec` leaves the game a process of its own beneath it.
+    #[cfg(windows)]
+    #[test]
+    fn a_game_stopped_is_stopped_and_not_only_its_shell() {
+        let folder = std::env::temp_dir().join(format!("mira-mcp-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let said = folder.join("pid.txt");
+        let _ = std::fs::remove_file(&said);
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exec powershell -NoProfile -Command '[IO.File]::WriteAllText(\"pid.txt\", $PID); Start-Sleep 120'")
+            .current_dir(&folder)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&said).ok().and_then(|text| text.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "the game never started");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let running = |pid: u32| {
+            let listed = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+            String::from_utf8_lossy(&listed.stdout).contains(&pid.to_string())
+        };
+        assert!(running(pid));
+        let mut remote = Remote { address: String::new(), watching: Arc::default(), child: Some((child, folder.join("log"))) };
+        remote.stop_child();
+        let began = Instant::now();
+        while running(pid) {
+            assert!(began.elapsed() < Duration::from_secs(10), "the game {pid} goes on after its shell was stopped");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Something at the watched address that sends a line with no end is let go once it is
