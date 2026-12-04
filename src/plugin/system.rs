@@ -398,7 +398,11 @@ impl Context<'_> {
     /// Adds a mesh to the app's assets.
     /// The sound with a name, made the first time the name is asked for and the same one
     /// every time after. None in an app without sound, or if it could not be made.
-    pub(crate) fn sound(&mut self, name: &str, make: impl FnOnce() -> anyhow::Result<Sound>) -> Option<u32> {
+    ///
+    /// The asset server knows it by name too, so that a scene saves a source of it by name:
+    /// one read from a file (`file`) by the file's name, which loads it again in a later run
+    /// (and is the same sound a scene loaded by that name); one made by `made:` and its name.
+    pub(crate) fn sound(&mut self, name: &str, file: bool, make: impl FnOnce() -> anyhow::Result<Sound>) -> Option<u32> {
         let sounds = self.world.resource_cell::<Assets<Sound>>()?;
         let names = self.world.resource_cell::<SoundNames>()?;
         // SAFETY: as in `shape_mesh`: the running system declared write access to both.
@@ -406,11 +410,22 @@ impl Context<'_> {
         if let Some(known) = names.0.get(name) {
             return Some(known.id());
         }
+        // SAFETY: as above; the asset server is written too (the system declared it), and
+        // nothing else holds it.
+        let mut server = self.world.resource_cell::<AssetServer>().map(|server| unsafe { server.get_mut::<AssetServer>().0 });
+        let asset_name = if file { crate::asset_server::file_name(name) } else { format!("made:{name}") };
+        if let Some(known) = server.as_ref().and_then(|server| server.find::<Sound>(&asset_name)).filter(|known| sounds.get(*known).is_some()) {
+            names.0.insert(name.to_owned(), known);
+            return Some(known.id());
+        }
         match make() {
             Ok(sound) => {
                 ticks.changed = self.tick;
                 let handle = sounds.add(sound);
                 names.0.insert(name.to_owned(), handle);
+                if let Some(server) = server.as_mut() {
+                    server.name("sound", handle, asset_name);
+                }
                 Some(handle.id())
             }
             Err(err) => {

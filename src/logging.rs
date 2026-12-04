@@ -98,6 +98,14 @@ pub struct Since {
     pub lost: u64,
 }
 
+/// Held by the tests that write to the log, which is one for the whole program: one that
+/// writes thousands of lines would push out those another is looking for.
+#[cfg(test)]
+pub(crate) fn writing_to_the_log() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// The number the last line logged had, if any has been.
 pub fn last_number() -> Option<u64> {
     let kept = kept().lock().unwrap_or_else(|p| p.into_inner());
@@ -155,6 +163,7 @@ mod tests {
     /// unaccounted for, however many were logged.
     #[test]
     fn lines_since_a_moment_are_all_accounted_for() {
+        let _writing = writing_to_the_log();
         keep(log::Level::Info, "test", "since: a mark".into());
         let mark = last_number();
         let logged = KEPT + 100;
@@ -179,6 +188,7 @@ mod tests {
 
     #[test]
     fn what_is_logged_is_kept_and_numbered() {
+        let _writing = writing_to_the_log();
         // Other tests log too, so only this test's own lines are looked at.
         let mine = |lines: Vec<Line>| -> Vec<(log::Level, String)> {
             lines

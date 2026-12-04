@@ -621,8 +621,9 @@ fn describe(app: &mut App, limit: usize) -> String {
             }
             None => (false, "not drawn".to_owned()),
         };
+        // What it is made of: what is worked out from that (where it is in the world) is not.
         let mut made_of: Vec<String> = registry
-            .iter()
+            .saved()
             .filter(|component| (component.get)(&app.world, entity).is_some())
             .map(|component| component.name.trim_start_matches("mira.").to_owned())
             .filter(|name| name != "Transform")
@@ -2480,6 +2481,7 @@ Content-Length: 17
     /// flood of them is told up to a point, then how many more there were.
     #[test]
     fn warnings_and_errors_logged_are_news() {
+        let _writing = crate::logging::writing_to_the_log();
         let app = app();
         let mut known = Known::of(&app);
         let ours = |news: Vec<Value>| -> Vec<Value> {
@@ -2523,12 +2525,17 @@ Content-Length: 17
             .unwrap();
         let mut lines = BufReader::new(stream.try_clone().unwrap());
         // Runs frames until a whole line has arrived, or says what did instead.
+        // Lines other tests log (into the one log of the program) are news too: passed over.
         let mut next = |app: &mut App| {
             let mut line = String::new();
             for _ in 0..300 {
                 app.update();
                 if lines.read_line(&mut line).is_ok() && line.ends_with('\n') {
-                    return json::parse(&line).unwrap();
+                    let told = json::parse(&line).unwrap();
+                    match told.field("event") {
+                        Some(Value::Text(kind)) if kind.starts_with("log") => line.clear(),
+                        _ => return told,
+                    }
                 }
             }
             panic!("nothing arrived; so far {line:?}");
@@ -2716,8 +2723,8 @@ Content-Length: 17
             "registered types are not listed"
         );
         assert!(
-            named("::GlobalTransform").is_some(),
-            "the engine's own gaps show too"
+            named("::GlobalTransform").is_none(),
+            "where things are in the world can be read by name"
         );
         let Some(Value::List(resources)) = report.field("resources") else {
             panic!("resources");

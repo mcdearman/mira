@@ -34,7 +34,7 @@ pub(crate) struct SoundNames(pub(crate) std::collections::HashMap<String, Handle
 use crate::{
     app::{App, Plugin, Stage},
     assets::{Assets, Handle},
-    ecs::{Component, Entity, Query, Res, ResMut, With, World},
+    ecs::{Component, Entity, Local, Query, Res, ResMut, With, World},
     render::Camera,
     time::Time,
     transform::GlobalTransform,
@@ -229,6 +229,11 @@ impl Audio {
 }
 
 /// Plays a sound for as long as its entity has it, heard from where the entity is.
+///
+/// Saved in scenes by its sound's name, with whether it has played to its end (so that one
+/// played already isn't heard again when a game is loaded or stepped back). Set again (by an
+/// agent, the inspector or a script) with the same sound, looping as it was, it goes on
+/// playing as it now says; otherwise the old one stops and the new one begins.
 #[derive(Clone, Copy, Debug)]
 pub struct AudioSource {
     pub sound: Handle<Sound>,
@@ -241,6 +246,41 @@ pub struct AudioSource {
     pub range: f32,
     voice: Option<VoiceId>,
     begun: bool,
+}
+
+/// An [`AudioSource`] as it is saved.
+#[derive(crate::reflect::Reflect)]
+#[reflect(name = "mira.AudioSource")]
+struct SavedSource {
+    sound: Handle<Sound>,
+    volume: f32,
+    pitch: f32,
+    looping: bool,
+    range: f32,
+    /// Played to its end.
+    #[reflect(default)]
+    finished: bool,
+}
+
+impl crate::reflect::Reflect for AudioSource {
+    fn type_name() -> &'static str {
+        SavedSource::type_name()
+    }
+
+    fn to_value(&self) -> crate::reflect::Value {
+        let AudioSource { sound, volume, pitch, looping, range, .. } = *self;
+        SavedSource { sound, volume, pitch, looping, range, finished: self.is_finished() }.to_value()
+    }
+
+    fn from_value(value: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
+        let SavedSource { sound, volume, pitch, looping, range, finished } = SavedSource::from_value(value)?;
+        // One that has played to its end has begun, and has nothing playing.
+        Ok(Self { sound, volume, pitch, looping, range, voice: None, begun: finished && !looping })
+    }
+
+    fn schema() -> crate::reflect::Schema {
+        SavedSource::schema()
+    }
 }
 
 impl Component for AudioSource {}
@@ -278,6 +318,24 @@ impl AudioSource {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AudioListener;
 
+impl crate::reflect::Reflect for AudioListener {
+    fn type_name() -> &'static str {
+        "mira.AudioListener"
+    }
+
+    fn to_value(&self) -> crate::reflect::Value {
+        crate::reflect::Value::Map(Vec::new())
+    }
+
+    fn from_value(_: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
+        Ok(Self)
+    }
+
+    fn schema() -> crate::reflect::Schema {
+        crate::reflect::Schema::Struct { name: "mira.AudioListener", fields: Box::new(crate::reflect::Schema::Fields(Vec::new())) }
+    }
+}
+
 impl Component for AudioListener {}
 
 /// How loud a source at `at` is in each ear of a listener at `from` who has `right` on the
@@ -295,6 +353,9 @@ fn heard_from(source: &AudioSource, at: Vec3, from: Vec3, right: Vec3) -> [f32; 
     ears(source.volume * near * near, side * 0.8)
 }
 
+/// What a source last had playing: its voice, the sound, and whether it looped.
+type Heard = (VoiceId, Handle<Sound>, bool);
+
 /// Begins the sources that have not begun, places every one that is heard from somewhere,
 /// and notes those that have ended.
 fn play_sources(
@@ -302,12 +363,27 @@ fn play_sources(
     sounds: Res<Assets<Sound>>,
     listeners: Query<&GlobalTransform, With<AudioListener>>,
     cameras: Query<(&Camera, &GlobalTransform)>,
-    mut sources: Query<(&mut AudioSource, Option<&GlobalTransform>)>,
+    mut sources: Query<(Entity, &mut AudioSource, Option<&GlobalTransform>)>,
+    mut playing: Local<std::collections::HashMap<Entity, Heard>>,
 ) {
     let listener = listeners.iter().next().or_else(|| cameras.iter().find(|(camera, _)| camera.active).map(|(_, at)| at));
     let (from, right) = listener.map_or((Vec3::ZERO, Vec3::X), |at| (at.translation(), at.0.transform_vector3(Vec3::X).normalize_or(Vec3::X)));
     let mut mixer = audio.mixer();
-    for (mut source, at) in &mut sources {
+    let mut seen = std::collections::HashMap::with_capacity(playing.len());
+    for (entity, mut source, at) in &mut sources {
+        // A source put in another's place (set again from outside, which a removal doesn't
+        // tell of): the same sound goes on as the new one says, another sound stops.
+        if let Some((voice, sound, looping)) = playing.remove(&entity).filter(|(voice, ..)| source.voice != Some(*voice)) {
+            // A voice can't be made to loop, or not, once it plays: one that should now is
+            // begun again.
+            match source.voice.is_none() && !source.begun && sound == source.sound && looping == source.looping && mixer.is_playing(voice) {
+                true => {
+                    source.voice = Some(voice);
+                    source.begun = true;
+                }
+                false => mixer.stop(voice),
+            }
+        }
         let gain = heard_from(&source, at.map_or(from, |at| at.translation()), from, right);
         match source.voice {
             None if !source.begun => {
@@ -325,7 +401,16 @@ fn play_sources(
             }
             Some(_) => source.voice = None,
         }
+        if let Some(voice) = source.voice {
+            seen.insert(entity, (voice, source.sound, source.looping));
+        }
     }
+    // Those whose sources have gone: stopped as they went, unless the source was put in
+    // another's place before it went, which left it no voice to stop.
+    for (voice, ..) in playing.values() {
+        mixer.stop(*voice);
+    }
+    *playing = seen;
 }
 
 /// Reads on in the music, and runs the mixer where no output does.
@@ -376,6 +461,7 @@ fn set_up(app: &mut App, heard: bool) {
         app.world.insert_resource(audio);
         app.init_resource::<Assets<Sound>>().init_resource::<SoundNames>().add_systems(Stage::Last, (play_sources, keep_playing));
         app.world.on_remove::<AudioSource>(stop_source);
+        app.register_type::<AudioSource>().register_type::<AudioListener>();
     }
 }
 
@@ -442,6 +528,112 @@ mod tests {
         // Its entity gone, the other stops.
         app.world.despawn(humming);
         assert_eq!(app.world.resource::<Audio>().playing(), 0);
+    }
+
+    /// A source set again from outside (as an agent or the inspector does, by its name) with
+    /// the same sound goes on playing as it now says, not twice over; with another sound, the
+    /// old one stops and the new one plays.
+    #[test]
+    fn a_source_set_again_goes_on_or_stops_and_is_never_heard_twice() {
+        use crate::reflect::Reflect;
+        let mut app = quiet_app();
+        app.register_type::<AudioSource>();
+        let (hum, bell) = {
+            let sounds = app.world.resource_mut::<Assets<Sound>>();
+            (sounds.add(Sound::tone(220.0, 60.0)), sounds.add(Sound::tone(880.0, 60.0)))
+        };
+        let source = app.world.spawn(AudioSource::new(hum).looping());
+        app.update();
+        let voice = app.world.get::<AudioSource>(source).unwrap().voice;
+        assert!(voice.is_some());
+        // Set again by name, louder: the same voice goes on.
+        let mut value = app.world.get::<AudioSource>(source).unwrap().to_value();
+        if let crate::reflect::Value::Map(fields) = &mut value {
+            fields.retain(|(key, _)| key != "volume");
+            fields.push(("volume".into(), crate::reflect::Value::Float(0.5)));
+        }
+        let insert = |app: &mut App, value: &crate::reflect::Value| {
+            let registry = app.world.remove_resource::<crate::reflect::TypeRegistry>().unwrap();
+            (registry.get("mira.AudioSource").unwrap().insert)(&mut app.world, source, value).unwrap();
+            app.world.insert_resource(registry);
+        };
+        insert(&mut app, &value);
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().playing(), 1, "not heard twice");
+        assert_eq!(app.world.get::<AudioSource>(source).unwrap().voice, voice, "the same voice goes on");
+        assert_eq!(app.world.get::<AudioSource>(source).unwrap().volume, 0.5);
+        // Another sound in its place: the hum stops, the bell plays.
+        insert(&mut app, &AudioSource::new(bell).looping().to_value());
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().playing(), 1, "the old one stopped");
+        let now = app.world.get::<AudioSource>(source).unwrap().voice;
+        assert!(now.is_some() && now != voice);
+        // And the source gone, nothing.
+        app.world.despawn(source);
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().playing(), 0);
+    }
+
+    /// A source set again and gone in the same frame, before it was heard again, leaves no
+    /// sound playing that nothing can stop.
+    #[test]
+    fn a_source_set_again_and_gone_at_once_stops() {
+        use crate::reflect::Reflect;
+        let mut app = quiet_app();
+        app.register_type::<AudioSource>();
+        let hum = app.world.resource_mut::<Assets<Sound>>().add(Sound::tone(220.0, 60.0));
+        let source = app.world.spawn(AudioSource::new(hum).looping());
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().playing(), 1);
+        let value = AudioSource::new(hum).looping().to_value();
+        let registry = app.world.remove_resource::<crate::reflect::TypeRegistry>().unwrap();
+        (registry.get("mira.AudioSource").unwrap().insert)(&mut app.world, source, &value).unwrap();
+        app.world.insert_resource(registry);
+        app.world.despawn(source);
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().playing(), 0);
+    }
+
+    /// A source set again to loop no more is begun again so: it plays to its end, and says
+    /// it has.
+    #[test]
+    fn a_source_set_to_loop_no_more_ends() {
+        let mut app = quiet_app();
+        let short = app.world.resource_mut::<Assets<Sound>>().add(Sound::tone(440.0, 0.1));
+        let source = app.world.spawn(AudioSource::new(short).looping());
+        app.update();
+        app.world.insert(source, AudioSource::new(short));
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(app.world.get::<AudioSource>(source).unwrap().is_finished());
+        assert_eq!(app.world.resource::<Audio>().playing(), 0);
+    }
+
+    /// One played to its end is saved so, and made from that it is not heard again (a game
+    /// loaded, a step back); one that loops is.
+    #[test]
+    fn a_source_played_to_its_end_is_not_heard_again_when_made_again() {
+        use crate::reflect::Reflect;
+        let mut app = quiet_app();
+        let short = app.world.resource_mut::<Assets<Sound>>().add(Sound::tone(440.0, 0.1));
+        let once = app.world.spawn(AudioSource::new(short));
+        for _ in 0..10 {
+            app.update();
+        }
+        let saved = app.world.get::<AudioSource>(once).unwrap().to_value();
+        assert_eq!(saved.field("finished"), Some(&crate::reflect::Value::Bool(true)));
+        app.world.insert(once, AudioSource::from_value(&saved).unwrap());
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().playing(), 0, "not heard again");
+        let mut looped = AudioSource::new(short).looping().to_value();
+        if let crate::reflect::Value::Map(fields) = &mut looped {
+            fields.retain(|(key, _)| key != "finished");
+            fields.push(("finished".into(), crate::reflect::Value::Bool(true)));
+        }
+        app.world.spawn(AudioSource::from_value(&looped).unwrap());
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().playing(), 1, "a loop is heard again");
     }
 
     /// Reads real files, where there are any to read: `MIRA_TEST_WAV` and `MIRA_TEST_OGG`

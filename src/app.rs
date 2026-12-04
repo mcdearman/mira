@@ -208,6 +208,14 @@ impl App {
         self
     }
 
+    /// Makes a component reachable by name without scenes keeping it: see
+    /// [`TypeRegistry::register_unsaved`].
+    pub fn register_unsaved_type<C: Component + Reflect>(&mut self) -> &mut Self {
+        self.world.init_resource::<TypeRegistry>();
+        self.world.resource_mut::<TypeRegistry>().register_unsaved::<C>();
+        self
+    }
+
     pub fn add_event<E: 'static>(&mut self) -> &mut Self {
         if !self.world.contains_resource::<Events<E>>() {
             self.world.init_resource::<Events<E>>();

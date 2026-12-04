@@ -918,6 +918,7 @@ mod tests {
     /// behind, rather than everything it is owed kept for it without end.
     #[test]
     fn a_stream_nobody_reads_is_let_go_when_it_falls_behind() {
+        let _writing = crate::logging::writing_to_the_log();
         let mut app = game();
         let address = app.serve_mcp("127.0.0.1:0").unwrap();
         let watching = |app: &App| app.mcp.as_ref().unwrap().watching.len();
@@ -945,6 +946,7 @@ mod tests {
     /// a level that isn't one is refused.
     #[test]
     fn a_stream_tells_what_the_client_asked_for() {
+        let _writing = crate::logging::writing_to_the_log();
         let mut app = game();
         let address = app.serve_mcp("127.0.0.1:0").unwrap();
         let (status, _, body) = exchange(&mut app, post(r#"{"jsonrpc":"2.0","id":1,"method":"logging/setLevel","params":{"level":"loud"}}"#, ""));

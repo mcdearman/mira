@@ -35,6 +35,9 @@ pub struct ComponentType {
     pub remove: RemoveFn,
     /// Every entity that has the component.
     pub entities: EntitiesFn,
+    /// Whether scenes (and stepping back) keep it. One worked out from others each frame
+    /// (`GlobalTransform` from `Transform`) is read by name and not kept.
+    pub saved: bool,
 }
 
 pub type GetFn = Box<dyn Fn(&World, Entity) -> Option<Value>>;
@@ -67,11 +70,22 @@ pub struct TypeRegistry {
 
 impl TypeRegistry {
     pub fn register<C: Component + Reflect>(&mut self) {
+        self.register_as::<C>(true);
+    }
+
+    /// Makes a component reachable by name (read, and set, by an agent or a script) without
+    /// scenes keeping it: one the engine works out from others each frame.
+    pub fn register_unsaved<C: Component + Reflect>(&mut self) {
+        self.register_as::<C>(false);
+    }
+
+    fn register_as<C: Component + Reflect>(&mut self, saved: bool) {
         self.rust_types.insert(std::any::TypeId::of::<C>());
         if self.names.contains_key(C::type_name()) {
             return;
         }
         self.insert(ComponentType {
+            saved,
             name: C::type_name(),
             schema: Box::new(C::schema),
             get: Box::new(|world, entity| world.get::<C>(entity).map(C::to_value)),
@@ -110,6 +124,11 @@ impl TypeRegistry {
     /// Every registered type, in the order they were registered.
     pub fn iter(&self) -> impl Iterator<Item = &ComponentType> {
         self.types.iter()
+    }
+
+    /// Those that scenes keep.
+    pub fn saved(&self) -> impl Iterator<Item = &ComponentType> {
+        self.types.iter().filter(|component| component.saved)
     }
 
     /// Makes a resource reachable by name, and part of captured scenes.

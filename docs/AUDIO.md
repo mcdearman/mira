@@ -38,6 +38,13 @@ commands.spawn((
 It stops when the `AudioSource` is taken away or the entity despawned. One that does not
 loop plays once; `is_finished()` then says so.
 
+A source is saved in a scene (`mira.AudioSource`) by its sound's file name, when the sound
+was read by name: `AssetServer::load_sound(sounds, "sounds/hum.wav")`, or a script's
+`sound_load`. A later run reads the file by that name. Set again from outside (by an agent,
+the inspector or a script) with the same sound, a source goes on playing as it now says;
+with another sound, the old one stops and the new one begins. `mira.AudioListener` is
+saved too.
+
 At once, for a sound that belongs to nothing, through the `Audio` resource:
 
 ```rust

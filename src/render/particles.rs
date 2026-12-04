@@ -28,7 +28,8 @@ const PUFF_LAYERS: u32 = 4;
 pub const MAX_PARTICLES: usize = 16_384;
 
 /// One particle. Make one with [`Particles::puff`] and change what is to differ.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::reflect::Reflect)]
+#[reflect(name = "mira.Particle", default)]
 pub struct Particle {
     pub position: Vec3,
     pub velocity: Vec3,
@@ -140,7 +141,8 @@ impl Particles {
 /// Lets particles out steadily from where its entity is: so many a second, each like
 /// `particle` but turned and shaped at random, and thrown a little aside by `scatter`. The
 /// particle's velocity is turned as the entity is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, crate::reflect::Reflect)]
+#[reflect(name = "mira.ParticleEmitter", default)]
 pub struct ParticleEmitter {
     /// How many a second.
     pub rate: f32,
@@ -149,7 +151,14 @@ pub struct ParticleEmitter {
     /// How far each one's velocity strays from the particle's, in metres a second.
     pub scatter: f32,
     /// What is owed of a particle since the last was let out.
+    #[reflect(skip)]
     owed: f32,
+}
+
+impl Default for ParticleEmitter {
+    fn default() -> Self {
+        Self::new(10.0, Particle::default())
+    }
 }
 
 impl Component for ParticleEmitter {}
@@ -177,14 +186,51 @@ pub(crate) fn simulate(time: Res<Time>, mut particles: ResMut<Particles>, mut em
         let (_, turn, position) = at.0.to_scale_rotation_translation();
         let due = emitter.owed.floor() as usize;
         emitter.owed -= due as f32;
+        // Set from outside (an agent, a script) its values may be anything: what it lets out
+        // is kept within reason, so nothing that is no number reaches the card and nothing
+        // lasts for ever.
+        let scatter = within(emitter.scatter, 0.0, MOST_SPEED);
+        let like = emitter.particle.within_reason();
         for _ in 0..due {
-            let aside = Vec3::new(particles.random() - 0.5, particles.random() - 0.5, particles.random() - 0.5) * 2.0 * emitter.scatter;
-            let like = emitter.particle;
+            let aside = Vec3::new(particles.random() - 0.5, particles.random() - 0.5, particles.random() - 0.5) * 2.0 * scatter;
             let born = particles.puff(position, turn_by(turn, like.velocity) + aside);
             particles.emit(Particle { position, velocity: born.velocity, rotation: born.rotation, layer: born.layer, spin: born.spin, age: 0.0, ..like });
         }
     }
     particles.step(dt);
+}
+
+/// The longest a particle an emitter lets out lasts, in seconds.
+const LONGEST_LIFE: f32 = 600.0;
+/// The fastest it goes, in metres a second, and the biggest it is, in metres.
+const MOST_SPEED: f32 = 10_000.0;
+const MOST_SIZE: f32 = 1_000.0;
+
+/// `value` between `least` and `most`, or `least` if it is no number.
+fn within(value: f32, least: f32, most: f32) -> f32 {
+    if value.is_nan() { least } else { value.clamp(least, most) }
+}
+
+impl Particle {
+    /// This particle with every value a number, and none beyond reason.
+    fn within_reason(self) -> Self {
+        let vector = |v: Vec3, most: f32| Vec3::new(within(v.x, -most, most), within(v.y, -most, most), within(v.z, -most, most));
+        Self {
+            position: vector(self.position, f32::MAX),
+            velocity: vector(self.velocity, MOST_SPEED),
+            age: within(self.age, 0.0, LONGEST_LIFE),
+            life: within(self.life, 0.01, LONGEST_LIFE),
+            size: within(self.size, 0.0, MOST_SIZE),
+            spread: within(self.spread, 0.0, MOST_SIZE),
+            color: vector(self.color, MOST_SIZE).max(Vec3::ZERO),
+            opacity: within(self.opacity, 0.0, 1.0),
+            rise: within(self.rise, -MOST_SPEED, MOST_SPEED),
+            drag: within(self.drag, 0.0, MOST_SIZE),
+            rotation: within(self.rotation, -1e4, 1e4),
+            spin: within(self.spin, -MOST_SIZE, MOST_SIZE),
+            ..self
+        }
+    }
 }
 
 fn turn_by(turn: Quat, velocity: Vec3) -> Vec3 {
@@ -365,6 +411,43 @@ pub(crate) fn draw(world: &World, pass: &mut wgpu::RenderPass<'_>) {
     pass.set_bind_group(1, &renderer.bind_group, &[]);
     pass.set_vertex_buffer(0, renderer.buffer.slice(..));
     pass.draw(0..4, 0..renderer.count);
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    /// What an emitter set from outside lets out is every value a number, drawn as numbers,
+    /// and gone in the end however long it was said to last.
+    #[test]
+    fn what_an_emitter_lets_out_is_within_reason() {
+        let wild = Particle {
+            position: Vec3::splat(f32::NAN),
+            velocity: Vec3::splat(f32::INFINITY),
+            age: f32::NAN,
+            life: f32::INFINITY,
+            size: f32::INFINITY,
+            spread: f32::NAN,
+            color: Vec3::splat(f32::NEG_INFINITY),
+            opacity: f32::INFINITY,
+            rise: f32::NEG_INFINITY,
+            drag: f32::NEG_INFINITY,
+            rotation: f32::INFINITY,
+            spin: f32::NAN,
+            layer: 9_999,
+            flash: true,
+        };
+        let tamed = wild.within_reason();
+        let instance = Instance::of(&tamed);
+        let numbers: Vec<f32> = instance.position.iter().chain(&instance.color).chain(&instance.params).copied().collect();
+        assert!(numbers.iter().all(|n| n.is_finite()), "{numbers:?}");
+        assert!(tamed.life <= LONGEST_LIFE && tamed.drag >= 0.0);
+        // Let out and left: gone once its longest life is over.
+        let mut particles = Particles::default();
+        particles.emit(tamed);
+        particles.step(LONGEST_LIFE + 1.0);
+        assert!(particles.is_empty());
+    }
 }
 
 #[cfg(test)]

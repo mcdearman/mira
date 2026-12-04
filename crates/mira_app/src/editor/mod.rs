@@ -682,7 +682,8 @@ impl Editor {
             }
             let mut parts = vec![(WAS.to_owned(), Value::Entity(entity.to_bits()))];
             if let Some(registry) = world.get_resource::<TypeRegistry>() {
-                for kind in registry.iter() {
+                // What scenes keep: what is worked out from that is worked out again.
+                for kind in registry.saved() {
                     if let Some(value) = (kind.get)(world, entity) {
                         parts.push((kind.name.to_owned(), value));
                     }

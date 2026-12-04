@@ -163,6 +163,8 @@ pub struct AssetServer {
     imported: Mailbox<ImportedModel>,
     models_loading: HashSet<String>,
     models_failed: HashSet<String>,
+    /// Sound files that could not be read, not tried again.
+    sounds_failed: HashSet<String>,
     /// Each file's clips made for each model's skeleton, by the model's file and theirs, with
     /// the two as they were read: made once for every character that plays them.
     retargeted: HashMap<(String, String), Retargeted>,
@@ -238,6 +240,12 @@ impl AssetServer {
                 .context("this app has no image assets")?;
             Ok(server.load_image(images, name).id())
         });
+        resolvers.insert("sound", |server, world, name| {
+            let sounds = world
+                .get_resource_mut::<Assets<crate::audio::Sound>>()
+                .context("this app has no sound")?;
+            Ok(server.load_sound(sounds, name)?.id())
+        });
         resolvers.insert("mesh", |server, world, name| {
             if name.starts_with("shape:") {
                 let meshes = world
@@ -273,6 +281,7 @@ impl AssetServer {
             models_loading: HashSet::new(),
             models_failed: HashSet::new(),
             retargeted: HashMap::new(),
+            sounds_failed: HashSet::new(),
             watched_models: Vec::new(),
             arrived: Vec::new(),
             images_loading: HashSet::new(),
@@ -905,6 +914,40 @@ impl AssetServer {
         self.gltf.get(name).cloned()
     }
 
+    /// Reads a sound file (`.wav` or `.ogg`) by its name, once: a scene's sound sources name
+    /// their sounds so. Read whole, at once.
+    ///
+    /// One file is read once however it is named (`a.ogg`, `./a.ogg`, `a.ogg?again`), one that
+    /// could not be read is not tried again, and none bigger than 64 MiB is read. A `made:`
+    /// name is a sound a script made, never a file.
+    pub fn load_sound(&mut self, sounds: &mut Assets<crate::audio::Sound>, name: &str) -> anyhow::Result<Handle<crate::audio::Sound>> {
+        let file = file_name(name);
+        if let Some(known) = self.find::<crate::audio::Sound>(&file).filter(|known| sounds.get(*known).is_some()) {
+            return Ok(known);
+        }
+        if file.starts_with("made:") {
+            anyhow::bail!("`{file}` is a sound a script makes, and it hasn't made it (yet)");
+        }
+        if self.sounds_failed.contains(&file) {
+            anyhow::bail!("`{file}` could not be read as a sound before");
+        }
+        let path = self.path(&file);
+        let read = std::fs::metadata(&path).map_err(anyhow::Error::from).and_then(|found| {
+            anyhow::ensure!(found.len() <= MOST_SOUND_FILE, "`{file}` is {} MiB, more than a sound may be", found.len() >> 20);
+            crate::audio::Sound::load(&path)
+        });
+        let sound = match read {
+            Ok(sound) => sound,
+            Err(err) => {
+                self.sounds_failed.insert(file);
+                return Err(err);
+            }
+        };
+        let handle = sounds.add(sound);
+        self.name("sound", handle, file);
+        Ok(handle)
+    }
+
     /// The clips of the file `from` made for the skeleton of the model `to`: once for the two
     /// as they are, and again only when either is read again.
     fn retargeted(&mut self, to: &str, from: &str) -> Option<Vec<Arc<AnimationClip>>> {
@@ -1079,6 +1122,9 @@ struct Retargeted {
     clips: Vec<Arc<AnimationClip>>,
 }
 
+/// The biggest sound file read, in bytes: it is read whole, at once.
+const MOST_SOUND_FILE: u64 = 64 * 1024 * 1024;
+
 /// The most files of animations a model plays from.
 const MOST_ANIMATION_FILES: usize = 16;
 /// Bones times keys, at most, worked through making one file's clips for one skeleton.
@@ -1086,7 +1132,7 @@ const MOST_RETARGET_WORK: usize = 4 * crate::render::retarget::MOST_WORK;
 
 /// A file's name as it is read: without what follows a `?` or `#`, nor any `./` before it,
 /// and with `/` between folders. Two names for one file are one.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let mut name = file_part(name).replace('\\', "/");
     while let Some(rest) = name.strip_prefix("./") {
         name = rest.to_owned();
@@ -1966,6 +2012,85 @@ mod tests {
         );
     }
 
+    /// A sound source is saved in a scene by its sound's file name, and in a later run the
+    /// file is read by that name; one that isn't there is told of.
+    #[test]
+    fn a_sound_source_is_saved_by_its_sounds_name() {
+        use crate::audio::{AudioSource, Sound};
+        let dir = TempDir::new("sounds");
+        // A tenth of a second of 16-bit mono silence at 8 kHz.
+        let samples = 800_u32;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + samples * 2).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(8000_u32.to_le_bytes());
+        wav.extend(16000_u32.to_le_bytes());
+        wav.extend(2_u16.to_le_bytes());
+        wav.extend(16_u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((samples * 2).to_le_bytes());
+        wav.extend(vec![0_u8; samples as usize * 2]);
+        std::fs::write(dir.0.join("bang.wav"), &wav).unwrap();
+
+        let with_sound = |root: &Path| {
+            let (mut world, mut registry) = world(root);
+            world.init_resource::<Assets<Sound>>();
+            registry.register::<AudioSource>();
+            (world, registry)
+        };
+        let (mut first, registry) = with_sound(&dir.0);
+        let bang = first.resource_scope(|world, server: &mut AssetServer| server.load_sound(world.resource_mut::<Assets<Sound>>(), "bang.wav")).unwrap();
+        first.spawn(AudioSource::new(bang).looping().with_volume(0.25));
+        let text = Scene::capture(&first, &registry).to_json();
+        assert!(text.contains(r#"{"$asset": "sound", "name": "bang.wav"}"#), "{text}");
+
+        // A later run, with other sounds already holding the low ids.
+        let (mut second, registry) = with_sound(&dir.0);
+        second.resource_mut::<Assets<Sound>>().add(Sound::tone(440.0, 0.1));
+        let spawned = Scene::from_json(&text).unwrap().spawn(&mut second, &registry);
+        assert!(spawned.skipped.is_empty(), "{:?}", spawned.skipped);
+        let source = *second.get::<AudioSource>(spawned.entities[0]).unwrap();
+        assert_eq!((source.volume, source.looping), (0.25, true));
+        assert_eq!(second.resource::<AssetServer>().name_of(source.sound), Some("bang.wav"));
+        assert_eq!(second.resource::<Assets<Sound>>().get(source.sound).unwrap().samples.len(), samples as usize);
+
+        // Gone by then: told of, and the rest goes on.
+        std::fs::remove_file(dir.0.join("bang.wav")).unwrap();
+        let (mut third, registry) = with_sound(&dir.0);
+        let spawned = Scene::from_json(&text).unwrap().spawn(&mut third, &registry);
+        assert_eq!(spawned.skipped.len(), 1, "{:?}", spawned.skipped);
+    }
+
+    /// One sound file is read once however its name is spelt; one that can't be read isn't
+    /// read again; and a name a script makes a sound by is never a file.
+    #[test]
+    fn a_sound_file_is_read_once_whatever_it_is_called() {
+        use crate::audio::Sound;
+        let dir = TempDir::new("sound-names");
+        // Not a sound, and not to be read again and again.
+        std::fs::write(dir.0.join("notes.wav"), b"not a sound").unwrap();
+        std::fs::write(dir.0.join("made"), b"a file of that name").unwrap();
+        let mut server = AssetServer::new(&dir.0);
+        let mut sounds = Assets::<Sound>::default();
+        let first = server.load_sound(&mut sounds, "notes.wav");
+        assert!(first.is_err());
+        std::fs::remove_file(dir.0.join("notes.wav")).unwrap();
+        let again = server.load_sound(&mut sounds, "./notes.wav?2").unwrap_err();
+        assert!(format!("{again:#}").contains("before"), "{again:#}");
+        assert!(format!("{:#}", server.load_sound(&mut sounds, "made:x").unwrap_err()).contains("script"));
+        // A real one, by four names: one sound.
+        let made = sounds.add(Sound::tone(440.0, 0.1));
+        server.name("sound", made, "tone.wav");
+        for name in ["tone.wav", "./tone.wav", "tone.wav?again", "tone.wav#0"] {
+            assert_eq!(server.load_sound(&mut sounds, name).unwrap(), made, "{name}");
+        }
+        assert_eq!(sounds.len(), 1);
+    }
+
     #[test]
     fn assets_that_cannot_be_loaded_are_reported() {
         let registry = {
@@ -1983,7 +2108,7 @@ mod tests {
         let spawned = scene.spawn(&mut with_server, &registry);
         assert_eq!(spawned.skipped.len(), 2, "{:?}", spawned.skipped);
         assert!(spawned.skipped[0].contains("there is no shape called `blob`"));
-        assert!(spawned.skipped[1].contains("nothing knows how to load a `sound`"));
+        assert!(spawned.skipped[1].contains("this app has no sound"), "{}", spawned.skipped[1]);
 
         // A world with no asset server at all.
         let spawned = scene.spawn(&mut World::new(), &registry);

@@ -189,8 +189,11 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] The schema of every registered type, so an agent knows what it may read and write and
       in what shape
 - [x] A report of state that is not reflected, and so invisible (`unregistered`)
-- [ ] Total knowledge: registering what that report lists in the engine itself (the
-      renderer's and physics' resources, `GlobalTransform`, animation)
+- [x] Total knowledge, a first part: where things are in the world (`mira.GlobalTransform`,
+      read by name and never kept in scenes, which leave what is worked out each frame),
+      sound sources and the listener, particle emitters, navigators
+- [ ] Total knowledge, the rest: the animator's pose and clips, gait and reach, and the
+      renderer's and physics' resources
 - [x] Signal rules as text, and the text and the graph kept the same: a file saved changes
       the running rules, and a rule changed in the graph rewrites its line and no other
       (see [SIGNALS.md](SIGNALS.md#rules-as-text)). The first step toward the node editor below
@@ -404,8 +407,8 @@ dying in any order; the timer is right in every case because no code ever sets i
       [PERFORMANCE.md](PERFORMANCE.md))
 - [x] Particles as an engine feature: lit, soft puffs let out by an emitter or by a system,
       moved on the processor (see [PARTICLES.md](PARTICLES.md)); the demos' smoke is these
-- [ ] Particles moved on the card, for many more of them; emitters saved in scenes; sorted
-      or order-independent transparency
+- [ ] Particles moved on the card, for many more of them; sorted or order-independent
+      transparency
 - [x] Voxels: faces that lie side by side joined into large quads (greedy meshing)
 - [ ] Voxels: a pass for blocks that are seen through, and chunk draws through the same
       indirect path as meshes
@@ -428,7 +431,9 @@ dying in any order; the timer is right in every case because no code ever sets i
       a font of its own
 - [x] Audio: sounds mixed, heard from where they are, and music read as it plays (see
       [AUDIO.md](AUDIO.md))
-- [ ] Audio: sounds loaded by name and sources saved in scenes; buses and effects
+- [x] Audio: sounds read by name, and sources saved in scenes by their sounds' names (see
+      [AUDIO.md](AUDIO.md))
+- [ ] Audio: buses and effects
 - [x] Input: named actions and axes, rebinding, and bindings kept in a file (see
       [INPUT.md](INPUT.md))
 - [x] Input: touch. Fingers, taps and swipes, bound to the same actions as keys (see
