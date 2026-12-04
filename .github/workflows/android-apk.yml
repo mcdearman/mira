@@ -97,7 +97,7 @@ jobs:
         - { game: nine-greens, script: examples/nine_greens/Greens.mw, lib: Greens, crate: nine_greens, id: dev.mira.ninegreens }
     name: ${{ matrix.game }}
     env:
-      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.6
+      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.7
     steps:
     - uses: actions/checkout@v4
     - name: Rust

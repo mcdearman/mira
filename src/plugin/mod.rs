@@ -27,6 +27,7 @@ mod api;
 mod events;
 pub mod scripts;
 pub mod syntax;
+pub mod types;
 mod system;
 
 pub use events::PluginEvents;

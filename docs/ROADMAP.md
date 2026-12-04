@@ -207,10 +207,13 @@ game's state, change it, and control time and code. The means is the Model Conte
       the byte, with names for its definitions that outlast an edit (`meadowboot syntax
       --json`, MeadowBoot pre.6), and edits spliced into the text (`plugin::syntax`)
 - [x] A script's definitions as boxes and wires in the engine app (the Script panel; see
-      [EDITOR.md](EDITOR.md)), uses found by name
+      [EDITOR.md](EDITOR.md))
+- [x] Wires from what MeadowBoot says each name means, and each definition's type on its
+      box (`meadowboot types --json`, `meadow-types/1`, MeadowBoot pre.7; `plugin::types`):
+      a script studied as it is built, with mira's bindings
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
-      either changes the other at once. Still to come: wires from what MeadowBoot says each
-      name refers to (`meadow-types/1`), and edits made in the boxes
+      either changes the other at once. Still to come: edits made in the boxes, and a box's
+      inputs and outputs from its calls' arguments
 - [ ] The rules' text beside their graph in the panel; where boxes sit kept with the text
 - [x] Events pushed, not polled, over the debug connection: failures, signal changes, pauses
       (`watch`, `mira-debug events`)
@@ -623,7 +626,7 @@ depends on resolution rather than scene size.
       are Meadow scripts (`examples/sound`, `sacred_sites`, `voxel_world`), each also in
       Haskell (`examples/haskell`); the editor's tests, the hosted game and the signal graph
       example play the Meadow sacred sites; CI runs the Meadow scripts on Linux, macOS and
-      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.6)
+      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.7)
 - [x] Scripts built by the engine itself, so that no shell is needed on any system: a game
       is a folder of scripts, built, loaded, and built again when one is saved
       (`mira-play <folder>`; see [PLUGINS.md](PLUGINS.md))

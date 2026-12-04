@@ -540,8 +540,9 @@ struct ScriptRead {
     reading: Option<(std::sync::mpsc::Receiver<ScriptReading>, std::time::Instant)>,
 }
 
-/// A script read: its parts and any mistake found, or why it couldn't be read.
-type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>);
+/// A script read: its parts and any mistake found, or why it couldn't be read; and whether
+/// that is all (its outline comes first, and then again with its types).
+type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>, bool);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Status {
@@ -3150,14 +3151,17 @@ fun main () : Float = area 2.0
         editor.script_read.shown = Some(file.clone());
         let read = |editor: &mut Editor, want: usize| {
             let began = std::time::Instant::now();
-            while editor.script.parts().len() != want {
-                assert!(began.elapsed() < std::time::Duration::from_secs(60), "never read: {:?}", editor.script.parts());
+            // Until it has been studied for its types as well.
+            while editor.script.parts().len() != want || editor.script_read.reading.is_some() {
+                assert!(began.elapsed() < std::time::Duration::from_secs(90), "never read: {:?}", editor.script.parts());
                 editor.keep_script_read();
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
         read(&mut editor, 2);
         assert_eq!(editor.script.parts()[1].uses, ["value:area"]);
+        assert_eq!(editor.script.parts()[0].ty.as_deref(), Some("Float -> Float"), "studied for its types");
+        assert!(folder.join(".mira").join("types").join("shapes").join("src").join("Main.mw").exists());
         // Saved with one more: read again.
         std::fs::write(&file, "fun area (r : Float) : Float = r * r
 
