@@ -615,6 +615,65 @@ MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
 }
 "#;
 
+/// Hooks at their edges. Loaded after the game has begun, its startup puts a transform on a
+/// new entity (heard: `edge.seen`); later a system sets a transform by name, with X 42, which
+/// the hook reads back by name (`edge.read`). Built with `RUNAWAY`, a hook on `test.Edge`
+/// puts a `test.Edge` on a new entity each time it hears of one.
+const EDGES: &str = r#"
+#include <string.h>
+typedef struct { int32_t n; } Edge;
+static MiraComponent transform_c, edge_c;
+static int32_t *placed;
+
+static void boot(MiraSystem *s, void *user) {
+    MiraEntity e = api->spawn(s);
+    MiraTransform t = {{0, 0, 0}, 0, {0, 0, 0, 1}, {1, 1, 1}, 0};
+    api->insert(s, e, transform_c, &t);
+    Edge g = {1};
+    api->insert(s, api->spawn(s), edge_c, &g);
+}
+
+static void place(MiraSystem *s, void *user) {
+    if (*placed) return;
+    *placed = 1;
+    const char *json = "{\"translation\": [42.0, 0.0, 0.0], \"rotation\": [0.0, 0.0, 0.0, 1.0], \"scale\": [1.0, 1.0, 1.0]}";
+    api->component_set_value(s, api->spawn(s), MIRA_STR("mira.Transform"), json, strlen(json));
+}
+
+static void heard(MiraSystem *s, MiraEntity e, void *user) {
+    api->signal_set(s, MIRA_STR("edge.seen"), 1, 0);
+    char buf[512];
+    int64_t got = api->component_get_value(s, e, MIRA_STR("mira.Transform"), buf, sizeof buf - 1);
+    if (got >= 0 && got < (int64_t)sizeof buf) {
+        buf[got] = 0;
+        if (strstr(buf, "42")) api->signal_set(s, MIRA_STR("edge.read"), 1, 0);
+    }
+}
+
+static void again(MiraSystem *s, MiraEntity e, void *user) {
+    Edge g = {2};
+    api->insert(s, api->spawn(s), edge_c, &g);
+}
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    transform_c = api->component_lookup(app, MIRA_STR("mira.Transform"), NULL, NULL);
+    edge_c = api->component_register(app, MIRA_STR("test.Edge"), sizeof(Edge), _Alignof(Edge), NULL);
+    placed = api->state(app, MIRA_STR("edges.placed"), sizeof(int32_t), _Alignof(int32_t));
+    MiraSystemDesc systems[] = {
+        {MIRA_STR("boot"), MIRA_STAGE_STARTUP, 0, boot, NULL, NULL, 0},
+        {MIRA_STR("place"), MIRA_STAGE_UPDATE, 0, place, NULL, NULL, 0},
+    };
+    for (int i = 0; i < 2; i++)
+        if (api->system_add(app, &systems[i]) != 0) return -2;
+    if (api->hook_add(app, transform_c, MIRA_HOOK_ADDED, heard, NULL) != 0) return -3;
+#ifdef RUNAWAY
+    if (api->hook_add(app, edge_c, MIRA_HOOK_ADDED, again, NULL) != 0) return -4;
+#endif
+    return 0;
+}
+"#;
+
 struct Workspace {
     dir: PathBuf,
 }
@@ -4153,5 +4212,34 @@ fn a_plugin_hears_its_component_arrive_and_leave_and_a_reload_replaces_its_hooks
     app.world.despawn(second);
     app.update();
     assert_eq!(app.world.resource::<Signals>().get("hooks.gone"), Some(Signal::Number(12.0)), "told once, by the new version");
+}
+
+/// A plugin loaded after the game has begun hears what its own startup adds; a component set
+/// by name (the registry of types lent out as it is) is heard once the registry is back, and
+/// can be read by name then; and a hook that adds what it hears of, over and over, is stopped
+/// some way down rather than taking the program with it.
+#[test]
+fn hooks_hear_a_late_startup_and_what_is_set_by_name_and_go_only_so_deep() {
+    use crate::signal::Signals;
+    let workspace = Workspace::new("edges");
+    let library = workspace.compile("edges", EDGES, &["ABI=MIRA_ABI_VERSION"]);
+    let mut app = app();
+    app.update();
+    app.load_native_plugin(&library).unwrap();
+    app.update();
+    assert!(app.world.resource::<Signals>().is_true("edge.seen"), "its late startup's transform was heard");
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world.resource::<Signals>().is_true("edge.read"), "the transform set by name was heard, and read by name");
+
+    let runaway = workspace.compile("runaway", EDGES, &["ABI=MIRA_ABI_VERSION", "RUNAWAY"]);
+    let mut wild = self::app();
+    wild.load_native_plugin(&runaway).unwrap();
+    wild.update();
+    wild.update();
+    let id = wild.world.named_component_id("test.Edge").unwrap();
+    let edges = wild.world.erased_storage(wild.world.named_component(id).unwrap().key).map_or(0, |storage| storage.entities().len());
+    assert!((2..=70).contains(&edges), "{edges} edges: stopped some way down");
 }
 

@@ -521,6 +521,10 @@ pub(crate) fn run_hook(world: &mut World, plugin: &str, run: sys::MiraHookFn, us
         for made in spawned {
             world.despawn(made);
         }
+        // As a system's failure: raised where failures are kept (the editor, a playtest).
+        if crate::ecs::guard::active() {
+            crate::ecs::guard::raise(format!("a hook of `{plugin}`: {message}"), trace);
+        }
         log::error!(target: "plugin", "a hook of `{plugin}` failed: {message}\n{trace}");
         return;
     }

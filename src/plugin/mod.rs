@@ -381,6 +381,8 @@ impl App {
 
     /// Called once a frame.
     pub(crate) fn check_native_plugins(&mut self) {
+        // Arrivals that came while the registry of types was lent out, told of now.
+        hooks::tell_pending(&mut self.world);
         if !self.native.renaming.is_empty() {
             self.keep_renames();
         }
@@ -565,6 +567,9 @@ fn start(app: &mut App, plugin: &mut Loaded, library: Option<Library>, load: Loa
         order.push((stage, name.clone(), named(false), named(true)));
         by_stage.entry(stage).or_default().push(Box::new(system));
     }
+    // Its hooks, in place of any a version before had: before a late startup runs, so that
+    // what that adds is told of too.
+    hooks::keep(&mut app.world, plugin.owner, &plugin.name, hooks);
     for stage in STAGES {
         let mut systems = by_stage.remove(&stage).unwrap_or_default();
         if stage == Stage::Startup && app.is_started() {
@@ -593,8 +598,6 @@ fn start(app: &mut App, plugin: &mut Loaded, library: Option<Library>, load: Loa
             app.add_plugins(crate::voxel::VoxelPlugin::default());
         }
     }
-    // Its hooks, in place of any a version before had.
-    hooks::keep(&mut app.world, plugin.owner, &plugin.name, hooks);
     plugin.components = components;
     plugin.linked = library.is_none();
     plugin.library = library;
