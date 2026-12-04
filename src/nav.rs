@@ -340,6 +340,9 @@ pub struct Navigator {
     next: usize,
     #[reflect(skip)]
     found_for: Option<Vec3>,
+    /// How long it has been held up (making little headway along its way), in seconds.
+    #[reflect(skip)]
+    held: f32,
 }
 
 impl Default for Navigator {
@@ -352,7 +355,7 @@ impl Component for Navigator {}
 
 impl Navigator {
     pub fn new(speed: f32) -> Self {
-        Self { goal: None, speed, near: 0.25, arrived: false, stuck: false, turns: true, radius: 0.3, avoids: true, way: Vec::new(), next: 0, found_for: None }
+        Self { goal: None, speed, near: 0.25, arrived: false, stuck: false, turns: true, radius: 0.3, avoids: true, way: Vec::new(), next: 0, found_for: None, held: 0.0 }
     }
 
     /// Sends it somewhere.
@@ -385,6 +388,9 @@ impl crate::app::Plugin for NavPlugin {
 const LARGEST_RADIUS: f32 = 10.0;
 /// How far ahead, in seconds, a navigator looks for others it would meet.
 const LOOK_AHEAD: f32 = 1.0;
+/// How long, in seconds, a navigator held up keeps fully out of the way before it begins to
+/// squeeze through; after as long again, it no longer keeps out of the way until it is free.
+const PATIENCE: f32 = 1.5;
 /// The widest square of the ground others are found by, in metres.
 const LARGEST_SQUARE: f32 = 4.0;
 /// The most squares either way a navigator looks over for others (one very fast looks no
@@ -404,6 +410,9 @@ struct Seen {
     standing: bool,
     /// The end of its way, while it is on the last leg there.
     end: Option<Vec2>,
+    /// How much it still keeps out of the way: 1, until it has been held up a while, and
+    /// then less and less, so that a crowd jammed together squeezes through.
+    patience: f32,
 }
 
 /// Finds the way for each navigator whose goal has changed, and moves every one along its
@@ -459,6 +468,7 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
             avoids: nav.avoids,
             standing: toward == Vec2::ZERO,
             end: nav.way.last().filter(|_| last_leg && toward != Vec2::ZERO).map(|end| flat(*end)),
+            patience: (1.0 - (nav.held - PATIENCE).max(0.0) / PATIENCE).clamp(0.0, 1.0),
         });
     }
     // Then how each steers aside, from those near it, found by squares of the ground: as wide
@@ -542,7 +552,7 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
                 let urgency = (1.0 - when / LOOK_AHEAD) * (room - miss) / room.max(1e-3);
                 aside += way * urgency * me.speed;
             }
-            (aside, there)
+            (aside * me.patience, there)
         })
         .collect();
     // Then each is moved: along its way, and aside as it steers, never off the grid.
@@ -561,6 +571,13 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
         if !going.is_finite() {
             going = Vec2::ZERO;
         }
+        // Held up while it means to go somewhere and makes little headway: for long enough,
+        // it keeps out of the way less (see `patience`); free again, it is patient again.
+        let headway = going.dot(wants.normalize_or_zero());
+        nav.held = match wants != Vec2::ZERO && headway < me.speed * 0.25 {
+            true => (nav.held + dt).min(4.0 * PATIENCE),
+            false => (nav.held - dt).max(0.0),
+        };
         let toward = Vec3::new(going.x, 0.0, going.y);
         match controller.as_deref_mut() {
             Some(controller) => controller.desired_velocity = toward,
@@ -897,7 +914,8 @@ mod tests {
             }
         }
         let (nearest, arrived) = walk(&mut app, &crowd, crowd.len(), 1500);
-        assert!(arrived, "the crowd all got there");
+        let there = crowd.iter().filter(|who| app.world.get::<Navigator>(**who).unwrap().arrived).count();
+        assert!(arrived, "the crowd all got there: {there} of {}", crowd.len());
         assert!(nearest > 0.05, "{nearest}");
     }
 

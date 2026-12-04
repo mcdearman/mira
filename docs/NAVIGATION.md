@@ -70,7 +70,10 @@ Navigators keep out of each other's way, as a crowd does. Each is a circle on th
   slides round rather than stops behind);
 - one standing (with nowhere to go, or there) is gone round, and is not moved itself;
 - one making for where another stands already has arrived beside it, so two sent to one
-  place both get there rather than jostling for it for ever.
+  place both get there rather than jostling for it for ever;
+- one held up (making little headway) for a second and a half keeps out of the way less and
+  less, and after as long again squeezes through as a walker alone would, until it is free:
+  so a crowd jammed together at a crossing still gets through.
 
 A walker is never faster than its `speed`, whichever way it is steered, and never steered off
 the grid's ground; along its way it goes as a walker alone does, so a way that cuts a corner,
