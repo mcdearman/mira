@@ -1192,7 +1192,8 @@ impl Editor {
                 .push(toggle(on, move |on| Message::PhysicsDrawn(which, on)))
                 .push(text(label).size(13.0))
         };
-        let gravity = physics.gravity;
+        let settings = world.get_resource::<mira::physics::PhysicsSettings>().copied().unwrap_or_default().within_reason();
+        let gravity = settings.gravity;
         let rows = column()
             .spacing(8.0)
             .push(heading("Drawn over the scene"))
@@ -1222,7 +1223,7 @@ impl Editor {
                 "gravity",
                 format!("{:.2}, {:.2}, {:.2}", gravity.x, gravity.y, gravity.z),
             ))
-            .push(pair("solver passes", physics.iterations.to_string()));
+            .push(pair("solver passes", settings.iterations.to_string()));
         page(rows)
     }
 

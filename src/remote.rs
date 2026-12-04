@@ -1325,13 +1325,30 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                         .ok_or_else(|| format!("there is no resource `{name}`"))?;
                     (resource.get)(&app.world).ok_or_else(|| format!("the world has no `{name}`"))
                 }
-                Some(value) => with_registry(app, |world, registry| {
-                    let resource = registry
-                        .resource(name)
-                        .ok_or_else(|| format!("there is no resource `{name}`"))?;
-                    (resource.insert)(world, value).map_err(|err| err.to_string())?;
-                    Ok(Value::Bool(true))
-                }),
+                Some(new) => {
+                    // With `path`, only that part of it (`gravity`, `color.0`), the rest as it is.
+                    let path = request.field("path").and_then(|path| match path {
+                        Value::Text(path) => Some(path.as_str()),
+                        _ => None,
+                    });
+                    with_registry(app, |world, registry| {
+                        let resource = registry
+                            .resource(name)
+                            .ok_or_else(|| format!("there is no resource `{name}`"))?;
+                        let value = match path {
+                            None | Some("") => new.clone(),
+                            Some(path) => {
+                                let mut value = (resource.get)(world).ok_or_else(|| format!("the world has no `{name}`"))?;
+                                if !value.set_path(path, new.clone()) {
+                                    return Err(format!("`{name}` has no `{path}`"));
+                                }
+                                value
+                            }
+                        };
+                        (resource.insert)(world, &value).map_err(|err| err.to_string())?;
+                        Ok(Value::Bool(true))
+                    })
+                }
             }
         }
         "scripts" => {

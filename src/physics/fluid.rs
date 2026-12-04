@@ -572,11 +572,12 @@ pub(super) fn step_water(fixed: Res<FixedTime>, mut surfaces: Query<(&Transform,
 pub(super) fn step_particles(
     fixed: Res<FixedTime>,
     world: Option<Res<PhysicsWorld>>,
+    settings: Option<Res<super::PhysicsSettings>>,
     mut fluids: Query<&mut ParticleFluid>,
     mut surfaces: Query<&mut WaterSurface>,
 ) {
     let dt = fixed.timestep_secs();
-    let gravity = world.as_ref().map_or(Vec3::new(0.0, -9.81, 0.0), |w| w.gravity);
+    let gravity = super::PhysicsSettings::of(settings.as_deref()).gravity;
     for mut fluid in &mut fluids {
         let mut s: Vec<_> = surfaces.iter_mut().collect();
         let mut refs: Vec<&mut WaterSurface> = s.iter_mut().map(|m| &mut **m).collect();
