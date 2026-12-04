@@ -63,17 +63,21 @@ no way, and `way()` gives the points still ahead.
 Navigators keep out of each other's way, as a crowd does. Each is a circle on the ground,
 `radius` metres (0.3 unless set), and each frame:
 
-- one about to meet another within a second steers aside to its right, as people passing in
-  a corridor do, by as much as they would have touched;
-- one already against another is pushed apart from it;
+- one about to meet another within a second steers aside, away from the side the other is on
+  (to its right of one dead ahead, as people passing in a corridor do, so two meeting both
+  do), by as much as they would have touched;
+- one already against another is pushed apart from it (from one standing, only aside, so it
+  slides round rather than stops behind);
 - one standing (with nowhere to go, or there) is gone round, and is not moved itself;
 - one making for where another stands already has arrived beside it, so two sent to one
   place both get there rather than jostling for it for ever.
 
 A walker is never faster than its `speed`, whichever way it is steered, and never steered off
-the grid's ground. `avoids = false` walks it straight along its way, through the others, as
+the grid's ground; along its way it goes as a walker alone does, so a way that cuts a corner,
+or a grid made again under it, doesn't stop it. `avoids = false` walks it straight along its way, through the others, as
 before; a radius that is no number is none, and none is wider than 10 metres. Others are
-found by squares of the ground, so a crowd of hundreds costs little more than its neighbours.
+found by squares of the ground (at most 4 metres wide, a walker looking over as many as its
+speed needs, up to 8 either way), so a crowd of hundreds costs little more than its neighbours.
 
 ## What it is and is not
 
