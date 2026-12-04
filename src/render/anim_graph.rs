@@ -153,11 +153,165 @@ pub struct AnimationGraph {
     pub root_motion: bool,
     /// The bone that carries it: empty for the skeleton's first root.
     pub root_bone: String,
+    /// More state machines played over this one, each in order over all below it: an upper
+    /// body that waves or aims while the legs walk.
+    pub layers: Vec<AnimationLayer>,
     #[reflect(skip)]
     run: Run,
 }
 
 impl Component for AnimationGraph {}
+
+/// A state machine of its own played over an [`AnimationGraph`]'s, on some of the bones or all.
+///
+/// It has states and transitions as the graph does, and shows over what is below it by
+/// `weight` (or by the number a signal holds), only on the bones named and all below each.
+/// `additive`, it adds how its clips move from their first frame to what is below, rather than
+/// putting its pose in that one's place: a lean, a breath, a flinch, on top of whatever plays.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.AnimationLayer", default)]
+pub struct AnimationLayer {
+    pub name: String,
+    pub states: Vec<AnimationState>,
+    pub transitions: Vec<AnimationTransition>,
+    /// The state it is in, kept up to date; set it and the layer goes there. Empty: the first.
+    pub state: String,
+    /// How much it shows, 0 to 1.
+    pub weight: f32,
+    /// A signal whose number (0 to 1) is its weight instead: empty for `weight`.
+    pub weight_signal: String,
+    /// The bones it plays on, each with every bone below it: empty for all of them.
+    pub bones: Vec<String>,
+    /// Whether it adds to what is below instead of replacing it.
+    pub additive: bool,
+    #[reflect(skip)]
+    run: Run,
+}
+
+impl Default for AnimationLayer {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            states: Vec::new(),
+            transitions: Vec::new(),
+            state: String::new(),
+            weight: 1.0,
+            weight_signal: String::new(),
+            bones: Vec::new(),
+            additive: false,
+            run: Run::default(),
+        }
+    }
+}
+
+impl AnimationLayer {
+    /// A layer called `name` that starts in the state `start`, on every bone.
+    pub fn new(name: &str, start: &str) -> Self {
+        Self { name: name.to_owned(), state: start.to_owned(), ..Default::default() }
+    }
+
+    pub fn with_state(mut self, state: AnimationState) -> Self {
+        self.states.push(state);
+        self
+    }
+
+    pub fn with_transition(mut self, transition: AnimationTransition) -> Self {
+        self.transitions.push(transition);
+        self
+    }
+
+    /// Plays only on these bones, and every bone below each.
+    pub fn on_bones<'a>(mut self, bones: impl IntoIterator<Item = &'a str>) -> Self {
+        self.bones = bones.into_iter().map(str::to_owned).collect();
+        self
+    }
+
+    pub fn with_weight(mut self, weight: f32) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Shows as much as the number `signal` holds, 0 to 1.
+    pub fn weighted_by(mut self, signal: &str) -> Self {
+        self.weight_signal = signal.to_owned();
+        self
+    }
+
+    pub fn additive(mut self) -> Self {
+        self.additive = true;
+        self
+    }
+
+    /// How much it shows now.
+    fn weight_now(&self, signals: Option<&Signals>) -> f32 {
+        let weight = match self.weight_signal.is_empty() {
+            true => self.weight,
+            false => signals.map_or(0.0, |signals| signals.number(&self.weight_signal) as f32),
+        };
+        if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// Advances the layer by `dt` seconds and lays it over `pose`.
+    fn lay(&mut self, dt: f32, signals: Option<&Signals>, animator: &Animator, pose: &mut [(Vec3, Quat, Vec3)]) {
+        if self.states.is_empty() {
+            return;
+        }
+        let weight = self.weight_now(signals);
+        let mut machine = Machine { states: &self.states, transitions: &self.transitions, state: &mut self.state, run: &mut self.run };
+        let played = machine.play(dt, signals, animator, &[], self.additive);
+        if weight <= 0.0 {
+            return;
+        }
+        let mask = mask_of(&self.bones, &animator.skeleton);
+        let on = |node: usize| mask.as_ref().is_none_or(|mask| mask.get(node).copied().unwrap_or(false));
+        match played.reference {
+            Some(reference) => {
+                for (node, ((below, layer), first)) in pose.iter_mut().zip(&played.pose).zip(&reference).enumerate() {
+                    if !on(node) {
+                        continue;
+                    }
+                    below.0 += (layer.0 - first.0) * weight;
+                    let turned = (first.1.inverse() * layer.1).normalize();
+                    below.1 = (below.1 * Quat::IDENTITY.slerp(turned, weight)).normalize();
+                    let grown = Vec3::select(first.2.cmpeq(Vec3::ZERO), Vec3::ONE, layer.2 / first.2);
+                    below.2 *= Vec3::ONE.lerp(grown, weight);
+                }
+            }
+            None => {
+                for (node, (below, layer)) in pose.iter_mut().zip(&played.pose).enumerate() {
+                    if on(node) {
+                        blend(std::slice::from_mut(below), std::slice::from_ref(layer), weight);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which bones a layer plays on: those named and every one below each, or all (`None`) if it
+/// names none. A name the skeleton hasn't is no bone.
+fn mask_of(bones: &[String], skeleton: &super::Skeleton) -> Option<Vec<bool>> {
+    if bones.is_empty() {
+        return None;
+    }
+    let named: Vec<usize> = bones.iter().filter_map(|bone| skeleton.find(bone)).collect();
+    let nodes = skeleton.parents.len();
+    let mask = (0..nodes)
+        .map(|node| {
+            let mut at = Some(node);
+            // Up through its parents, as far as there are bones (a loop in them ends).
+            for _ in 0..=nodes {
+                match at {
+                    Some(bone) if named.contains(&bone) => return true,
+                    Some(bone) => at = skeleton.parents.get(bone).copied().flatten(),
+                    None => return false,
+                }
+            }
+            false
+        })
+        .collect();
+    Some(mask)
+}
 
 /// Where the graph is in its states.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -192,22 +346,10 @@ impl AnimationGraph {
         self
     }
 
-    fn find(&self, name: &str) -> Option<usize> {
-        self.states.iter().position(|state| state.name == name)
-    }
-
-    /// Goes to the state at `to`, blending over `fade` seconds.
-    fn go(&mut self, to: usize, fade: f32) {
-        if self.run.current == Some(to) {
-            return;
-        }
-        self.run.previous = self.run.current.map(|from| (from, self.run.phase));
-        self.run.current = Some(to);
-        self.run.phase = 0.0;
-        self.run.played = 0.0;
-        self.run.faded = 0.0;
-        self.run.fade = fade.max(0.0);
-        self.state = self.states[to].name.clone();
+    /// Plays `layer` over the states, and over the layers given before it.
+    pub fn with_layer(mut self, layer: AnimationLayer) -> Self {
+        self.layers.push(layer);
+        self
     }
 
     pub fn with_root_motion(mut self, bone: &str) -> Self {
@@ -242,25 +384,90 @@ impl AnimationGraph {
     }
 
     /// Advances the graph by `dt` seconds and poses the animator: the transitions whose
-    /// signals are true are taken, and the state (and the one it is fading from) sampled.
+    /// signals are true are taken, and the state (and the one it is fading from) sampled, and
+    /// then each layer's, over it.
     /// Returns how far the root bone went over the ground meanwhile, in the model's own
     /// space, with `root_motion` on (and nothing otherwise): for the entity to be moved by.
+    /// Only the graph's own states move it; layers play in place.
     pub fn advance(&mut self, dt: f32, signals: Option<&Signals>, animator: &mut Animator) -> Vec3 {
-        if self.states.is_empty() || animator.clips.is_empty() {
+        let layered = self.layers.iter().any(|layer| !layer.states.is_empty());
+        if (self.states.is_empty() && !layered) || animator.clips.is_empty() {
             return Vec3::ZERO;
         }
+        let (mut pose, moved) = match self.states.is_empty() {
+            true => (animator.skeleton.rest.clone(), Vec3::ZERO),
+            false => {
+                // The root's way over the ground, taken out of the pose and given to the entity.
+                let bones = animator.skeleton.rest.len();
+                let root = self.root_motion.then(|| self.root_of(animator)).flatten().filter(|&root| root < bones);
+                let chain = root.map(|root| chain_of(&animator.skeleton, root)).unwrap_or_default();
+                let mut machine = Machine { states: &self.states, transitions: &self.transitions, state: &mut self.state, run: &mut self.run };
+                let played = machine.play(dt, signals, animator, &chain, false);
+                (played.pose, played.moved)
+            }
+        };
+        for layer in &mut self.layers {
+            layer.lay(dt, signals, animator, &mut pose);
+        }
+        animator.pose = pose;
+        animator.rebuild();
+        moved
+    }
+}
+
+/// A state machine, the graph's own or a layer's, as it is played.
+struct Machine<'a> {
+    states: &'a [AnimationState],
+    transitions: &'a [AnimationTransition],
+    state: &'a mut String,
+    run: &'a mut Run,
+}
+
+/// What a state machine played this frame.
+struct Played {
+    pose: Vec<(Vec3, Quat, Vec3)>,
+    /// The pose of the same clips, weighted the same, at their first frames: what an additive
+    /// layer's movement is measured from. Only when asked for.
+    reference: Option<Vec<(Vec3, Quat, Vec3)>>,
+    /// How far the root went over the ground.
+    moved: Vec3,
+}
+
+impl Machine<'_> {
+    fn find(&self, name: &str) -> Option<usize> {
+        self.states.iter().position(|state| state.name == name)
+    }
+
+    /// Goes to the state at `to`, blending over `fade` seconds.
+    fn go(&mut self, to: usize, fade: f32) {
+        if self.run.current == Some(to) {
+            return;
+        }
+        self.run.previous = self.run.current.map(|from| (from, self.run.phase));
+        self.run.current = Some(to);
+        self.run.phase = 0.0;
+        self.run.played = 0.0;
+        self.run.faded = 0.0;
+        self.run.fade = fade.max(0.0);
+        *self.state = self.states[to].name.clone();
+    }
+
+    /// Advances by `dt` seconds: the transitions whose signals are true are taken, and the
+    /// state (and the one it is fading from) sampled. `chain` is the root bone and those
+    /// above it, for root motion (empty for none); `reference` asks for the first frames too.
+    fn play(&mut self, dt: f32, signals: Option<&Signals>, animator: &Animator, chain: &[usize], reference: bool) -> Played {
         // States taken away from outside since: what was playing is no longer there.
         let gone = |at: usize| at >= self.states.len();
         if self.run.current.is_some_and(gone) || self.run.previous.is_some_and(|(from, _)| gone(from)) {
-            self.run = Run::default();
+            *self.run = Run::default();
         }
         // Started, or sent somewhere else from outside (a scene file, an agent).
-        let asked = if self.state.is_empty() { Some(0) } else { self.find(&self.state) };
+        let asked = if self.state.is_empty() { Some(0) } else { self.find(self.state) };
         match (self.run.current, asked) {
             (None, _) => {
                 let start = asked.unwrap_or(0);
                 self.run.current = Some(start);
-                self.state = self.states[start].name.clone();
+                *self.state = self.states[start].name.clone();
             }
             (Some(current), Some(asked)) if asked != current => self.go(asked, 0.2),
             _ => {}
@@ -290,13 +497,12 @@ impl AnimationGraph {
         self.run.phase = wrap(self.run.phase + step);
         self.run.played = (self.run.played + step.abs()).min(2.0);
         let mut pose = pose_of(&now, self.run.phase, animator);
-        // The root's way over the ground, taken out of the pose and given to the entity.
-        let root = self.root_motion.then(|| self.root_of(animator)).flatten().filter(|&root| root < pose.len());
-        let chain = root.map(|root| chain_of(&animator.skeleton, root)).unwrap_or_default();
+        let mut first = reference.then(|| pose_of(&now, 0.0, animator));
+        let rooted = !chain.is_empty();
         let mut moved = Vec3::ZERO;
-        if root.is_some() {
-            moved = root_moved(&now, was, self.run.phase, laps, &chain, animator);
-            pin(&mut pose, &chain, root_at(&now, 0.0, &chain, animator));
+        if rooted {
+            moved = root_moved(&now, was, self.run.phase, laps, chain, animator);
+            pin(&mut pose, chain, root_at(&now, 0.0, chain, animator));
         }
         if let Some((from, phase)) = self.run.previous {
             self.run.faded += dt;
@@ -312,18 +518,19 @@ impl AnimationGraph {
                 self.run.previous = Some((from, phase_now));
                 let mut old = pose_of(&then, phase_now, animator);
                 let w = w * w * (3.0 - 2.0 * w);
-                if root.is_some() {
-                    pin(&mut old, &chain, root_at(&then, 0.0, &chain, animator));
+                if rooted {
+                    pin(&mut old, chain, root_at(&then, 0.0, chain, animator));
                     // Each state carries the entity as much as it is seen: no sliding as one
                     // fades into the other.
-                    moved = moved * w + root_moved(&then, phase, phase_now, laps, &chain, animator) * (1.0 - w);
+                    moved = moved * w + root_moved(&then, phase, phase_now, laps, chain, animator) * (1.0 - w);
                 }
                 blend(&mut pose, &old, 1.0 - w);
+                if let Some(first) = &mut first {
+                    blend(first, &pose_of(&then, 0.0, animator), 1.0 - w);
+                }
             }
         }
-        animator.pose = pose;
-        animator.rebuild();
-        moved
+        Played { pose, reference: first, moved }
     }
 }
 
@@ -505,6 +712,9 @@ fn blend(pose: &mut [(Vec3, Quat, Vec3)], other: &[(Vec3, Quat, Vec3)], w: f32) 
     }
 }
 
+/// Where a graph is in its states, and each of its layers by name.
+type Places = (Run, Vec<(String, Run)>);
+
 /// An animated entity, as the graph system reaches it: placed and interpolated if it is.
 type Graphed = (Entity, &'static mut AnimationGraph, &'static mut Animator, Option<&'static mut Transform>, Option<&'static mut Interpolate>);
 
@@ -518,14 +728,21 @@ pub(crate) fn run_animation_graphs(
     time: Res<Time>,
     signals: Option<Res<Signals>>,
     mut graphs: Query<Graphed>,
-    mut runs: Local<std::collections::HashMap<Entity, Run>>,
+    mut runs: Local<std::collections::HashMap<Entity, Places>>,
 ) {
     let dt = time.delta_secs();
     let mut seen = std::collections::HashMap::with_capacity(runs.len());
     for (entity, mut graph, mut animator, placed, interpolated) in &mut graphs {
-        if let Some(run) = runs.remove(&entity) {
+        if let Some((run, layers)) = runs.remove(&entity) {
             if graph.run.current.is_none() {
                 graph.run = run;
+            }
+            // Each layer's by its name: layers added, taken away or put in another order
+            // keep theirs.
+            for layer in graph.layers.iter_mut().filter(|layer| layer.run.current.is_none()) {
+                if let Some((_, run)) = layers.iter().find(|(name, _)| *name == layer.name) {
+                    layer.run = run.clone();
+                }
             }
         }
         let moved = graph.advance(dt, signals.as_deref(), &mut animator);
@@ -538,7 +755,8 @@ pub(crate) fn run_animation_graphs(
                 interpolated.shift(step);
             }
         }
-        seen.insert(entity, graph.run.clone());
+        let layers = graph.layers.iter().map(|layer| (layer.name.clone(), layer.run.clone())).collect();
+        seen.insert(entity, (graph.run.clone(), layers));
     }
     // Those of graphs gone are let go.
     *runs = seen;
@@ -901,6 +1119,220 @@ mod tests {
         }
         let at = app.world.get::<Transform>(walker).unwrap().translation;
         assert!(at.z > 0.5, "{at}");
+    }
+
+    /// A body (`root`) with an arm below it and a tail beside it.
+    fn body() -> Animator {
+        let skeleton = Skeleton {
+            names: vec!["root".into(), "arm".into(), "hand".into()],
+            parents: vec![None, Some(0), Some(1)],
+            rest: vec![(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE); 3],
+            order: vec![0, 1, 2],
+            joints: vec![0, 1, 2],
+            inverse_bind: vec![Mat4::IDENTITY; 3],
+        };
+        Animator::new(Arc::new(skeleton), vec![pose_clip("Walk", [1.0, 5.0, 5.0], 0.0), pose_clip("Wave", [7.0, 9.0, 9.0], 0.0), pose_clip("Lean", [0.0, 0.0, 0.0], 2.0)])
+    }
+
+    /// A clip of a second holding each bone at a height, all rising by `rise` through it.
+    fn pose_clip(name: &str, heights: [f32; 3], rise: f32) -> Arc<AnimationClip> {
+        let channels = heights
+            .iter()
+            .enumerate()
+            .map(|(node, &height)| Channel {
+                node,
+                property: Property::Translation,
+                times: vec![0.0, 1.0],
+                values: vec![[0.0, height, 0.0, 0.0], [0.0, height + rise, 0.0, 0.0]],
+                step: false,
+            })
+            .collect();
+        Arc::new(AnimationClip { name: name.to_owned(), duration: 1.0, channels })
+    }
+
+    fn heights(animator: &Animator) -> [f32; 3] {
+        [animator.pose[0].0.y, animator.pose[1].0.y, animator.pose[2].0.y]
+    }
+
+    fn near(got: [f32; 3], expected: [f32; 3]) -> bool {
+        got.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-3)
+    }
+
+    fn walking() -> AnimationGraph {
+        AnimationGraph::new("walk").with_state(AnimationState::clip("walk", "Walk"))
+    }
+
+    /// A layer on the arm waves it, and everything below it, and leaves the rest walking.
+    #[test]
+    fn a_layer_plays_on_its_bones_and_those_below() {
+        let mut animator = body();
+        let mut graph = walking().with_layer(AnimationLayer::new("arms", "wave").with_state(AnimationState::clip("wave", "Wave")).on_bones(["arm"]));
+        graph.advance(0.1, None, &mut animator);
+        assert!(near(heights(&animator), [1.0, 9.0, 9.0]), "{:?}", heights(&animator));
+        // On every bone, it is all that shows.
+        graph.layers[0].bones.clear();
+        graph.advance(0.1, None, &mut animator);
+        assert!(near(heights(&animator), [7.0, 9.0, 9.0]), "{:?}", heights(&animator));
+        // On a bone there is none of: on nothing.
+        graph.layers[0].bones = vec!["wing".into()];
+        graph.advance(0.1, None, &mut animator);
+        assert!(near(heights(&animator), [1.0, 5.0, 5.0]), "{:?}", heights(&animator));
+    }
+
+    /// A layer shows as much as its weight, or as its signal's number, and never more than all
+    /// of it or less than none.
+    #[test]
+    fn a_layer_shows_by_its_weight() {
+        let mut animator = body();
+        let wave = AnimationLayer::new("arms", "wave").with_state(AnimationState::clip("wave", "Wave")).on_bones(["arm"]);
+        let mut graph = walking().with_layer(wave.clone().with_weight(0.5));
+        graph.advance(0.1, None, &mut animator);
+        assert!(near(heights(&animator), [1.0, 7.0, 7.0]), "{:?}", heights(&animator));
+        let mut graph = walking().with_layer(wave.weighted_by("aiming"));
+        let mut signals = Signals::default();
+        for (aiming, arm) in [(0.0, 5.0), (0.25, 6.0), (1.0, 9.0), (3.0, 9.0), (-1.0, 5.0), (f64::NAN, 5.0)] {
+            say(&mut signals, "aiming", aiming);
+            graph.advance(0.1, Some(&signals), &mut animator);
+            assert!(near(heights(&animator), [1.0, arm, arm]), "aiming {aiming}: {:?}", heights(&animator));
+        }
+        // No signals at all: not shown.
+        graph.advance(0.1, None, &mut animator);
+        assert!(near(heights(&animator), [1.0, 5.0, 5.0]), "{:?}", heights(&animator));
+    }
+
+    /// An additive layer adds how its clip has moved since its first frame, by its weight, to
+    /// what is below.
+    #[test]
+    fn an_additive_layer_adds_its_movement() {
+        let mut animator = body();
+        let lean = AnimationLayer::new("lean", "lean").with_state(AnimationState::clip("lean", "Lean")).additive();
+        let mut graph = walking().with_layer(lean.with_weight(0.5));
+        graph.advance(0.5, None, &mut animator);
+        // Halfway through, the lean has risen 1; half of that is added.
+        assert!(near(heights(&animator), [1.5, 5.5, 5.5]), "{:?}", heights(&animator));
+    }
+
+    /// An additive layer adds turns as turns: what it turns by from its first frame.
+    #[test]
+    fn an_additive_layer_adds_turns() {
+        let mut animator = body();
+        let turn = |name: &str, from: Quat, to: Quat| {
+            Arc::new(AnimationClip {
+                name: name.to_owned(),
+                duration: 1.0,
+                channels: vec![Channel {
+                    node: 0,
+                    property: Property::Rotation,
+                    times: vec![0.0, 1.0],
+                    values: vec![from.to_array(), to.to_array()],
+                    step: false,
+                }],
+            })
+        };
+        let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let eighth = Quat::from_rotation_x(std::f32::consts::FRAC_PI_4);
+        let sixteenth = Quat::from_rotation_x(std::f32::consts::FRAC_PI_8);
+        // The walk faces a quarter turn about y. Each nod turns an eighth about x through its
+        // second, from wherever it starts: halfway, a sixteenth is added to the walk's turn.
+        for (from, to) in [(Quat::IDENTITY, eighth), (eighth.inverse(), Quat::IDENTITY), (quarter, quarter * eighth)] {
+            animator.clips = vec![turn("Walk", quarter, quarter), turn("Nod", from, to)];
+            let mut graph = walking().with_layer(AnimationLayer::new("nod", "nod").with_state(AnimationState::clip("nod", "Nod")).additive());
+            graph.advance(0.5, None, &mut animator);
+            let expected = quarter * sixteenth;
+            assert!(animator.pose[0].1.angle_between(expected) < 1e-3, "from {from:?}: {:?}", animator.pose[0].1);
+        }
+    }
+
+    /// A layer goes between its own states on its own signals, fading, whatever the states
+    /// below do.
+    #[test]
+    fn a_layer_has_its_own_states() {
+        let mut animator = body();
+        let arms = AnimationLayer::new("arms", "down")
+            .with_state(AnimationState::clip("down", "Walk"))
+            .with_state(AnimationState::clip("wave", "Wave"))
+            .with_transition(AnimationTransition::new("down", "wave", "greet").with_fade(0.5))
+            .on_bones(["arm"]);
+        let mut graph = walking().with_layer(arms);
+        let mut signals = Signals::default();
+        graph.advance(0.1, Some(&signals), &mut animator);
+        assert!(near(heights(&animator), [1.0, 5.0, 5.0]));
+        say(&mut signals, "greet", true);
+        graph.advance(0.25, Some(&signals), &mut animator);
+        assert_eq!(graph.layers[0].state, "wave");
+        assert_eq!(graph.state, "walk", "the states below are not moved");
+        let arm = heights(&animator)[1];
+        assert!(arm > 5.0 && arm < 9.0, "fading: {arm}");
+        for _ in 0..10 {
+            graph.advance(0.1, Some(&signals), &mut animator);
+        }
+        assert!(near(heights(&animator), [1.0, 9.0, 9.0]), "{:?}", heights(&animator));
+    }
+
+    /// A layer plays in place: the entity is carried by the states below only.
+    #[test]
+    fn a_layer_does_not_carry_the_entity() {
+        let mut animator = body();
+        animator.clips.push(walk_clip("Stride", 0, Vec3::new(0.0, 0.0, 2.0)));
+        animator.clips.push(walk_clip("Drift", 0, Vec3::new(5.0, 0.0, 0.0)));
+        let mut graph = AnimationGraph::new("walk")
+            .with_state(AnimationState::clip("walk", "Stride"))
+            .with_root_motion("root")
+            .with_layer(AnimationLayer::new("drift", "drift").with_state(AnimationState::clip("drift", "Drift")).with_weight(0.5));
+        let went = graph.advance(0.5, None, &mut animator);
+        assert!((went - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-3, "{went}");
+    }
+
+    /// Only layers, and no states of its own: the layers play over the skeleton at rest.
+    #[test]
+    fn a_graph_of_layers_alone_plays() {
+        let mut animator = body();
+        let mut graph = AnimationGraph::default().with_layer(AnimationLayer::new("arms", "wave").with_state(AnimationState::clip("wave", "Wave")).on_bones(["arm"]));
+        graph.advance(0.1, None, &mut animator);
+        assert!(near(heights(&animator), [0.0, 9.0, 9.0]), "{:?}", heights(&animator));
+    }
+
+    /// Each layer is given its place back when the graph is made again from its data, by name,
+    /// even with the layers in another order.
+    #[test]
+    fn layers_keep_their_place_when_the_graph_is_set_from_outside() {
+        use crate::{app::App, time::Time};
+        let mut app = App::new();
+        app.init_resource::<Time>().add_systems(crate::app::Stage::PostUpdate, run_animation_graphs);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(20)));
+        let arms = AnimationLayer::new("arms", "down").with_state(AnimationState::clip("down", "Walk")).with_state(AnimationState::clip("wave", "Wave")).on_bones(["arm"]);
+        let lean = AnimationLayer::new("lean", "lean").with_state(AnimationState::clip("lean", "Lean")).additive().with_weight(0.0);
+        let entity = app.world.spawn((walking().with_layer(arms).with_layer(lean), body()));
+        for _ in 0..5 {
+            app.update();
+        }
+        let mut graph = app.world.get::<AnimationGraph>(entity).unwrap().clone();
+        graph.layers.reverse();
+        let arms = graph.layers.iter().position(|layer| layer.name == "arms").unwrap();
+        graph.layers[arms].state = "wave".into();
+        let value = graph.to_value();
+        app.world.insert(entity, AnimationGraph::from_value(&value).unwrap());
+        app.update();
+        let graph = app.world.get::<AnimationGraph>(entity).unwrap();
+        let arms = graph.layers.iter().find(|layer| layer.name == "arms").unwrap();
+        assert!(arms.run.previous.is_some(), "the arms fade from where they were");
+        let arm = app.world.get::<Animator>(entity).unwrap().pose[1].0.y;
+        assert!(arm > 5.0 && arm < 9.0, "not yet all the way to the wave: {arm}");
+        let lean = graph.layers.iter().find(|layer| layer.name == "lean").unwrap();
+        assert!(lean.run.phase > 0.05, "the lean went on from where it was: {}", lean.run.phase);
+    }
+
+    /// Layers are saved and read with the graph; a layer read with fields left out shows all of
+    /// it, on every bone.
+    #[test]
+    fn layers_are_saved_and_read_as_data() {
+        let graph = walking().with_layer(AnimationLayer::new("arms", "wave").with_state(AnimationState::clip("wave", "Wave")).on_bones(["arm"]).weighted_by("aiming").additive());
+        let back = AnimationGraph::from_value(&graph.to_value()).unwrap();
+        assert_eq!(back.layers, graph.layers);
+        let read = crate::reflect::json::parse(r#"{"states": [], "layers": [{"name": "arms", "states": [{"name": "wave", "clip": "Wave"}]}]}"#).unwrap();
+        let read = AnimationGraph::from_value(&read).unwrap();
+        assert_eq!(read.layers[0].weight, 1.0);
+        assert!(read.layers[0].bones.is_empty() && !read.layers[0].additive);
     }
 
     #[test]

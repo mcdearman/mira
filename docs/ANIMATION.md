@@ -35,9 +35,16 @@ own [signals](SIGNALS.md).
   empty for the skeleton's first root) moves the entity instead, turned and scaled as the
   entity is. A walk carries the character as far as its feet go, with no sliding, and the
   root stays over the entity; its rise and fall stay in the pose.
+- **`layers`** are more state machines played over the graph's, each over all before it,
+  with `states`, `transitions` and `state` of their own: an upper body that waves or aims
+  while the legs walk. A layer plays on the bones it names in `bones` and every bone below
+  each (empty for all of them), and shows by `weight` (0 to 1), or by the number the signal
+  `weight_signal` holds. It replaces the pose below on its bones, or, `additive`, adds how
+  its clips move from their first frame: a lean, a breath or a flinch on top of whatever
+  plays. Layers play in place; only the graph's own states carry the entity.
 
 ```rust
-use mira::render::{AnimationGraph, AnimationState, AnimationTransition};
+use mira::render::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition};
 
 let graph = AnimationGraph::new("ground")
     .with_state(AnimationState::blend("ground", "player.speed", [(0.0, "Idle"), (1.5, "Walk"), (4.0, "Run")]))
@@ -51,6 +58,16 @@ let strafing = AnimationGraph::new("move")
         (0.0, 0.0, "Idle"), (1.0, 0.0, "Walk"), (-1.0, 0.0, "WalkBack"), (0.0, -1.0, "StrafeLeft"), (0.0, 1.0, "StrafeRight"),
     ]))
     .with_root_motion("Hips");
+
+// Waving with the right arm, as much as `player.greeting` says, while walking.
+let waving = graph.with_layer(
+    AnimationLayer::new("arm", "down")
+        .with_state(AnimationState::clip("down", "ArmDown"))
+        .with_state(AnimationState::clip("wave", "Wave"))
+        .with_transition(AnimationTransition::new("down", "wave", "player.greeting"))
+        .on_bones(["RightShoulder"])
+        .weighted_by("player.greeting"),
+);
 ```
 
 From a Meadow script it is the same as JSON:
@@ -69,6 +86,5 @@ procedural motion, and `gait::walk` for feet that keep to the ground.
 
 ## Not yet
 
-Layers and masks in the graph (an upper body that waves while the legs walk), root motion
-turning the character as well as moving it, and retargeting a clip from one skeleton to
-another are still to come ([ROADMAP.md](ROADMAP.md)).
+Root motion turning the character as well as moving it, and retargeting a clip from one
+skeleton to another, are still to come ([ROADMAP.md](ROADMAP.md)).

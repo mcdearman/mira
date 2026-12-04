@@ -51,7 +51,7 @@ pub use particles::{Particle, ParticleEmitter, Particles, MAX_PARTICLES};
 pub use post::PostProcess;
 pub use shaders::{Install, Rebuild, Shader, ShaderReload};
 pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
-pub use anim_graph::{AnimationGraph, AnimationState, AnimationTransition, BlendPoint};
+pub use anim_graph::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition, BlendPoint};
 pub use animation::{AnimationClip, Animator, Palette, Playing, SkinWeights, Skeleton, Skinned};
 #[cfg(test)]
 pub(crate) use animation::follow_playing;
