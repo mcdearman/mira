@@ -127,7 +127,11 @@ places) is saved and set like any component: a limb left out of it is as one is 
 (reaching all the way, easing over a quarter of a second), one set again each frame (a
 script moving its target) goes on easing from where it was, a limb naming bones the
 skeleton hasn't or a target that is no number reaches for nothing, and only the first 32
-limbs reach.
+limbs reach. `mira.Gait` (legs that step for themselves, `mira.Leg` each, moving to
+`mira.GaitPattern`s) is the same: a leg's resting place is worked out from the skeleton as it
+first steps, a gait set again (each frame by a script, or one value by an agent) walks on from
+where its feet were, a gait naming bones the skeleton hasn't, or with no pattern, does nothing,
+values that are no number are taken as a gait is made, and only the first 16 legs step.
 
 ## By hand
 

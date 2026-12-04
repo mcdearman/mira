@@ -1431,6 +1431,7 @@ impl Plugin for RenderPlugin {
             .register_type::<AnimationGraph>()
             .register_type::<particles::ParticleEmitter>()
             .register_type::<reach::Reach>()
+            .register_type::<gait::Gait>()
             .register_unsaved_type::<Animator>()
             .register_type::<Material>()
             .register_type::<Surface>()
