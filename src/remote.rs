@@ -590,11 +590,11 @@ fn describe(app: &mut App, limit: usize) -> String {
     };
 
     // Each placed entity: where it is, and, for one drawn, the box it fills in the world.
-    let placed: Vec<(Entity, glam::Vec3, Option<(glam::Vec3, glam::Vec3)>)> = {
+    let placed: Vec<(Entity, glam::Vec3, Option<Box3>)> = {
         let found: Vec<(Entity, glam::Mat4, Option<crate::assets::Handle<Mesh>>)> =
             app.world.query::<(Entity, &GlobalTransform, Option<&Mesh3d>)>().iter().map(|(entity, at, mesh)| (entity, at.0, mesh.map(|mesh| mesh.0))).collect();
         let meshes = app.world.get_resource::<crate::assets::Assets<Mesh>>();
-        let mut bounds: std::collections::HashMap<crate::assets::Handle<Mesh>, Option<(glam::Vec3, glam::Vec3)>> = Default::default();
+        let mut bounds: std::collections::HashMap<crate::assets::Handle<Mesh>, Option<Box3>> = Default::default();
         found
             .into_iter()
             .map(|(entity, at, mesh)| {
@@ -742,8 +742,11 @@ fn describe(app: &mut App, limit: usize) -> String {
     out
 }
 
+/// A box lined up with the axes: its lowest corner and its highest.
+type Box3 = (glam::Vec3, glam::Vec3);
+
 /// The box a mesh fills in its own space, if it has any points that are numbers.
-fn mesh_bounds(mesh: &crate::render::Mesh) -> Option<(glam::Vec3, glam::Vec3)> {
+fn mesh_bounds(mesh: &crate::render::Mesh) -> Option<Box3> {
     let mut points = mesh.vertices.iter().map(|vertex| glam::Vec3::from(vertex.position)).filter(|point| point.is_finite());
     let first = points.next()?;
     Some(points.fold((first, first), |(low, high), point| (low.min(point), high.max(point))))
@@ -751,7 +754,7 @@ fn mesh_bounds(mesh: &crate::render::Mesh) -> Option<(glam::Vec3, glam::Vec3)> {
 
 /// The box (lined up with the world) that a box in an entity's own space fills, placed by
 /// `at`; none where that is no number.
-fn world_box((low, high): (glam::Vec3, glam::Vec3), at: &glam::Mat4) -> Option<(glam::Vec3, glam::Vec3)> {
+fn world_box((low, high): Box3, at: &glam::Mat4) -> Option<Box3> {
     let corners = (0..8).map(|i| glam::Vec3::new(if i & 1 == 0 { low.x } else { high.x }, if i & 2 == 0 { low.y } else { high.y }, if i & 4 == 0 { low.z } else { high.z }));
     let mut placed = corners.map(|corner| at.transform_point3(corner));
     let first = placed.next()?;
