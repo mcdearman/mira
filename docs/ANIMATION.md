@@ -78,6 +78,34 @@ M.setComponentValue sys character "mira.AnimationGraph" "{\"states\": [{\"name\"
 
 A model with a graph plays what the graph says, and not a `Playing`.
 
+## Clips from other files: retargeting
+
+A `Model` plays its own file's clips, and those of the files it names in `animations`,
+made for its skeleton: a library of walks, runs and jumps made once and played by every
+character, however each is built.
+
+```rust
+commands.entity(character).insert(Model::new("people/citizen.glb").with_animations("moves/run.glb"));
+```
+
+or, from a scene file or a script, `{"name": "people/citizen.glb", "animations": ["moves/run.glb"]}`.
+
+- Bones are matched by name, without case, without anything up to a `:` (`mixamorig:Hips`
+  is `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`). A bone
+  with no namesake rests.
+- Each bone is turned in the model's space as its namesake is turned from where it rests,
+  so rigs whose bones point their own axes different ways, or that stand under a turned and
+  scaled armature (as Blender's do), take the same pose. Both should rest in the same pose
+  (both in a T, say).
+- The hips (the highest bone the clip moves from place to place) go as far as the clip's,
+  times how much higher or lower they rest; every other bone keeps its own length.
+- The clips are made once for each model file and animation file, and shared by every
+  character of that model. Each clip is sampled at its keys, up to 1024 of them.
+- A clip of the same name as one before it (the model's own first) isn't reached by name.
+
+`AnimationClip::retargeted(from, to)` does the same from code, with `GltfScene::nodes` as the
+skeleton a file's clips were made for.
+
 ## By hand
 
 `Animator::play(name, fade, offset)` cross-fades from code, and its `pose` can be changed
@@ -86,5 +114,6 @@ procedural motion, and `gait::walk` for feet that keep to the ground.
 
 ## Not yet
 
-Root motion turning the character as well as moving it, and retargeting a clip from one
-skeleton to another, are still to come ([ROADMAP.md](ROADMAP.md)).
+Root motion turning the character as well as moving it, and retargeting by a map of bones
+(for rigs whose names differ more than in spelling), are still to come
+([ROADMAP.md](ROADMAP.md)).

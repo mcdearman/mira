@@ -1369,6 +1369,47 @@ mod tests {
         assert!(app.world.get::<ModelShown>(second).is_some());
     }
 
+    /// A model plays the clips of the files it names, made for its skeleton once and shared
+    /// by every model like it; a file still on its way, or never coming, holds nothing up.
+    #[test]
+    fn a_model_plays_the_clips_of_other_files() {
+        use crate::{app::App, transform::TransformPlugin};
+        let dir = TempDir::new("retarget");
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("res/paris/models");
+        for file in ["citizen.glb", "boy1.glb"] {
+            std::fs::copy(models.join(file), dir.0.join(file)).unwrap();
+        }
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin)
+            .insert_resource(AssetServer::new(&dir.0))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(crate::app::Stage::PreUpdate, (update_asset_server, show_models));
+        let citizen = || Model::new("citizen.glb").with_animations("boy1.glb").with_animations("nowhere.glb");
+        let (one, two) = (app.world.spawn((Transform::IDENTITY, citizen())), app.world.spawn((Transform::IDENTITY, citizen())));
+        let has = |app: &App, entity, clip: &str| app.world.get::<Animator>(entity).is_some_and(|animator| animator.clip(clip).is_some());
+        for _ in 0..3000 {
+            app.update();
+            if has(&app, one, "run") && has(&app, two, "run") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(has(&app, one, "run") && has(&app, two, "run"), "the boy's run, played by each citizen");
+        assert!(has(&app, one, "talk3"), "and the citizen's own clips first");
+        let run = |entity| {
+            let animator = app.world.get::<Animator>(entity).unwrap();
+            animator.clips[animator.clip("run").unwrap()].clone()
+        };
+        assert!(Arc::ptr_eq(&run(one), &run(two)), "made once, for both");
+        let own = app.world.resource::<AssetServer>().model("citizen.glb").unwrap().skeleton.clone().unwrap();
+        assert!(run(one).channels.iter().all(|channel| channel.node < own.names.len()));
+        // Taken off the list, the clips go.
+        app.world.get_mut::<Model>(one).unwrap().animations.clear();
+        app.update();
+        assert!(!has(&app, one, "run") && has(&app, one, "talk3"));
+    }
+
     #[test]
     fn images_load_by_name_once_and_reload_when_saved() {
         let dir = TempDir::new("images");
