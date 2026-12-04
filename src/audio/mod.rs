@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use glam::Vec3;
 
-pub use bus::{AudioBus, AudioBuses, AudioEffect, LONGEST_DELAY, MASTER, MOST_BUSES, MOST_EFFECTS};
+pub use bus::{AudioBus, AudioBuses, AudioEffect, LONGEST_DELAY, MASTER, MOST_BUSES, MOST_ECHO, MOST_EFFECTS};
 pub use mixer::VoiceId;
 pub use sound::Sound;
 
@@ -443,11 +443,17 @@ fn play_sources(
     *playing = seen;
 }
 
-/// Sets the mixer's buses as [`AudioBuses`] says, when that has changed.
+/// Sets the mixer's buses as [`AudioBuses`] says, when that has changed: as they are taken
+/// (within reason), so that a value that is no number, which is never equal to itself, isn't
+/// a change every frame.
 fn keep_buses(buses: Res<AudioBuses>, audio: Res<Audio>, mut set: Local<Option<AudioBuses>>) {
-    if set.as_ref() != Some(&*buses) {
-        audio.mixer().set_buses(&buses);
-        *set = Some(buses.clone());
+    if set.is_some() && !buses.is_changed() {
+        return;
+    }
+    let taken = buses.within_reason();
+    if set.as_ref() != Some(&taken) {
+        audio.mixer().set_buses(&taken);
+        *set = Some(taken);
     }
 }
 
@@ -562,6 +568,24 @@ mod tests {
         // The buses themselves are saved and read by name.
         let buses = app.world.resource::<AudioBuses>().to_value();
         assert_eq!(AudioBuses::from_value(&buses).unwrap(), *app.world.resource::<AudioBuses>());
+    }
+
+    /// Buses set with a value that is no number are made once, not again every frame (no
+    /// number is never equal to itself).
+    #[test]
+    fn buses_with_no_number_in_them_are_made_once() {
+        let mut app = quiet_app();
+        app.update();
+        let before = app.world.resource::<Audio>().mixer().made;
+        app.world.resource_mut::<AudioBuses>().buses = vec![AudioBus { volume: f32::NAN, ..AudioBus::new("odd") }.with_effect(AudioEffect::Echo { delay: f32::NAN, feedback: 0.1, mix: 0.5 })];
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world.resource::<Audio>().mixer().made, before + 1);
+        // Set again to something else: made again.
+        app.world.resource_mut::<AudioBuses>().buses[0].volume = 0.5;
+        app.update();
+        assert_eq!(app.world.resource::<Audio>().mixer().made, before + 2);
     }
 
     #[test]

@@ -110,7 +110,9 @@ audio.play_on_bus(&click, Playback::default(), "menu");
 - A source's `bus` is saved with it in scenes; one moved to another bus moves at once. A
   sound on a bus that is taken away plays on into `master`.
 - Values past reason are taken within it: at most 64 buses, eight effects to a bus, a cutoff
-  of 10 Hz to 20 kHz.
+  of 10 Hz to 20 kHz, and 16 seconds of echo all told (echoes past that are left out). A
+  bus's name is taken trimmed and at most 64 bytes long, and a source's `bus` is matched the
+  same way.
 
 ## Where there is no one to hear
 

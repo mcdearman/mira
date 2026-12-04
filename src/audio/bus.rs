@@ -83,6 +83,8 @@ pub const MOST_EFFECTS: usize = 8;
 const LONGEST_NAME: usize = 64;
 /// The longest echo, in seconds.
 pub const LONGEST_DELAY: f32 = 2.0;
+/// The most seconds of echo kept, all buses' echoes together: those past it are left out.
+pub const MOST_ECHO: f32 = 16.0;
 
 impl AudioBuses {
     /// As the mixer takes them: at most [`MOST_BUSES`], each named once (the first of a name
@@ -91,20 +93,40 @@ impl AudioBuses {
     /// at most [`MOST_EFFECTS`] effects to a bus.
     pub fn within_reason(&self) -> Self {
         let mut buses: Vec<AudioBus> = Vec::new();
+        let mut echo = 0.0;
         for bus in &self.buses {
             if buses.len() == MOST_BUSES {
                 break;
             }
-            let name = cut(bus.name.trim());
+            let name = plain_name(&bus.name);
             if name.is_empty() || buses.iter().any(|known| known.name == name) {
                 continue;
             }
             let volume = if bus.volume.is_finite() { bus.volume.clamp(0.0, 16.0) } else { 0.0 };
-            let effects = bus.effects.iter().take(MOST_EFFECTS).map(AudioEffect::within_reason).collect();
+            let effects = bus
+                .effects
+                .iter()
+                .take(MOST_EFFECTS)
+                .map(AudioEffect::within_reason)
+                .filter(|effect| match effect {
+                    // What echoes is kept for its delay: only so much of it, all told.
+                    AudioEffect::Echo { delay, .. } if echo + delay > MOST_ECHO => false,
+                    AudioEffect::Echo { delay, .. } => {
+                        echo += delay;
+                        true
+                    }
+                    _ => true,
+                })
+                .collect();
             buses.push(AudioBus { name, volume, muted: bus.muted, parent: cut(bus.parent.trim()), effects });
         }
         Self { buses }
     }
+}
+
+/// A bus's name as it is taken: trimmed, and cut short past [`LONGEST_NAME`] bytes.
+pub(crate) fn plain_name(name: &str) -> String {
+    cut(name.trim())
 }
 
 fn cut(name: &str) -> String {

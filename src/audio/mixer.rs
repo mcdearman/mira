@@ -56,6 +56,13 @@ struct Bus {
 /// made up in one frame of output.
 const FOLLOW: f32 = 0.004;
 
+/// A loudness a frame nearer `asked`: there once it is as near as can be heard, so that one
+/// eased to silence comes to nothing, not to ever smaller (and slower) numbers.
+fn eased(now: f32, asked: f32) -> f32 {
+    let next = now + (asked - now) * FOLLOW;
+    if (asked - next).abs() < 1e-6 { asked } else { next }
+}
+
 /// A gain as it can be heard: a value that is not a number (from a position that is not one,
 /// say) is silence, and none is louder than 16 times.
 fn heard_gain(gain: f32) -> f32 {
@@ -78,6 +85,8 @@ pub struct Mixer {
     /// How they were last set, and at what rate they were made for it.
     settings: AudioBuses,
     made_at: u32,
+    /// How many times the buses have been made: set again, or made for another rate.
+    pub(crate) made: u64,
     /// Frames a second the output is asked for at.
     pub(crate) rate: u32,
     /// Everything is this loud, 1 being as it is.
@@ -89,7 +98,7 @@ pub struct Mixer {
 impl Mixer {
     pub(crate) fn new(rate: u32) -> Self {
         let master = Bus { name: MASTER.to_owned(), parent: 0, asked: 1.0, now: 1.0, effects: Vec::new(), heard: Vec::new() };
-        Self { voices: Vec::new(), next: 1, buses: vec![master], order: vec![0], settings: AudioBuses::default(), made_at: rate.max(1), rate: rate.max(1), volume: 1.0, held: false }
+        Self { voices: Vec::new(), next: 1, buses: vec![master], order: vec![0], settings: AudioBuses::default(), made_at: rate.max(1), made: 0, rate: rate.max(1), volume: 1.0, held: false }
     }
 
     pub(crate) fn play(&mut self, source: Source, gain: [f32; 2], pitch: f32, looping: bool) -> VoiceId {
@@ -107,8 +116,10 @@ impl Mixer {
         id
     }
 
-    /// The place of the bus called `name`: `master`'s for one that isn't there, or none.
+    /// The place of the bus called `name` (as the buses' names are taken: trimmed, and cut
+    /// short as they are): `master`'s for one that isn't there, or none.
     pub(crate) fn bus(&self, name: &str) -> usize {
+        let name = super::bus::plain_name(name);
         self.buses.iter().position(|bus| bus.name == name).unwrap_or(0)
     }
 
@@ -140,11 +151,10 @@ impl Mixer {
             let name = set.map_or(MASTER, |set| set.name.as_str());
             let was = taken(name);
             let asked = set.map_or(1.0, |set| if set.muted { 0.0 } else { set.volume });
-            let (now, mut was_effects) = was.map_or((asked, Vec::new()), |was| (was.now, was.effects));
-            let effects = set.map_or(&[][..], |set| set.effects.as_slice()).iter().enumerate().map(|(at, effect)| {
-                let kept = (at < was_effects.len()).then(|| was_effects.remove(0));
-                Running::of(effect, self.rate, kept)
-            });
+            let (now, was_effects) = was.map_or((asked, Vec::new()), |was| (was.now, was.effects));
+            // Each effect keeps what the one in its place held.
+            let mut was_effects = was_effects.into_iter();
+            let effects = set.map_or(&[][..], |set| set.effects.as_slice()).iter().map(|effect| Running::of(effect, self.rate, was_effects.next()));
             buses.push(Bus { name: name.to_owned(), parent: 0, asked, now, effects: effects.collect(), heard: Vec::new() });
         }
         // Each bus's parent by its name; one that isn't there, or that would bring it round
@@ -182,6 +192,7 @@ impl Mixer {
             voice.bus = buses.iter().position(|bus| bus.name == name).unwrap_or(0);
         }
         (self.buses, self.order, self.settings, self.made_at) = (buses, order, settings, self.rate);
+        self.made += 1;
     }
 
     fn voice(&mut self, id: VoiceId) -> Option<&mut Voice> {
@@ -298,7 +309,7 @@ impl Mixer {
                     Source::Stream { queue, .. } => queue[at * of + channel.min(of - 1)],
                 };
                 for (ear, into) in frame.iter_mut().enumerate() {
-                    voice.now[ear] += (voice.asked[ear] - voice.now[ear]) * FOLLOW;
+                    voice.now[ear] = eased(voice.now[ear], voice.asked[ear]);
                     // One channel is heard in both ears; of two, each ear has its own.
                     let heard = sample(first, ear) * (1.0 - between) + sample(second, ear) * between;
                     *into += heard * voice.now[ear];
@@ -323,7 +334,7 @@ impl Mixer {
                 effect.run(&mut heard);
             }
             for frame in heard.as_chunks_mut::<2>().0 {
-                bus.now += (bus.asked - bus.now) * FOLLOW;
+                bus.now = eased(bus.now, bus.asked);
                 frame[0] *= bus.now;
                 frame[1] *= bus.now;
             }
@@ -653,6 +664,19 @@ mod tests {
         assert_eq!(long.within_reason().buses[0].effects[0], AudioEffect::Echo { delay: LONGEST_DELAY, feedback: 0.0, mix: 0.0 });
         let crowded = buses(vec![AudioBus { effects: vec![AudioEffect::LowPass { cutoff: f32::NAN }; 50], ..AudioBus::new("x") }]);
         assert_eq!(crowded.within_reason().buses[0].effects.len(), MOST_EFFECTS);
+        // Every bus full of the longest echoes: only so much echo is kept, all told.
+        let echoing: Vec<AudioBus> = (0..MOST_BUSES).map(|at| AudioBus { effects: vec![AudioEffect::Echo { delay: LONGEST_DELAY, feedback: 0.5, mix: 0.5 }; MOST_EFFECTS], ..AudioBus::new(format!("e{at}")) }).collect();
+        let kept: f32 = buses(echoing)
+            .within_reason()
+            .buses
+            .iter()
+            .flat_map(|bus| &bus.effects)
+            .map(|effect| match effect {
+                AudioEffect::Echo { delay, .. } => *delay,
+                _ => 0.0,
+            })
+            .sum();
+        assert!(kept > 0.0 && kept <= crate::audio::MOST_ECHO, "{kept}");
         // Set as they are: the mixer takes them within reason, and an echo's line is no
         // longer than the longest delay.
         mixer.set_buses(&long);
@@ -668,5 +692,53 @@ mod tests {
             Running::Echo { line, .. } => assert_eq!(line.len(), (LONGEST_DELAY * 100.0) as usize),
             _ => panic!("not an echo"),
         }
+    }
+
+    /// Set again as it was, every effect of a bus keeps what it held: an echo late in a bus's
+    /// list goes on dying away.
+    #[test]
+    fn every_effect_of_a_bus_set_again_keeps_what_it_held() {
+        use crate::audio::{AudioBus, AudioEffect};
+        let hall = buses(vec![AudioBus::new("hall")
+            .with_effect(AudioEffect::LowPass { cutoff: 20_000.0 })
+            .with_effect(AudioEffect::HighPass { cutoff: 10.0 })
+            .with_effect(AudioEffect::Echo { delay: 0.1, feedback: 0.0, mix: 1.0 })]);
+        let mut mixer = Mixer::new(100);
+        mixer.set_buses(&hall);
+        mixer.play_on(memory(&[1.0], 1, 100), [1.0, 1.0], 1.0, false, mixer.bus("hall"));
+        let first = left(&mut mixer, 3);
+        mixer.set_buses(&hall);
+        let then = left(&mut mixer, 12);
+        assert!(first[0] > 0.5, "{first:?}");
+        assert!(then[7].abs() > 0.3, "the echo, ten frames on, is still to come: {then:?}");
+    }
+
+    /// A bus or a sound eased to silence comes to nothing, not to ever smaller numbers that
+    /// are slow to work with.
+    #[test]
+    fn what_is_eased_to_silence_comes_to_nothing() {
+        use crate::audio::AudioBus;
+        let mut mixer = Mixer::new(1000);
+        mixer.set_buses(&buses(vec![AudioBus::new("quiet")]));
+        let voice = mixer.play_on(memory(&[1.0; 10], 1, 1000), [1.0, 1.0], 1.0, true, mixer.bus("quiet"));
+        mixer.set_buses(&buses(vec![AudioBus { muted: true, ..AudioBus::new("quiet") }]));
+        mixer.set_gain(voice, [0.0, 0.0]);
+        left(&mut mixer, 6000);
+        assert_eq!(mixer.buses[mixer.bus("quiet")].now, 0.0);
+        assert_eq!(mixer.voices[0].now, [0.0, 0.0]);
+        assert_eq!(eased(0.5, 0.5), 0.5);
+        assert!(eased(1.0, 0.0) < 1.0);
+    }
+
+    /// A bus is found by its name as the buses' names are taken (trimmed, cut short).
+    #[test]
+    fn a_bus_is_found_by_its_name_as_names_are_taken() {
+        use crate::audio::AudioBus;
+        let long = "n".repeat(300);
+        let mut mixer = Mixer::new(10);
+        mixer.set_buses(&buses(vec![AudioBus::new(" music "), AudioBus::new(long.clone())]));
+        assert_ne!(mixer.bus("music"), 0);
+        assert_eq!(mixer.bus(" music"), mixer.bus("music"));
+        assert_ne!(mixer.bus(&long), 0);
     }
 }
