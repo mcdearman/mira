@@ -72,13 +72,31 @@ actions.bind("shoot", Binding::named("TouchRight").unwrap());
 actions.bind("pass", Binding::named("TapLeft").unwrap());
 ```
 
+Two fingers down together pinch, twist and pan, a map or a camera zoomed, turned and moved:
+
+```rust
+touches.pinch();  // 1.1: the two fingers down longest are a tenth further apart than a frame ago
+touches.twist();  // radians they have turned since, clockwise as the screen is held more than nought
+touches.pan();    // how far their middle has gone, in pixels
+actions.bind_axis("zoom", Binding::named("PinchIn").unwrap(), Binding::named("PinchOut").unwrap());
+actions.bind_axis("turn", Binding::named("TwistLeft").unwrap(), Binding::named("TwistRight").unwrap());
+```
+
+`PinchOut`, `PinchIn`, `TwistRight` and `TwistLeft` are held in the frames the fingers move
+that way by more than a little (a two-hundredth further apart, a third of a degree). Two
+fingers nearer than 8 pixels tell nothing. Each finger still swipes and taps on its own, and
+each is on its half; a game that pinches and also swipes decides which it is listening for.
+
 The halves are known from the window's width; `touches.screen_width` says it, and is kept
 up to date for real fingers and for the mouse standing in for one.
 
 `touches.mouse_too = true` has the left mouse button stand for a finger, to try at a desk
 a game made for a phone. A test or an agent draws a finger across the screen with
 `InjectedInput::swipe(from, to, frames)`, or from outside the game with
-`mira-debug input touch=[300,500] touch_to=[300,380] frames=3` (leave `touch_to` out for a tap).
+`mira-debug input touch=[300,500] touch_to=[300,380] frames=3` (leave `touch_to` out for a tap);
+`touch2` and `touch2_to` are a second finger at the same time, to pinch or twist
+(`InjectedInput::swipe_finger` with a finger's own number). A finger played in comes to
+where it is drawn to a frame before it is lifted, so even a one-frame pinch is seen.
 
 ## Controllers
 

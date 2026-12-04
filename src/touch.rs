@@ -12,6 +12,13 @@
 //! On a machine with no screen to touch, `Touches::mouse_too` has the left mouse button
 //! stand for a finger, so that a game made for a phone can be tried at a desk.
 //!
+//! Two fingers down together pinch, twist and pan: [`Touches::pinch`] is how much further
+//! apart they are than a frame ago (1 the same, more apart, less together), [`Touches::twist`]
+//! how far they have turned (radians, toward the right as the screen is held, clockwise),
+//! and [`Touches::pan`] how far their middle has gone. As bindings, `PinchOut`, `PinchIn`,
+//! `TwistLeft` and `TwistRight` are held while the fingers move so: a pair of them is an
+//! axis (`zoom = PinchIn/PinchOut`).
+//!
 //! A game that is steered rather than swiped (a player run about, a car driven) has the
 //! screen's two halves: a finger held on the left half and drawn away from where it went
 //! down is a stick (`Touches::dragged`), one held on the right a button
@@ -57,6 +64,8 @@ pub struct Touch {
     /// Where it went down, and where it is, in physical pixels from the top left.
     pub start: Vec2,
     pub position: Vec2,
+    /// Where it was a frame ago (where it went down, in its first frame).
+    pub was: Vec2,
     /// Whether it has been told of as a swipe already: it is then no tap when lifted, and
     /// no second swipe until it is lifted and put down again.
     swiped: bool,
@@ -85,20 +94,35 @@ impl Default for Touches {
     }
 }
 
+/// How far apart, in physical pixels, two fingers must be for how they pinch and turn to be
+/// told: nearer, a pixel's tremble is a great turn.
+const PAIRED: f32 = 8.0;
+/// The least pinch in a frame that is felt: a two-hundredth further apart, or nearer.
+const PINCH_FELT: f32 = 0.005;
+/// The least twist in a frame that is felt, in radians (about a third of a degree).
+const TWIST_FELT: f32 = 0.006;
+
 /// The number the mouse has as a finger, where it stands for one.
 const MOUSE: u64 = u64::MAX;
 
 impl Touches {
     /// A finger went down.
     pub fn began(&mut self, id: u64, at: Vec2) {
+        // A place that is no number is nowhere on the screen.
+        if !at.is_finite() {
+            return;
+        }
         self.down.retain(|touch| touch.id != id);
-        self.down.push(Touch { id, start: at, position: at, swiped: false });
+        self.down.push(Touch { id, start: at, position: at, was: at, swiped: false });
     }
 
     /// A finger that is down moved. Once it is far enough from where it went down, it has
     /// swiped, the way it has gone furthest.
     pub fn moved(&mut self, id: u64, to: Vec2) {
         let far = self.swipe_distance;
+        if !to.is_finite() {
+            return;
+        }
         let Some(touch) = self.down.iter_mut().find(|touch| touch.id == id) else { return };
         touch.position = to;
         let gone = to - touch.start;
@@ -163,9 +187,60 @@ impl Touches {
         })
     }
 
-    /// Forgets what the fingers did, at the end of a frame. Those still down stay down.
+    /// Forgets what the fingers did, at the end of a frame. Those still down stay down, and
+    /// where each is now is where it was, for the next.
     pub fn clear(&mut self) {
         self.gestures.clear();
+        for touch in &mut self.down {
+            touch.was = touch.position;
+        }
+    }
+
+    /// The two fingers that have been down longest, now and a frame ago, while two or more
+    /// are down and they are far enough apart to tell how they turn.
+    fn pair(&self) -> Option<((Vec2, Vec2), (Vec2, Vec2))> {
+        let [first, second, ..] = self.down.as_slice() else { return None };
+        let (now, was) = ((first.position, second.position), (first.was, second.was));
+        let apart = |(a, b): (Vec2, Vec2)| a.distance(b);
+        (apart(now) >= PAIRED && apart(was) >= PAIRED).then_some((now, was))
+    }
+
+    /// How much further apart the two fingers down longest are than a frame ago: 1 as they
+    /// were (or fewer than two down), 1.1 a tenth further apart, 0.9 a tenth nearer.
+    pub fn pinch(&self) -> f32 {
+        self.pair().map_or(1.0, |((a, b), (c, d))| a.distance(b) / c.distance(d))
+    }
+
+    /// How far the two fingers down longest have turned since a frame ago, in radians:
+    /// more than nought toward the right (clockwise as the screen is held), less toward the
+    /// left; nought with fewer than two down.
+    pub fn twist(&self) -> f32 {
+        self.pair().map_or(0.0, |((a, b), (c, d))| {
+            // Down the screen is more y, so an angle measured this way grows clockwise.
+            let (now, was) = (b - a, d - c);
+            let turned = now.y.atan2(now.x) - was.y.atan2(was.x);
+            (turned + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+        })
+    }
+
+    /// How far the middle of the two fingers down longest has gone since a frame ago, in
+    /// physical pixels; nothing with fewer than two down.
+    pub fn pan(&self) -> Vec2 {
+        self.pair().map_or(Vec2::ZERO, |((a, b), (c, d))| (a + b - c - d) / 2.0)
+    }
+
+    /// Whether the two fingers are pinching (`out`: moving apart; or together) this frame,
+    /// by more than a little.
+    pub fn pinching(&self, out: bool) -> bool {
+        let pinch = self.pinch();
+        if out { pinch > 1.0 + PINCH_FELT } else { pinch < 1.0 - PINCH_FELT }
+    }
+
+    /// Whether the two fingers are twisting (`right`: clockwise; or the other way) this frame,
+    /// by more than a little.
+    pub fn twisting(&self, right: bool) -> bool {
+        let twist = self.twist();
+        if right { twist > TWIST_FELT } else { twist < -TWIST_FELT }
     }
 
     /// The half of the screen a place is on.
@@ -326,4 +401,65 @@ mod tests {
         touches.ended(1, Vec2::new(80.0, 0.0));
         assert_eq!(touches.gestures(), [Gesture::Tap(Vec2::ZERO)]);
     }
+
+    /// Two fingers drawn apart pinch out, together in; turned about each other, they twist;
+    /// moved together, they pan. Each is told of by how far it went since a frame ago.
+    #[test]
+    fn two_fingers_pinch_twist_and_pan() {
+        let mut touches = Touches::default();
+        assert_eq!((touches.pinch(), touches.twist(), touches.pan()), (1.0, 0.0, Vec2::ZERO), "no fingers");
+        touches.began(1, Vec2::new(100.0, 100.0));
+        touches.began(2, Vec2::new(200.0, 100.0));
+        assert_eq!((touches.pinch(), touches.twist()), (1.0, 0.0), "just down: nothing yet");
+        touches.clear();
+        // Apart: twice as far.
+        touches.moved(1, Vec2::new(50.0, 100.0));
+        touches.moved(2, Vec2::new(250.0, 100.0));
+        assert!((touches.pinch() - 2.0).abs() < 1e-5 && touches.pinching(true) && !touches.pinching(false));
+        assert!(touches.twist().abs() < 1e-6 && touches.pan().length() < 1e-5);
+        touches.clear();
+        assert_eq!(touches.pinch(), 1.0, "a frame on, still: nothing");
+        // A quarter turn clockwise about their middle (down the screen is more y).
+        touches.moved(1, Vec2::new(150.0, 0.0));
+        touches.moved(2, Vec2::new(150.0, 200.0));
+        assert!((touches.twist() - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{}", touches.twist());
+        assert!(touches.twisting(true) && !touches.twisting(false));
+        assert!((touches.pinch() - 1.0).abs() < 1e-5);
+        touches.clear();
+        // Both along: a pan, no pinch, no twist.
+        touches.moved(1, Vec2::new(160.0, 10.0));
+        touches.moved(2, Vec2::new(160.0, 210.0));
+        assert!((touches.pan() - Vec2::new(10.0, 10.0)).length() < 1e-5);
+        assert!(!touches.pinching(true) && !touches.pinching(false) && !touches.twisting(true) && !touches.twisting(false));
+        touches.clear();
+        // Turned a little across where the angle comes round from a half turn to minus one
+        // (the second finger to the left of the first, going from a little below it to a
+        // little above, which is clockwise): a little, not nearly a whole turn.
+        touches.moved(2, Vec2::new(-40.0, 11.0));
+        touches.clear();
+        touches.moved(2, Vec2::new(-40.0, 9.0));
+        assert!(touches.twist() > 0.0 && touches.twist() < 0.02, "{}", touches.twist());
+        // Too near together to tell anything: nothing.
+        let mut close = Touches::default();
+        close.began(1, Vec2::ZERO);
+        close.began(2, Vec2::new(1.0, 0.0));
+        close.clear();
+        close.moved(2, Vec2::new(0.0, 1.0));
+        assert_eq!((close.pinch(), close.twist()), (1.0, 0.0));
+        // A place that is no number is nowhere: a finger isn't put there, nor moved there.
+        let mut odd = Touches::default();
+        odd.began(1, Vec2::new(0.0, 0.0));
+        odd.began(2, Vec2::new(f32::INFINITY, 0.0));
+        odd.began(3, Vec2::new(100.0, 0.0));
+        odd.clear();
+        odd.moved(3, Vec2::new(f32::NAN, 0.0));
+        odd.moved(1, Vec2::new(-100.0, 0.0));
+        assert_eq!(odd.iter().count(), 2);
+        assert!(odd.pinch().is_finite() && odd.pan().is_finite() && odd.twist().is_finite());
+        assert!((odd.pinch() - 2.0).abs() < 1e-5, "{}", odd.pinch());
+        // One lifted: none of it.
+        touches.ended(1, Vec2::new(160.0, 10.0));
+        assert_eq!((touches.pinch(), touches.twist(), touches.pan()), (1.0, 0.0, Vec2::ZERO));
+    }
 }
+
