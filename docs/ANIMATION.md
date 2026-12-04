@@ -116,6 +116,15 @@ or, from a scene file or a script, `{"name": "people/citizen.glb", "animations":
 `AnimationClip::retargeted(from, to)` does the same from code, with `GltfScene::nodes` as the
 skeleton a file's clips were made for.
 
+## Seen from outside
+
+An agent or a script reads a model's `mira.Animator` by name: the clips it can play (each
+`name` and `duration`), its skeleton's `bones` by name in their places, what is `playing`,
+and its `speed`. That is what to name in a `mira.Playing` or a `mira.AnimationGraph`. It is
+never set: the model makes it. `mira.Reach` (limbs reaching for targets in the world, each
+naming its bones by their places) is saved and set like any component; a limb naming bones
+the skeleton hasn't, or a target that is no number, reaches for nothing.
+
 ## By hand
 
 `Animator::play(name, fade, offset)` cross-fades from code, and its `pose` can be changed
