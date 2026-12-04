@@ -2053,7 +2053,7 @@ mod tests {
         second.resource_mut::<Assets<Sound>>().add(Sound::tone(440.0, 0.1));
         let spawned = Scene::from_json(&text).unwrap().spawn(&mut second, &registry);
         assert!(spawned.skipped.is_empty(), "{:?}", spawned.skipped);
-        let source = *second.get::<AudioSource>(spawned.entities[0]).unwrap();
+        let source = second.get::<AudioSource>(spawned.entities[0]).unwrap().clone();
         assert_eq!((source.volume, source.looping), (0.25, true));
         assert_eq!(second.resource::<AssetServer>().name_of(source.sound), Some("bang.wav"));
         assert_eq!(second.resource::<Assets<Sound>>().get(source.sound).unwrap().samples.len(), samples as usize);

@@ -15,6 +15,7 @@
 //! is run from the frame instead, to no one: sounds still begin, last and end as they would.
 
 mod device;
+mod bus;
 mod mixer;
 mod sound;
 
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use glam::Vec3;
 
+pub use bus::{AudioBus, AudioBuses, AudioEffect, LONGEST_DELAY, MASTER, MOST_BUSES, MOST_EFFECTS};
 pub use mixer::VoiceId;
 pub use sound::Sound;
 
@@ -34,7 +36,7 @@ pub(crate) struct SoundNames(pub(crate) std::collections::HashMap<String, Handle
 use crate::{
     app::{App, Plugin, Stage},
     assets::{Assets, Handle},
-    ecs::{Component, Entity, Local, Query, Res, ResMut, With, World},
+    ecs::{Component, Entity, IntoSystems, Local, Query, Res, ResMut, With, World},
     render::Camera,
     time::Time,
     transform::GlobalTransform,
@@ -110,8 +112,23 @@ impl Audio {
     }
 
     pub fn play_with(&self, sound: &Sound, how: Playback) -> VoiceId {
+        self.play_on_bus(sound, how, MASTER)
+    }
+
+    /// Plays a sound into the bus called `bus` ([`AudioBuses`]): `master` if there is none
+    /// of that name.
+    pub fn play_on_bus(&self, sound: &Sound, how: Playback, bus: &str) -> VoiceId {
         let source = Source::Memory { samples: sound.samples.clone(), channels: sound.channels as usize, rate: sound.rate };
-        self.mixer().play(source, ears(how.volume, how.pan), how.pitch, how.looping)
+        let mut mixer = self.mixer();
+        let bus = mixer.bus(bus);
+        mixer.play_on(source, ears(how.volume, how.pan), how.pitch, how.looping, bus)
+    }
+
+    /// Moves a sound that is playing to the bus called `bus`.
+    pub fn set_bus(&self, voice: VoiceId, bus: &str) {
+        let mut mixer = self.mixer();
+        let bus = mixer.bus(bus);
+        mixer.set_bus(voice, bus);
     }
 
     /// Plays music from an Ogg Vorbis file, reading it as it goes. It may be changed and
@@ -234,7 +251,7 @@ impl Audio {
 /// played already isn't heard again when a game is loaded or stepped back). Set again (by an
 /// agent, the inspector or a script) with the same sound, looping as it was, it goes on
 /// playing as it now says; otherwise the old one stops and the new one begins.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct AudioSource {
     pub sound: Handle<Sound>,
     pub volume: f32,
@@ -244,6 +261,8 @@ pub struct AudioSource {
     /// louder in the ear on its side. Nought is a sound heard the same wherever the listener
     /// is, as music is.
     pub range: f32,
+    /// The bus it plays into ([`AudioBuses`]): empty, or one that isn't there, for `master`.
+    pub bus: String,
     voice: Option<VoiceId>,
     begun: bool,
 }
@@ -260,6 +279,8 @@ struct SavedSource {
     /// Played to its end.
     #[reflect(default)]
     finished: bool,
+    #[reflect(default)]
+    bus: String,
 }
 
 impl crate::reflect::Reflect for AudioSource {
@@ -269,13 +290,13 @@ impl crate::reflect::Reflect for AudioSource {
 
     fn to_value(&self) -> crate::reflect::Value {
         let AudioSource { sound, volume, pitch, looping, range, .. } = *self;
-        SavedSource { sound, volume, pitch, looping, range, finished: self.is_finished() }.to_value()
+        SavedSource { sound, volume, pitch, looping, range, finished: self.is_finished(), bus: self.bus.clone() }.to_value()
     }
 
     fn from_value(value: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
-        let SavedSource { sound, volume, pitch, looping, range, finished } = SavedSource::from_value(value)?;
+        let SavedSource { sound, volume, pitch, looping, range, finished, bus } = SavedSource::from_value(value)?;
         // One that has played to its end has begun, and has nothing playing.
-        Ok(Self { sound, volume, pitch, looping, range, voice: None, begun: finished && !looping })
+        Ok(Self { sound, volume, pitch, looping, range, bus, voice: None, begun: finished && !looping })
     }
 
     fn schema() -> crate::reflect::Schema {
@@ -288,7 +309,13 @@ impl Component for AudioSource {}
 impl AudioSource {
     /// The sound, once, heard the same everywhere.
     pub fn new(sound: Handle<Sound>) -> Self {
-        Self { sound, volume: 1.0, pitch: 1.0, looping: false, range: 0.0, voice: None, begun: false }
+        Self { sound, volume: 1.0, pitch: 1.0, looping: false, range: 0.0, bus: String::new(), voice: None, begun: false }
+    }
+
+    /// Played into the bus called `bus`.
+    pub fn on_bus(mut self, bus: impl Into<String>) -> Self {
+        self.bus = bus.into();
+        self
     }
 
     /// Heard from where the entity is, as far off as `range` metres.
@@ -390,7 +417,8 @@ fn play_sources(
                 // Not begun until its sound is there to play.
                 if let Some(sound) = sounds.get(source.sound) {
                     let memory = Source::Memory { samples: sound.samples.clone(), channels: sound.channels as usize, rate: sound.rate };
-                    source.voice = Some(mixer.play(memory, gain, source.pitch, source.looping));
+                    let bus = mixer.bus(&source.bus);
+                    source.voice = Some(mixer.play_on(memory, gain, source.pitch, source.looping, bus));
                     source.begun = true;
                 }
             }
@@ -398,6 +426,8 @@ fn play_sources(
             Some(voice) if mixer.is_playing(voice) => {
                 mixer.set_gain(voice, gain);
                 mixer.set_pitch(voice, source.pitch);
+                let bus = mixer.bus(&source.bus);
+                mixer.set_bus(voice, bus);
             }
             Some(_) => source.voice = None,
         }
@@ -411,6 +441,14 @@ fn play_sources(
         mixer.stop(*voice);
     }
     *playing = seen;
+}
+
+/// Sets the mixer's buses as [`AudioBuses`] says, when that has changed.
+fn keep_buses(buses: Res<AudioBuses>, audio: Res<Audio>, mut set: Local<Option<AudioBuses>>) {
+    if set.as_ref() != Some(&*buses) {
+        audio.mixer().set_buses(&buses);
+        *set = Some(buses.clone());
+    }
 }
 
 /// Reads on in the music, and runs the mixer where no output does.
@@ -459,7 +497,11 @@ fn set_up(app: &mut App, heard: bool) {
             }
         }
         app.world.insert_resource(audio);
-        app.init_resource::<Assets<Sound>>().init_resource::<SoundNames>().add_systems(Stage::Last, (play_sources, keep_playing));
+        app.init_resource::<Assets<Sound>>()
+            .init_resource::<SoundNames>()
+            .init_resource::<AudioBuses>()
+            .register_resource_type::<AudioBuses>()
+            .add_systems(Stage::Last, (keep_buses, play_sources, keep_playing).chain());
         app.world.on_remove::<AudioSource>(stop_source);
         app.register_type::<AudioSource>().register_type::<AudioListener>();
     }
@@ -473,10 +515,53 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
         app.world.insert_resource(Audio::default());
-        app.init_resource::<Assets<Sound>>().init_resource::<SoundNames>().add_systems(Stage::Last, (play_sources, keep_playing));
+        app.init_resource::<Assets<Sound>>()
+            .init_resource::<SoundNames>()
+            .init_resource::<AudioBuses>()
+            .register_resource_type::<AudioBuses>()
+            .add_systems(Stage::Last, (keep_buses, play_sources, keep_playing).chain());
         app.world.on_remove::<AudioSource>(stop_source);
         app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(20)));
         app
+    }
+
+    /// The game's buses are as `AudioBuses` says, set again when it changes; a source plays
+    /// into its bus, moves when its bus is changed, and is saved with it.
+    #[test]
+    fn sources_play_into_the_buses_the_game_sets() {
+        use crate::reflect::Reflect;
+        let mut app = quiet_app();
+        let hum = app.world.resource_mut::<Assets<Sound>>().add(Sound::tone(220.0, 60.0));
+        app.world.resource_mut::<AudioBuses>().buses = vec![AudioBus::new("music").with_volume(0.5), AudioBus::new("steps").with_effect(AudioEffect::LowPass { cutoff: 500.0 })];
+        let entity = app.world.spawn(AudioSource::new(hum).looping().on_bus("music"));
+        app.update();
+        let bus_of = |app: &App| {
+            let audio = app.world.resource::<Audio>();
+            let voice = app.world.get::<AudioSource>(entity).and_then(|source| source.voice).expect("playing");
+            let mixer = audio.mixer();
+            (mixer.voice_bus(voice), mixer.bus("music"), mixer.bus("steps"))
+        };
+        let (on, music, steps) = bus_of(&app);
+        assert!(music != 0 && steps != 0 && on == Some(music));
+        app.world.get_mut::<AudioSource>(entity).unwrap().bus = "steps".into();
+        app.update();
+        let (on, _, steps) = bus_of(&app);
+        assert_eq!(on, Some(steps));
+        // Buses set again: `steps` gone, the source plays on into master.
+        app.world.resource_mut::<AudioBuses>().buses.pop();
+        app.update();
+        assert_eq!(bus_of(&app).0, Some(0));
+        // Saved with its bus, and an old save without one is on master.
+        let saved = app.world.get::<AudioSource>(entity).unwrap().to_value();
+        assert_eq!(saved.field("bus"), Some(&crate::reflect::Value::Text("steps".into())));
+        let mut old = saved.clone();
+        if let crate::reflect::Value::Map(fields) = &mut old {
+            fields.retain(|(name, _)| name != "bus");
+        }
+        assert_eq!(AudioSource::from_value(&old).unwrap().bus, "");
+        // The buses themselves are saved and read by name.
+        let buses = app.world.resource::<AudioBuses>().to_value();
+        assert_eq!(AudioBuses::from_value(&buses).unwrap(), *app.world.resource::<AudioBuses>());
     }
 
     #[test]
