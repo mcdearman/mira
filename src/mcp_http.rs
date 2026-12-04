@@ -63,12 +63,18 @@ pub(crate) struct McpEndpoint {
     watching: Vec<(crate::remote::Known, Stream)>,
     address: SocketAddr,
     stop: Arc<AtomicBool>,
+    /// What is told is of this level and worse (`logging/setLevel`).
+    least: Arc<std::sync::atomic::AtomicU8>,
 }
 
 /// A stream of what happens, as the game holds it: where to send each event, and whether the
 /// client has gone (said as soon as it is seen, so that the game stops working out news for
 /// a stream nobody reads, however quiet the game is).
-type Stream = (mpsc::Sender<String>, Arc<AtomicBool>);
+type Stream = (mpsc::SyncSender<String>, Arc<AtomicBool>);
+
+/// The most messages waiting to be sent on one stream: a client that falls this far behind
+/// is let go rather than kept for without end.
+const MOST_WAITING_TOLD: usize = 4096;
 
 impl Drop for McpEndpoint {
     fn drop(&mut self) {
@@ -82,6 +88,8 @@ impl Drop for McpEndpoint {
 #[derive(Clone)]
 struct Rules {
     token: Option<String>,
+    /// The least level of what streams are told, as a client last asked.
+    least: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl McpEndpoint {
@@ -97,8 +105,10 @@ impl McpEndpoint {
         let (send, asks) = mpsc::channel();
         let (open, streams) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let least = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let rules = Rules {
             token: token.filter(|token| !token.is_empty()),
+            least: least.clone(),
         };
         let stopping = stop.clone();
         std::thread::Builder::new()
@@ -110,6 +120,7 @@ impl McpEndpoint {
             watching: Vec::new(),
             address,
             stop,
+            least,
         })
     }
 }
@@ -146,6 +157,7 @@ fn listen(listener: TcpListener, asks: mpsc::Sender<Asked>, streams: mpsc::Sende
 /// The game, as a tool call reaches it from a connection's thread.
 struct InGame {
     asks: mpsc::Sender<Asked>,
+    least: Arc<std::sync::atomic::AtomicU8>,
 }
 
 impl Game for InGame {
@@ -170,6 +182,10 @@ impl Game for InGame {
             (None, Some(Value::Text(why))) => Err(why.clone()),
             _ => Err(format!("the game answered {line:?}")),
         }
+    }
+
+    fn set_log_level(&mut self, least: u8) {
+        self.least.store(least, Ordering::SeqCst);
     }
 
     fn screenshot(&mut self, width: u32) -> Result<Vec<u8>, String> {
@@ -262,7 +278,7 @@ fn serve(mut stream: TcpStream, asks: mpsc::Sender<Asked>, streams: mpsc::Sender
     let _ = stream.set_read_timeout(Some(IDLE));
     let _ = stream.set_write_timeout(Some(IDLE));
     let _ = stream.set_nodelay(true);
-    let mut game = InGame { asks };
+    let mut game = InGame { asks, least: rules.least.clone() };
     let mut unread = Vec::new();
     loop {
         let request = match read_request(&mut stream, &mut unread) {
@@ -308,7 +324,7 @@ fn tell(mut stream: TcpStream, streams: &mpsc::Sender<Stream>) {
     if stream.write_all(head.as_bytes()).and_then(|()| stream.flush()).is_err() {
         return;
     }
-    let (told, news) = mpsc::channel();
+    let (told, news) = mpsc::sync_channel(MOST_WAITING_TOLD);
     let gone = Gone(Arc::new(AtomicBool::new(false)));
     if streams.send((told, gone.0.clone())).is_err() {
         return;
@@ -669,8 +685,15 @@ impl App {
         while let Ok(stream) = endpoint.streams.try_recv() {
             endpoint.watching.push((crate::remote::Known::of(self), stream));
         }
+        let least = endpoint.least.load(Ordering::SeqCst);
+        // A stream too far behind (its client not reading) is let go, as one that has gone.
         endpoint.watching.retain_mut(|(known, (stream, gone))| {
-            !gone.load(Ordering::SeqCst) && known.news(self).iter().all(|event| stream.send(crate::mcp::notification(event)).is_ok())
+            !gone.load(Ordering::SeqCst)
+                && known
+                    .news(self)
+                    .iter()
+                    .filter(|event| crate::mcp::wanted(event, least))
+                    .all(|event| stream.try_send(crate::mcp::notification(event)).is_ok())
         });
         self.mcp = Some(endpoint);
     }
@@ -889,6 +912,74 @@ mod tests {
         }
         assert_eq!(watching(&app), 1);
         drop(kept);
+    }
+
+    /// A stream whose client opened it and reads nothing is let go once it falls far enough
+    /// behind, rather than everything it is owed kept for it without end.
+    #[test]
+    fn a_stream_nobody_reads_is_let_go_when_it_falls_behind() {
+        let mut app = game();
+        let address = app.serve_mcp("127.0.0.1:0").unwrap();
+        let watching = |app: &App| app.mcp.as_ref().unwrap().watching.len();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n").unwrap();
+        let began = Instant::now();
+        while watching(&app) < 1 {
+            assert!(began.elapsed() < Duration::from_secs(20), "never taken up");
+            app.update();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let long = "x".repeat(8 * 1024);
+        let began = Instant::now();
+        while watching(&app) > 0 {
+            assert!(began.elapsed() < Duration::from_secs(60), "still kept for a client that reads nothing");
+            for _ in 0..64 {
+                crate::logging::keep(log::Level::Warn, "flood", long.clone());
+            }
+            app.update();
+        }
+        drop(stream);
+    }
+
+    /// A client that asks for errors and worse (`logging/setLevel`) is told no signal changing;
+    /// a level that isn't one is refused.
+    #[test]
+    fn a_stream_tells_what_the_client_asked_for() {
+        let mut app = game();
+        let address = app.serve_mcp("127.0.0.1:0").unwrap();
+        let (status, _, body) = exchange(&mut app, post(r#"{"jsonrpc":"2.0","id":1,"method":"logging/setLevel","params":{"level":"loud"}}"#, ""));
+        assert_eq!(status, 200);
+        assert!(body.contains("-32602"), "{body}");
+        let (_, _, body) = exchange(&mut app, post(r#"{"jsonrpc":"2.0","id":2,"method":"logging/setLevel","params":{"level":"error"}}"#, ""));
+        assert!(!body.contains("error\":{") && !body.contains("-326"), "{body}");
+        let (heard, said) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n").unwrap();
+            for line in std::io::BufReader::new(stream).lines() {
+                let Ok(line) = line else { return };
+                if heard.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut lines = Vec::new();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(2) {
+            app.world.resource_mut::<Signals>().set("door.open", (began.elapsed().as_millis() / 100).is_multiple_of(2));
+            app.update();
+            lines.extend(said.try_iter());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!lines.iter().any(|line| line.contains("door.open")), "{lines:?}");
+        crate::logging::keep(log::Level::Error, "test", "asked-for: broken".into());
+        let began = Instant::now();
+        while !lines.iter().any(|line| line.contains("asked-for: broken")) {
+            assert!(began.elapsed() < Duration::from_secs(20), "the error was not told: {lines:?}");
+            app.update();
+            lines.extend(said.try_iter());
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

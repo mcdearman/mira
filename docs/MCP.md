@@ -54,7 +54,9 @@ problem or an error logged, of warning for a warning logged, and of information 
 rest, with the event as its data, the same as the debug connection's `watch` gives (see
 [LIVE.md](LIVE.md)). `mira-mcp`, over standard input and output, tells the same on its
 output once the client has begun, keeping a connection to the game that watches it beside
-the calls, and making it again when the game is started again. An agent that has stepped the game,
+the calls, and making it again when the game is started again or another is launched.
+A client that asks (`logging/setLevel`) for a level is told only what is at that level and
+worse. A stream whose client falls 4096 messages behind is let go. An agent that has stepped the game,
 or is waiting for a rule to come true, hears of it rather than asking again and again.
 
 ## Keeping it to this machine

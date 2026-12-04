@@ -21,7 +21,7 @@ use std::{
     net::TcpStream,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -33,7 +33,7 @@ use mira::{
 };
 
 /// Standard output, shared by the answers and the news: each line written whole.
-type Out = Arc<Mutex<std::io::Stdout>>;
+type Out = Arc<Mutex<Box<dyn Write + Send>>>;
 
 /// Writes one line of the protocol, whole; false once it can't be written.
 fn say(out: &Out, line: &str) -> bool {
@@ -41,27 +41,60 @@ fn say(out: &Out, line: &str) -> bool {
     writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
 }
 
-/// Watches the game at `address`, telling what happens on `out` once `begun`, and watching
-/// it again whenever it is started again, until `out` can't be written.
-fn watch(address: String, out: Out, begun: Arc<AtomicBool>) {
+/// What the watcher needs to know, as the calls change it: which game to watch (one
+/// launched is somewhere else), whether the client has begun, and the least level it wants.
+#[derive(Default)]
+struct Watching {
+    address: Mutex<String>,
+    begun: AtomicBool,
+    least: AtomicU8,
+}
+
+impl Watching {
+    fn address(&self) -> String {
+        self.address.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+}
+
+/// The longest line taken from the game being watched: past it, the connection is let go.
+const MOST_WATCHED_LINE: usize = 16 * 1024 * 1024;
+
+/// Watches the game where `watching` says, telling what happens on `out` once the client has
+/// begun; watching it again whenever it is started again, or another is launched, until `out`
+/// can't be written.
+fn watch(watching: Arc<Watching>, out: Out) {
     loop {
-        // Watched until the game goes.
+        let address = watching.address();
+        // Watched until the game goes, or another is to be watched.
         if let Some(mut lines) = TcpStream::connect(&address)
             .ok()
             .filter(|mut stream| stream.write_all(b"{\"cmd\": \"watch\"}\n").is_ok())
+            .filter(|stream| stream.set_read_timeout(Some(Duration::from_millis(500))).is_ok())
             .map(BufReader::new)
         {
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match lines.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
+            let mut line = Vec::new();
+            while watching.address() == address {
+                let room = MOST_WATCHED_LINE.saturating_sub(line.len()) as u64;
+                match std::io::Read::take(&mut lines, room).read_until(b'\n', &mut line) {
+                    Ok(0) => break,
+                    // Waited for, and the rest of the line still to come.
+                    Ok(_) if !line.ends_with(b"\n") => {
+                        if line.len() >= MOST_WATCHED_LINE {
+                            break;
+                        }
+                        continue;
+                    }
                     Ok(_) => {}
+                    Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                    Err(_) => break,
                 }
-                let Ok(event) = json::parse(line.trim()) else { continue };
+                let event = json::parse(String::from_utf8_lossy(&line).trim());
+                line.clear();
+                let Ok(event) = event else { continue };
                 // The answer to asking is not news; nor is anything said before the client
-                // has begun.
-                if event.field("event").is_none() || !begun.load(Ordering::SeqCst) {
+                // has begun, or less than it asked to be told of.
+                let wanted = watching.begun.load(Ordering::SeqCst) && mira::mcp::wanted(&event, watching.least.load(Ordering::SeqCst));
+                if event.field("event").is_none() || !wanted {
                     continue;
                 }
                 if !say(&out, &notification(&event)) {
@@ -75,6 +108,8 @@ fn watch(address: String, out: Out, begun: Arc<AtomicBool>) {
 
 struct Remote {
     address: String,
+    /// What the watcher is to watch, kept the same as `address`.
+    watching: Arc<Watching>,
     /// A game this server started, and where what it prints is kept.
     child: Option<(std::process::Child, PathBuf)>,
 }
@@ -158,6 +193,7 @@ impl Game for Remote {
             .map_err(|err| format!("can't run `{command}`: {err}"))?;
         self.child = Some((child, log.clone()));
         self.address = address.clone();
+        *self.watching.address.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = address.clone();
         // Building and loading can take a while; the game is ready when it answers.
         let started = Instant::now();
         let status = Value::Map(vec![("cmd".to_owned(), Value::Text("status".to_owned()))]);
@@ -220,6 +256,10 @@ impl Game for Remote {
     fn launches(&self) -> bool {
         true
     }
+
+    fn set_log_level(&mut self, least: u8) {
+        self.watching.least.store(least, Ordering::SeqCst);
+    }
 }
 
 fn main() {
@@ -230,14 +270,15 @@ fn main() {
             address = args.next().unwrap_or(address);
         }
     }
-    let out: Out = Arc::new(Mutex::new(std::io::stdout()));
-    let begun = Arc::new(AtomicBool::new(false));
+    let out: Out = Arc::new(Mutex::new(Box::new(std::io::stdout())));
+    let watching = Arc::new(Watching { address: Mutex::new(address.clone()), ..Default::default() });
     {
-        let (address, out, begun) = (address.clone(), out.clone(), begun.clone());
-        std::thread::spawn(move || watch(address, out, begun));
+        let (watching, out) = (watching.clone(), out.clone());
+        std::thread::spawn(move || watch(watching, out));
     }
     let mut game = Remote {
         address,
+        watching: watching.clone(),
         child: None,
     };
     let mut input = std::io::stdin().lock();
@@ -262,7 +303,120 @@ fn main() {
         }
         // News once the client knows who it is talking to.
         if starting {
-            begun.store(true, Ordering::SeqCst);
+            watching.begun.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use mira::{app::App, signal::Signals, time::TimePlugin};
+
+    use super::*;
+
+    /// What the watcher writes, kept to be read.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Kept {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    fn watcher(address: &str) -> (Arc<Watching>, Kept) {
+        let kept = Kept::default();
+        let out: Out = Arc::new(Mutex::new(Box::new(kept.clone())));
+        let watching = Arc::new(Watching { address: Mutex::new(address.to_owned()), ..Default::default() });
+        watching.begun.store(true, Ordering::SeqCst);
+        let looking = watching.clone();
+        std::thread::spawn(move || watch(looking, out));
+        (watching, kept)
+    }
+
+    /// Runs the game, a signal changing now and then, until `until` says it has what it
+    /// waits for, or a while has gone by.
+    fn run_until(app: &mut App, kept: &Kept, within: Duration, until: impl Fn(&str) -> bool) -> bool {
+        let began = Instant::now();
+        while began.elapsed() < within {
+            let flip = (began.elapsed().as_millis() / 200).is_multiple_of(2);
+            app.world.resource_mut::<Signals>().set("lamp", flip);
+            app.update();
+            if until(&kept.text()) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// A game launched from here listens somewhere else than at first: the watcher watches it
+    /// there, as `mira_launch` moves it.
+    #[test]
+    fn the_watcher_follows_a_game_launched_elsewhere() {
+        let (watching, kept) = watcher("127.0.0.1:1");
+        let mut app = App::new();
+        app.add_plugins(TimePlugin);
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        // As `launch` does, having started the game there.
+        let mut remote = Remote { address: "127.0.0.1:1".to_owned(), watching: watching.clone(), child: None };
+        remote.address = address.to_string();
+        *remote.watching.address.lock().unwrap() = address.to_string();
+        assert!(run_until(&mut app, &kept, Duration::from_secs(30), |told| told.contains("lamp")), "nothing told: {}", kept.text());
+    }
+
+    /// A client that asked (`logging/setLevel`) for errors and worse is told of no signal
+    /// changing.
+    #[test]
+    fn the_watcher_tells_only_what_the_client_asked_for() {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin);
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let (watching, kept) = watcher(&address.to_string());
+        let mut remote = Remote { address: address.to_string(), watching: watching.clone(), child: None };
+        remote.set_log_level(mira::mcp::severity("error").unwrap());
+        // Two seconds of a lamp going on and off, which is told at the level of information.
+        assert!(!run_until(&mut app, &kept, Duration::from_secs(2), |told| told.contains("lamp")), "{}", kept.text());
+        remote.set_log_level(0);
+        assert!(run_until(&mut app, &kept, Duration::from_secs(30), |told| told.contains("lamp")));
+    }
+
+    /// Something at the watched address that sends a line with no end is let go once it is
+    /// too long, and watched afresh, rather than read into without end.
+    #[test]
+    fn a_line_with_no_end_is_let_go() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (_watching, _kept) = watcher(&address);
+        let (mut first, _) = listener.accept().unwrap();
+        let endless = vec![b'x'; 1024 * 1024];
+        let mut sent = 0;
+        // Until it stops reading: the watcher has let the connection go.
+        while first.write_all(&endless).is_ok() {
+            sent += endless.len();
+            assert!(sent <= MOST_WATCHED_LINE + 64 * 1024 * 1024, "still read after {sent} bytes");
+        }
+        listener.set_nonblocking(true).unwrap();
+        let began = Instant::now();
+        loop {
+            if listener.accept().is_ok() {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "not watched afresh");
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

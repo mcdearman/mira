@@ -496,12 +496,7 @@ fn shrink(frame: image::DynamicImage, width: u32) -> Result<Vec<u8>, String> {
 /// a signal changing, a pause) as an MCP notification: a log message, at the level of error
 /// for a failure and of information for the rest.
 pub fn notification(event: &Value) -> String {
-    let level = match (event.field("event"), event.field("level")) {
-        (Some(Value::Text(kind)), _) if kind == "failure" || kind == "script_problem" => "error",
-        (Some(Value::Text(kind)), Some(Value::Text(level))) if kind == "log" && level == "error" => "error",
-        (Some(Value::Text(kind)), _) if kind == "log" || kind == "log_skipped" => "warning",
-        _ => "info",
-    };
+    let level = level_of(event);
     json::to_line(&map(vec![
         ("jsonrpc", text("2.0")),
         ("method", text("notifications/message")),
@@ -533,6 +528,30 @@ mod notification_tests {
         assert_eq!(level(vec![("event", "plugin_reloaded")]), "info");
         assert_eq!(level(vec![("event", "signal")]), "info");
     }
+}
+
+/// The level an event is told at.
+pub fn level_of(event: &Value) -> &'static str {
+    match (event.field("event"), event.field("level")) {
+        (Some(Value::Text(kind)), _) if kind == "failure" || kind == "script_problem" => "error",
+        (Some(Value::Text(kind)), Some(Value::Text(level))) if kind == "log" && level == "error" => "error",
+        (Some(Value::Text(kind)), _) if kind == "log" || kind == "log_skipped" => "warning",
+        _ => "info",
+    }
+}
+
+/// The log levels MCP knows, least first (those of syslog).
+const LEVELS: [&str; 8] = ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"];
+
+/// How severe a level is, 0 for `debug` up: None for one MCP doesn't know.
+pub fn severity(level: &str) -> Option<u8> {
+    LEVELS.iter().position(|known| *known == level).map(|at| at as u8)
+}
+
+/// Whether an event is to be told to a client that asked (`logging/setLevel`) for `least`
+/// and worse.
+pub fn wanted(event: &Value, least: u8) -> bool {
+    severity(level_of(event)).is_some_and(|severity| severity >= least)
 }
 
 /// Standard base64, for sending an image as text.
@@ -618,6 +637,9 @@ pub trait Game {
 
     /// Called after the game has been asked to quit: waits for a launched game to go.
     fn stopped(&mut self) {}
+
+    /// The client asked to be told only of what is at least this severe (see [`severity`]).
+    fn set_log_level(&mut self, _least: u8) {}
 }
 
 fn call(game: &mut dyn Game, name: &str, arguments: Option<&Value>) -> Value {
@@ -838,8 +860,17 @@ pub fn handle_message(line: &str, game: &mut dyn Game) -> Option<String> {
             ),
         ]),
         "ping" => Value::Map(Vec::new()),
-        // Every level is sent: what is sent is what happened, and there is little of it.
-        "logging/setLevel" => Value::Map(Vec::new()),
+        // What is told from then on is of that level and worse.
+        "logging/setLevel" => match params.and_then(|params| params.field("level")) {
+            Some(Value::Text(level)) => match severity(level) {
+                Some(least) => {
+                    game.set_log_level(least);
+                    Value::Map(Vec::new())
+                }
+                None => return Some(error(id, -32602, format!("there is no log level `{level}`; there are {}", LEVELS.join(", ")))),
+            },
+            _ => return Some(error(id, -32602, "logging/setLevel needs a `level`".to_owned())),
+        },
         "tools/list" => map(vec![("tools", tool_list(game.launches()))]),
         "tools/call" => {
             let name = match params.and_then(|params| params.field("name")) {

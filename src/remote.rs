@@ -66,6 +66,8 @@ pub(crate) struct Known {
 
 /// The most log lines told in one go: past that, how many more there were.
 const MOST_LINES_TOLD: usize = 64;
+/// The most of a log line's text told, in bytes.
+const MOST_LINE_TOLD: usize = 16 * 1024;
 
 impl Known {
     pub(crate) fn of(app: &App) -> Self {
@@ -125,23 +127,35 @@ impl Known {
             }
         }
         // Warnings and errors logged since, as many as is reasonable at once.
-        let lines: Vec<crate::logging::Line> = crate::logging::lines(self.logged)
-            .into_iter()
-            .filter(|line| line.level <= log::Level::Warn && now.logged.is_some_and(|last| line.number <= last))
-            .collect();
-        for line in lines.iter().take(MOST_LINES_TOLD) {
+        let since = crate::logging::since(self.logged, now.logged, log::Level::Warn, MOST_LINES_TOLD);
+        for line in &since.lines {
+            // A line of any length is told up to a point.
+            let mut text = line.text.clone();
+            if text.len() > MOST_LINE_TOLD {
+                let mut end = MOST_LINE_TOLD;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text.push_str(" [cut short]");
+            }
             news.push(event(
                 "log",
                 vec![
                     ("level", Value::Text(line.level.as_str().to_ascii_lowercase())),
                     ("from", Value::Text(line.from.clone())),
-                    ("text", Value::Text(line.text.clone())),
+                    ("text", Value::Text(text)),
                     ("number", Value::Int(line.number as i64)),
                 ],
             ));
         }
-        if lines.len() > MOST_LINES_TOLD {
-            news.push(event("log_skipped", vec![("lines", Value::Int((lines.len() - MOST_LINES_TOLD) as i64))]));
+        // Those past the most told at once, and those (of any level) let go from the log
+        // before they could be read.
+        if since.more > 0 || since.lost > 0 {
+            news.push(event(
+                "log_skipped",
+                vec![("lines", Value::Int(since.more as i64)), ("lost", Value::Int(since.lost.min(i64::MAX as u64) as i64))],
+            ));
         }
         // Plugins loaded, loaded again (a script built anew, a library replaced) or let go.
         for (name, times) in &now.plugins {
