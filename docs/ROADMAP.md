@@ -632,9 +632,11 @@ depends on resolution rather than scene size.
       nothing, so phones decide it on the processor for now
 - [x] Tail Lights built for iOS and tried on the iPhone simulator in CI (see [IOS.md](IOS.md));
       not yet signed for or run on a real iPhone, which needs an Apple developer account
-- [ ] Mobile, so that a game can be made for phones and tablets: signing and TestFlight for iOS; the app's life on
-      a phone (put away, brought back, the screen turned,
-      the surface lost and made again); touch as input, through the same actions as keys;
+- [x] The app's life on a phone: put away and brought back, the surface let go of and taken
+      up again, sound held, and the game told as it goes (`Lifecycle`, the signal
+      `app.away`) in a frame of its own, in time to save (see [ANDROID.md](ANDROID.md))
+- [ ] Mobile, so that a game can be made for phones and tablets: signing and TestFlight for
+      iOS; the screen turned; touch as input, through the same actions as keys;
       an interface that fits a small screen and its cut-outs; sound and saved games in the
       places a phone allows; a renderer that holds its frame rate on a phone's graphics
       (no ray tracing, compressed textures a phone reads, a render scale chosen for it)

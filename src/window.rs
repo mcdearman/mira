@@ -115,6 +115,20 @@ pub struct WindowResized {
 #[derive(Clone, Copy, Debug)]
 pub struct WindowFocused(pub bool);
 
+/// The app put away (on a phone, another app opened, or the screen locked) or brought back.
+///
+/// A phone may end an app that is away without another word, so a game saves what it must
+/// when it hears `PutAway`: one more frame is run as the app goes, to hear it in. The signal
+/// `app.away` says the same, for rules and scripts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    PutAway,
+    BroughtBack,
+}
+
+/// The signal that is true while the app is away.
+pub const AWAY: &str = "app.away";
+
 pub struct WindowPlugin;
 
 impl Plugin for WindowPlugin {
@@ -123,7 +137,8 @@ impl Plugin for WindowPlugin {
             .add_systems(crate::app::Stage::Last, clear_window_events);
         app.init_resource::<WindowSettings>()
             .add_event::<WindowResized>()
-            .add_event::<WindowFocused>();
+            .add_event::<WindowFocused>()
+            .add_event::<Lifecycle>();
     }
 }
 
@@ -184,6 +199,7 @@ fn event_loop() -> anyhow::Result<EventLoop<()>> {
 /// The app was put away: a phone takes its window, and what is drawn on must be let go of
 /// before it goes. The game is not run while it is away.
 pub(crate) fn put_away(world: &mut crate::ecs::World) {
+    told(world, Lifecycle::PutAway);
     if let Some(gpu) = world.get_resource_mut::<crate::render::Gpu>() {
         gpu.let_go_of_surface();
         log::info!("the window is put away");
@@ -200,10 +216,8 @@ pub(crate) fn put_away(world: &mut crate::ecs::World) {
 
 /// The app was brought back, with a window again: what is drawn on is taken up anew.
 pub(crate) fn brought_back(world: &mut crate::ecs::World) {
-    let Some(handle) = world.get_resource::<Window>().map(|window| window.handle.clone()) else {
-        return;
-    };
-    if let Some(gpu) = world.get_resource_mut::<crate::render::Gpu>() {
+    let handle = world.get_resource::<Window>().map(|window| window.handle.clone());
+    if let (Some(handle), Some(gpu)) = (handle, world.get_resource_mut::<crate::render::Gpu>()) {
         match gpu.take_up_surface(handle) {
             Ok(()) => log::info!("the window is back"),
             Err(err) => log::error!("no surface for the window that came back: {err:#}"),
@@ -216,6 +230,24 @@ pub(crate) fn brought_back(world: &mut crate::ecs::World) {
     if let Some(time) = world.get_resource_mut::<crate::time::Time>() {
         time.resync();
     }
+    told(world, Lifecycle::BroughtBack);
+}
+
+/// Tells the game the app has gone or come back: by its event, and by the signal `app.away`.
+fn told(world: &mut crate::ecs::World, what: Lifecycle) {
+    if let Some(events) = world.get_resource_mut::<crate::ecs::Events<Lifecycle>>() {
+        events.send(what);
+    }
+    if let Some(signals) = world.get_resource_mut::<crate::signal::Signals>() {
+        signals.set(AWAY, what == Lifecycle::PutAway);
+    }
+}
+
+/// The app is going away: told so, and given one more frame to hear it in (to save what it
+/// must, since a phone may end an app that is away), drawn on nothing.
+pub(crate) fn going_away(app: &mut App) {
+    put_away(&mut app.world);
+    app.update();
 }
 
 pub(crate) fn run(app: App) -> anyhow::Result<()> {
@@ -303,7 +335,7 @@ impl ApplicationHandler for Runner {
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.away = true;
-        put_away(&mut self.app.world);
+        going_away(&mut self.app);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -431,5 +463,36 @@ impl ApplicationHandler for Runner {
             event_loop.exit();
         }
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs::{EventReader, ResMut};
+
+    /// What a game did when it heard the app go and come back.
+    #[derive(Default)]
+    struct Heard(Vec<Lifecycle>);
+
+    fn hear(mut heard: ResMut<Heard>, mut told: EventReader<Lifecycle>) {
+        heard.0.extend(told.read().copied());
+    }
+
+    /// A game hears the app go in the frame run as it goes (in time to save), and come back;
+    /// the signal `app.away` says the same, for rules.
+    #[test]
+    fn a_game_hears_the_app_go_in_time_and_come_back() {
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(WindowPlugin);
+        app.init_resource::<crate::signal::Signals>().init_resource::<Heard>().add_systems(crate::app::Stage::Update, hear);
+        app.update();
+        going_away(&mut app);
+        assert_eq!(app.world.resource::<Heard>().0, [Lifecycle::PutAway], "heard in the frame it went");
+        assert!(app.world.resource::<crate::signal::Signals>().is_true(AWAY));
+        brought_back(&mut app.world);
+        app.update();
+        assert_eq!(app.world.resource::<Heard>().0, [Lifecycle::PutAway, Lifecycle::BroughtBack]);
+        assert!(!app.world.resource::<crate::signal::Signals>().is_true(AWAY));
     }
 }
