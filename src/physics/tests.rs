@@ -632,44 +632,74 @@ fn a_hinges_limits_are_from_where_it_was_made() {
     }
 }
 
-/// Gravity and the solver's passes are read and set by name (`mira.PhysicsSettings`), as an
-/// agent or a script does: the world takes them, within reason; and what the game's code sets
-/// on the world is read there.
-#[test]
-fn physics_settings_are_read_and_set_by_name() {
-    use crate::{
-        app::App,
-        physics::{PhysicsPlugin, PhysicsSettings, PhysicsWorld},
-        reflect::{json, Reflect, TypeRegistry},
-    };
+/// A ball dropped on a floor, with physics as a game has it.
+fn dropped_ball() -> (crate::app::App, crate::ecs::Entity) {
+    use crate::{app::App, physics::PhysicsPlugin};
     let mut app = App::new();
     app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin).add_plugins(PhysicsPlugin);
-    app.update();
-    let set = |app: &mut App, text: &str| {
-        let value = json::parse(text).unwrap();
-        let registry = app.world.remove_resource::<TypeRegistry>().unwrap();
-        (registry.resource("mira.PhysicsSettings").expect("registered").insert)(&mut app.world, &value).unwrap();
-        app.world.insert_resource(registry);
-        app.update();
+    app.world.resource_mut::<crate::time::Time>().set_fixed_step(Some(std::time::Duration::from_millis(16)));
+    app.world.spawn((Transform::IDENTITY, Collider::cuboid(Vec3::new(10.0, 0.5, 10.0))));
+    let ball = app.world.spawn((Transform::from_xyz(0.0, 5.0, 0.0), RigidBody::dynamic(), Collider::sphere(0.5)));
+    (app, ball)
+}
+
+/// Gravity and the solver's passes are the settings' (`mira.PhysicsSettings`), the one place
+/// they are kept: set before the first frame (a scene opened at startup), by an agent, or by
+/// the game's code, the next step falls by them; and a scene captured after holds them as set.
+#[test]
+fn physics_falls_by_the_settings_however_they_are_set() {
+    use crate::{
+        physics::PhysicsSettings,
+        reflect::{Scene, TypeRegistry},
     };
-    set(&mut app, r#"{"gravity": [0.0, -1.62, 0.0], "iterations": 20}"#);
-    let world = app.world.resource::<PhysicsWorld>();
-    assert_eq!((world.gravity.y, world.iterations), (-1.62, 20), "the moon");
-    // Past reason: passes are kept within bounds, and what is no number is not taken.
-    set(&mut app, r#"{"gravity": [0.0, -9.81, 0.0], "iterations": 100000}"#);
-    assert_eq!(app.world.resource::<PhysicsWorld>().iterations, crate::physics::MOST_ITERATIONS);
-    assert_eq!(app.world.resource::<PhysicsSettings>().iterations, crate::physics::MOST_ITERATIONS, "read back as taken");
-    let mut nan = app.world.resource::<PhysicsSettings>().to_value();
-    if let Some(gravity) = nan.field_mut("gravity") {
-        *gravity = glam::Vec3::new(0.0, f32::NAN, 0.0).to_value();
+    let (mut app, ball) = dropped_ball();
+    // Before the first frame, as a scene opened at startup sets them.
+    app.world.insert_resource(PhysicsSettings { gravity: Vec3::new(0.0, -1.62, 0.0), iterations: 20 });
+    for _ in 0..10 {
+        app.update();
     }
-    let registry = app.world.remove_resource::<TypeRegistry>().unwrap();
-    (registry.resource("mira.PhysicsSettings").unwrap().insert)(&mut app.world, &nan).unwrap();
-    app.world.insert_resource(registry);
+    let speed = app.world.get::<RigidBody>(ball).unwrap().linear_velocity.y;
+    assert!(speed > -1.0 && speed < -0.1, "falling as on the moon: {speed}");
+    // The game's code sets them in a frame: captured after that frame, a scene holds them.
+    app.world.resource_mut::<PhysicsSettings>().gravity = Vec3::new(0.0, -3.0, 0.0);
     app.update();
-    assert!(app.world.resource::<PhysicsWorld>().gravity.is_finite());
-    // The game's code sets the world's own: read by name after.
-    app.world.resource_mut::<PhysicsWorld>().gravity = glam::Vec3::new(0.0, -3.0, 0.0);
-    app.update();
-    assert_eq!(app.world.resource::<PhysicsSettings>().gravity.y, -3.0);
+    let scene = Scene::capture(&app.world, app.world.resource::<TypeRegistry>());
+    let saved = scene.resources.iter().find(|(name, _)| name == "mira.PhysicsSettings").expect("saved").1.clone();
+    assert_eq!(saved.get_path("gravity.1"), Some(&crate::reflect::Value::Float(-3.0)));
+}
+
+/// Set by name with `path`, only that part changes: passes set leave gravity as it is.
+#[test]
+fn one_setting_is_set_by_its_path() {
+    use crate::physics::PhysicsSettings;
+    let (mut app, _) = dropped_ball();
+    app.world.insert_resource(PhysicsSettings { gravity: Vec3::new(0.0, -1.62, 0.0), iterations: 12 });
+    let answer = crate::remote::respond(&mut app, r#"{"cmd": "resource", "name": "mira.PhysicsSettings", "path": "iterations", "value": 20}"#);
+    assert!(answer.contains("true"), "{answer}");
+    let settings = *app.world.resource::<PhysicsSettings>();
+    assert_eq!((settings.gravity.y, settings.iterations), (-1.62, 20));
+    let answer = crate::remote::respond(&mut app, r#"{"cmd": "resource", "name": "mira.PhysicsSettings", "path": "nothing", "value": 1}"#);
+    assert!(answer.contains("has no"), "{answer}");
+}
+
+/// Gravity past reason, passes past reason, gravity that is no number: taken as far as
+/// reason goes, and nothing comes to no number.
+#[test]
+fn settings_past_reason_are_taken_within_it() {
+    use crate::physics::{PhysicsSettings, MOST_GRAVITY, MOST_ITERATIONS};
+    let taken = PhysicsSettings { gravity: Vec3::new(0.0, -1e30, 0.0), iterations: 100_000 }.within_reason();
+    assert_eq!((taken.gravity.length(), taken.iterations), (MOST_GRAVITY, MOST_ITERATIONS));
+    assert_eq!(PhysicsSettings { gravity: Vec3::NAN, iterations: 0 }.within_reason(), PhysicsSettings { iterations: 1, ..PhysicsSettings::default() });
+    for gravity in [-1e30_f32, -f32::MAX, 1e30] {
+        let (mut app, ball) = dropped_ball();
+        let tumbler = app.world.spawn((Transform::from_xyz(2.0, 3.0, 0.0), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.4))));
+        app.world.insert_resource(PhysicsSettings { gravity: Vec3::new(0.0, gravity, 0.0), iterations: 64 });
+        for _ in 0..5 {
+            app.update();
+        }
+        for body in [ball, tumbler] {
+            let at = app.world.get::<Transform>(body).unwrap();
+            assert!(at.translation.is_finite() && at.rotation.is_finite(), "gravity {gravity}: {at:?}");
+        }
+    }
 }

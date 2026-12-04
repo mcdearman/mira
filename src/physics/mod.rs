@@ -306,14 +306,14 @@ pub struct ContactReport {
     pub impulse: f32,
 }
 
-/// The physics' settings as they are read and set by name (`mira.PhysicsSettings`): by an
-/// agent, a script, the engine app's world settings, a scene. Kept the same as the
-/// [`PhysicsWorld`]'s own, both ways: set here, the world takes them before its next step;
-/// set on the world by the game's code, they are read here.
+/// How the physics steps: gravity and the solver's passes. The one place they are kept, read
+/// and set by name (`mira.PhysicsSettings`) by an agent, a script, a scene, the engine app's
+/// world settings, and the game's own code alike. Values past reason are taken as far as
+/// reason goes when a step reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 #[reflect(name = "mira.PhysicsSettings", default)]
 pub struct PhysicsSettings {
-    /// Metres a second, each second.
+    /// Metres a second, each second. At most 10,000 is taken; what is no number is not.
     pub gravity: Vec3,
     /// Solver passes each step, 1 to 64; more make stacks stiffer.
     pub iterations: usize,
@@ -321,43 +321,40 @@ pub struct PhysicsSettings {
 
 impl Default for PhysicsSettings {
     fn default() -> Self {
-        let world = PhysicsWorld::default();
-        Self { gravity: world.gravity, iterations: world.iterations }
+        Self { gravity: Vec3::new(0.0, -9.81, 0.0), iterations: 12 }
     }
 }
 
-/// The most solver passes a step makes, set from outside.
+/// The most solver passes a step makes.
 pub const MOST_ITERATIONS: usize = 64;
+/// The strongest gravity taken, in metres a second each second: past it, steps can't hold
+/// bodies together, and what is worked out comes to no number.
+pub const MOST_GRAVITY: f32 = 10_000.0;
 
-/// Keeps the settings read by name and the world's the same: what changed since they were
-/// last the same, on either side, is taken by the other (the settings, if both did). Values
-/// that are no number, or past reason, are not taken.
-pub(crate) fn keep_settings(mut settings: ResMut<PhysicsSettings>, mut world: ResMut<PhysicsWorld>, mut last: crate::ecs::Local<Option<PhysicsSettings>>) {
-    let on_world = PhysicsSettings { gravity: world.gravity, iterations: world.iterations };
-    let agreed = match *last {
-        // Set by name since: the world takes them, as far as they are within reason.
-        Some(before) if *settings != before => PhysicsSettings {
-            gravity: if settings.gravity.is_finite() { settings.gravity } else { world.gravity },
-            iterations: settings.iterations.clamp(1, MOST_ITERATIONS),
-        },
-        // Otherwise the world's own, as the game's code may have set them.
-        _ => on_world,
-    };
-    if on_world != agreed {
-        (world.gravity, world.iterations) = (agreed.gravity, agreed.iterations);
+impl PhysicsSettings {
+    /// As a step takes them: gravity a number and at most [`MOST_GRAVITY`] (the default's,
+    /// if no number), passes 1 to [`MOST_ITERATIONS`].
+    pub fn within_reason(&self) -> Self {
+        // Scaled by its biggest part before it is measured: the length of a vector of 1e30 is
+        // a number, but not its square.
+        let longest = self.gravity.abs().max_element();
+        let gravity = match self.gravity.is_finite() {
+            true if longest > MOST_GRAVITY => (self.gravity / longest).normalize() * MOST_GRAVITY,
+            true => self.gravity.clamp_length_max(MOST_GRAVITY),
+            false => Self::default().gravity,
+        };
+        Self { gravity, iterations: self.iterations.clamp(1, MOST_ITERATIONS) }
     }
-    if *settings != agreed {
-        *settings = agreed;
+
+    /// The settings a world has, or the defaults where it has none.
+    pub(crate) fn of(settings: Option<&PhysicsSettings>) -> Self {
+        settings.copied().unwrap_or_default().within_reason()
     }
-    *last = Some(agreed);
 }
 
 /// Settings, and what the last step found: contacts, sensor overlaps, and every collider, for
 /// queries.
 pub struct PhysicsWorld {
-    pub gravity: Vec3,
-    /// Solver passes each step; more make stacks stiffer.
-    pub iterations: usize,
     pub contacts: Vec<ContactReport>,
     pub sensor_overlaps: Vec<(Entity, Entity)>,
     pub(crate) colliders: Vec<ColliderRecord>,
@@ -372,8 +369,6 @@ pub struct PhysicsWorld {
 impl Default for PhysicsWorld {
     fn default() -> Self {
         Self {
-            gravity: Vec3::new(0.0, -9.81, 0.0),
-            iterations: 12,
             contacts: Vec::new(),
             sensor_overlaps: Vec::new(),
             colliders: Vec::new(),
@@ -469,8 +464,7 @@ impl Plugin for PhysicsPlugin {
         app.init_resource::<PhysicsDebug>()
             .register_resource_type::<PhysicsDebug>()
             .init_resource::<PhysicsSettings>()
-            .register_resource_type::<PhysicsSettings>()
-            .add_systems(Stage::First, keep_settings);
+            .register_resource_type::<PhysicsSettings>();
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
@@ -507,13 +501,15 @@ struct ContactConstraint {
 #[allow(clippy::type_complexity)]
 fn step(
     fixed: Res<FixedTime>,
+    settings: Option<Res<PhysicsSettings>>,
     mut world: ResMut<PhysicsWorld>,
     mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
     joints: Query<(Entity, &Joint)>,
 ) {
     let dt = fixed.timestep_secs();
-    let gravity = world.gravity;
+    let settings = PhysicsSettings::of(settings.as_deref());
+    let gravity = settings.gravity;
     // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
     let statics_now = statics.iter().count();
     let changed_under = statics_now < world.last_world.0 || gravity != world.last_world.1;
@@ -753,7 +749,7 @@ fn step(
     }
 
     // ---- Solve.
-    for _ in 0..world.iterations {
+    for _ in 0..settings.iterations {
         for row in &mut joint_rows {
             row.solve(&mut list);
         }

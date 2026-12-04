@@ -121,8 +121,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         command: "resource",
-        about: "Reads a registered resource (a game-wide setting such as mira.Fog), or sets it when `value` is given.",
-        arguments: &["name: string: the resource's name", "value?: any: a new value for it"],
+        about: "Reads a registered resource (a game-wide setting such as mira.Fog or mira.PhysicsSettings), or sets it when `value` is given: the whole of it (fields left out take their defaults), or with `path` only that part of it.",
+        arguments: &["name: string: the resource's name", "value?: any: a new value for it, or for the part at `path`", "path?: string: the part to set, such as `gravity` or `color.0`; the rest stays as it is"],
     },
     Tool {
         command: "assets",

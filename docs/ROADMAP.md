@@ -197,7 +197,8 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] Total knowledge, gait: legs that step for themselves saved and set (`mira.Gait`,
       `mira.Leg`, `mira.GaitPattern`), their resting places worked out from the skeleton
 - [x] Total knowledge, physics: gravity and the solver's passes read and set by name
-      (`mira.PhysicsSettings`), kept the same as the physics world's own both ways
+      (`mira.PhysicsSettings`, the one place they are kept), and a resource set by name one
+      part at a time (`path`)
 - [ ] Total knowledge, the rest: the renderer's resources
 - [x] Signal rules as text, and the text and the graph kept the same: a file saved changes
       the running rules, and a rule changed in the graph rewrites its line and no other
