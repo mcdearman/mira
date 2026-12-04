@@ -650,10 +650,12 @@ static void heard(MiraSystem *s, MiraEntity e, void *user) {
     }
 }
 
+#ifdef RUNAWAY
 static void again(MiraSystem *s, MiraEntity e, void *user) {
     Edge g = {2};
     api->insert(s, api->spawn(s), edge_c, &g);
 }
+#endif
 
 MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
     api = a;
