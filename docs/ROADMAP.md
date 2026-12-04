@@ -203,9 +203,11 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] The node editor's ground: a Meadow script read as a tree that gives its text back to
       the byte, with names for its definitions that outlast an edit (`meadowboot syntax
       --json`, MeadowBoot pre.6), and edits spliced into the text (`plugin::syntax`)
+- [x] A script's definitions as boxes and wires in the engine app (the Script panel; see
+      [EDITOR.md](EDITOR.md)), uses found by name
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
-      either changes the other at once. Still to come: types for the wires (from Meadow),
-      and the boxes in the engine app
+      either changes the other at once. Still to come: wires from what MeadowBoot says each
+      name refers to (`meadow-types/1`), and edits made in the boxes
 - [ ] The rules' text beside their graph in the panel; where boxes sit kept with the text
 - [x] Events pushed, not polled, over the debug connection: failures, signal changes, pauses
       (`watch`, `mira-debug events`)

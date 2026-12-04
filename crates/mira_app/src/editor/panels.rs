@@ -543,6 +543,74 @@ impl Editor {
     }
 
     /// Which files of the project the scene uses, and which entities use each.
+    /// The game's Meadow scripts, and the one chosen as boxes and wires.
+    pub(super) fn script_panel(&self) -> Element<Message> {
+        use mira_ui::armature::App as _;
+        let scripts = self.meadow_scripts();
+        if scripts.is_empty() {
+            return nothing(icons::LIST_TREE, "This game has no Meadow scripts to show.");
+        }
+        let mut bar = row().spacing(6.0);
+        for path in scripts {
+            let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+            let chosen = self.script_read.shown.as_deref() == Some(path.as_path());
+            bar = bar.push(button(name).selected(chosen).on_press(Message::ShowScript(path)));
+        }
+        column()
+            .push(container(bar).padding(8.0))
+            .push(self.script.view().map(Message::Script))
+            .into()
+    }
+
+    /// The game's scripts that are Meadow, as their files.
+    pub(super) fn meadow_scripts(&self) -> Vec<std::path::PathBuf> {
+        self.game
+            .scripts()
+            .map(|(path, _, _)| path.to_owned())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "mw"))
+            .collect()
+    }
+
+    /// Keeps the Script panel's script read as its file is: the first of the game's Meadow
+    /// scripts unless another was chosen, read again (beside the app) when its file changes.
+    /// Says whether there is something new to show.
+    pub(super) fn keep_script_read(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(reading) = &self.script_read.reading {
+            match reading.try_recv() {
+                Ok((path, read)) => {
+                    let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    match read {
+                        Ok((tree, source)) => self.script.show(&name, &tree, &source),
+                        Err(problem) => self.script.show_problem(&name, problem),
+                    }
+                    self.script_read.reading = None;
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.script_read.reading = None,
+            }
+        }
+        if self.script_read.shown.is_none() {
+            self.script_read.shown = self.meadow_scripts().into_iter().next();
+        }
+        let Some(path) = self.script_read.shown.clone() else { return changed };
+        let stamp = std::fs::metadata(&path).and_then(|file| file.modified()).ok();
+        if stamp.is_some() && stamp == self.script_read.read {
+            return changed;
+        }
+        self.script_read.read = stamp;
+        let (tell, heard) = std::sync::mpsc::channel();
+        self.script_read.reading = Some(heard);
+        std::thread::spawn(move || {
+            let read = std::fs::read_to_string(&path)
+                .map_err(|err| format!("can't read {}: {err}", path.display()))
+                .and_then(|source| Ok((mira::plugin::syntax::read_script(&path)?, source)));
+            let _ = tell.send((path, read));
+        });
+        changed
+    }
+
     pub(super) fn references_panel(&self) -> Element<Message> {
         let world = &self.game.world;
         let Some(registry) = world.get_resource::<TypeRegistry>() else {

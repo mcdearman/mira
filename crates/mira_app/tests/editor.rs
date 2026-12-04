@@ -372,6 +372,7 @@ fn the_app_is_worked_by_clicking_on_it() {
         "Plugins",
         "Statistics",
         "Signal graph",
+        "Script",
         "Place",
         "References",
         "Changes",
@@ -389,6 +390,13 @@ fn the_app_is_worked_by_clicking_on_it() {
                 .app_mut()
                 .update(Message::RunFor(panel.to_owned(), 0));
             std::thread::sleep(Duration::from_millis(700));
+        }
+        if panel == "Script" {
+            // The game's script read beside the app, given a moment.
+            for _ in 0..40 {
+                window.frame(TICK, 1.0);
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         window.frame(TICK, 1.0);
         let frame = window.frame(TICK, 1.0);

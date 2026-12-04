@@ -35,6 +35,7 @@ use winit::{
 };
 
 pub mod kit;
+pub mod script_graph;
 pub mod signal_graph;
 
 /// Brings game state into the interface each frame, before it is drawn.

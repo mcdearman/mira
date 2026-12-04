@@ -104,6 +104,10 @@ pub enum Message {
     Setting(String, Vec<String>, Value),
     /// Something done in the signal graph: a wire pulled, a lamp clicked, a box moved.
     Graph(mira_ui::signal_graph::Message),
+    /// Something done in the picture of a script: a box moved or chosen.
+    Script(mira_ui::script_graph::Message),
+    /// Another of the game's scripts is shown in the Script panel.
+    ShowScript(std::path::PathBuf),
     /// The scene is looked at through the app's own camera, to fly about with, or through
     /// the game's again.
     SceneView(bool),
@@ -299,6 +303,7 @@ const FAILURES: &str = "Failures";
 const PLUGINS: &str = "Plugins";
 const STATISTICS: &str = "Statistics";
 const GRAPH: &str = "Signal graph";
+const SCRIPT: &str = "Script";
 const PLACE: &str = "Place";
 const ASSETS: &str = "Assets";
 const CHANGES: &str = "Changes";
@@ -309,8 +314,8 @@ const PHYSICS: &str = "Physics";
 const PLAYER: &str = "Player view";
 
 /// Every panel there is, in the order the Window menu lists them.
-const PANELS: [&str; 24] = [
-    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, AGENT, LOG, CONSOLE, PROFILER,
+const PANELS: [&str; 25] = [
+    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, SCRIPT, AGENT, LOG, CONSOLE, PROFILER,
     SYSTEMS, PHYSICS, HISTORY, TIME, FAILURES, PLUGINS, STATISTICS, REFERENCES, CHANGES, TESTS,
     BUILD,
 ];
@@ -381,8 +386,12 @@ impl Lists {
         if let Some(registry) = world.get_resource::<TypeRegistry>() {
             for component in registry.iter() {
                 let name = short(component.name);
-                for entity in (component.entities)(world) {
-                    entities.entry(entity).or_default().push(name.to_owned());
+                // What an entity is made of, in the tree: not what is worked out from that
+                // each frame (where it is in the world), which every entity placed has.
+                if component.saved {
+                    for entity in (component.entities)(world) {
+                        entities.entry(entity).or_default().push(name.to_owned());
+                    }
                 }
                 if let Some(value) = chosen.and_then(|chosen| (component.get)(world, chosen)) {
                     made_of.push((component.name.to_owned(), value));
@@ -491,6 +500,9 @@ pub struct Editor {
     naming: Option<(Entity, String)>,
     /// The game's rules as a circuit, as `mira_ui` draws them inside a game.
     graph: mira_ui::signal_graph::SignalGraph,
+    /// A script of the game's as boxes and wires, and how it is read.
+    script: mira_ui::script_graph::ScriptGraph,
+    script_read: ScriptRead,
     /// Programs run for panels (git, cargo), by panel, and where what they say comes in.
     runs: Vec<(String, panels::Run)>,
     said_by_runs: (Sender<panels::Ran>, Receiver<panels::Ran>),
@@ -516,6 +528,18 @@ pub struct Editor {
     working: bool,
     heard: (Sender<Heard>, Receiver<Heard>),
 }
+
+/// How the Script panel's script is read: which it is, when its file was last read, and the
+/// reading under way (MeadowBoot takes a moment, so it is read beside the app).
+#[derive(Default)]
+struct ScriptRead {
+    shown: Option<std::path::PathBuf>,
+    read: Option<std::time::SystemTime>,
+    reading: Option<std::sync::mpsc::Receiver<ScriptReading>>,
+}
+
+/// A script read: its tree and its text, or why it couldn't be.
+type ScriptReading = (std::path::PathBuf, Result<(mira::plugin::syntax::SyntaxTree, String), String>);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Status {
@@ -562,6 +586,8 @@ impl Editor {
             told: String::new(),
             naming: None,
             graph: Default::default(),
+            script: Default::default(),
+            script_read: ScriptRead::default(),
             runs: Vec::new(),
             said_by_runs: channel(),
             files: None,
@@ -1876,6 +1902,7 @@ impl Editor {
                 use mira_ui::armature::App as _;
                 self.graph.view().map(Message::Graph)
             }
+            SCRIPT => self.script_panel(),
             PLACE => self.place_panel(),
             ASSETS => self.assets_panel(),
             CHANGES => self.run_panel(CHANGES),
@@ -2490,6 +2517,8 @@ impl App for Editor {
         }
         // The circuit of rules follows the game's signals as they are now.
         mira_ui::signal_graph::sync(&self.game.world, &mut self.graph);
+        // And the script shown, its file as it is now.
+        changed |= self.keep_script_read();
         let handles = self.handled();
         changed |= std::mem::replace(&mut self.handles, handles) != handles;
         let outline = self.outlined();
@@ -2598,6 +2627,14 @@ impl App for Editor {
                     mira_ui::signal_graph::apply(edits, signals);
                 }
                 self.lists = Lists::of(&self.game, self.chosen);
+            }
+            Message::Script(done) => {
+                use mira_ui::armature::App as _;
+                self.script.update(done);
+            }
+            Message::ShowScript(path) => {
+                self.script_read = ScriptRead { shown: Some(path), ..ScriptRead::default() };
+                self.keep_script_read();
             }
             Message::SceneView(own) => self.look_through(own),
             Message::Place(what) => self.put_in(what),
@@ -3087,6 +3124,47 @@ mod tests {
             editor.game.world.get_resource::<ViewMode>().copied(),
             Some(ViewMode::Wireframe)
         );
+    }
+
+    /// The Script panel reads its script beside the app and shows it as boxes, and reads it
+    /// again when the file is saved.
+    #[test]
+    fn the_script_panel_reads_its_script_and_follows_its_file() {
+        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
+        if std::process::Command::new(boot).arg("--version").output().is_err() {
+            eprintln!("skipped: no MeadowBoot here");
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("mira-script-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Shapes.mw");
+        std::fs::write(&file, "fun area (r : Float) : Float = r * r
+
+fun main () : Float = area 2.0
+").unwrap();
+        let mut editor = Editor::new(mira::app::App::new());
+        editor.script_read.shown = Some(file.clone());
+        let read = |editor: &mut Editor, want: usize| {
+            let began = std::time::Instant::now();
+            while editor.script.parts().len() != want {
+                assert!(began.elapsed() < std::time::Duration::from_secs(60), "never read: {:?}", editor.script.parts());
+                editor.keep_script_read();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        read(&mut editor, 2);
+        assert_eq!(editor.script.parts()[1].uses, ["value:area"]);
+        // Saved with one more: read again.
+        std::fs::write(&file, "fun area (r : Float) : Float = r * r
+
+fun twice (x : Float) : Float = x + x
+
+fun main () : Float = twice (area 2.0)
+").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        read(&mut editor, 3);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
