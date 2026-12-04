@@ -75,7 +75,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         command: "describe",
-        about: "The scene in words: where the camera is and what there is, things on screen first and nearest first, each with its position, where on the screen it appears, and what it is made of. Cheaper than a screenshot, and works for a game with no window.",
+        about: "The scene in words: where the camera is and what there is, things on screen first and nearest first, each with its position, where on the screen it appears, its size (the box it fills in the world, for what is drawn), what hides it if something does, and what it is made of. Cheaper than a screenshot, and works for a game with no window.",
         arguments: &["limit?: integer: how many entities to list (default 40)"],
     },
     Tool {

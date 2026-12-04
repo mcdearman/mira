@@ -603,25 +603,54 @@ fn describe(app: &mut App, limit: usize) -> String {
             })
             .collect()
     };
-    // What hides what: of the things drawn on screen, the nearest other drawn thing whose box
-    // the line from the camera to it goes through first. A box the camera is in (a room, a
-    // sky) hides nothing.
+    // What hides what: a drawn thing on screen is hidden behind another drawn thing whose box
+    // the lines from the camera to its middle and to (near) each of its corners all go into
+    // before they come to its own box: in front of all of it, not of its middle only (a cup on
+    // a table hides none of the table), and not one that only overlaps it. Of those, the
+    // nearest. A box the camera is in (a room, a sky) hides nothing. Worked out only so far:
+    // past a bound of work, the rest are not looked at, and that is said.
     let boxes: Vec<(Entity, glam::Vec3, glam::Vec3)> = placed
         .iter()
         .filter_map(|(entity, _, bounds)| bounds.map(|(low, high)| (*entity, low, high)))
         .filter(|(_, low, high)| eye.is_none_or(|eye| !(eye.cmpge(*low).all() && eye.cmple(*high).all())))
         .collect();
-    let hidden_by = |entity: Entity, middle: glam::Vec3| -> Option<Entity> {
+    let mut work_left = MOST_HIDING_WORK;
+    let mut hidden_by = |entity: Entity, (low, high): Box3| -> Option<Entity> {
         let eye = eye?;
-        let (toward, far) = ((middle - eye).normalize_or_zero(), middle.distance(eye));
-        boxes
+        let middle = (low + high) / 2.0;
+        // Its middle, and its corners drawn a little in (so that a line grazing an edge
+        // isn't taken for one into it).
+        let corners = (0..8).map(|i| glam::Vec3::new(if i & 1 == 0 { low.x } else { high.x }, if i & 2 == 0 { low.y } else { high.y }, if i & 4 == 0 { low.z } else { high.z }));
+        let points: Vec<glam::Vec3> = std::iter::once(middle).chain(corners.map(|corner| middle.lerp(corner, 0.9))).collect();
+        let rays: Vec<(glam::Vec3, f32)> = points
             .iter()
-            .filter(|(other, ..)| *other != entity)
-            .filter_map(|(other, low, high)| ray_into_box(eye, toward, *low, *high).filter(|at| *at < far * 0.98).map(|at| (*other, at)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(other, _)| other)
+            .map(|point| (*point - eye).normalize_or_zero())
+            .filter(|toward| *toward != glam::Vec3::ZERO)
+            .map(|toward| (toward, ray_into_box(eye, toward, low, high).unwrap_or(0.0)))
+            .collect();
+        if rays.is_empty() {
+            return None;
+        }
+        let mut nearest: Option<(Entity, f32)> = None;
+        for (other, other_low, other_high) in boxes.iter().filter(|(other, ..)| *other != entity) {
+            if work_left == 0 {
+                return None;
+            }
+            work_left -= 1;
+            // Into it before its own box, on every line.
+            let entered: Option<f32> = rays.iter().try_fold(f32::INFINITY, |first, (toward, own)| {
+                let at = ray_into_box(eye, *toward, *other_low, *other_high).filter(|at| *at < *own - 1e-4)?;
+                Some(first.min(at))
+            });
+            if let Some(at) = entered {
+                if nearest.is_none_or(|(_, was)| at < was) {
+                    nearest = Some((*other, at));
+                }
+            }
+        }
+        nearest.map(|(other, _)| other)
     };
-    let mut lines: Vec<(bool, f32, String)> = Vec::new();
+    let mut lines: Vec<(u8, f32, String)> = Vec::new();
     let mut hidden_count = 0;
     let registry = app.world.resource::<TypeRegistry>();
     let server = app.world.get_resource::<crate::asset_server::AssetServer>();
@@ -672,8 +701,10 @@ fn describe(app: &mut App, limit: usize) -> String {
         };
         // Drawn and on screen, but behind something else drawn: said so, and told after those
         // that can be seen.
-        let middle = bounds.map_or(position, |(low, high)| (low + high) / 2.0);
-        let hidden = if seen && bounds.is_some() { hidden_by(entity, middle) } else { None };
+        let hidden = match (seen, bounds) {
+            (true, Some(bounds)) => hidden_by(entity, bounds),
+            _ => None,
+        };
         let place = match hidden {
             Some(other) => {
                 hidden_count += 1;
@@ -700,9 +731,15 @@ fn describe(app: &mut App, limit: usize) -> String {
         {
             *slot = format!("Mesh3d {mesh}");
         }
+        // Seen first, then hidden on screen, then the rest.
+        let rank = match (seen, hidden) {
+            (true, None) => 0,
+            (true, Some(_)) => 1,
+            (false, _) => 2,
+        };
         lines.push((
-            seen && hidden.is_none(),
-            distance + if hidden.is_some() { 1e9 } else { 0.0 },
+            rank,
+            distance,
             format!(
                 "#{} at ({:.1}, {:.1}, {:.1}){size}, {distance:.1} away, {place}: {}",
                 entity.to_bits(),
@@ -718,8 +755,8 @@ fn describe(app: &mut App, limit: usize) -> String {
         ));
     }
     // What can be seen first, then what is hidden on screen, then the rest; nearest first.
-    let on_screen = lines.iter().filter(|line| line.0).count() + hidden_count;
-    lines.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    let on_screen = lines.iter().filter(|line| line.0 < 2).count();
+    lines.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let total = lines.len();
     match hidden_count {
         0 => {
@@ -728,6 +765,9 @@ fn describe(app: &mut App, limit: usize) -> String {
         hidden => {
             let _ = writeln!(out, "{total} placed entities, {on_screen} on screen, {hidden} of them hidden behind others");
         }
+    }
+    if work_left == 0 {
+        let _ = writeln!(out, "(what hides what was worked out only so far: there are too many things drawn)");
     }
     for (_, _, line) in lines.iter().take(limit) {
         let _ = writeln!(out, "{line}");
@@ -741,6 +781,9 @@ fn describe(app: &mut App, limit: usize) -> String {
     }
     out
 }
+
+/// The most boxes looked at, all told, in working out what hides what in one `describe`.
+const MOST_HIDING_WORK: usize = 200_000;
 
 /// A box lined up with the axes: its lowest corner and its highest.
 type Box3 = (glam::Vec3, glam::Vec3);
@@ -2980,6 +3023,47 @@ Content-Length: 17
         // What can be seen is told before what is hidden.
         let order = |entity: Entity| words.lines().position(|text| text == line(entity)).unwrap();
         assert!(order(wall) < order(behind) && order(beside) < order(behind), "{words}");
+    }
+
+    /// What hides what is in front of all of a thing, not only of its middle; two that
+    /// overlap don't hide each other; and what is hidden is told before what is off screen,
+    /// nearest first.
+    #[test]
+    fn only_what_is_in_front_of_all_of_a_thing_hides_it() {
+        use crate::{
+            assets::Assets,
+            render::{Camera, Mesh, Mesh3d},
+        };
+        let mut app = app();
+        app.register_type::<Camera>().register_type::<Mesh3d>();
+        app.world.init_resource::<Assets<Mesh>>();
+        let (small, big) = {
+            let meshes = app.world.resource_mut::<Assets<Mesh>>();
+            (meshes.add(Mesh::cube(1.0)), meshes.add(Mesh::cube(2.0)))
+        };
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Camera::default()));
+        // Two overlapping: the front one is seen, the back one hidden behind it.
+        let front = app.world.spawn((Transform::from_xyz(0.0, 0.0, -10.0), Mesh3d(big)));
+        let back = app.world.spawn((Transform::from_xyz(0.0, 0.0, -10.5), Mesh3d(big)));
+        // A small thing before a broad wall's middle hides none of it.
+        let wall = app.world.spawn((Transform::from_xyz(3.0, 0.0, -30.0).with_scale(glam::Vec3::new(20.0, 20.0, 1.0)), Mesh3d(small)));
+        app.world.spawn((Transform::from_xyz(3.0, 0.0, -20.0), Mesh3d(small)));
+        // Two behind a broad near screen, and one behind the camera.
+        app.world.spawn((Transform::from_xyz(-6.0, 0.0, -5.0).with_scale(glam::Vec3::new(8.0, 3.0, 0.5)), Mesh3d(small)));
+        let near = app.world.spawn((Transform::from_xyz(-6.0, 0.0, -9.0), Mesh3d(small)));
+        let far = app.world.spawn((Transform::from_xyz(-6.0, 0.0, -12.0), Mesh3d(small)));
+        let behind_camera = app.world.spawn(Transform::from_xyz(0.0, 0.0, 8.0));
+        app.update();
+        let Value::Text(words) = ask(&mut app, "{'cmd': 'describe', 'limit': 100}") else { panic!("text") };
+        let line = |entity: Entity| words.lines().find(|line| line.starts_with(&format!("#{} ", entity.to_bits()))).unwrap_or_else(|| panic!("{entity:?} in {words}"));
+        assert!(!line(front).contains("hidden"), "{words}");
+        assert!(line(back).contains(&format!("hidden behind #{}", front.to_bits())), "{words}");
+        assert!(!line(wall).contains("hidden"), "a small thing before its middle: {words}");
+        assert!(line(near).contains("hidden") && line(far).contains("hidden"), "{words}");
+        let order = |entity: Entity| words.lines().position(|text| text == line(entity)).unwrap();
+        assert!(order(near) < order(behind_camera) && order(far) < order(behind_camera), "hidden before off screen: {words}");
+        assert!(order(near) < order(far), "nearest hidden first: {words}");
+        assert!(!words.contains("worked out only so far"));
     }
 
     #[test]
