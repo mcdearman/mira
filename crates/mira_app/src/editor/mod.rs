@@ -534,12 +534,14 @@ pub struct Editor {
 #[derive(Default)]
 struct ScriptRead {
     shown: Option<std::path::PathBuf>,
-    read: Option<std::time::SystemTime>,
-    reading: Option<std::sync::mpsc::Receiver<ScriptReading>>,
+    /// When its file had last changed as it was read (nothing, for a file that wasn't found);
+    /// nothing while it hasn't been read.
+    read: Option<Option<std::time::SystemTime>>,
+    reading: Option<(std::sync::mpsc::Receiver<ScriptReading>, std::time::Instant)>,
 }
 
-/// A script read: its tree and its text, or why it couldn't be.
-type ScriptReading = (std::path::PathBuf, Result<(mira::plugin::syntax::SyntaxTree, String), String>);
+/// A script read: its parts and any mistake found, or why it couldn't be read.
+type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Status {
@@ -2517,8 +2519,10 @@ impl App for Editor {
         }
         // The circuit of rules follows the game's signals as they are now.
         mira_ui::signal_graph::sync(&self.game.world, &mut self.graph);
-        // And the script shown, its file as it is now.
-        changed |= self.keep_script_read();
+        // And the script shown, its file as it is now, while it is shown.
+        if self.layout.shown().contains(&SCRIPT) {
+            changed |= self.keep_script_read();
+        }
         let handles = self.handled();
         changed |= std::mem::replace(&mut self.handles, handles) != handles;
         let outline = self.outlined();
@@ -3164,6 +3168,27 @@ fun main () : Float = twice (area 2.0)
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
         read(&mut editor, 3);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A script that isn't there (deleted, renamed) is told of once, and not read again and
+    /// again: only once it is there again.
+    #[test]
+    fn a_script_not_there_is_not_read_every_frame() {
+        let folder = std::env::temp_dir().join(format!("mira-script-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Gone.mw");
+        let _ = std::fs::remove_file(&file);
+        let mut editor = Editor::new(mira::app::App::new());
+        editor.script_read.shown = Some(file.clone());
+        let began = std::time::Instant::now();
+        let mut told = 0;
+        while began.elapsed() < std::time::Duration::from_millis(500) {
+            told += usize::from(editor.keep_script_read());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(told <= 1, "read {told} times");
+        assert!(editor.script_read.reading.is_none(), "still reading");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

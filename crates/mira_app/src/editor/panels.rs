@@ -542,7 +542,6 @@ impl Editor {
             .into()
     }
 
-    /// Which files of the project the scene uses, and which entities use each.
     /// The game's Meadow scripts, and the one chosen as boxes and wires.
     pub(super) fn script_panel(&self) -> Element<Message> {
         use mira_ui::armature::App as _;
@@ -572,23 +571,25 @@ impl Editor {
     }
 
     /// Keeps the Script panel's script read as its file is: the first of the game's Meadow
-    /// scripts unless another was chosen, read again (beside the app) when its file changes.
-    /// Says whether there is something new to show.
+    /// scripts unless another was chosen, read again (beside the app, with its boxes worked
+    /// out there too) when its file changes. A file that can't be found is not tried again
+    /// until it can be; a reading that never ends is given up after a minute. Says whether
+    /// there is something new to show.
     pub(super) fn keep_script_read(&mut self) -> bool {
         let mut changed = false;
-        if let Some(reading) = &self.script_read.reading {
+        if let Some((reading, began)) = &self.script_read.reading {
             match reading.try_recv() {
                 Ok((path, read)) => {
-                    let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    let (key, name) = script_names(&path);
                     match read {
-                        Ok((tree, source)) => self.script.show(&name, &tree, &source),
-                        Err(problem) => self.script.show_problem(&name, problem),
+                        Ok((parts, problem)) => self.script.show_parts(&key, &name, parts, problem),
+                        Err(problem) => self.script.show_problem(&key, &name, problem),
                     }
                     self.script_read.reading = None;
                     changed = true;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.script_read.reading = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) if began.elapsed() < std::time::Duration::from_secs(60) => return false,
+                Err(_) => self.script_read.reading = None,
             }
         }
         if self.script_read.shown.is_none() {
@@ -596,21 +597,27 @@ impl Editor {
         }
         let Some(path) = self.script_read.shown.clone() else { return changed };
         let stamp = std::fs::metadata(&path).and_then(|file| file.modified()).ok();
-        if stamp.is_some() && stamp == self.script_read.read {
+        // Read as it is now already, or not to be found as it was not before.
+        if self.script_read.read == Some(stamp) {
             return changed;
         }
-        self.script_read.read = stamp;
+        self.script_read.read = Some(stamp);
         let (tell, heard) = std::sync::mpsc::channel();
-        self.script_read.reading = Some(heard);
+        self.script_read.reading = Some((heard, std::time::Instant::now()));
         std::thread::spawn(move || {
             let read = std::fs::read_to_string(&path)
                 .map_err(|err| format!("can't read {}: {err}", path.display()))
-                .and_then(|source| Ok((mira::plugin::syntax::read_script(&path)?, source)));
+                .and_then(|source| {
+                    let tree = mira::plugin::syntax::read_script(&path)?;
+                    let problem = tree.errors.first().map(|error| format!("a mistake at byte {}: {}", error.span.0, error.message));
+                    Ok((mira_ui::script_graph::parts_of(&tree, &source), problem))
+                });
             let _ = tell.send((path, read));
         });
         changed
     }
 
+    /// Which files of the project the scene uses, and which entities use each.
     pub(super) fn references_panel(&self) -> Element<Message> {
         let world = &self.game.world;
         let Some(registry) = world.get_resource::<TypeRegistry>() else {
@@ -1297,4 +1304,10 @@ pub(super) fn short_path(path: &str) -> String {
         ),
         None => name,
     }
+}
+
+/// A script's key (its path) and its name (its file's), as the Script panel knows it.
+fn script_names(path: &std::path::Path) -> (String, String) {
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+    (path.display().to_string(), name)
 }

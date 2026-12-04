@@ -42,51 +42,59 @@ pub const MOST_PARTS: usize = 400;
 
 /// The definitions at the top of a script, each with the others it uses, from its tree and
 /// its text.
+///
+/// A name is a use of a definition when it is that definition's name, isn't qualified with a
+/// module (`Ffi.callUnit` is another module's), and isn't bound in the part itself (as a
+/// parameter, by a `let`, a lambda or a pattern): a name a part binds is its own wherever it
+/// is used in the part.
 pub fn parts_of(tree: &SyntaxTree, source: &str) -> Vec<Part> {
-    let mut found: Vec<(String, &Node)> = Vec::new();
-    for declaration in tree.declarations() {
-        // Values and types at the top; a declaration with a signature is one box.
-        let Some((kind, _)) = declaration.id.split_once(':') else { continue };
-        if !matches!(kind, "value" | "type") || found.iter().any(|(id, _)| *id == declaration.id) {
-            continue;
-        }
-        if let Some(node) = tree.declaration(&declaration.id) {
-            found.push((declaration.id.clone(), node));
-        }
-        if found.len() >= MOST_PARTS {
-            break;
-        }
-    }
-    // Who is called what: values by their names, types by theirs and their constructors'.
-    let mut values: HashMap<String, String> = HashMap::new();
-    let mut types: HashMap<String, String> = HashMap::new();
-    for (id, node) in &found {
-        let (kind, name) = id.split_once(':').unwrap_or(("", id));
-        let name = plain_name(name);
-        match kind {
-            "value" => {
-                values.entry(name.to_owned()).or_insert_with(|| id.clone());
-            }
-            _ => {
-                types.entry(name.to_owned()).or_insert_with(|| id.clone());
-                for constructor in constructors(node) {
-                    types.entry(constructor).or_insert_with(|| id.clone());
+    // Every node of each declaration (its signature and its definition), in one walk.
+    let mut nodes: Vec<(String, Vec<&Node>)> = Vec::new();
+    let mut stack = vec![&tree.tree];
+    while let Some(node) = stack.pop() {
+        match &node.id {
+            Some(id) => {
+                let Some((kind, _)) = id.split_once(':') else { continue };
+                if !matches!(kind, "value" | "type") {
+                    continue;
+                }
+                match nodes.iter().position(|(known, _)| known == id) {
+                    Some(at) => nodes[at].1.push(node),
+                    None if nodes.len() < MOST_PARTS => nodes.push((id.clone(), vec![node])),
+                    None => {}
                 }
             }
+            None => stack.extend(node.children.iter().rev()),
         }
     }
-    found
+    // Who is called what: types by their names first, then by their constructors' (a type
+    // named as another's constructor is still itself), and values by theirs.
+    let mut values: HashMap<String, String> = HashMap::new();
+    let mut types: HashMap<String, String> = HashMap::new();
+    for (id, _) in &nodes {
+        let (kind, name) = id.split_once(':').unwrap_or(("", id));
+        let table = if kind == "value" { &mut values } else { &mut types };
+        table.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone());
+    }
+    for (id, found) in &nodes {
+        if id.starts_with("type:") {
+            for constructor in found.iter().flat_map(|node| constructors(node)) {
+                types.entry(constructor).or_insert_with(|| id.clone());
+            }
+        }
+    }
+    nodes
         .iter()
-        .map(|(id, node)| {
+        .map(|(id, found)| {
             let (kind, name) = id.split_once(':').unwrap_or(("", id));
+            let names: Vec<Named> = found.iter().flat_map(|node| named(node)).collect();
+            let bound: HashSet<&str> = names.iter().filter(|name| name.bound).map(|name| name.text).collect();
             let mut uses = Vec::new();
             let mut seen = HashSet::new();
-            for leaf in leaves(node) {
-                let (Some(text), false) = (&leaf.text, leaf.trivia) else { continue };
-                let used = match leaf.kind.as_str() {
-                    "LowerIdent" => values.get(text),
-                    "UpperIdent" => types.get(text),
-                    _ => None,
+            for name in names.iter().filter(|name| !name.bound && !name.qualified && !bound.contains(name.text)) {
+                let used = match name.kind {
+                    "LowerIdent" => values.get(name.text),
+                    _ => types.get(name.text),
                 };
                 if let Some(used) = used.filter(|used| *used != id) {
                     if seen.insert(used.clone()) {
@@ -94,11 +102,47 @@ pub fn parts_of(tree: &SyntaxTree, source: &str) -> Vec<Part> {
                     }
                 }
             }
-            let text = source.get(node.span.0..node.span.1).unwrap_or_default().to_owned();
+            // Shown as its definition (where it has a signature as well).
+            let shown = found.iter().find(|node| node.role.as_deref() != Some("signature")).or(found.first()).copied();
+            let text = shown.and_then(|node| source.get(node.span.0..node.span.1)).unwrap_or_default().to_owned();
             let first_line = cut_short(text.lines().next().unwrap_or_default().trim(), MOST_LINE_CHARS);
             Part { id: id.clone(), name: plain_name(name).to_owned(), kind: kind.to_owned(), uses, first_line, text }
         })
         .collect()
+}
+
+/// A name written in a declaration, and how.
+struct Named<'a> {
+    text: &'a str,
+    /// `LowerIdent` or `UpperIdent`.
+    kind: &'static str,
+    /// Bound there: a parameter, or by a `let`, a lambda or a pattern (only ever a lower-case
+    /// name).
+    bound: bool,
+    /// Another module's (`Ffi.callUnit`).
+    qualified: bool,
+}
+
+/// The names written under a node, in order, each with whether it is bound there or qualified.
+fn named(node: &Node) -> Vec<Named<'_>> {
+    let mut found = Vec::new();
+    let mut stack = vec![(node, false, false)];
+    while let Some((node, bound, qualified)) = stack.pop() {
+        let bound = bound || matches!(node.kind.as_str(), "Param" | "Pat");
+        let qualified = qualified || node.kind == "QualHead";
+        let kind = match node.kind.as_str() {
+            "LowerIdent" => Some("LowerIdent"),
+            "UpperIdent" => Some("UpperIdent"),
+            _ => None,
+        };
+        if let (Some(kind), Some(text), false) = (kind, &node.text, node.trivia) {
+            // Only a lower-case name is bound by a pattern or a parameter: an upper-case one
+            // there is a type (`x : Inner`) or a constructor matched (`Circle r`), and used.
+            found.push(Named { text, kind, bound: bound && kind == "LowerIdent", qualified });
+        }
+        stack.extend(node.children.iter().rev().map(|child| (child, bound, qualified)));
+    }
+    found
 }
 
 /// The most characters of a definition's first line its box shows.
@@ -149,7 +193,8 @@ fn constructors(node: &Node) -> Vec<String> {
 
 /// A script's definitions shown as boxes and wires: an Armature app, as the signal graph is.
 pub struct ScriptGraph {
-    /// What is shown: the script's name, and its parts.
+    /// What is shown: the script (by its path, say), its name, and its parts.
+    key: String,
     name: String,
     parts: Vec<Part>,
     /// Why there is nothing to show, when there isn't.
@@ -167,6 +212,7 @@ pub struct ScriptGraph {
 impl Default for ScriptGraph {
     fn default() -> Self {
         Self {
+            key: String::new(),
             name: String::new(),
             parts: Vec::new(),
             problem: None,
@@ -182,25 +228,33 @@ impl Default for ScriptGraph {
 }
 
 impl ScriptGraph {
-    /// Shows the script `name` as it is in `tree` and `source`. A script shown again keeps
-    /// where its boxes were put, and which was chosen, by their ids.
-    pub fn show(&mut self, name: &str, tree: &SyntaxTree, source: &str) {
-        if name != self.name {
+    /// Shows the script known as `key` (its path, say), called `name`, as it is in `tree`
+    /// and `source`. A script shown again keeps where its boxes were put, and which was
+    /// chosen, by their ids.
+    pub fn show(&mut self, key: &str, name: &str, tree: &SyntaxTree, source: &str) {
+        let problem = tree.errors.first().map(|error| format!("{} has a mistake at byte {}: {}", name, error.span.0, error.message));
+        self.show_parts(key, name, parts_of(tree, source), problem);
+    }
+
+    /// As [`show`](Self::show), with the parts worked out already (beside the app, say).
+    pub fn show_parts(&mut self, key: &str, name: &str, parts: Vec<Part>, problem: Option<String>) {
+        if key != self.key {
             self.placed.clear();
             self.chosen = None;
         }
-        self.name = name.to_owned();
-        self.parts = parts_of(tree, source);
-        self.problem = tree.errors.first().map(|error| format!("{} has a mistake at byte {}: {}", name, error.span.0, error.message));
+        (self.key, self.name, self.parts, self.problem) = (key.to_owned(), name.to_owned(), parts, problem);
         if self.chosen.as_ref().is_some_and(|chosen| !self.parts.iter().any(|part| part.id == *chosen)) {
             self.chosen = None;
         }
     }
 
-    /// Says why no script is shown.
-    pub fn show_problem(&mut self, name: &str, problem: String) {
-        self.name = name.to_owned();
+    /// Says why no script is shown. What was put where is let go: what comes next starts
+    /// afresh.
+    pub fn show_problem(&mut self, key: &str, name: &str, problem: String) {
+        (self.key, self.name) = (key.to_owned(), name.to_owned());
         self.parts.clear();
+        self.placed.clear();
+        self.chosen = None;
         self.problem = Some(problem);
     }
 
@@ -252,7 +306,8 @@ impl App for ScriptGraph {
                             self.placed.insert(id.clone(), Point::new(at.x.max(0.0), at.y.max(0.0)));
                         }
                     }
-                    Held::Panel { grip } => self.origin = Point::new(at.x - grip.x, at.y - grip.y),
+                    // No higher than the top of the area it is in, where its title would be lost.
+                    Held::Panel { grip } => self.origin = Point::new(at.x - grip.x, (at.y - grip.y).max(0.0)),
                     Held::Nothing => {}
                 }
             }
@@ -306,31 +361,7 @@ struct Plan {
 
 impl Plan {
     fn of(parts: &[Part], placed: &HashMap<String, Point>, origin: Point) -> Self {
-        let index: HashMap<&str, usize> = parts.iter().enumerate().map(|(at, part)| (part.id.as_str(), at)).collect();
-        // A definition's column is one past the furthest of those it uses: what is used on
-        // the left, what uses it to the right. Round a circle (definitions that use each
-        // other) it stops where the circle closes.
-        let mut known: Vec<Option<usize>> = vec![None; parts.len()];
-        fn column(at: usize, parts: &[Part], index: &HashMap<&str, usize>, known: &mut [Option<usize>], seen: &mut Vec<usize>) -> usize {
-            if let Some(column) = known[at] {
-                return column;
-            }
-            if seen.contains(&at) || seen.len() > 64 {
-                return 0;
-            }
-            seen.push(at);
-            let column = parts[at]
-                .uses
-                .iter()
-                .filter_map(|used| index.get(used.as_str()).copied())
-                .map(|used| column(used, parts, index, known, seen) + 1)
-                .max()
-                .unwrap_or(0);
-            seen.pop();
-            known[at] = Some(column);
-            column
-        }
-        let columns: Vec<usize> = (0..parts.len()).map(|at| column(at, parts, &index, &mut known, &mut Vec::new())).collect();
+        let columns = columns_of(parts);
         let mut filled: HashMap<usize, usize> = HashMap::new();
         let (mut right, mut bottom) = (0.0f32, 0.0f32);
         let mut boxes = Vec::with_capacity(parts.len());
@@ -361,6 +392,42 @@ impl Plan {
     fn under(&self, point: Point) -> Option<usize> {
         self.boxes.iter().rposition(|b| point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h)
     }
+}
+
+/// Each part's column: one past the furthest of those it uses (what is used on the left, what
+/// uses it to the right), however long the chain. Round a circle (parts that use each other)
+/// it stops where the circle closes.
+fn columns_of(parts: &[Part]) -> Vec<usize> {
+    let index: HashMap<&str, usize> = parts.iter().enumerate().map(|(at, part)| (part.id.as_str(), at)).collect();
+    let uses: Vec<Vec<usize>> = parts.iter().map(|part| part.uses.iter().filter_map(|used| index.get(used.as_str()).copied()).collect()).collect();
+    // 0 not looked at, 1 being looked at, 2 done.
+    let mut state = vec![0u8; parts.len()];
+    let mut columns = vec![0usize; parts.len()];
+    for root in 0..parts.len() {
+        if state[root] != 0 {
+            continue;
+        }
+        let mut stack = vec![(root, 0usize)];
+        state[root] = 1;
+        while let Some((at, next)) = stack.last_mut() {
+            let at = *at;
+            match uses[at].get(*next) {
+                Some(&used) => {
+                    *next += 1;
+                    if state[used] == 0 {
+                        state[used] = 1;
+                        stack.push((used, 0));
+                    }
+                }
+                None => {
+                    columns[at] = uses[at].iter().filter(|&&used| state[used] == 2).map(|&used| columns[used] + 1).max().unwrap_or(0);
+                    state[at] = 2;
+                    stack.pop();
+                }
+            }
+        }
+    }
+    columns
 }
 
 const CHOSEN: Color = Color::hex(0xffc857);
@@ -511,6 +578,13 @@ impl Widget<Message> for Board {
 
     fn event(&mut self, cx: &mut EventCx<Message>, event: &Event) -> Status {
         let within = cx.bounds();
+        // A press outside the area the panel is drawn in is another's (the buttons above it),
+        // however far the panel reaches.
+        if let Event::PointerPressed { pos, .. } = event {
+            if pos.x < within.x || pos.y < within.y || pos.x > within.x + within.w || pos.y > within.y + within.h {
+                return Status::Ignored;
+            }
+        }
         let near = |pos: &Point| Point::new(pos.x - within.x, pos.y - within.y);
         let event = match event {
             Event::PointerMoved { pos } => Event::PointerMoved { pos: near(pos) },
@@ -583,7 +657,7 @@ mod tests {
     fn a_box_is_chosen_by_a_click_and_moved_by_a_drag() {
         let (tree, source) = shapes();
         let mut graph = ScriptGraph::default();
-        graph.show("Shapes.mw", &tree, &source);
+        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
         let click = |graph: &mut ScriptGraph, id: &str, to: Point| {
             graph.update(Message::Pointer(Point::new(100.0, 100.0)));
             graph.update(Message::Hold(HeldAt::Part { id: id.into(), grip: Point::new(4.0, 4.0) }));
@@ -598,7 +672,7 @@ mod tests {
         assert!(graph.chosen().is_none(), "moved, not chosen");
         assert!(graph.placed.contains_key("value:main"));
         // Shown again (the script saved), it keeps where its boxes were put.
-        graph.show("Shapes.mw", &tree, &source);
+        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
         assert!(graph.placed.contains_key("value:main"));
     }
 
@@ -622,5 +696,152 @@ mod tests {
             assert!(parts.iter().all(|part| part.uses.iter().all(|used| ids.contains(used.as_str()))), "{script}");
             assert!(parts.iter().any(|part| !part.uses.is_empty()), "{script}: nothing uses anything");
         }
+    }
+
+    fn have_meadowboot() -> bool {
+        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
+        let there = std::process::Command::new(boot).arg("--version").output().is_ok();
+        if !there {
+            eprintln!("skipped: no MeadowBoot here");
+        }
+        there
+    }
+
+    /// The parts of a script written here, read by the real MeadowBoot.
+    fn parts_written(text: &str) -> Vec<Part> {
+        let tree = mira::plugin::syntax::read_text("Written.mw", text).unwrap();
+        assert!(tree.errors.is_empty(), "{:?}", tree.errors);
+        parts_of(&tree, text)
+    }
+
+    fn uses<'a>(parts: &'a [Part], name: &str) -> &'a [String] {
+        &parts.iter().find(|part| part.name == name).unwrap_or_else(|| panic!("no {name}")).uses
+    }
+
+    /// A name a part binds itself (a parameter, a `let`, a lambda's or a pattern's) is its
+    /// own, not a use of a definition of that name; nor is another module's (`Ffi.call`).
+    #[test]
+    fn names_a_part_binds_and_other_modules_are_not_uses() {
+        if !have_meadowboot() {
+            return;
+        }
+        let parts = parts_written(concat!(
+            "fun area (r : Float) : Float = r * r\n\n",
+            "fun drag (x : Float) : Float = x\n\n",
+            "fun f (area : Float) : Float = area + 1.0\n\n",
+            "fun g (x : Float) : Float =\n  let drag = x * 2.0 in\n  let h = \\y -> y + drag in\n  match x with\n  | area -> h area\n\n",
+            "fun k (x : Float) : Float = Other.area x\n\n",
+            "fun main () : Float = f (area 2.0)\n",
+        ));
+        assert!(uses(&parts, "f").is_empty(), "{:?}", uses(&parts, "f"));
+        assert!(uses(&parts, "g").is_empty(), "{:?}", uses(&parts, "g"));
+        assert!(uses(&parts, "k").is_empty(), "{:?}", uses(&parts, "k"));
+        assert_eq!(uses(&parts, "main"), ["value:f", "value:area"]);
+    }
+
+    /// A type named as another's constructor is itself; and a type named only in a
+    /// signature is used.
+    #[test]
+    fn types_are_used_by_their_own_names_and_in_signatures() {
+        if !have_meadowboot() {
+            return;
+        }
+        let parts = parts_written(concat!(
+            "type Wrapper = Inner Int\n\n",
+            "type Inner = Inside Int\n\n",
+            "fun w (x : Inner) : Int = 1\n\n",
+            "type Shape = Circle Float\n\n",
+            "fun area : Shape -> Float\n",
+            "fun area s = 1.0\n",
+        ));
+        assert_eq!(uses(&parts, "w"), ["type:Inner"]);
+        assert_eq!(uses(&parts, "area"), ["type:Shape"]);
+    }
+
+    /// A script that couldn't be read starts the next afresh; and a script is known by its
+    /// key, not its name, so two of one name keep their own places.
+    #[test]
+    fn a_script_that_failed_or_another_of_its_name_starts_afresh() {
+        let (tree, source) = shapes();
+        let mut graph = ScriptGraph::default();
+        graph.show("a/Main.mw", "Main.mw", &tree, &source);
+        graph.placed.insert("value:main".into(), Point::new(500.0, 500.0));
+        graph.chosen = Some("value:main".into());
+        graph.show_problem("b/Main.mw", "Main.mw", "MeadowBoot didn't read it".into());
+        graph.show("b/Main.mw", "Main.mw", &tree, &source);
+        assert!(graph.placed.is_empty() && graph.chosen.is_none());
+        graph.placed.insert("value:main".into(), Point::new(500.0, 500.0));
+        graph.show("a/Main.mw", "Main.mw", &tree, &source);
+        assert!(graph.placed.is_empty(), "another script of the same name");
+    }
+
+    /// However long a chain of parts, each stands right of what it uses.
+    #[test]
+    fn a_long_chain_still_has_what_is_used_on_the_left() {
+        let parts: Vec<Part> = (0..500)
+            .map(|at| Part {
+                id: format!("value:p{at}"),
+                name: format!("p{at}"),
+                kind: "value".into(),
+                uses: if at + 1 < 500 { vec![format!("value:p{}", at + 1)] } else { Vec::new() },
+                first_line: String::new(),
+                text: String::new(),
+            })
+            .collect();
+        let columns = columns_of(&parts);
+        assert!(columns.windows(2).all(|pair| pair[0] == pair[1] + 1), "{:?}", &columns[..80]);
+        // And round a circle, it stops.
+        let mut circle = parts[..3].to_vec();
+        circle[2].uses = vec!["value:p0".into()];
+        assert_eq!(columns_of(&circle).len(), 3);
+    }
+
+    /// Something above the board (a script's button) is still pressed after the panel has
+    /// been dragged up over it: the panel takes presses only within its own area, and its
+    /// title is kept within that area.
+    #[test]
+    fn a_press_above_the_board_is_not_taken_by_the_panel() {
+        use armature::widgets::{column, mouse_area, Space};
+        #[derive(Clone, Debug)]
+        enum Outer {
+            Bar,
+            Graph(Message),
+        }
+        struct Wrap {
+            graph: ScriptGraph,
+            bar: usize,
+        }
+        impl App for Wrap {
+            type Message = Outer;
+            fn update(&mut self, message: Outer) {
+                match message {
+                    Outer::Bar => self.bar += 1,
+                    Outer::Graph(message) => self.graph.update(message),
+                }
+            }
+            fn view(&self) -> Element<Outer> {
+                column().push(mouse_area(Space::new(1100.0, 60.0)).on_press(|| Outer::Bar)).push(self.graph.view().map(Outer::Graph)).into()
+            }
+        }
+        let (tree, source) = shapes();
+        let mut graph = ScriptGraph::default();
+        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
+        let Ok(mut window) = armature::testing::Harness::new(Wrap { graph, bar: 0 }, Size::new(1100.0, 700.0)) else {
+            eprintln!("skipped: no graphics card");
+            return;
+        };
+        window.frame(std::time::Duration::from_millis(16), 1.0);
+        window.click(Point::new(20.0, 30.0));
+        assert_eq!(window.app().bar, 1);
+        // The panel dragged up by its title, as far as it goes.
+        let grab = Point::new(300.0, 84.0);
+        window.move_to(grab);
+        window.event(Event::PointerPressed { pos: grab, button: PointerButton::Primary });
+        window.move_to(Point::new(300.0, 14.0));
+        window.event(Event::PointerReleased { pos: Point::new(300.0, 14.0), button: PointerButton::Primary });
+        assert!(window.app().graph.origin.y >= 0.0, "{:?}", window.app().graph.origin);
+        window.frame(std::time::Duration::from_millis(16), 1.0);
+        window.click(Point::new(20.0, 30.0));
+        assert_eq!(window.app().bar, 2, "the bar's press was taken by the panel");
     }
 }
