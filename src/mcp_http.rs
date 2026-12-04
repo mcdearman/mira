@@ -833,6 +833,9 @@ mod tests {
     /// happens: a signal changing, the game paused, a system failing.
     #[test]
     fn a_stream_tells_what_happens_as_it_happens() {
+        // Lines other tests write to the program's one log are news on this stream too: none
+        // is written meanwhile (a flood of them would leave this stream behind).
+        let _writing = crate::logging::writing_to_the_log();
         let mut app = game();
         let address = app.serve_mcp("127.0.0.1:0").unwrap();
         let (heard, said) = mpsc::channel::<String>();
@@ -883,6 +886,7 @@ mod tests {
     /// rather than each frame working out news for every one ever opened.
     #[test]
     fn streams_whose_clients_have_gone_are_let_go() {
+        let _writing = crate::logging::writing_to_the_log();
         let mut app = game();
         let address = app.serve_mcp("127.0.0.1:0").unwrap();
         let watching = |app: &App| app.mcp.as_ref().unwrap().watching.len();

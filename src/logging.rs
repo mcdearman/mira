@@ -98,8 +98,9 @@ pub struct Since {
     pub lost: u64,
 }
 
-/// Held by the tests that write to the log, which is one for the whole program: one that
-/// writes thousands of lines would push out those another is looking for.
+/// Held by the tests that write to the log, which is one for the whole program, and by those
+/// that watch what is news: one that writes thousands of lines would push out those another
+/// is looking for, or leave another's stream too far behind to be kept.
 #[cfg(test)]
 pub(crate) fn writing_to_the_log() -> std::sync::MutexGuard<'static, ()> {
     static WRITING: Mutex<()> = Mutex::new(());
