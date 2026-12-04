@@ -11,6 +11,11 @@
 //! Names are matched without their case, without anything up to a `:` (`mixamorig:Hips` is
 //! `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`). A name with
 //! no letter or digit at all matches nothing.
+//!
+//! Rigs whose names differ more than in spelling (`pelvis` and `Hips`, `upperarm_l` and
+//! `LeftArm`) are matched by a map of bones ([`BoneMatch`]): each pair says which bone of the
+//! clip's skeleton a bone of the one played on follows, before names are matched; a bone
+//! mapped to no name rests. Names in the map are matched as names are, whatever their spelling.
 
 use glam::{Mat4, Quat};
 
@@ -22,6 +27,24 @@ const MOST_KEYS: usize = 1024;
 /// Bones times keys, at most, worked through for one clip: a file with very many of each is
 /// sampled more sparsely rather than holding the game up.
 pub(crate) const MOST_WORK: usize = 4_000_000;
+
+/// The most pairs of a map of bones that are looked at.
+pub const MOST_MATCHES: usize = 1024;
+
+/// One pair of a map of bones: the bone of the clips' skeleton (`from`) that a bone of the
+/// skeleton they are played on (`to`) follows. Empty `from`: that bone rests.
+#[derive(Clone, Debug, Default, PartialEq, Eq, crate::reflect::Reflect)]
+#[reflect(name = "mira.BoneMatch", default)]
+pub struct BoneMatch {
+    pub from: String,
+    pub to: String,
+}
+
+impl BoneMatch {
+    pub fn new(from: impl Into<String>, to: impl Into<String>) -> Self {
+        Self { from: from.into(), to: to.into() }
+    }
+}
 
 /// A bone's name as it is matched: see the module.
 pub fn bone_key(name: &str) -> String {
@@ -37,14 +60,20 @@ impl AnimationClip {
     /// This clip, made for the skeleton `from`, as it plays on `to`. Bones of `to` with no
     /// bone of the same name in `from` are left as they rest. See the module.
     pub fn retargeted(&self, from: &Skeleton, to: &Skeleton) -> AnimationClip {
-        let mut work = MOST_WORK;
-        self.retargeted_within(from, to, &mut work).unwrap_or_else(|| AnimationClip { name: self.name.clone(), duration: self.duration, channels: Vec::new() })
+        self.retargeted_by(from, to, &[])
     }
 
-    /// As [`retargeted`](Self::retargeted), doing at most `work` (bones times keys, taken off
-    /// it): sampled more sparsely to keep within it, and not at all (`None`) if that would be
-    /// fewer than two keys.
-    pub(crate) fn retargeted_within(&self, from: &Skeleton, to: &Skeleton, work: &mut usize) -> Option<AnimationClip> {
+    /// As [`retargeted`](Self::retargeted), with a map of bones matched before names are: see
+    /// the module.
+    pub fn retargeted_by(&self, from: &Skeleton, to: &Skeleton, map: &[BoneMatch]) -> AnimationClip {
+        let mut work = MOST_WORK;
+        self.retargeted_within(from, to, map, &mut work).unwrap_or_else(|| AnimationClip { name: self.name.clone(), duration: self.duration, channels: Vec::new() })
+    }
+
+    /// As [`retargeted_by`](Self::retargeted_by), doing at most `work` (bones times keys, taken
+    /// off it): sampled more sparsely to keep within it, and not at all (`None`) if that would
+    /// be fewer than two keys.
+    pub(crate) fn retargeted_within(&self, from: &Skeleton, to: &Skeleton, map: &[BoneMatch], work: &mut usize) -> Option<AnimationClip> {
         let mut keys = std::collections::HashMap::new();
         for (node, name) in from.names.iter().enumerate() {
             let key = bone_key(name);
@@ -52,8 +81,24 @@ impl AnimationClip {
                 keys.entry(key).or_insert(node);
             }
         }
-        // Each bone of `to` and the bone of `from` it follows.
-        let source: Vec<Option<usize>> = to.names.iter().map(|name| keys.get(&bone_key(name)).copied()).collect();
+        // The map, by the bones of `to` (the first pair for a bone is it).
+        let mut mapped: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for pair in map.iter().take(MOST_MATCHES) {
+            let key = bone_key(&pair.to);
+            if !key.is_empty() {
+                mapped.entry(key).or_insert_with(|| bone_key(&pair.from));
+            }
+        }
+        // Each bone of `to` and the bone of `from` it follows: as the map says, or by name.
+        let source: Vec<Option<usize>> = to
+            .names
+            .iter()
+            .map(|name| {
+                let key = bone_key(name);
+                let follows = mapped.get(&key).unwrap_or(&key);
+                keys.get(follows).copied()
+            })
+            .collect();
         let count = from.names.len().min(from.parents.len()).min(from.rest.len());
         // Which bones of `from` the clip turns or moves, and moves from place to place.
         let (mut animated, mut translated) = (vec![false; count], vec![false; count]);
@@ -287,6 +332,42 @@ mod tests {
         assert!(played.channels.iter().all(|channel| channel.node != 0 && channel.node != 4), "the armature and the tail are not moved");
     }
 
+    /// A rig whose names differ more than in spelling, as Unreal's do from Mixamo's.
+    fn unreal() -> Skeleton {
+        let still = |t: Vec3| (t, Quat::IDENTITY, Vec3::ONE);
+        skeleton(&["root", "pelvis", "spine_01", "upperarm_l"], &[None, Some(0), Some(1), Some(2)], &[still(Vec3::ZERO), still(Vec3::Y), still(Vec3::Y * 0.5), still(Vec3::X * 0.3)])
+    }
+
+    /// Bones whose names differ are matched by a map, before names are; one mapped to no
+    /// name rests even with a namesake; the map's names are matched whatever their spelling,
+    /// the first pair for a bone is it, and only so many pairs are looked at.
+    #[test]
+    fn bones_whose_names_differ_are_matched_by_a_map() {
+        let (from, to) = (mixamo(), unreal());
+        let clip = bend();
+        assert!(clip.retargeted(&from, &to).channels.is_empty(), "by name, nothing in common");
+        let map = [BoneMatch::new("Hips", "pelvis"), BoneMatch::new("mixamorig:Spine", "Spine_01"), BoneMatch::new("left arm", "upperarm_l"), BoneMatch::new("Spine", "upperarm_l")];
+        let played = clip.retargeted_by(&from, &to, &map);
+        let (from_rest, to_rest) = (from.globals(&from.rest), to.globals(&to.rest));
+        for time in [0.0, 0.5, 0.99] {
+            let (theirs, ours) = (globals_at(&clip, &from, time), globals_at(&played, &to, time));
+            for (bone, follows) in [(1, 0), (2, 1), (3, 2)] {
+                let want = turn(&theirs[follows]) * turn(&from_rest[follows]).inverse();
+                let got = turn(&ours[bone]) * turn(&to_rest[bone]).inverse();
+                assert!(got.angle_between(want) < 1e-3, "bone {bone} at {time}");
+            }
+        }
+        assert!(played.channels.iter().any(|channel| channel.node == 1 && channel.property == Property::Translation), "the pelvis travels as the hips do");
+        // Mapped to no name: rests, though Blender's spine is the spine's namesake.
+        let resting = clip.retargeted_by(&from, &blender(), &[BoneMatch::new("", "Spine")]);
+        assert!(resting.channels.iter().all(|channel| channel.node != 2), "the spine rests");
+        assert!(resting.channels.iter().any(|channel| channel.node == 3), "the arm still follows its namesake");
+        // Pairs past the most looked at are not.
+        let mut long: Vec<BoneMatch> = (0..MOST_MATCHES).map(|at| BoneMatch::new("x", format!("nothing{at}"))).collect();
+        long.push(BoneMatch::new("Hips", "pelvis"));
+        assert!(clip.retargeted_by(&from, &to, &long).channels.is_empty());
+    }
+
     /// The hips go as far as the clip's, times how much higher they rest; the other bones
     /// keep their own lengths.
     #[test]
@@ -475,11 +556,11 @@ mod tests {
         let (from, to) = (mixamo(), blender());
         let size = from.names.len() + to.names.len();
         let mut work = size * 10;
-        let played = bend().retargeted_within(&from, &to, &mut work).unwrap();
+        let played = bend().retargeted_within(&from, &to, &[], &mut work).unwrap();
         assert!(played.channels.iter().all(|channel| channel.times.len() <= 10));
         assert!(work < size * 10);
         let mut little = size;
-        assert!(bend().retargeted_within(&from, &to, &mut little).is_none());
+        assert!(bend().retargeted_within(&from, &to, &[], &mut little).is_none());
         assert_eq!(little, 0);
     }
 }

@@ -948,13 +948,14 @@ impl AssetServer {
         Ok(handle)
     }
 
-    /// The clips of the file `from` made for the skeleton of the model `to`: once for the two
-    /// as they are, and again only when either is read again.
-    fn retargeted(&mut self, to: &str, from: &str) -> Option<Vec<Arc<AnimationClip>>> {
+    /// The clips of the file `from` made for the skeleton of the model `to`, by the map of
+    /// bones `map`: once for the two as they are, and again only when either is read again or
+    /// the map changes.
+    fn retargeted(&mut self, to: &str, from: &str, map: &[crate::render::retarget::BoneMatch]) -> Option<Vec<Arc<AnimationClip>>> {
         let (model, other) = (self.gltf.get(to)?.clone(), self.gltf.get(from)?.clone());
         let skeleton = model.skeleton.clone()?;
         let key = (to.to_owned(), from.to_owned());
-        if let Some(made) = self.retargeted.get(&key).filter(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other)) {
+        if let Some(made) = self.retargeted.get(&key).filter(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other) && made.map == map) {
             return Some(made.clips.clone());
         }
         // Within a bound for the whole file, however many clips it has: those past it are
@@ -962,7 +963,7 @@ impl AssetServer {
         let mut work = MOST_RETARGET_WORK;
         let mut clips: Vec<Arc<AnimationClip>> = Vec::new();
         for clip in &other.clips {
-            match clip.retargeted_within(&other.nodes, &skeleton, &mut work) {
+            match clip.retargeted_within(&other.nodes, &skeleton, map, &mut work) {
                 Some(made) => clips.push(Arc::new(made)),
                 None => {
                     log::warn!("{from} has more animation than is made for {to}: its clips from `{}` on are not played", clip.name);
@@ -970,7 +971,7 @@ impl AssetServer {
                 }
             }
         }
-        self.retargeted.insert(key, Retargeted { skeleton, from: other, clips: clips.clone() });
+        self.retargeted.insert(key, Retargeted { skeleton, from: other, map: map.to_vec(), clips: clips.clone() });
         Some(clips)
     }
 
@@ -1099,13 +1100,22 @@ pub struct Model {
     /// Other files whose clips it plays as well, after its own (a clip of the same name as
     /// one before it is not reached by name).
     pub animations: Vec<String>,
+    /// Which bone of those files' skeletons each bone of the model follows, where their names
+    /// differ more than in spelling; the rest are matched by name.
+    pub bones: Vec<crate::render::retarget::BoneMatch>,
 }
 
 impl crate::ecs::Component for Model {}
 
 impl Model {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), animations: Vec::new() }
+        Self { name: name.into(), animations: Vec::new(), bones: Vec::new() }
+    }
+
+    /// Has the model's bone `to` follow the bone `from` of the clips' skeletons.
+    pub fn with_bone(mut self, from: impl Into<String>, to: impl Into<String>) -> Self {
+        self.bones.push(crate::render::retarget::BoneMatch::new(from, to));
+        self
     }
 
     /// Plays the clips of `file` as well, retargeted.
@@ -1115,10 +1125,11 @@ impl Model {
     }
 }
 
-/// Clips made for a skeleton from another file's, and what from.
+/// Clips made for a skeleton from another file's, and what from, by what map of bones.
 struct Retargeted {
     skeleton: Arc<crate::render::Skeleton>,
     from: Arc<GltfScene>,
+    map: Vec<crate::render::retarget::BoneMatch>,
     clips: Vec<Arc<AnimationClip>>,
 }
 
@@ -1141,7 +1152,7 @@ pub(crate) fn file_name(name: &str) -> String {
 }
 
 /// On an entity with a [`Model`]: which file's parts are under it now, and whose clips.
-pub struct ModelShown(String, Vec<String>);
+pub struct ModelShown(String, Vec<String>, Vec<crate::render::retarget::BoneMatch>);
 
 impl crate::ecs::Component for ModelShown {}
 
@@ -1163,7 +1174,8 @@ pub(crate) fn show_models(world: &mut World) {
         return;
     }
     let arrived = world.resource_mut::<AssetServer>().take_arrived_models();
-    let wanted: Vec<(crate::ecs::Entity, String, Vec<String>, bool)> = world
+    type Wanted = (crate::ecs::Entity, String, Vec<String>, Vec<crate::render::retarget::BoneMatch>, bool);
+    let wanted: Vec<Wanted> = world
         .query::<(crate::ecs::Entity, &Model, Option<&ModelShown>)>()
         .iter()
         .map(|(entity, model, shown)| {
@@ -1177,13 +1189,14 @@ pub(crate) fn show_models(world: &mut World) {
                     animations.push(file);
                 }
             }
-            let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations)
+            let bones: Vec<_> = model.bones.iter().take(crate::render::retarget::MOST_MATCHES).cloned().collect();
+            let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations && shown.2 == bones)
                 && !arrived.contains(&model.name)
                 && !animations.iter().any(|file| arrived.contains(file));
-            (entity, model.name.clone(), animations, fresh)
+            (entity, model.name.clone(), animations, bones, fresh)
         })
         .collect();
-    for (entity, name, animations, fresh) in wanted {
+    for (entity, name, animations, bones, fresh) in wanted {
         if fresh || name.is_empty() {
             continue;
         }
@@ -1197,7 +1210,7 @@ pub(crate) fn show_models(world: &mut World) {
         let mut clips = scene.clips.clone();
         if scene.skeleton.is_some() {
             for file in &animations {
-                match server.retargeted(&name, file) {
+                match server.retargeted(&name, file, &bones) {
                     Some(made) => clips.extend(made),
                     None => {
                         server.request_gltf(file);
@@ -1274,7 +1287,7 @@ pub(crate) fn show_models(world: &mut World) {
                 NotSaved,
             ));
         }
-        world.insert(entity, ModelShown(name, animations));
+        world.insert(entity, ModelShown(name, animations, bones));
     }
 }
 
@@ -1527,10 +1540,54 @@ mod tests {
         let moves = GltfScene { clips: (0..1000).map(|_| Arc::new(long.clone())).collect(), nodes: rig, ..Default::default() };
         server.gltf.insert("rig.glb".into(), Arc::new(model));
         server.gltf.insert("moves.glb".into(), Arc::new(moves));
-        let clips = server.retargeted("rig.glb", "moves.glb").unwrap();
+        let clips = server.retargeted("rig.glb", "moves.glb", &[]).unwrap();
         let keys: usize = clips.iter().map(|clip| clip.channels.first().map_or(0, |channel| channel.times.len())).sum();
         assert!(clips.len() < 1000 && !clips.is_empty(), "{} clips", clips.len());
         assert!(keys * 2 * n <= MOST_RETARGET_WORK, "{keys} keys");
+    }
+
+    /// The clips made for a model by a map of bones are made again when the map changes, and
+    /// not when it doesn't.
+    #[test]
+    fn clips_are_made_again_for_another_map_of_bones() {
+        use crate::render::{retarget::BoneMatch, Skeleton};
+        let skeleton = |names: &[&str]| {
+            Arc::new(Skeleton {
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+                parents: vec![None, Some(0)],
+                rest: vec![(glam::Vec3::Y, glam::Quat::IDENTITY, glam::Vec3::ONE); 2],
+                order: vec![0, 1],
+                joints: Vec::new(),
+                inverse_bind: Vec::new(),
+            })
+        };
+        let (theirs, ours) = (skeleton(&["Hips", "Spine"]), skeleton(&["pelvis", "spine_01"]));
+        let turn = AnimationClip {
+            name: "turn".into(),
+            duration: 1.0,
+            channels: vec![crate::render::Channel { node: 1, property: crate::render::Property::Rotation, times: vec![0.0, 1.0], values: vec![glam::Quat::IDENTITY.to_array(), glam::Quat::from_rotation_y(1.0).to_array()], step: false }],
+        };
+        let mut server = AssetServer::new("game");
+        server.gltf.insert("rig.glb".into(), Arc::new(GltfScene { skeleton: Some(ours.clone()), nodes: ours, ..Default::default() }));
+        server.gltf.insert("moves.glb".into(), Arc::new(GltfScene { clips: vec![Arc::new(turn)], nodes: theirs, ..Default::default() }));
+        let by_name = server.retargeted("rig.glb", "moves.glb", &[]).unwrap();
+        assert!(by_name[0].channels.is_empty(), "no names in common");
+        let map = [BoneMatch::new("Spine", "spine_01")];
+        let mapped = server.retargeted("rig.glb", "moves.glb", &map).unwrap();
+        assert!(mapped[0].channels.iter().any(|channel| channel.node == 1), "the spine follows by the map");
+        let again = server.retargeted("rig.glb", "moves.glb", &map).unwrap();
+        assert!(Arc::ptr_eq(&again[0], &mapped[0]), "the same map: the same clips");
+        assert!(server.retargeted("rig.glb", "moves.glb", &[]).unwrap()[0].channels.is_empty(), "the map taken away: by name again");
+        // A model's map is saved with it, and old saves have none.
+        use crate::reflect::Reflect;
+        let model = Model::new("rig.glb").with_animations("moves.glb").with_bone("Spine", "spine_01");
+        let saved = model.to_value();
+        assert_eq!(Model::from_value(&saved).unwrap(), model);
+        let mut old = saved.clone();
+        if let crate::reflect::Value::Map(fields) = &mut old {
+            fields.retain(|(name, _)| name != "bones");
+        }
+        assert!(Model::from_value(&old).unwrap().bones.is_empty());
     }
 
     #[test]

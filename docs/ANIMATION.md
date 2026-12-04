@@ -113,8 +113,22 @@ or, from a scene file or a script, `{"name": "people/citizen.glb", "animations":
   skeleton has those past it left out, with a warning).
 - A clip of the same name as one before it (the model's own first) isn't reached by name.
 
-`AnimationClip::retargeted(from, to)` does the same from code, with `GltfScene::nodes` as the
-skeleton a file's clips were made for.
+Rigs whose names differ more than in spelling (Unreal's `pelvis`, `spine_01` and
+`upperarm_l` for Mixamo's `Hips`, `Spine` and `LeftArm`) are matched by a map of bones: each
+pair says which bone of the clips' skeleton (`from`) a bone of the model (`to`) follows.
+
+```rust
+Model::new("people/guard.glb").with_animations("moves/run.glb").with_bone("Hips", "pelvis").with_bone("LeftArm", "upperarm_l")
+```
+
+or, in a scene or from a script, `"bones": [{"from": "Hips", "to": "pelvis"}]`. The map is
+looked at before names: a bone in it follows the bone it names (one mapped to `""` rests,
+even with a namesake), and the rest are matched by name as before. Its names are matched as
+names are, whatever their spelling; the first pair for a bone is it, and only the first 1024
+pairs are looked at. A map changed makes the clips again.
+
+`AnimationClip::retargeted(from, to)` does the same from code (`retargeted_by(from, to, map)`
+with a map), with `GltfScene::nodes` as the skeleton a file's clips were made for.
 
 ## Seen from outside
 
@@ -139,7 +153,3 @@ values that are no number are taken as a gait is made, and only the first 16 leg
 before it is skinned: `reach` (two-bone inverse kinematics), `turn` and `shift` for
 procedural motion, and `gait::walk` for feet that keep to the ground.
 
-## Not yet
-
-Retargeting by a map of bones (for rigs whose names differ more than in spelling) is still
-to come ([ROADMAP.md](ROADMAP.md)).
