@@ -179,7 +179,8 @@ level were let go from the log, which keeps the last 2000, before they could be 
 script stops building or loading (`script_problem`, with what the compiler said) or does
 again (`script_fixed`); and whenever a rename in a script asked for with `script_rename`
 finishes (`script_renamed`, or `script_rename_refused` with why, both with `script`, `id` and
-`to`). Requests on the same connection are still answered, in among the
+`to`; the game keeps the last 32, and a client that fell further behind is told how many it
+missed, `script_renames_skipped`). Requests on the same connection are still answered, in among the
 news. `{"cmd": "watch", "on": false}` stops it.
 `mira-debug events` prints them as they come:
 

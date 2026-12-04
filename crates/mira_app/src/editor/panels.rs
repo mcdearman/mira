@@ -580,8 +580,8 @@ impl Editor {
     pub(super) fn rename_in_script(&mut self) {
         let to = self.script_rename.name.trim().to_owned();
         let (Some(part), Some(path)) = (self.script.chosen(), self.script_read.shown.clone()) else { return };
-        let file = path.file_name().map(|file| file.to_string_lossy().into_owned()).unwrap_or_default();
-        self.script_rename.said = Some(match self.game.rename_in_script(&file, &part.id, &to) {
+        // By its whole path: the game may have another script of its file's name.
+        self.script_rename.said = Some(match self.game.rename_in_script(&path.display().to_string(), &part.id, &to) {
             Ok(_) => format!("renaming {} to {to}…", part.name),
             Err(why) => why,
         });

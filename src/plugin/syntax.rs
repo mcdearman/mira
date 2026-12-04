@@ -225,8 +225,21 @@ pub(crate) fn meadowboot() -> std::path::PathBuf {
     std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from)
 }
 
+/// The longest MeadowBoot is given to read a script as a tree.
+const LONGEST_READ: std::time::Duration = std::time::Duration::from_secs(90);
+
 fn syntax(command: &mut std::process::Command, input: Option<&str>, name: &str) -> Result<SyntaxTree, String> {
-    use std::io::Write;
+    let output = output_within(command, input, LONGEST_READ)?;
+    if !output.status.success() {
+        return Err(format!("MeadowBoot didn't read {name} as a tree: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    SyntaxTree::from_json(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// What MeadowBoot, run as `command` (given `input` on standard input, if any), writes once
+/// it has finished; stopped, and an error, if it hasn't within `limit`.
+pub(crate) fn output_within(command: &mut std::process::Command, input: Option<&str>, limit: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::io::{Read, Write};
     use std::process::Stdio;
     let mut child = command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -241,11 +254,32 @@ fn syntax(command: &mut std::process::Command, input: Option<&str>, name: &str) 
             let _ = stdin.write_all(text.as_bytes());
         });
     }
-    let output = child.wait_with_output().map_err(|err| format!("MeadowBoot stopped: {err}"))?;
-    if !output.status.success() {
-        return Err(format!("MeadowBoot didn't read {name} as a tree: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    SyntaxTree::from_json(&String::from_utf8_lossy(&output.stdout))
+    // Read beside the waiting, so that a full pipe can't stall it.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut said);
+            }
+            said
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let began = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if began.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("MeadowBoot didn't finish within {} s, and was stopped", limit.as_secs()));
+            }
+            Err(err) => return Err(format!("MeadowBoot stopped: {err}")),
+        }
+    };
+    Ok(std::process::Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
 fn text_of(value: &Value) -> Option<&str> {

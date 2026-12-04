@@ -402,9 +402,13 @@ impl App {
         Ok((source, true))
     }
 
+    /// A script the engine keeps by its whole path (two of one file name in two folders are
+    /// two), its file's name, or its plugin's.
     fn script_named(&self, name: &str) -> Option<&Script> {
+        let whole = |script: &&Script| script.source.as_path() == Path::new(name);
         let file = |script: &&Script| script.source.file_name().and_then(|file| file.to_str()) == Some(name);
-        self.native.scripts.iter().find(file).or_else(|| self.native.scripts.iter().find(|script| script.name == name))
+        let scripts = &self.native.scripts;
+        scripts.iter().find(whole).or_else(|| scripts.iter().find(file)).or_else(|| scripts.iter().find(|script| script.name == name))
     }
 
     fn no_script_called(&self, name: &str) -> String {
@@ -538,6 +542,16 @@ impl App {
         self.native.renamed.iter()
     }
 
+    /// Keeps a rename that has finished, to be told of: the last few are kept.
+    pub(crate) fn tell_renamed(&mut self, script: &Path, id: &str, to: &str, problem: Option<String>) {
+        self.native.renames_told += 1;
+        let number = self.native.renames_told;
+        self.native.renamed.push(ScriptRenamed { number, script: script.to_owned(), id: id.to_owned(), to: to.to_owned(), problem });
+        if self.native.renamed.len() > MOST_RENAMES_KEPT {
+            self.native.renamed.remove(0);
+        }
+    }
+
     /// Takes in the renames that have finished, writing each that holds. Once a frame.
     pub(super) fn keep_renames(&mut self) {
         let mut renaming = std::mem::take(&mut self.native.renaming);
@@ -553,19 +567,14 @@ impl App {
                 if now != renaming.was {
                     return Err(format!("{} was changed while it was being renamed in, and is left as it was saved", renaming.source.display()));
                 }
-                let file = renaming.source.file_name().and_then(|file| file.to_str()).unwrap_or_default().to_owned();
-                self.write_script(&file, &text).map(|_| ())
+                // By its whole path: another script of its file's name is not it.
+                self.write_script(&renaming.source.display().to_string(), &text).map(|_| ())
             });
             match &made {
                 Ok(()) => log::info!("{} renamed `{}` in {}", renaming.id, renaming.to, renaming.source.display()),
                 Err(problem) => log::warn!("{} was not renamed `{}` in {}: {problem}", renaming.id, renaming.to, renaming.source.display()),
             }
-            self.native.renames_told += 1;
-            let number = self.native.renames_told;
-            self.native.renamed.push(ScriptRenamed { number, script: renaming.source.clone(), id: renaming.id.clone(), to: renaming.to.clone(), problem: made.err() });
-            if self.native.renamed.len() > MOST_RENAMES_KEPT {
-                self.native.renamed.remove(0);
-            }
+            self.tell_renamed(&renaming.source, &renaming.id, &renaming.to, made.err());
             false
         });
         // Begun while these were looked at (there are none today): kept too.
@@ -671,5 +680,45 @@ mod tests {
         drop(first);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "someone else");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two scripts of one file name, in two folders, are two: each is reached by its whole
+    /// path, and a rename asked for by one's path is made in that one alone.
+    #[test]
+    fn two_scripts_of_one_file_name_are_told_apart_by_their_paths() {
+        let root = std::env::temp_dir().join(format!("mira-two-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let text = "fun area (r : Float) : Float = r * r
+
+fun main () : Float = area 2.0
+";
+        let mut app = App::new();
+        let mut files = Vec::new();
+        for folder in ["a", "b"] {
+            let file = root.join(folder).join("Shapes.mw");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+            app.native.scripts.push(Script { name: "shapes".into(), built: stamp(&file), out: root.join(folder).join(".mira").join("build"), source: file.clone(), building: None, problem: None });
+            files.push(file);
+        }
+        assert_eq!(app.script_text(&files[1].display().to_string()).unwrap().0, files[1]);
+        assert_eq!(app.script_text("Shapes.mw").unwrap().0, files[0], "by its file's name: the first");
+        if std::process::Command::new(super::super::syntax::meadowboot()).arg("--version").output().is_err() {
+            eprintln!("skipped the rename: no MeadowBoot here");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        app.native.hot_reload = false;
+        app.rename_in_script(&files[1].display().to_string(), "value:area", "square").unwrap();
+        let began = std::time::Instant::now();
+        while app.script_renaming() {
+            assert!(began.elapsed() < std::time::Duration::from_secs(120), "never renamed");
+            app.keep_renames();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(app.script_renames().last().and_then(|renamed| renamed.problem.clone()), None);
+        assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), text.replace("area", "square"));
+        assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), text, "the other of its name is left");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

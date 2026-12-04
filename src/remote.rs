@@ -186,7 +186,12 @@ impl Known {
         for (script, _) in self.problems.iter().filter(|(known, _)| !now.problems.iter().any(|(script, _)| script == known)) {
             news.push(event("script_fixed", vec![("script", Value::Text(script.clone()))]));
         }
-        // Renames in scripts finished since: made, or why not.
+        // Renames in scripts finished since: made, or why not; and how many were let go
+        // before they could be told (the game keeps the last few).
+        let oldest = app.script_renames().next().map_or(0, |renamed| renamed.number);
+        if oldest > self.renamed + 1 {
+            news.push(event("script_renames_skipped", vec![("renames", Value::Int((oldest - self.renamed - 1).min(i64::MAX as u64) as i64))]));
+        }
         for renamed in app.script_renames().filter(|renamed| renamed.number > self.renamed) {
             let mut fields = vec![
                 ("script", Value::Text(renamed.script.display().to_string())),
@@ -2252,6 +2257,28 @@ mod tests {
         assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.mw"));
         assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw'}").contains("`text`"));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A watcher that falls behind the renames the game keeps is told how many it missed,
+    /// then those still kept, each once.
+    #[test]
+    fn renames_let_go_before_they_are_told_are_counted() {
+        let mut app = app();
+        let mut known = Known::of(&app);
+        let script = std::path::Path::new("Shapes.mw");
+        for at in 0..40 {
+            app.tell_renamed(script, "value:area", &format!("a{at}"), None);
+        }
+        let news = known.news(&app);
+        let kinds: Vec<&Value> = news.iter().filter_map(|event| event.field("event")).collect();
+        assert_eq!(kinds[0], &Value::Text("script_renames_skipped".into()), "{news:?}");
+        assert_eq!(news[0].field("renames"), Some(&Value::Int(8)));
+        assert_eq!(kinds.iter().filter(|kind| **kind == &Value::Text("script_renamed".into())).count(), 32);
+        assert!(known.news(&app).is_empty(), "each once");
+        app.tell_renamed(script, "value:a39", "b", Some("no".into()));
+        let news = known.news(&app);
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_rename_refused".into())));
     }
 
     /// An agent renames a definition in a Meadow script: begun at once, done beside the game,

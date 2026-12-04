@@ -7,9 +7,12 @@
 //! module's, or a field of it, is left alone. The script so edited is studied again, and the
 //! edit is kept only if every name means what it meant before, the renamed one by its new
 //! name, and nothing is newly wrong: a new name that a parameter of the same name would take
-//! over (`fun f (x : Int) = g x` with `g` renamed `x`) is refused, not made.
+//! over (`fun f (x : Int) = g x` with `g` renamed `x`) is refused, not made. Names are
+//! compared where they are, not counted, so a mistake already in the script can't hide one.
+//! Not renamed: a definition exported (`@export`), which the engine finds by its name; and a
+//! field, as MeadowBoot doesn't yet say each place one is named (in a record built with it).
 
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
 use super::{
     syntax::{Node, SyntaxTree},
@@ -36,20 +39,23 @@ pub fn id_renamed(id: &str, to: &str) -> String {
 }
 
 /// Whether `to` can name what `id` names: a value's name begins with a small letter or `_`,
-/// a type's or a constructor's with a capital; then letters, digits, `_` and `'`.
+/// a type's or a constructor's with a capital; then letters, digits, `_` and `'`. A field is
+/// not renamed: MeadowBoot doesn't yet say each place one is named (a record built with it).
 fn fits(id: &str, to: &str) -> Result<(), String> {
     let kind = id.split(':').next().unwrap_or_default();
     let constructor = kind == "type" && id.contains('/') && name_of(id).starts_with(|c: char| c.is_uppercase());
-    let field = kind == "type" && id.contains('/') && !constructor;
+    if kind == "type" && id.contains('/') && !constructor {
+        return Err(format!("{id} is a field, and a field can't be renamed yet: not every place it is named is known"));
+    }
     let mut chars = to.chars();
     let first = chars.next().ok_or("a name has at least a letter")?;
-    let begins = match (kind, field) {
-        ("value", _) | ("type", true) => first.is_ascii_lowercase() || first == '_',
-        ("type", false) => first.is_ascii_uppercase(),
+    let begins = match kind {
+        "value" => first.is_ascii_lowercase() || first == '_',
+        "type" => first.is_ascii_uppercase(),
         _ => return Err(format!("{id} is not a definition that can be renamed here")),
     };
     if !begins {
-        let wanted = if kind == "value" || field { "a small letter or `_`" } else { "a capital" };
+        let wanted = if kind == "value" { "a small letter or `_`" } else { "a capital" };
         return Err(format!("`{to}` can't name {id}: its name begins with {wanted}"));
     }
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'') || to.len() > 256 {
@@ -58,10 +64,19 @@ fn fits(id: &str, to: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A script with a definition renamed: its text, and the places in the text as it was where
+/// the name was replaced, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Renamed {
+    pub text: String,
+    pub places: Vec<(usize, usize)>,
+}
+
 /// `source` with the declaration `id` renamed `to`: where it is declared, and wherever a name
 /// in the script means it (by `types`, which must be of `source`, as `tree` must). Not checked
-/// for what the new name would mean: see [`rename_holds`].
-pub fn renamed(tree: &SyntaxTree, types: &TypeMap, source: &str, id: &str, to: &str) -> Result<String, String> {
+/// for what the new name would mean: see [`rename_holds`]. A definition exported (`@export`)
+/// is not renamed: the engine finds it by its name.
+pub fn renamed(tree: &SyntaxTree, types: &TypeMap, source: &str, id: &str, to: &str) -> Result<Renamed, String> {
     if !tree.is_of(source) || !types.is_of(source) {
         return Err("the script has changed since it was read".to_owned());
     }
@@ -77,6 +92,9 @@ pub fn renamed(tree: &SyntaxTree, types: &TypeMap, source: &str, id: &str, to: &
     let declared: Vec<&Node> = nodes_of(&tree.tree, id);
     if declared.is_empty() {
         return Err(format!("the script declares no {id}"));
+    }
+    if declared.iter().any(|node| exported(node)) {
+        return Err(format!("{id} is exported (`@export`): the engine finds it by its name, so it keeps it"));
     }
     let mut spans = Vec::new();
     for node in &declared {
@@ -97,44 +115,52 @@ pub fn renamed(tree: &SyntaxTree, types: &TypeMap, source: &str, id: &str, to: &
     }
     let mut edited = String::with_capacity(source.len() + spans.len() * to.len());
     let mut at = 0;
-    for (start, end) in spans {
+    for &(start, end) in &spans {
         edited.push_str(&source[at..start]);
         edited.push_str(to);
         at = end;
     }
     edited.push_str(&source[at..]);
-    Ok(edited)
+    Ok(Renamed { text: edited, places: spans })
 }
 
-/// Whether a rename of `id` to `renamed` did only that: every name that meant something
-/// before means the same after (one that meant `id` meaning `renamed`), and nothing is wrong
+/// Whether a rename of `id` to `renamed` (`to_length` bytes, put at `places`) did only that:
+/// each name means, in the same place (moved by the rename), what it meant before (one that
+/// meant `id` meaning `renamed`), no name means anything that didn't, and nothing is wrong
 /// that wasn't.
-pub fn rename_holds(before: &TypeMap, after: &TypeMap, id: &str, renamed: &str) -> Result<(), String> {
+pub fn rename_holds(before: &TypeMap, after: &TypeMap, id: &str, renamed: &str, places: &[(usize, usize)], to_length: usize) -> Result<(), String> {
     if after.errors.len() > before.errors.len() {
         let new = after.errors.iter().find(|error| !before.errors.iter().any(|was| was.message == error.message)).or(after.errors.last());
         return Err(format!("renamed, the script has a mistake: {}", new.map_or("", |error| error.message.as_str())));
     }
-    let meant = |map: &TypeMap, swap: bool| {
-        let mut counted: HashMap<(String, Option<String>), usize> = HashMap::new();
-        for reference in &map.references {
+    // Where a place in the text before is in the text after.
+    let moved = |at: usize| {
+        let shift: isize = places.iter().filter(|(_, end)| *end <= at).map(|(start, end)| to_length as isize - (end - start) as isize).sum();
+        at.saturating_add_signed(shift)
+    };
+    let mut was: Vec<((usize, usize), String, Option<String>)> = before
+        .references
+        .iter()
+        .map(|reference| {
             // A type renamed renames its constructors' and fields' ids with it.
             let within = reference.id.strip_prefix(id).filter(|rest| rest.starts_with('/'));
-            let means = match (swap && reference.module.is_none(), reference.id == id, within) {
+            let means = match (reference.module.is_none(), reference.id == id, within) {
                 (true, true, _) => renamed.to_owned(),
                 (true, false, Some(rest)) => format!("{renamed}{rest}"),
                 _ => reference.id.clone(),
             };
-            *counted.entry((means, reference.module.clone())).or_default() += 1;
-        }
-        counted
-    };
-    let (was, is) = (meant(before, true), meant(after, false));
+            ((moved(reference.span.0), moved(reference.span.1)), means, reference.module.clone())
+        })
+        .collect();
+    let mut is: Vec<((usize, usize), String, Option<String>)> = after.references.iter().map(|reference| (reference.span, reference.id.clone(), reference.module.clone())).collect();
+    was.sort_unstable();
+    is.sort_unstable();
     if was != is {
         let changed = was
             .iter()
-            .find(|(key, count)| is.get(*key) != Some(count))
-            .map(|(key, _)| key.0.clone())
-            .or_else(|| is.keys().find(|key| !was.contains_key(*key)).map(|key| key.0.clone()))
+            .find(|meant| !is.contains(meant))
+            .map(|(span, means, _)| format!("at byte {}, {means}", span.0))
+            .or_else(|| is.iter().find(|meant| !was.contains(meant)).map(|(span, means, _)| format!("at byte {}, now {means}", span.0)))
             .unwrap_or_default();
         return Err(format!("renamed, a name would mean something else than it did ({changed}): the new name is taken by something already there"));
     }
@@ -151,14 +177,28 @@ pub fn rename_in(path: &Path, source: &str, id: &str, to: &str) -> Result<String
     let name = path.display().to_string();
     let tree = super::syntax::read_text(&name, source)?;
     let before = super::types::read_types(path, source)?;
-    let edited = renamed(&tree, &before, source, id, to)?;
-    let tree_after = super::syntax::read_text(&name, &edited)?;
+    let edit = renamed(&tree, &before, source, id, to)?;
+    let tree_after = super::syntax::read_text(&name, &edit.text)?;
     if tree_after.errors.len() > tree.errors.len() {
         return Err(format!("`{to}` can't be written there: {}", tree_after.errors.last().map_or("", |error| error.message.as_str())));
     }
-    let after = super::types::read_types(path, &edited)?;
-    rename_holds(&before, &after, id, &id_renamed(id, to))?;
-    Ok(edited)
+    let after = super::types::read_types(path, &edit.text)?;
+    rename_holds(&before, &after, id, &id_renamed(id, to), &edit.places, to.len())?;
+    Ok(edit.text)
+}
+
+/// Whether a declaration is exported (`@export`): found by its name from outside the script.
+fn exported(node: &Node) -> bool {
+    node.children.iter().filter(|child| child.kind == "Attr").any(|attr| {
+        let mut stack = vec![attr];
+        while let Some(at) = stack.pop() {
+            if at.text.as_deref().is_some_and(|text| text.trim_start_matches('@') == "export") {
+                return true;
+            }
+            stack.extend(at.children.iter());
+        }
+        false
+    })
 }
 
 /// Every node of the declaration `id` (its signature and its definition), however deep.
@@ -232,11 +272,13 @@ mod tests {
     #[test]
     fn a_definition_is_renamed_where_it_is_declared_and_meant() {
         let (tree, types, source) = shapes();
-        assert_eq!(renamed(&tree, &types, &source, "value:area", "square").unwrap(), "fun square r = r\nfun main = square square\n");
+        let edit = renamed(&tree, &types, &source, "value:area", "square").unwrap();
+        assert_eq!(edit.text, "fun square r = r\nfun main = square square\n");
+        assert_eq!(edit.places, [(4, 8), (26, 30), (31, 35)]);
         // Only where a name means it: one the types don't say is `area`'s is left.
         let mut fewer = types.clone();
         fewer.references.pop();
-        assert_eq!(renamed(&tree, &fewer, &source, "value:area", "square").unwrap(), "fun square r = r\nfun main = square area\n");
+        assert_eq!(renamed(&tree, &fewer, &source, "value:area", "square").unwrap().text, "fun square r = r\nfun main = square area\n");
     }
 
     #[test]
@@ -251,6 +293,7 @@ mod tests {
             ("value:gone", "here", "declares no"),
             ("trait:Add/(+)", "plus", "can be renamed"),
             ("type:Shape", "shape", "a capital"),
+            ("type:Point/x", "y", "a field"),
         ] {
             let err = renamed(&tree, &types, &source, id, to).unwrap_err();
             assert!(err.contains(because), "{id} -> {to}: {err}");
@@ -263,29 +306,47 @@ mod tests {
         let mut other = types.clone();
         other.bytes += 1;
         assert!(renamed(&tree, &other, &source, "value:area", "square").is_err());
+        // Exported (`@export`): the engine finds it by its name, so it is not renamed.
+        let mut tree = tree.clone();
+        let token = |kind: &str, text: &str| Node { kind: kind.into(), span: (0, 0), text: Some(text.into()), trivia: false, id: None, role: None, children: Vec::new() };
+        let name = Node { kind: "AttrName".into(), span: (0, 0), text: None, trivia: false, id: None, role: None, children: vec![token("LowerIdent", "export")] };
+        let attr = Node { kind: "Attr".into(), span: (0, 0), text: None, trivia: false, id: None, role: None, children: vec![token("At", "@"), name] };
+        tree.tree.children[0].children.insert(0, attr);
+        assert!(exported(&tree.tree.children[0]));
+        assert!(!exported(&tree.tree.children[1]));
     }
 
     #[test]
     fn a_rename_holds_only_if_every_name_means_what_it_did() {
         let (_, before, _) = shapes();
+        // `area` renamed `square` (two bytes longer) at three places: the names after are
+        // where those before were, moved along.
+        let places = [(4, 8), (26, 30), (31, 35)];
+        let holds = |after: &TypeMap| rename_holds(&before, after, "value:area", "value:square", &places, 6);
         let mut after = before.clone();
         after.declarations[0].id = "value:square".into();
-        for reference in &mut after.references {
+        for (reference, at) in after.references.iter_mut().zip([28, 35]) {
             reference.id = "value:square".into();
+            reference.span = (at, at + 6);
         }
-        assert!(rename_holds(&before, &after, "value:area", "value:square").is_ok());
+        assert!(holds(&after).is_ok());
+        // As many names meaning it, one in another place (a name that was unbound meaning
+        // it now, while one that did no longer does): refused.
+        let mut elsewhere = after.clone();
+        elsewhere.references[1].span = (2, 8);
+        assert!(holds(&elsewhere).unwrap_err().contains("mean something else"));
         // One name taken by something else of the new name: refused.
         let mut taken = after.clone();
         taken.references[1].id = "value:other".into();
-        assert!(rename_holds(&before, &taken, "value:area", "value:square").unwrap_err().contains("mean something else"));
+        assert!(holds(&taken).unwrap_err().contains("mean something else"));
         // One name no longer meaning anything (a parameter of the new name took it).
         let mut lost = after.clone();
         lost.references.pop();
-        assert!(rename_holds(&before, &lost, "value:area", "value:square").is_err());
+        assert!(holds(&lost).is_err());
         // A new mistake.
         let mut wrong = after.clone();
         wrong.errors.push(crate::plugin::syntax::SyntaxError { span: (0, 1), message: "no".into() });
-        assert!(rename_holds(&before, &wrong, "value:area", "value:square").unwrap_err().contains("mistake"));
+        assert!(holds(&wrong).unwrap_err().contains("mistake"));
     }
 
     #[test]
@@ -295,7 +356,7 @@ mod tests {
         assert_eq!(name_of("value:f#2"), "f");
         assert_eq!(id_renamed("type:Shape/Circle", "Round"), "type:Shape/Round");
         assert_eq!(id_renamed("value:f#2", "g"), "value:g");
-        assert!(fits("type:Point/x", "y").is_ok());
+        assert!(fits("type:Point/x", "y").unwrap_err().contains("field"));
         assert!(fits("type:Shape/Circle", "round").is_err());
     }
 
@@ -339,6 +400,17 @@ mod tests {
         assert!(err.contains("mean something else") || err.contains("mistake"), "{err}");
         // A keyword is no name.
         assert!(rename_in(&path, capture, "value:twice", "match").is_err());
+        // A mistake already there (`x` unbound in `k`) doesn't hide a parameter taking the new
+        // name over: `h`'s `f 1` would call its own `x`, though there'd be no mistake left.
+        let mistaken = "fun f (n : Int) : Int = n + 1\n\nfun h (x : Int -> Int) : Int = f 1\n\nfun k () : Int = x 2\n";
+        let err = rename_in(&path, mistaken, "value:f", "x").unwrap_err();
+        assert!(err.contains("mean something else"), "{err}");
+        // Exported: the engine finds it by its name.
+        let exported = "@export\nfun go_setup (s : Int) : Int = s\n";
+        assert!(rename_in(&path, exported, "value:go_setup", "start").unwrap_err().contains("exported"));
+        // A field: not every place it is named is said, so it is not renamed.
+        let fields = "record Point = { x : Float, y : Float }\n\nfun px (p : Point) : Float = p.x\n";
+        assert!(rename_in(&path, fields, "type:Point/x", "z").unwrap_err().contains("field"));
         assert!(!path.exists(), "nothing written where the script is");
         let _ = std::fs::remove_dir_all(&folder);
     }
