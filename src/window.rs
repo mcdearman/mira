@@ -238,16 +238,31 @@ fn told(world: &mut crate::ecs::World, what: Lifecycle) {
     if let Some(events) = world.get_resource_mut::<crate::ecs::Events<Lifecycle>>() {
         events.send(what);
     }
+    // A fact, not a rule: it is never kept with the rules, nor written into their file. A
+    // game that has a signal of that name of its own keeps it.
     if let Some(signals) = world.get_resource_mut::<crate::signal::Signals>() {
-        signals.set(AWAY, what == Lifecycle::PutAway);
+        signals.set_fact_if_free(AWAY, what == Lifecycle::PutAway);
     }
 }
 
 /// The app is going away: told so, and given one more frame to hear it in (to save what it
 /// must, since a phone may end an app that is away), drawn on nothing.
+///
+/// The frame steps the fixed stages once (however little time it takes), so that a game that
+/// saves there hears it too, and runs the game even if it is paused (by a debugger, an
+/// agent), and then leaves it paused.
 pub(crate) fn going_away(app: &mut App) {
     put_away(&mut app.world);
+    if let Some(fixed) = app.world.get_resource_mut::<crate::time::FixedTime>() {
+        fixed.owe_a_step();
+    }
+    let paused = app.world.get_resource_mut::<crate::live::Live>().is_some_and(|live| std::mem::replace(&mut live.paused, false));
     app.update();
+    if paused {
+        if let Some(live) = app.world.get_resource_mut::<crate::live::Live>() {
+            live.paused = true;
+        }
+    }
 }
 
 pub(crate) fn run(app: App) -> anyhow::Result<()> {
@@ -494,5 +509,64 @@ mod tests {
         app.update();
         assert_eq!(app.world.resource::<Heard>().0, [Lifecycle::PutAway, Lifecycle::BroughtBack]);
         assert!(!app.world.resource::<crate::signal::Signals>().is_true(AWAY));
+    }
+
+    /// `app.away` is a fact the engine tells, not a rule: never kept with the rules nor
+    /// written into their file, and a game's own signal of that name is left as it is.
+    #[test]
+    fn app_away_is_a_fact_and_never_a_rule() {
+        use crate::signal::Signals;
+        let folder = std::env::temp_dir().join(format!("mira-away-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("game.rules");
+        std::fs::write(&file, "win_after = 600
+").unwrap();
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(WindowPlugin);
+        app.init_resource::<Signals>();
+        app.signal_rules(&file);
+        app.update();
+        going_away(&mut app);
+        assert!(app.world.resource::<Signals>().is_true(AWAY));
+        brought_back(&mut app.world);
+        app.update();
+        app.update();
+        let signals = app.world.resource::<Signals>();
+        assert!(!crate::reflect::json::to_line(&signals.rules()).contains(AWAY), "{:?}", signals.rules());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "win_after = 600
+", "the game's rules are as they were");
+        let _ = std::fs::remove_dir_all(&folder);
+        // A game's own rule of that name is its own.
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(WindowPlugin);
+        app.init_resource::<Signals>();
+        app.world.resource_mut::<Signals>().set(AWAY, 7.0);
+        going_away(&mut app);
+        assert_eq!(app.world.resource::<Signals>().number(AWAY), 7.0);
+    }
+
+    /// A game that saves in its fixed steps, or that is paused, hears the app go in the
+    /// frame run as it goes, all the same; a paused game is paused again after.
+    #[test]
+    fn a_game_hears_the_app_go_in_its_fixed_steps_and_when_paused() {
+        fn hear_fixed(mut heard: ResMut<Heard>, mut told: EventReader<Lifecycle>) {
+            heard.0.extend(told.read().copied());
+        }
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(WindowPlugin);
+        app.world.insert_resource(crate::time::FixedTime::from_hz(10.0));
+        app.init_resource::<Heard>().add_systems(crate::app::Stage::FixedUpdate, hear_fixed);
+        app.update();
+        going_away(&mut app);
+        assert_eq!(app.world.resource::<Heard>().0, [Lifecycle::PutAway], "heard in a fixed step");
+
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(WindowPlugin);
+        app.init_resource::<Heard>().add_systems(crate::app::Stage::Update, hear);
+        app.update();
+        app.world.resource_mut::<crate::live::Live>().pause();
+        going_away(&mut app);
+        assert_eq!(app.world.resource::<Heard>().0, [Lifecycle::PutAway], "heard while paused");
+        assert!(app.world.resource::<crate::live::Live>().is_paused(), "and paused again");
     }
 }

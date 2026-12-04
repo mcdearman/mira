@@ -55,7 +55,7 @@ pub struct Live {
     pub pause_on_failure: bool,
     /// How much game time one step is, when stepping a paused game.
     pub step: Duration,
-    paused: bool,
+    pub(crate) paused: bool,
     paused_by_failure: bool,
     steps: u32,
     resume: bool,
