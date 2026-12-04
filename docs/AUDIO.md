@@ -79,6 +79,41 @@ Ogg Vorbis only. It is changed and stopped as any sound is.
 `audio.set_master_volume(0.5)`. `audio.set_held(true)` holds every sound where it is, silent,
 until it is let go again: the engine does so itself while an app is put away on a phone.
 
+## Buses and effects
+
+Sounds are gathered into buses, as a mixer's groups: all the music, all the footsteps, made
+louder or quieter, muted, or changed together. Every sound plays into a bus (`master` unless
+it says another), each bus into its parent, and `master` into the speakers. How they are set
+is the resource `AudioBuses` (`mira.AudioBuses`), read and set by name by an agent, a script,
+a scene and the game's own code alike:
+
+```rust
+app.world.resource_mut::<AudioBuses>().buses = vec![
+    AudioBus::new("music").with_volume(0.6),
+    AudioBus::new("world"),
+    AudioBus::new("steps").into_bus("world").with_effect(AudioEffect::LowPass { cutoff: 800.0 }),
+    AudioBus::new("cave").into_bus("world").with_effect(AudioEffect::Echo { delay: 0.3, feedback: 0.4, mix: 0.5 }),
+];
+commands.spawn(AudioSource::new(steps).on_bus("steps"));
+audio.play_on_bus(&click, Playback::default(), "menu");
+```
+
+- A bus is its `name`, `volume` (1 as it is, at most 16), `muted`, `parent` (empty, or a bus
+  that isn't there, for `master`; one that would go round to itself is `master` too), and
+  `effects` in the order they are heard. A bus named `master` sets the last one.
+- Effects: `LowPass { cutoff }` (only what is below `cutoff` Hz, muffled as through a wall),
+  `HighPass { cutoff }` (thin, as over a radio), and `Echo { delay, feedback, mix }` (the
+  sound again after `delay` seconds, at most 2, `mix` as loud, each repeat `feedback` as loud
+  as the one before, below 1 so that it dies away).
+- A change of volume or mute is eased over a few milliseconds, as a sound's is, so it doesn't
+  click; a bus set again keeps its echo still dying away.
+- A source's `bus` is saved with it in scenes; one moved to another bus moves at once. A
+  sound on a bus that is taken away plays on into `master`.
+- Values past reason are taken within it: at most 64 buses, eight effects to a bus, a cutoff
+  of 10 Hz to 20 kHz, and 16 seconds of echo all told (echoes past that are left out). A
+  bus's name is taken trimmed and at most 64 bytes long, and a source's `bus` is matched the
+  same way.
+
 ## Where there is no one to hear
 
 `MIRA_AUDIO=0`, or a machine with no sound output, opens nothing: `audio.is_heard()` is
@@ -124,6 +159,6 @@ is asked for, so a script loaded anew has the sounds it had. In C these are `sou
 
 - Sounds loaded by name in the background, as models and pictures are, and sources saved in
   scenes.
-- Buses (music apart from effects), effects such as echo, and sound that bends round or is
-  muffled by what stands in the way.
+- Reverb as a room has it, and sound that bends round or is muffled by what stands in the
+  way.
 - Formats other than WAV and Ogg Vorbis.

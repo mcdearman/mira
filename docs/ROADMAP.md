@@ -450,7 +450,9 @@ dying in any order; the timer is right in every case because no code ever sets i
       [AUDIO.md](AUDIO.md))
 - [x] Audio: sounds read by name, and sources saved in scenes by their sounds' names (see
       [AUDIO.md](AUDIO.md))
-- [ ] Audio: buses and effects
+- [x] Audio: buses and effects. Sounds gathered into buses with their own volume, mute and
+      parent, and low-pass, high-pass and echo effects (`mira.AudioBuses`, a source's `bus`);
+      see [AUDIO.md](AUDIO.md)
 - [x] Input: named actions and axes, rebinding, and bindings kept in a file (see
       [INPUT.md](INPUT.md))
 - [x] Input: touch. Fingers, taps and swipes, bound to the same actions as keys (see
