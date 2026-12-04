@@ -534,8 +534,8 @@ pub fn schema_value(schema: &Schema) -> Value {
 }
 
 /// The scene in words: where the camera is, and what there is, nearest first, with where on
-/// the screen each thing appears. For when a picture is more than is needed, or there is no
-/// window to take one of.
+/// the screen each thing appears, how big each thing drawn is, and what hides it. For when a
+/// picture is more than is needed, or there is no window to take one of.
 fn describe(app: &mut App, limit: usize) -> String {
     use crate::{
         render::{Camera, Mesh, Mesh3d},
@@ -589,17 +589,43 @@ fn describe(app: &mut App, limit: usize) -> String {
         }
     };
 
-    // Each placed entity: where it is, where it shows, and what it is made of.
-    let placed: Vec<(Entity, glam::Vec3)> = app
-        .world
-        .query::<(Entity, &GlobalTransform)>()
+    // Each placed entity: where it is, and, for one drawn, the box it fills in the world.
+    let placed: Vec<(Entity, glam::Vec3, Option<(glam::Vec3, glam::Vec3)>)> = {
+        let found: Vec<(Entity, glam::Mat4, Option<crate::assets::Handle<Mesh>>)> =
+            app.world.query::<(Entity, &GlobalTransform, Option<&Mesh3d>)>().iter().map(|(entity, at, mesh)| (entity, at.0, mesh.map(|mesh| mesh.0))).collect();
+        let meshes = app.world.get_resource::<crate::assets::Assets<Mesh>>();
+        let mut bounds: std::collections::HashMap<crate::assets::Handle<Mesh>, Option<(glam::Vec3, glam::Vec3)>> = Default::default();
+        found
+            .into_iter()
+            .map(|(entity, at, mesh)| {
+                let local = mesh.and_then(|mesh| *bounds.entry(mesh).or_insert_with(|| meshes.and_then(|meshes| meshes.get(mesh)).and_then(mesh_bounds)));
+                (entity, at.w_axis.truncate(), local.and_then(|local| world_box(local, &at)))
+            })
+            .collect()
+    };
+    // What hides what: of the things drawn on screen, the nearest other drawn thing whose box
+    // the line from the camera to it goes through first. A box the camera is in (a room, a
+    // sky) hides nothing.
+    let boxes: Vec<(Entity, glam::Vec3, glam::Vec3)> = placed
         .iter()
-        .map(|(entity, at)| (entity, at.translation()))
+        .filter_map(|(entity, _, bounds)| bounds.map(|(low, high)| (*entity, low, high)))
+        .filter(|(_, low, high)| eye.is_none_or(|eye| !(eye.cmpge(*low).all() && eye.cmple(*high).all())))
         .collect();
+    let hidden_by = |entity: Entity, middle: glam::Vec3| -> Option<Entity> {
+        let eye = eye?;
+        let (toward, far) = ((middle - eye).normalize_or_zero(), middle.distance(eye));
+        boxes
+            .iter()
+            .filter(|(other, ..)| *other != entity)
+            .filter_map(|(other, low, high)| ray_into_box(eye, toward, *low, *high).filter(|at| *at < far * 0.98).map(|at| (*other, at)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(other, _)| other)
+    };
     let mut lines: Vec<(bool, f32, String)> = Vec::new();
+    let mut hidden_count = 0;
     let registry = app.world.resource::<TypeRegistry>();
     let server = app.world.get_resource::<crate::asset_server::AssetServer>();
-    for (entity, position) in placed {
+    for (entity, position, bounds) in placed {
         if camera
             .as_ref()
             .is_some_and(|(camera, ..)| *camera == entity)
@@ -644,6 +670,21 @@ fn describe(app: &mut App, limit: usize) -> String {
             }
             None => (false, "not drawn".to_owned()),
         };
+        // Drawn and on screen, but behind something else drawn: said so, and told after those
+        // that can be seen.
+        let middle = bounds.map_or(position, |(low, high)| (low + high) / 2.0);
+        let hidden = if seen && bounds.is_some() { hidden_by(entity, middle) } else { None };
+        let place = match hidden {
+            Some(other) => {
+                hidden_count += 1;
+                format!("{place}, hidden behind #{}", other.to_bits())
+            }
+            None => place,
+        };
+        let size = bounds.map_or(String::new(), |(low, high)| {
+            let size = high - low;
+            format!(", size {:.1}×{:.1}×{:.1}", size.x, size.y, size.z)
+        });
         // What it is made of: what is worked out from that (where it is in the world) is not.
         let mut made_of: Vec<String> = registry
             .saved()
@@ -660,10 +701,10 @@ fn describe(app: &mut App, limit: usize) -> String {
             *slot = format!("Mesh3d {mesh}");
         }
         lines.push((
-            seen,
-            distance,
+            seen && hidden.is_none(),
+            distance + if hidden.is_some() { 1e9 } else { 0.0 },
             format!(
-                "#{} at ({:.1}, {:.1}, {:.1}), {distance:.1} away, {place}: {}",
+                "#{} at ({:.1}, {:.1}, {:.1}){size}, {distance:.1} away, {place}: {}",
                 entity.to_bits(),
                 position.x,
                 position.y,
@@ -676,10 +717,18 @@ fn describe(app: &mut App, limit: usize) -> String {
             ),
         ));
     }
-    // What can be seen first, then nearest first.
+    // What can be seen first, then what is hidden on screen, then the rest; nearest first.
+    let on_screen = lines.iter().filter(|line| line.0).count() + hidden_count;
     lines.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
-    let (total, on_screen) = (lines.len(), lines.iter().filter(|line| line.0).count());
-    let _ = writeln!(out, "{total} placed entities, {on_screen} on screen");
+    let total = lines.len();
+    match hidden_count {
+        0 => {
+            let _ = writeln!(out, "{total} placed entities, {on_screen} on screen");
+        }
+        hidden => {
+            let _ = writeln!(out, "{total} placed entities, {on_screen} on screen, {hidden} of them hidden behind others");
+        }
+    }
     for (_, _, line) in lines.iter().take(limit) {
         let _ = writeln!(out, "{line}");
     }
@@ -691,6 +740,45 @@ fn describe(app: &mut App, limit: usize) -> String {
         );
     }
     out
+}
+
+/// The box a mesh fills in its own space, if it has any points that are numbers.
+fn mesh_bounds(mesh: &crate::render::Mesh) -> Option<(glam::Vec3, glam::Vec3)> {
+    let mut points = mesh.vertices.iter().map(|vertex| glam::Vec3::from(vertex.position)).filter(|point| point.is_finite());
+    let first = points.next()?;
+    Some(points.fold((first, first), |(low, high), point| (low.min(point), high.max(point))))
+}
+
+/// The box (lined up with the world) that a box in an entity's own space fills, placed by
+/// `at`; none where that is no number.
+fn world_box((low, high): (glam::Vec3, glam::Vec3), at: &glam::Mat4) -> Option<(glam::Vec3, glam::Vec3)> {
+    let corners = (0..8).map(|i| glam::Vec3::new(if i & 1 == 0 { low.x } else { high.x }, if i & 2 == 0 { low.y } else { high.y }, if i & 4 == 0 { low.z } else { high.z }));
+    let mut placed = corners.map(|corner| at.transform_point3(corner));
+    let first = placed.next()?;
+    let (low, high) = placed.fold((first, first), |(low, high), point| (low.min(point), high.max(point)));
+    (low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
+/// How far along a ray from `from` going `toward` (of length one) it first enters a box, if
+/// it does ahead of `from`.
+fn ray_into_box(from: glam::Vec3, toward: glam::Vec3, low: glam::Vec3, high: glam::Vec3) -> Option<f32> {
+    let (mut near, mut far) = (0.0_f32, f32::INFINITY);
+    for axis in 0..3 {
+        let (start, way) = (from[axis], toward[axis]);
+        if way.abs() < 1e-9 {
+            if start < low[axis] || start > high[axis] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((low[axis] - start) / way, (high[axis] - start) / way);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+        if near > far {
+            return None;
+        }
+    }
+    Some(near)
 }
 
 /// Plays a key or button going down, coming up, or both a few frames apart.
@@ -2853,6 +2941,44 @@ Content-Length: 17
         );
         assert!(refused(&mut app, "{'cmd': 'watch'}").contains("stays open"));
     }
+    /// What is drawn is told with its size, and what is behind something else drawn, from
+    /// where the camera is, is told as hidden behind it (after what can be seen); a box the
+    /// camera is inside hides nothing.
+    #[test]
+    fn the_scene_says_how_big_things_are_and_what_hides_what() {
+        use crate::{
+            assets::Assets,
+            render::{Camera, Mesh, Mesh3d},
+        };
+        let mut app = app();
+        app.register_type::<Camera>().register_type::<Mesh3d>();
+        app.world.init_resource::<Assets<Mesh>>();
+        let cube = app.world.resource_mut::<Assets<Mesh>>().add(Mesh::cube(1.0));
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Camera::default()));
+        let wall = app.world.spawn((Transform::from_xyz(0.0, 0.0, -5.0).with_scale(glam::Vec3::new(4.0, 3.0, 0.5)), Mesh3d(cube)));
+        let behind = app.world.spawn((Transform::from_xyz(0.0, 0.0, -10.0), Mesh3d(cube)));
+        let beside = app.world.spawn((Transform::from_xyz(6.0, 0.0, -10.0), Mesh3d(cube)));
+        // A room about the camera: it hides nothing.
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0).with_scale(glam::Vec3::splat(100.0)), Mesh3d(cube)));
+        app.update();
+        let Value::Text(words) = ask(&mut app, "{'cmd': 'describe'}") else { panic!("text") };
+        let line = |entity: Entity| words.lines().find(|line| line.starts_with(&format!("#{} ", entity.to_bits()))).unwrap_or_else(|| panic!("{entity:?} in {words}"));
+        let size = |entity: Entity| {
+            let line = line(entity);
+            let at = line.find("size ").unwrap_or_else(|| panic!("{line}")) + 5;
+            line[at..].split(',').next().unwrap().to_owned()
+        };
+        assert_eq!(size(wall), format!("{:.1}×{:.1}×{:.1}", 4.0, 3.0, 0.5), "{words}");
+        assert_eq!(size(behind), "1.0×1.0×1.0");
+        assert!(line(behind).contains(&format!("hidden behind #{}", wall.to_bits())), "{words}");
+        assert!(!line(beside).contains("hidden"), "{words}");
+        assert!(!line(wall).contains("hidden"), "the room the camera is in hides nothing: {words}");
+        assert!(words.contains("of them hidden behind others"), "{words}");
+        // What can be seen is told before what is hidden.
+        let order = |entity: Entity| words.lines().position(|text| text == line(entity)).unwrap();
+        assert!(order(wall) < order(behind) && order(beside) < order(behind), "{words}");
+    }
+
     #[test]
     fn the_scene_is_described_in_words() {
         use crate::render::{Camera, Material};

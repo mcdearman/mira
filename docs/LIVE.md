@@ -151,7 +151,7 @@ answered at the start of a frame, whether or not the game is paused.
 | `schema` | `name` | the shape of a registered type |
 | `unregistered` | | components and resources the world holds that are not registered, and so can't be reached by name |
 | `changes` | `since`, `limit` (200), `values` (true) | with no `since`, a `mark` for how every reflected component and resource is now; with a mark, what changed since it (`spawned`, `despawned`, `added`, `removed`, `changed`, `resources`, a resource taken away with `removed: true`, `more` past the limit) and a new `mark` in place of the one asked from. An entity that only loses or gains what can be told of it is not despawned or spawned. The last 8 marks given are kept, and each asker holds one, so several can each follow from their own |
-| `describe` | `limit` (40) | the scene in words: the camera, then each placed entity with where it is and where on screen it shows |
+| `describe` | `limit` (40) | the scene in words: the camera, then each placed entity with where it is and where on screen it shows; one drawn with its size (the box it fills in the world), and one on screen behind another drawn thing as hidden behind it (told after those seen). A box the camera is inside hides nothing |
 | `entities` | `with` (a component), `limit` (200) | entities and what each has |
 | `get` | `entity`, `component` (all) | the component's value, or every component's |
 | `set` | `entity`, `component`, `value`, `path` (the whole component) | an asset is given by name (`{"$asset": "image", "name": "textures/bricks.png"}`) and loaded |
