@@ -799,8 +799,14 @@ mod tests {
     /// Something above the board (a script's button) is still pressed after the panel has
     /// been dragged up over it: the panel takes presses only within its own area, and its
     /// title is kept within that area.
+    /// Drawn in a window, so run only where frames are tested (`MIRA_FRAME_TESTS=1`, on a
+    /// machine with a graphics card), as mira's other drawn tests are.
     #[test]
     fn a_press_above_the_board_is_not_taken_by_the_panel() {
+        if !std::env::var("MIRA_FRAME_TESTS").is_ok_and(|asked| asked != "0") {
+            eprintln!("skipped: set MIRA_FRAME_TESTS=1 on a machine with a graphics card");
+            return;
+        }
         use armature::widgets::{column, mouse_area, Space};
         #[derive(Clone, Debug)]
         enum Outer {
