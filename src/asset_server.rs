@@ -167,7 +167,7 @@ pub struct AssetServer {
     sounds_failed: HashSet<String>,
     /// Each file's clips made for each model's skeleton, by the model's file and theirs, with
     /// the two as they were read: made once for every character that plays them.
-    retargeted: HashMap<(String, String), Retargeted>,
+    retargeted: HashMap<(String, String), Vec<Retargeted>>,
     watched_models: Vec<WatchedModel>,
     arrived: Vec<String>,
     /// The images being decoded, and those whose files could not be.
@@ -955,7 +955,11 @@ impl AssetServer {
         let (model, other) = (self.gltf.get(to)?.clone(), self.gltf.get(from)?.clone());
         let skeleton = model.skeleton.clone()?;
         let key = (to.to_owned(), from.to_owned());
-        if let Some(made) = self.retargeted.get(&key).filter(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other) && made.map == map) {
+        // The clips made for the two as they are now, by each map asked for lately (models of
+        // one file may each have their own).
+        let made = self.retargeted.entry(key.clone()).or_default();
+        made.retain(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other));
+        if let Some(made) = made.iter().find(|made| made.map == map) {
             return Some(made.clips.clone());
         }
         // Within a bound for the whole file, however many clips it has: those past it are
@@ -971,7 +975,11 @@ impl AssetServer {
                 }
             }
         }
-        self.retargeted.insert(key, Retargeted { skeleton, from: other, map: map.to_vec(), clips: clips.clone() });
+        let made = self.retargeted.entry(key).or_default();
+        made.push(Retargeted { skeleton, from: other, map: map.to_vec(), clips: clips.clone() });
+        if made.len() > MOST_MAPS_KEPT {
+            made.remove(0);
+        }
         Some(clips)
     }
 
@@ -1138,6 +1146,9 @@ const MOST_SOUND_FILE: u64 = 64 * 1024 * 1024;
 
 /// The most files of animations a model plays from.
 const MOST_ANIMATION_FILES: usize = 16;
+/// The most maps of bones whose clips are kept for one model file and one file of
+/// animations: past it, the one made longest ago is let go.
+const MOST_MAPS_KEPT: usize = 8;
 /// Bones times keys, at most, worked through making one file's clips for one skeleton.
 const MOST_RETARGET_WORK: usize = 4 * crate::render::retarget::MOST_WORK;
 
@@ -1189,10 +1200,12 @@ pub(crate) fn show_models(world: &mut World) {
                     animations.push(file);
                 }
             }
-            let bones: Vec<_> = model.bones.iter().take(crate::render::retarget::MOST_MATCHES).cloned().collect();
-            let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations && shown.2 == bones)
+            let bones = || model.bones.iter().take(crate::render::retarget::MOST_MATCHES);
+            let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations && shown.2.iter().eq(bones()))
                 && !arrived.contains(&model.name)
                 && !animations.iter().any(|file| arrived.contains(file));
+            // Its map copied only to be shown again: not for every model every frame.
+            let bones = if fresh { Vec::new() } else { bones().cloned().collect() };
             (entity, model.name.clone(), animations, bones, fresh)
         })
         .collect();
@@ -1577,6 +1590,17 @@ mod tests {
         assert!(mapped[0].channels.iter().any(|channel| channel.node == 1), "the spine follows by the map");
         let again = server.retargeted("rig.glb", "moves.glb", &map).unwrap();
         assert!(Arc::ptr_eq(&again[0], &mapped[0]), "the same map: the same clips");
+        // Two models of one file with maps of their own: each map's clips are kept, not made
+        // again by turns for every model shown.
+        let other = [BoneMatch::new("Hips", "pelvis")];
+        server.retargeted("rig.glb", "moves.glb", &other).unwrap();
+        let back = server.retargeted("rig.glb", "moves.glb", &map).unwrap();
+        assert!(Arc::ptr_eq(&back[0], &mapped[0]), "the first map's clips were made again");
+        // Only so many maps are kept: past them, the one made longest ago is let go.
+        for at in 0..MOST_MAPS_KEPT {
+            server.retargeted("rig.glb", "moves.glb", &[BoneMatch::new("Spine", format!("bone{at}"))]).unwrap();
+        }
+        assert!(server.retargeted.get(&("rig.glb".to_owned(), "moves.glb".to_owned())).unwrap().len() <= MOST_MAPS_KEPT);
         assert!(server.retargeted("rig.glb", "moves.glb", &[]).unwrap()[0].channels.is_empty(), "the map taken away: by name again");
         // A model's map is saved with it, and old saves have none.
         use crate::reflect::Reflect;

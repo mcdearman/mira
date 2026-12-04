@@ -15,7 +15,8 @@
 //! Rigs whose names differ more than in spelling (`pelvis` and `Hips`, `upperarm_l` and
 //! `LeftArm`) are matched by a map of bones ([`BoneMatch`]): each pair says which bone of the
 //! clip's skeleton a bone of the one played on follows, before names are matched; a bone
-//! mapped to no name rests. Names in the map are matched as names are, whatever their spelling.
+//! mapped to no name rests, and one mapped to a bone the clip's skeleton hasn't is matched by
+//! its own name. Names in the map are matched as names are, whatever their spelling.
 
 use glam::{Mat4, Quat};
 
@@ -89,14 +90,19 @@ impl AnimationClip {
                 mapped.entry(key).or_insert_with(|| bone_key(&pair.from));
             }
         }
-        // Each bone of `to` and the bone of `from` it follows: as the map says, or by name.
+        // Each bone of `to` and the bone of `from` it follows: as the map says where this
+        // skeleton has the bone it names (a map is for every file a model plays, and one made
+        // for another rig names bones this one hasn't), or by name; mapped to no name, none.
         let source: Vec<Option<usize>> = to
             .names
             .iter()
             .map(|name| {
                 let key = bone_key(name);
-                let follows = mapped.get(&key).unwrap_or(&key);
-                keys.get(follows).copied()
+                match mapped.get(&key) {
+                    Some(follows) if follows.is_empty() => None,
+                    Some(follows) => keys.get(follows).or_else(|| keys.get(&key)).copied(),
+                    None => keys.get(&key).copied(),
+                }
             })
             .collect();
         let count = from.names.len().min(from.parents.len()).min(from.rest.len());
@@ -362,6 +368,13 @@ mod tests {
         let resting = clip.retargeted_by(&from, &blender(), &[BoneMatch::new("", "Spine")]);
         assert!(resting.channels.iter().all(|channel| channel.node != 2), "the spine rests");
         assert!(resting.channels.iter().any(|channel| channel.node == 3), "the arm still follows its namesake");
+        // A map made for another rig, where this skeleton hasn't the bone it names: matched by
+        // name as before (a model's map is for every file it plays; this file's are its own).
+        let mut theirs = bend();
+        let ue = unreal();
+        theirs.channels[2].node = 1;
+        let own = theirs.retargeted_by(&ue, &ue, &[BoneMatch::new("Hips", "pelvis")]);
+        assert!(own.channels.iter().any(|channel| channel.node == 1 && channel.property == Property::Translation), "the pelvis still travels");
         // Pairs past the most looked at are not.
         let mut long: Vec<BoneMatch> = (0..MOST_MATCHES).map(|at| BoneMatch::new("x", format!("nothing{at}"))).collect();
         long.push(BoneMatch::new("Hips", "pelvis"));
