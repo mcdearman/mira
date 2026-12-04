@@ -153,6 +153,10 @@ pub struct AnimationGraph {
     pub root_motion: bool,
     /// The bone that carries it: empty for the skeleton's first root.
     pub root_bone: String,
+    /// With root motion, whether how the clips turn the root bone about the up axis turns the
+    /// entity too (a turn on the spot, a walk around a bend) rather than staying in the pose.
+    /// Off by default: most walks sway their hips a little, which would rock the entity.
+    pub root_turn: bool,
     /// More state machines played over this one, each in order over all below it: an upper
     /// body that waves or aims while the legs walk.
     pub layers: Vec<AnimationLayer>,
@@ -261,7 +265,7 @@ impl AnimationLayer {
         }
         let weight = self.weight_now(signals);
         let mut machine = Machine { states: &self.states, transitions: &self.transitions, state: &mut self.state, run: &mut self.run };
-        let played = machine.play(dt, signals, animator, &[], self.additive);
+        let played = machine.play(dt, signals, animator, &[], false, self.additive);
         if weight <= 0.0 {
             return;
         }
@@ -364,6 +368,12 @@ impl AnimationGraph {
         self
     }
 
+    /// With root motion, the clips' turns about the up axis turn the entity as well.
+    pub fn with_root_turn(mut self) -> Self {
+        self.root_turn = true;
+        self
+    }
+
     /// The bone root motion is taken from, if there is one: the one named, or else the
     /// highest bone a clip moves from place to place (a model's armature node above its hips is
     /// usually still, and the hips are what walk).
@@ -396,33 +406,45 @@ impl AnimationGraph {
     /// space, with `root_motion` on (and nothing otherwise): for the entity to be moved by.
     /// Only the graph's own states move it; layers play in place.
     pub fn advance(&mut self, dt: f32, signals: Option<&Signals>, animator: &mut Animator) -> Vec3 {
+        self.advance_turning(dt, signals, animator).0
+    }
+
+    /// As [`advance`](Self::advance), and how much the root bone turned about the up axis
+    /// meanwhile, with `root_turn` on as well (and no turn otherwise): for the entity to be
+    /// turned by, after it is moved.
+    pub fn advance_turning(&mut self, dt: f32, signals: Option<&Signals>, animator: &mut Animator) -> (Vec3, Quat) {
         let layered = self.layers.iter().any(|layer| !layer.states.is_empty());
         if (self.states.is_empty() && !layered) || animator.clips.is_empty() {
-            return Vec3::ZERO;
+            return (Vec3::ZERO, Quat::IDENTITY);
         }
         // The root's way over the ground, taken out of the pose and given to the entity.
         let bones = animator.skeleton.rest.len();
         let root = (self.root_motion && !self.states.is_empty()).then(|| self.root_of(animator)).flatten().filter(|&root| root < bones);
         let chain = root.map(|root| chain_of(&animator.skeleton, root)).unwrap_or_default();
-        let (mut pose, moved) = match self.states.is_empty() {
-            true => (animator.skeleton.rest.clone(), Vec3::ZERO),
+        let turning = self.root_turn && !chain.is_empty();
+        let (mut pose, moved, turned) = match self.states.is_empty() {
+            true => (animator.skeleton.rest.clone(), Vec3::ZERO, Quat::IDENTITY),
             false => {
                 let mut machine = Machine { states: &self.states, transitions: &self.transitions, state: &mut self.state, run: &mut self.run };
-                let played = machine.play(dt, signals, animator, &chain, false);
-                (played.pose, played.moved)
+                let played = machine.play(dt, signals, animator, &chain, turning, false);
+                (played.pose, played.moved, played.turned)
             }
         };
-        let kept = (!chain.is_empty()).then(|| model_space(&pose, &chain));
+        let kept = (!chain.is_empty()).then(|| (model_space(&pose, &chain), heading(&pose, &chain)));
         for layer in &mut self.layers {
             layer.lay(dt, signals, animator, &mut pose);
         }
-        // Layers play in place: the root stays over the entity whatever they do to it.
-        if let Some(kept) = kept {
-            pin(&mut pose, &chain, kept);
+        // Layers play in place: the root stays over the entity (and, turning, faces as it
+        // does) whatever they do to it.
+        if let Some((at, facing)) = kept {
+            pin(&mut pose, &chain, at);
+            if turning {
+                face(&mut pose, &chain, facing);
+            }
         }
         animator.pose = pose;
         animator.rebuild();
-        moved
+        (moved, turned)
     }
 }
 
@@ -442,6 +464,8 @@ struct Played {
     change: Option<Vec<(Vec3, Quat, Vec3)>>,
     /// How far the root went over the ground.
     moved: Vec3,
+    /// How much it turned about the up axis.
+    turned: Quat,
 }
 
 impl Machine<'_> {
@@ -465,8 +489,9 @@ impl Machine<'_> {
 
     /// Advances by `dt` seconds: the transitions whose signals are true are taken, and the
     /// state (and the one it is fading from) sampled. `chain` is the root bone and those
-    /// above it, for root motion (empty for none); `additive` asks for the change too.
-    fn play(&mut self, dt: f32, signals: Option<&Signals>, animator: &Animator, chain: &[usize], additive: bool) -> Played {
+    /// above it, for root motion (empty for none), turning the entity as well if `turning`;
+    /// `additive` asks for the change too.
+    fn play(&mut self, dt: f32, signals: Option<&Signals>, animator: &Animator, chain: &[usize], turning: bool, additive: bool) -> Played {
         // States taken away from outside since: what was playing is no longer there.
         let gone = |at: usize| at >= self.states.len();
         if self.run.current.is_some_and(gone) || self.run.previous.is_some_and(|(from, _)| gone(from)) {
@@ -510,10 +535,13 @@ impl Machine<'_> {
         let mut pose = pose_of(&now, self.run.phase, animator);
         let mut change = additive.then(|| change_of(&pose, &pose_of(&now, 0.0, animator)));
         let rooted = !chain.is_empty();
-        let mut moved = Vec3::ZERO;
+        let (mut moved, mut turned) = (Vec3::ZERO, Quat::IDENTITY);
         if rooted {
-            moved = root_moved(&now, was, self.run.phase, laps, chain, animator);
+            (moved, turned) = root_went(&now, was, self.run.phase, laps, chain, animator, turning);
             pin(&mut pose, chain, root_at(&now, 0.0, chain, animator));
+            if turning {
+                face(&mut pose, chain, heading_at(&now, 0.0, chain, animator));
+            }
         }
         if let Some((from, phase)) = self.run.previous {
             self.run.faded += dt;
@@ -531,9 +559,14 @@ impl Machine<'_> {
                 let w = w * w * (3.0 - 2.0 * w);
                 if rooted {
                     pin(&mut old, chain, root_at(&then, 0.0, chain, animator));
+                    if turning {
+                        face(&mut old, chain, heading_at(&then, 0.0, chain, animator));
+                    }
                     // Each state carries the entity as much as it is seen: no sliding as one
                     // fades into the other.
-                    moved = moved * w + root_moved(&then, phase, phase_now, laps, chain, animator) * (1.0 - w);
+                    let (went, turn) = root_went(&then, phase, phase_now, laps, chain, animator, turning);
+                    moved = moved * w + went * (1.0 - w);
+                    turned = turn.slerp(turned, w).normalize();
                 }
                 if let Some(change) = &mut change {
                     blend(change, &change_of(&old, &pose_of(&then, 0.0, animator)), 1.0 - w);
@@ -541,7 +574,7 @@ impl Machine<'_> {
                 blend(&mut pose, &old, 1.0 - w);
             }
         }
-        Played { pose, change, moved }
+        Played { pose, change, moved, turned }
     }
 }
 
@@ -600,6 +633,89 @@ fn root_moved(weights: &[(usize, f32)], from: f32, to: f32, laps: f32, chain: &[
     let lap = if laps != 0.0 { (at(1.0) - at(0.0)) * laps } else { Vec3::ZERO };
     let moved = at(to) - at(from) + lap;
     Vec3::new(moved.x, 0.0, moved.z)
+}
+
+/// The most whole cycles a frame's root motion is worked through, one by one, when it turns.
+const MOST_LAPS: usize = 256;
+
+/// Its turn about the model's up axis alone: of a rotation in the model's space.
+fn about_up(rotation: Quat) -> Quat {
+    let twist = Quat::from_xyzw(0.0, rotation.y, 0.0, rotation.w);
+    let length = twist.length();
+    if length > 1e-6 && length.is_finite() { twist / length } else { Quat::IDENTITY }
+}
+
+/// The root bone's rotation in the model's space, as `pose` has it.
+fn turned_in_model(pose: &[(Vec3, Quat, Vec3)], chain: &[usize]) -> Quat {
+    chain.iter().fold(Quat::IDENTITY, |rotation, &node| pose[node].1 * rotation)
+}
+
+/// Which way the root bone faces about the up axis, as `pose` has it.
+fn heading(pose: &[(Vec3, Quat, Vec3)], chain: &[usize]) -> Quat {
+    about_up(turned_in_model(pose, chain))
+}
+
+/// Which way the root bone faces about the model's up axis a part `f` (0 to 1) of the way
+/// through the clips, weighted.
+fn heading_at(weights: &[(usize, f32)], f: f32, chain: &[usize], animator: &Animator) -> Quat {
+    let rest = &animator.skeleton.rest;
+    let mut sum = glam::Vec4::ZERO;
+    for &(clip, w) in weights.iter().filter(|(_, w)| *w > 0.0) {
+        let clip = &animator.clips[clip];
+        let time = (f.clamp(0.0, 1.0) * clip.duration).min(clip.duration * (1.0 - 1e-5)).max(0.0);
+        let turned = chain.iter().fold(Quat::IDENTITY, |rotation, &node| clip.sample_node(node, time, rest[node]).1 * rotation);
+        let facing = glam::Vec4::from(about_up(turned));
+        // The same way, whichever sign of it.
+        sum += if sum.dot(facing) < 0.0 { -facing } else { facing } * w;
+    }
+    let facing = Quat::from_vec4(sum);
+    if facing.length() > 1e-6 { facing.normalize() } else { heading(rest, chain) }
+}
+
+/// How far the root bone went over the ground, and how much it turned about the up axis
+/// (with `turning`), in the model's space, from the phase `from` to the phase `to` through
+/// `laps` ends of the cycle between. Turning, each stretch of the way is turned as far as the
+/// entity has turned by then: a walk around a bend goes around it.
+fn root_went(weights: &[(usize, f32)], from: f32, to: f32, laps: f32, chain: &[usize], animator: &Animator, turning: bool) -> (Vec3, Quat) {
+    if !turning {
+        return (root_moved(weights, from, to, laps, chain, animator), Quat::IDENTITY);
+    }
+    let at = |phase: f32| root_at(weights, phase, chain, animator);
+    let facing = |phase: f32| heading_at(weights, phase, chain, animator);
+    let start = facing(0.0);
+    // The stretches of the cycle gone through: to its end (or start, backwards) and round.
+    let (end, again) = if laps < 0.0 { (0.0, 1.0) } else { (1.0, 0.0) };
+    let whole = (laps.abs() as usize).saturating_sub(1).min(MOST_LAPS);
+    let mut stretches = Vec::with_capacity(whole + 2);
+    match laps == 0.0 || !laps.is_finite() {
+        true => stretches.push((from, to)),
+        false => {
+            stretches.push((from, end));
+            stretches.extend(std::iter::repeat_n((again, end), whole));
+            stretches.push((again, to));
+        }
+    }
+    let (mut went, mut turned) = (Vec3::ZERO, Quat::IDENTITY);
+    for (a, b) in stretches {
+        let (facing_a, facing_b) = (facing(a), facing(b));
+        // Its way in the clip, as the entity faces at its start, and as far as it has turned.
+        let step = turned * start * facing_a.inverse() * (at(b) - at(a));
+        went += Vec3::new(step.x, 0.0, step.z);
+        turned = (facing_b * facing_a.inverse() * turned).normalize();
+    }
+    (went, turned)
+}
+
+/// Turns a root bone to face `facing` about the model's up axis, its leaning and rolling kept.
+fn face(pose: &mut [(Vec3, Quat, Vec3)], chain: &[usize], facing: Quat) {
+    let Some((&root, above)) = chain.split_first() else { return };
+    let parent = above.iter().fold(Quat::IDENTITY, |rotation, &node| pose[node].1 * rotation);
+    let now = parent * pose[root].1;
+    let want = facing * about_up(now).inverse() * now;
+    let local = (parent.inverse() * want).normalize();
+    if local.is_finite() {
+        pose[root].1 = local;
+    }
 }
 
 /// Where the root bone (the first of `chain`) is in the model's space, as `pose` has it.
@@ -784,14 +900,22 @@ pub(crate) fn run_animation_graphs(
                 }
             }
         }
-        let moved = graph.advance(dt, signals.as_deref(), &mut animator);
-        if let Some(mut placed) = placed.filter(|_| moved != Vec3::ZERO && moved.is_finite()) {
-            let step = placed.rotation * (moved * placed.scale);
+        let (moved, turned) = graph.advance_turning(dt, signals.as_deref(), &mut animator);
+        let moves = moved != Vec3::ZERO && moved.is_finite();
+        let turns = turned != Quat::IDENTITY && turned.is_finite();
+        if let Some(mut placed) = placed.filter(|_| moves || turns) {
+            let step = if moves { placed.rotation * (moved * placed.scale) } else { Vec3::ZERO };
             placed.translation += step;
+            if turns {
+                placed.rotation = (placed.rotation * turned).normalize();
+            }
             // An entity drawn between its fixed steps is put back to them each frame: they
-            // move with it, or the step would be undone.
+            // move (and turn) with it, or the step would be undone.
             if let Some(mut interpolated) = interpolated {
                 interpolated.shift(step);
+                if turns {
+                    interpolated.turn(turned);
+                }
             }
         }
         let layers = graph.layers.iter().map(|layer| (layer.name.clone(), layer.run.clone())).collect();
@@ -1463,6 +1587,106 @@ mod tests {
         let read = AnimationGraph::from_value(&read).unwrap();
         assert_eq!(read.layers[0].weight, 1.0);
         assert!(read.layers[0].bones.is_empty() && !read.layers[0].additive);
+    }
+
+    /// A second of the root walking a quarter of a circle of radius `radius`, turning as it
+    /// goes so that it always faces along the way: from facing +z to facing +x.
+    fn bend_clip(radius: f32) -> Arc<AnimationClip> {
+        let keys = 64;
+        let at = |i: usize| i as f32 / (keys - 1) as f32;
+        let angle = |i: usize| at(i) * std::f32::consts::FRAC_PI_2;
+        let times: Vec<f32> = (0..keys).map(at).collect();
+        Arc::new(AnimationClip {
+            name: "Bend".into(),
+            duration: 1.0,
+            channels: vec![
+                Channel {
+                    node: 0,
+                    property: Property::Translation,
+                    times: times.clone(),
+                    values: (0..keys).map(|i| [radius * (1.0 - angle(i).cos()), 0.0, radius * angle(i).sin(), 0.0]).collect(),
+                    step: false,
+                },
+                Channel { node: 0, property: Property::Rotation, times, values: (0..keys).map(|i| Quat::from_rotation_y(angle(i)).to_array()).collect(), step: false },
+            ],
+        })
+    }
+
+    /// A turn on the spot turns the entity, and the root keeps facing the way the entity does;
+    /// without `root_turn` the turn stays in the pose.
+    #[test]
+    fn root_turn_turns_the_entity_and_not_the_root() {
+        let mut animator = animator();
+        animator.clips = vec![bend_clip(0.0)];
+        let mut graph = AnimationGraph::new("turn").with_state(AnimationState::clip("turn", "Bend")).with_root_motion("root").with_root_turn();
+        let mut facing = Quat::IDENTITY;
+        for _ in 0..50 {
+            let (went, turned) = graph.advance_turning(0.01, None, &mut animator);
+            assert!(went.length() < 1e-4, "{went}");
+            facing = turned * facing;
+            assert!(about_up(animator.pose[0].1).angle_between(Quat::IDENTITY) < 1e-3, "the root faces as the entity: {:?}", animator.pose[0].1);
+        }
+        let half = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        assert!(facing.angle_between(half) < 1e-2, "half the turn: {facing:?}");
+        // Without it, nothing turns but the pose.
+        let mut graph = AnimationGraph::new("turn").with_state(AnimationState::clip("turn", "Bend")).with_root_motion("root");
+        let (_, turned) = graph.advance_turning(0.5, None, &mut animator);
+        assert_eq!(turned, Quat::IDENTITY);
+        assert!(about_up(animator.pose[0].1).angle_between(half) < 1e-2, "{:?}", animator.pose[0].1);
+    }
+
+    /// Four quarters of a circle walked, frame by frame, come back to where they started,
+    /// facing all the way round: each stretch goes the way the entity faces by then.
+    #[test]
+    fn a_walk_around_a_bend_goes_around_it() {
+        let mut animator = animator();
+        animator.clips = vec![bend_clip(2.0)];
+        let mut graph = AnimationGraph::new("bend").with_state(AnimationState::clip("bend", "Bend")).with_root_motion("root").with_root_turn();
+        let (mut at, mut facing) = (Vec3::ZERO, Quat::IDENTITY);
+        let dt = 1.0 / 120.0;
+        for frame in 0..480 {
+            let (went, turned) = graph.advance_turning(dt, None, &mut animator);
+            at += facing * went;
+            facing = (facing * turned).normalize();
+            if frame == 119 {
+                assert!((at - Vec3::new(2.0, 0.0, 2.0)).length() < 0.05, "a quarter round: {at}");
+                assert!(facing.angle_between(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)) < 0.02);
+            }
+        }
+        assert!(at.length() < 0.1, "all the way round: {at}");
+        assert!(facing.angle_between(Quat::IDENTITY) < 0.03, "{facing:?}");
+        // A frame many cycles long, forwards or back, is worked through within bounds.
+        for dt in [1e6, -1e6, f32::MAX] {
+            let (went, turned) = graph.advance_turning(dt, None, &mut animator);
+            assert!(went.is_finite() && turned.is_finite(), "{dt}");
+        }
+    }
+
+    /// Run by the engine, a turning walk turns the entity's `Transform`, and its recorded steps
+    /// when it is drawn between them.
+    #[test]
+    fn root_turn_turns_an_interpolated_entity() {
+        use crate::{app::App, transform::{Interpolate, TransformPlugin}};
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(TransformPlugin).add_systems(crate::app::Stage::PostUpdate, run_animation_graphs);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(16)));
+        let mut animator = animator();
+        animator.clips = vec![bend_clip(0.0)];
+        let graph = AnimationGraph::new("turn").with_state(AnimationState::clip("turn", "Bend")).with_root_motion("root").with_root_turn();
+        let turner = app.world.spawn((graph, animator, Transform::IDENTITY, Interpolate::default()));
+        for _ in 0..30 {
+            app.update();
+        }
+        let rotation = app.world.get::<Transform>(turner).unwrap().rotation;
+        assert!(rotation.angle_between(Quat::IDENTITY) > 0.05, "{rotation:?}");
+    }
+
+    #[test]
+    fn root_turn_is_saved_and_read() {
+        let graph = AnimationGraph::new("walk").with_root_motion("Hips").with_root_turn();
+        assert!(AnimationGraph::from_value(&graph.to_value()).unwrap().root_turn);
+        let read = crate::reflect::json::parse(r#"{"root_motion": true}"#).unwrap();
+        assert!(!AnimationGraph::from_value(&read).unwrap().root_turn, "off unless asked for");
     }
 
     #[test]

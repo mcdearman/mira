@@ -34,7 +34,11 @@ own [signals](SIGNALS.md).
 - **`root_motion`**: on, how the clips move the root bone over the ground (`root_bone`;
   empty for the skeleton's first root) moves the entity instead, turned and scaled as the
   entity is. A walk carries the character as far as its feet go, with no sliding, and the
-  root stays over the entity; its rise and fall stay in the pose.
+  root stays over the entity; its rise and fall stay in the pose. With `root_turn` on as
+  well, how the clips turn the root about the up axis turns the entity too, and the root
+  keeps facing the way the entity does: a turn on the spot turns the character, and a walk
+  around a bend goes around it. It is off by default, since most walks sway their hips a
+  little, which would rock the character (and a camera behind it).
 - **`layers`** are more state machines played over the graph's, each over all before it,
   with `states`, `transitions` and `state` of their own: an upper body that waves or aims
   while the legs walk. A layer plays on the bones it names in `bones` and every bone below
@@ -58,6 +62,9 @@ let strafing = AnimationGraph::new("move")
         (0.0, 0.0, "Idle"), (1.0, 0.0, "Walk"), (-1.0, 0.0, "WalkBack"), (0.0, -1.0, "StrafeLeft"), (0.0, 1.0, "StrafeRight"),
     ]))
     .with_root_motion("Hips");
+
+// Turning on the spot, the character turns as the clip does.
+let turning = AnimationGraph::new("turn").with_state(AnimationState::clip("turn", "TurnLeft")).with_root_motion("Hips").with_root_turn();
 
 // Waving with the right arm, as much as `player.greeting` says, while walking.
 let waving = graph.with_layer(
@@ -117,6 +124,5 @@ procedural motion, and `gait::walk` for feet that keep to the ground.
 
 ## Not yet
 
-Root motion turning the character as well as moving it, and retargeting by a map of bones
-(for rigs whose names differ more than in spelling), are still to come
-([ROADMAP.md](ROADMAP.md)).
+Retargeting by a map of bones (for rigs whose names differ more than in spelling) is still
+to come ([ROADMAP.md](ROADMAP.md)).
