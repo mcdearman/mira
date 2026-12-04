@@ -76,7 +76,7 @@ Anyone who can reach the server can change the game, so:
 - The engine app's agent may use the tools that look at and play the game without asking;
   those that write or read files the game names, load code or end the game (`mira_save_scene`,
   `mira_signals_save`, `mira_signals_load`, `mira_load_scene`, `mira_save_prefab`, `mira_script_write`,
-  `mira_reload_plugins`, `mira_quit`) are put to the
+  `mira_script_rename`, `mira_reload_plugins`, `mira_quit`) are put to the
   person at the app first, like any change to a file.
 
 ## The tools
@@ -105,6 +105,7 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 | `mira_spawn_prefab`, `mira_save_prefab` | a prefab placed at a point, built from its file and rebuilt when it changes; and an entity with what is under it saved as a prefab (`prefabs/<name>.json` in the asset folder, never over one there unless asked), to be placed again |
 | `mira_scripts` | the game's scripts as the engine keeps them built: which build, what the compiler said of those that don't, which are being built now; and the plugins loaded. An agent that has changed a script waits here for it to be built again |
 | `mira_script_read`, `mira_script_write` | **changing the game itself**: a script's text, by its file's name or its plugin's; and a script written, or a new one made beside the others, built while the game runs and taken up once it builds. Only the game's own scripts are read or written, and a new one only in their folder |
+| `mira_script_rename` | **changing the game itself**: a definition renamed in a Meadow script, by its id (`value:area`, `type:Shape`, `type:Shape/Circle`, `type:Point/x`), where it is declared and wherever a name in the script means it (as MeadowBoot says), not wherever the same letters are. MeadowBoot checks that the renamed script means what it did: a new name that a parameter or another definition would take over is refused. It takes some seconds beside the game; the event `script_renamed` (or `script_rename_refused`, with why) says how it went, and the script is then built again as one saved is |
 
 A command the game refuses comes back as a tool result marked as an error, with the reason in
 words, so the agent can read it and try something else.

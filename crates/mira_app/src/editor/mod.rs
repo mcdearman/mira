@@ -108,6 +108,10 @@ pub enum Message {
     Script(mira_ui::script_graph::Message),
     /// Another of the game's scripts is shown in the Script panel.
     ShowScript(std::path::PathBuf),
+    /// A new name is being typed for the box chosen in the Script panel.
+    ScriptNewName(String),
+    /// The box chosen in the Script panel is renamed as typed, in its script.
+    RenameInScript,
     /// The scene is looked at through the app's own camera, to fly about with, or through
     /// the game's again.
     SceneView(bool),
@@ -503,6 +507,7 @@ pub struct Editor {
     /// A script of the game's as boxes and wires, and how it is read.
     script: mira_ui::script_graph::ScriptGraph,
     script_read: ScriptRead,
+    script_rename: ScriptRename,
     /// Programs run for panels (git, cargo), by panel, and where what they say comes in.
     runs: Vec<(String, panels::Run)>,
     said_by_runs: (Sender<panels::Ran>, Receiver<panels::Ran>),
@@ -539,6 +544,15 @@ struct ScriptRead {
     read: Option<Option<std::time::SystemTime>>,
     /// The reading under way, and when it is given up.
     reading: Option<(std::sync::mpsc::Receiver<ScriptReading>, std::time::Instant)>,
+}
+
+/// A rename asked for in the Script panel: the new name typed, what was last said of it, and
+/// the number of the last of the game's renames looked at.
+#[derive(Default)]
+struct ScriptRename {
+    name: String,
+    said: Option<String>,
+    seen: u64,
 }
 
 /// A script read: its parts and any mistake found, or why it couldn't be read; and whether
@@ -592,6 +606,7 @@ impl Editor {
             graph: Default::default(),
             script: Default::default(),
             script_read: ScriptRead::default(),
+            script_rename: ScriptRename::default(),
             runs: Vec::new(),
             said_by_runs: channel(),
             files: None,
@@ -2525,6 +2540,7 @@ impl App for Editor {
         if self.layout.shown().contains(&SCRIPT) {
             changed |= self.keep_script_read();
         }
+        changed |= self.keep_script_renames();
         let handles = self.handled();
         changed |= std::mem::replace(&mut self.handles, handles) != handles;
         let outline = self.outlined();
@@ -2642,6 +2658,8 @@ impl App for Editor {
                 self.script_read = ScriptRead { shown: Some(path), ..ScriptRead::default() };
                 self.keep_script_read();
             }
+            Message::ScriptNewName(name) => self.script_rename.name = name,
+            Message::RenameInScript => self.rename_in_script(),
             Message::SceneView(own) => self.look_through(own),
             Message::Place(what) => self.put_in(what),
             Message::PlaceModel(name) => self.put_in_model(&name),
@@ -3173,6 +3191,59 @@ fun main () : Float = twice (area 2.0)
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
         read(&mut editor, 3);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The box chosen in the Script panel is renamed as typed, in its script where it is
+    /// meant: the file is written, and the box keeps its place and stays chosen; a name that
+    /// can't be is said why, and nothing is written.
+    #[test]
+    fn a_box_in_the_script_panel_is_renamed_in_its_script() {
+        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
+        if std::process::Command::new(boot).arg("--version").output().is_err() {
+            eprintln!("skipped: no MeadowBoot here");
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("mira-script-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut game = mira::app::App::new();
+        game.load_scripts(&folder).unwrap();
+        game.native_plugins().hot_reload = false;
+        let text = "fun area (r : Float) : Float = r * r\n\nfun twice (x : Float) : Float = area x + area x\n";
+        let (file, _) = game.write_script("Shapes.mw", text).unwrap();
+        let mut editor = Editor::new(game);
+        editor.script_read.shown = Some(file.clone());
+        let settle = |editor: &mut Editor, done: &dyn Fn(&Editor) -> bool| {
+            let began = std::time::Instant::now();
+            while !done(editor) {
+                assert!(began.elapsed() < std::time::Duration::from_secs(120), "never: {:?}", editor.script_rename.said);
+                editor.game.update();
+                editor.keep_script_read();
+                editor.keep_script_renames();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        settle(&mut editor, &|editor| editor.script.parts().len() == 2 && editor.script_read.reading.is_none());
+        // Chosen, and put somewhere.
+        let point = mira_ui::armature::Point::new(100.0, 100.0);
+        editor.update(Message::Script(mira_ui::script_graph::Message::Pointer(point)));
+        editor.update(Message::Script(mira_ui::script_graph::Message::Hold(mira_ui::script_graph::HeldAt::Part { id: "value:area".into(), grip: mira_ui::armature::Point::new(1.0, 1.0) })));
+        editor.update(Message::Script(mira_ui::script_graph::Message::Pointer(point)));
+        editor.update(Message::Script(mira_ui::script_graph::Message::Release));
+        assert_eq!(editor.script.chosen().map(|part| part.id.as_str()), Some("value:area"));
+        editor.update(Message::ScriptNewName("square".into()));
+        editor.update(Message::RenameInScript);
+        settle(&mut editor, &|editor| editor.script_rename.said.as_deref().is_some_and(|said| said.starts_with("renamed")));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("area", "square"));
+        settle(&mut editor, &|editor| editor.script.parts().iter().any(|part| part.name == "square") && editor.script_read.reading.is_none());
+        assert_eq!(editor.script.chosen().map(|part| part.id.as_str()), Some("value:square"), "still chosen");
+        assert!(editor.script_rename.name.is_empty());
+        // `twice`'s parameter `x` would take it over: said why, and nothing written.
+        editor.update(Message::ScriptNewName("x".into()));
+        editor.update(Message::RenameInScript);
+        settle(&mut editor, &|editor| editor.script_rename.said.as_deref().is_some_and(|said| said.contains("not renamed")));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("area", "square"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

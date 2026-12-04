@@ -555,10 +555,61 @@ impl Editor {
             let chosen = self.script_read.shown.as_deref() == Some(path.as_path());
             bar = bar.push(button(name).selected(chosen).on_press(Message::ShowScript(path)));
         }
-        column()
-            .push(container(bar).padding(8.0))
-            .push(self.script.view().map(Message::Script))
-            .into()
+        let mut panel = column().push(container(bar).padding(8.0));
+        // The box chosen, renamed in its script where it is meant.
+        if let Some(part) = self.script.chosen() {
+            let mut rename = row()
+                .spacing(6.0)
+                .push(
+                    text_input(format!("A new name for {}…", part.name), self.script_rename.name.clone())
+                        .on_input(Message::ScriptNewName)
+                        .on_submit(Message::RenameInScript)
+                        .width(Length::Fixed(260.0)),
+                )
+                .push(button("Rename").on_press(Message::RenameInScript));
+            if let Some(said) = &self.script_rename.said {
+                rename = rename.push(text(said.clone()));
+            }
+            panel = panel.push(container(rename).padding([0.0, 8.0]));
+        }
+        panel.push(self.script.view().map(Message::Script)).into()
+    }
+
+    /// Renames the box chosen in the Script panel, as typed: in its script, beside the app
+    /// (MeadowBoot takes a few seconds); said in the panel when it is done.
+    pub(super) fn rename_in_script(&mut self) {
+        let to = self.script_rename.name.trim().to_owned();
+        let (Some(part), Some(path)) = (self.script.chosen(), self.script_read.shown.clone()) else { return };
+        let file = path.file_name().map(|file| file.to_string_lossy().into_owned()).unwrap_or_default();
+        self.script_rename.said = Some(match self.game.rename_in_script(&file, &part.id, &to) {
+            Ok(_) => format!("renaming {} to {to}…", part.name),
+            Err(why) => why,
+        });
+    }
+
+    /// Takes in the game's renames that have finished: the Script panel says how each of its
+    /// script's went, and a box renamed keeps its place. Says whether there is anything new.
+    pub(super) fn keep_script_renames(&mut self) -> bool {
+        let mut changed = false;
+        let finished: Vec<mira::plugin::scripts::ScriptRenamed> = self.game.script_renames().filter(|renamed| renamed.number > self.script_rename.seen).cloned().collect();
+        for renamed in finished {
+            self.script_rename.seen = renamed.number;
+            if self.script_read.shown.as_deref() != Some(renamed.script.as_path()) {
+                continue;
+            }
+            let name = mira::plugin::edit::name_of(&renamed.id);
+            self.script_rename.said = Some(match &renamed.problem {
+                None => {
+                    let (key, _) = script_names(&renamed.script);
+                    self.script.rename_part(&key, &renamed.id, &mira::plugin::edit::id_renamed(&renamed.id, &renamed.to));
+                    self.script_rename.name.clear();
+                    format!("renamed {name} to {}", renamed.to)
+                }
+                Some(problem) => format!("{name} was not renamed: {problem}"),
+            });
+            changed = true;
+        }
+        changed
     }
 
     /// The game's scripts that are Meadow, as their files.
