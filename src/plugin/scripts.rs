@@ -100,11 +100,20 @@ impl Turn {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
+                // On Windows a file another program is still deleting can't be made again
+                // until it is gone, which says it is denied: waited out, for a while.
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && began.elapsed() < TURN_DENIED => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 Err(err) => return Err(format!("can't make {}: {err}", file.display())),
             }
         }
     }
 }
+
+/// How long a turn's file that can't be made for being denied is waited for: long enough for
+/// one being deleted to go.
+const TURN_DENIED: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Drop for Turn {
     fn drop(&mut self) {
@@ -487,6 +496,28 @@ fn written_whole(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// A turn's file that for a moment can't be made for being denied (on Windows, one another
+    /// program is still deleting, or a virus scanner has open) is waited for, not taken for one
+    /// that can never be made. Something in its place that goes away stands in for that here:
+    /// Windows denies making a file where a folder is.
+    #[test]
+    fn a_turn_denied_for_a_moment_is_waited_for() {
+        let dir = std::env::temp_dir().join(format!("mira-turn-denied-{}", std::process::id()));
+        let file = dir.join("building");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&file).unwrap();
+        let going = file.clone();
+        let clearing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_dir(&going).unwrap();
+        });
+        let turn = Turn::take(&file);
+        assert!(turn.is_ok(), "{:?}", turn.err());
+        drop(turn);
+        clearing.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A turn held by a build still under way is not taken from it, however long the build
     /// takes; and one that has become another's is not taken away by the first.
     #[test]
@@ -508,8 +539,9 @@ mod tests {
         let other = file.clone();
         std::thread::spawn(move || {
             let turn = Turn::take(&other);
-            let _ = taken.send(turn.is_ok());
+            let had = turn.is_ok();
             drop(turn);
+            let _ = taken.send(had);
         });
         assert!(heard.recv_timeout(std::time::Duration::from_secs(1)).is_err(), "taken from a build under way");
         drop(held);
