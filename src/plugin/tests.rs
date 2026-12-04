@@ -707,7 +707,16 @@ fn a_c_plugin_runs_reloads_and_keeps_its_data() {
     let bystander = app.world.spawn_empty();
     app.update(); // the app is running before the plugin arrives
 
+    // A watching agent is told of the plugin as it comes, and again as it is reloaded.
+    let mut known = crate::remote::Known::of(&app);
+    let told = |known: &mut crate::remote::Known, app: &App, kind: &str| {
+        known.news(app).into_iter().filter(|event| event.field("event") == Some(&crate::reflect::Value::Text(kind.to_owned()))).collect::<Vec<_>>()
+    };
     app.load_native_plugin(&library).unwrap();
+    let loaded = told(&mut known, &app, "plugin_loaded");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].field("name"), Some(&crate::reflect::Value::Text("counter".into())));
+    assert!(told(&mut known, &app, "plugin_loaded").is_empty(), "told once");
     assert_eq!(
         app.world.entity_count(),
         4,
@@ -727,6 +736,9 @@ fn a_c_plugin_runs_reloads_and_keeps_its_data() {
     // Rebuild with different behaviour, while the app is running.
     workspace.compile("counter", COUNTER, &["ABI=MIRA_ABI_VERSION", "STEP=10.0f"]);
     assert_eq!(app.reload_native_plugins(), 1);
+    let reloaded = told(&mut known, &app, "plugin_reloaded");
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(reloaded[0].field("times"), Some(&crate::reflect::Value::Int(2)));
     for _ in 0..2 {
         app.update();
     }
@@ -2161,8 +2173,16 @@ fn a_meadow_script_is_built_loaded_and_kept_built() {
     assert_eq!(position(&app, entity), Vec3::new(5.0, 0.0, 1.0));
 
     // Saved with a mistake: told of, and the last that built goes on.
+    let mut known = crate::remote::Known::of(&app);
+    let kinds = |known: &mut crate::remote::Known, app: &App| {
+        known.news(app).into_iter().filter_map(|event| match event.field("event") {
+            Some(crate::reflect::Value::Text(kind)) => Some(kind.clone()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
     save("a_number_that_is_not_there");
     frames_until(&mut app, "the mistake to be told of", |app| app.script_problems().next().is_some());
+    assert!(kinds(&mut known, &app).contains(&"script_problem".to_owned()), "a watching agent is told of it");
     let before = position(&app, entity).x;
     app.update();
     assert_eq!(position(&app, entity).x, before + 1.0);
@@ -2177,6 +2197,8 @@ fn a_meadow_script_is_built_loaded_and_kept_built() {
     });
     assert_eq!(position(&app, entity).z, 2.0, "loaded twice");
     assert!(app.script_problems().next().is_none());
+    let told = kinds(&mut known, &app);
+    assert!(told.contains(&"script_fixed".to_owned()) && told.contains(&"plugin_reloaded".to_owned()), "{told:?}");
 }
 
 /// An agent writes the game's scripts: a new one is made in the scripts' folder, built while

@@ -35,7 +35,7 @@ fn kept() -> &'static Mutex<Kept> {
     })
 }
 
-fn keep(level: log::Level, from: &str, text: String) {
+pub(crate) fn keep(level: log::Level, from: &str, text: String) {
     let mut kept = kept().lock().unwrap_or_else(|p| p.into_inner());
     let number = kept.next;
     kept.next += 1;
@@ -58,6 +58,12 @@ pub fn lines(after: Option<u64>) -> Vec<Line> {
         .filter(|line| after.is_none_or(|after| line.number > after))
         .cloned()
         .collect()
+}
+
+/// The number the last line logged had, if any has been.
+pub fn last_number() -> Option<u64> {
+    let kept = kept().lock().unwrap_or_else(|p| p.into_inner());
+    kept.next.checked_sub(1)
 }
 
 /// Forgets the lines kept. Their numbers go on from where they were.

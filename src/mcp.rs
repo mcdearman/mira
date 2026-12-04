@@ -496,8 +496,10 @@ fn shrink(frame: image::DynamicImage, width: u32) -> Result<Vec<u8>, String> {
 /// a signal changing, a pause) as an MCP notification: a log message, at the level of error
 /// for a failure and of information for the rest.
 pub fn notification(event: &Value) -> String {
-    let level = match event.field("event") {
-        Some(Value::Text(kind)) if kind == "failure" => "error",
+    let level = match (event.field("event"), event.field("level")) {
+        (Some(Value::Text(kind)), _) if kind == "failure" || kind == "script_problem" => "error",
+        (Some(Value::Text(kind)), Some(Value::Text(level))) if kind == "log" && level == "error" => "error",
+        (Some(Value::Text(kind)), _) if kind == "log" || kind == "log_skipped" => "warning",
         _ => "info",
     };
     json::to_line(&map(vec![
@@ -505,6 +507,32 @@ pub fn notification(event: &Value) -> String {
         ("method", text("notifications/message")),
         ("params", map(vec![("level", text(level)), ("logger", text("mira")), ("data", event.clone())])),
     ]))
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    /// Each event is told at the level it deserves: failures, script problems and errors
+    /// logged as errors, warnings logged as warnings, the rest as information.
+    #[test]
+    fn events_are_told_at_their_levels() {
+        let level = |fields: Vec<(&str, &str)>| {
+            let event = map(fields.into_iter().map(|(key, value)| (key, text(value))).collect());
+            let told = json::parse(&notification(&event)).unwrap();
+            match told.get_path("params.level") {
+                Some(Value::Text(level)) => level.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(level(vec![("event", "failure")]), "error");
+        assert_eq!(level(vec![("event", "script_problem")]), "error");
+        assert_eq!(level(vec![("event", "log"), ("level", "error")]), "error");
+        assert_eq!(level(vec![("event", "log"), ("level", "warn")]), "warning");
+        assert_eq!(level(vec![("event", "log_skipped")]), "warning");
+        assert_eq!(level(vec![("event", "plugin_reloaded")]), "info");
+        assert_eq!(level(vec![("event", "signal")]), "info");
+    }
 }
 
 /// Standard base64, for sending an image as text.

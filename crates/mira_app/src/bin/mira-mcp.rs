@@ -10,18 +10,65 @@
 //! The game is found at `--at address`, else at `MIRA_DEBUG`, else at 127.0.0.1:7878. It
 //! doesn't have to be running when this starts: each tool call connects afresh, and says so
 //! if nothing answers. See `docs/MCP.md`.
+//!
+//! What happens in the game (a failure, a signal changing, a warning logged, a script that
+//! won't build) is told on standard output as it happens, as log messages, once the client has
+//! begun: a connection that watches the game is kept open beside the calls, and made again
+//! whenever the game is started again.
 
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpStream,
     path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
 use mira::{
-    mcp::{handle_message, Game},
+    mcp::{handle_message, notification, Game},
     reflect::{json, Value},
 };
+
+/// Standard output, shared by the answers and the news: each line written whole.
+type Out = Arc<Mutex<std::io::Stdout>>;
+
+/// Writes one line of the protocol, whole; false once it can't be written.
+fn say(out: &Out, line: &str) -> bool {
+    let mut out = out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
+}
+
+/// Watches the game at `address`, telling what happens on `out` once `begun`, and watching
+/// it again whenever it is started again, until `out` can't be written.
+fn watch(address: String, out: Out, begun: Arc<AtomicBool>) {
+    loop {
+        if let Ok(mut stream) = TcpStream::connect(&address) {
+            let asked = stream.write_all(b"{\"cmd\": \"watch\"}\n").is_ok();
+            let mut lines = BufReader::new(stream);
+            let mut line = String::new();
+            while asked {
+                line.clear();
+                match lines.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let Ok(event) = json::parse(line.trim()) else { continue };
+                // The answer to asking is not news; nor is anything said before the client
+                // has begun.
+                if event.field("event").is_none() || !begun.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if !say(&out, &notification(&event)) {
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
 
 struct Remote {
     address: String,
@@ -180,11 +227,16 @@ fn main() {
             address = args.next().unwrap_or(address);
         }
     }
+    let out: Out = Arc::new(Mutex::new(std::io::stdout()));
+    let begun = Arc::new(AtomicBool::new(false));
+    {
+        let (address, out, begun) = (address.clone(), out.clone(), begun.clone());
+        std::thread::spawn(move || watch(address, out, begun));
+    }
     let mut game = Remote {
         address,
         child: None,
     };
-    let mut out = std::io::stdout().lock();
     let mut input = std::io::stdin().lock();
     let mut bytes = Vec::new();
     loop {
@@ -198,14 +250,16 @@ fn main() {
         if line.trim().is_empty() {
             continue;
         }
+        let starting = json::parse(line.trim()).is_ok_and(|message| message.field("method") == Some(&Value::Text("initialize".into())));
         if let Some(answer) = handle_message(line.trim(), &mut game) {
             // Standard output carries the protocol and nothing else.
-            if writeln!(out, "{answer}")
-                .and_then(|()| out.flush())
-                .is_err()
-            {
+            if !say(&out, &answer) {
                 break;
             }
+        }
+        // News once the client knows who it is talking to.
+        if starting {
+            begun.store(true, Ordering::SeqCst);
         }
     }
 }

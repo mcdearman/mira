@@ -171,8 +171,13 @@ answered at the start of a frame, whether or not the game is paused.
 
 A client can also ask to be told what happens instead of asking over and over. After
 `{"cmd": "watch"}` the game sends that connection a line whenever a system fails (with its
-stack), a signal changes value, or the game pauses or resumes; requests on the same connection
-are still answered, in among the news. `{"cmd": "watch", "on": false}` stops it.
+stack), a signal changes value, or the game pauses or resumes; whenever a warning or an
+error is logged (`log`, with `level`, `from`, `text`; more than 64 at once are told as
+`log_skipped` with how many); whenever a plugin is loaded, reloaded or let go
+(`plugin_loaded`, `plugin_reloaded` with how many times, `plugin_unloaded`); and whenever a
+script stops building or loading (`script_problem`, with what the compiler said) or does
+again (`script_fixed`). Requests on the same connection are still answered, in among the
+news. `{"cmd": "watch", "on": false}` stops it.
 `mira-debug events` prints them as they come:
 
 ```text
