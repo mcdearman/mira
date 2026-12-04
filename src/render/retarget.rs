@@ -9,9 +9,10 @@
 //! length.
 //!
 //! Names are matched without their case, without anything up to a `:` (`mixamorig:Hips` is
-//! `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`).
+//! `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`). A name with
+//! no letter or digit at all matches nothing.
 
-use glam::Mat4;
+use glam::{Mat4, Quat};
 
 use super::animation::{AnimationClip, Channel, Property, Skeleton};
 
@@ -20,12 +21,12 @@ use super::animation::{AnimationClip, Channel, Property, Skeleton};
 const MOST_KEYS: usize = 1024;
 /// Bones times keys, at most, worked through for one clip: a file with very many of each is
 /// sampled more sparsely rather than holding the game up.
-const MOST_WORK: usize = 4_000_000;
+pub(crate) const MOST_WORK: usize = 4_000_000;
 
 /// A bone's name as it is matched: see the module.
 pub fn bone_key(name: &str) -> String {
     let name = name.rsplit(':').next().unwrap_or(name);
-    let key: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    let key: String = name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     match key.strip_prefix("mixamorig") {
         Some(rest) if !rest.is_empty() => rest.to_owned(),
         _ => key,
@@ -36,55 +37,64 @@ impl AnimationClip {
     /// This clip, made for the skeleton `from`, as it plays on `to`. Bones of `to` with no
     /// bone of the same name in `from` are left as they rest. See the module.
     pub fn retargeted(&self, from: &Skeleton, to: &Skeleton) -> AnimationClip {
+        let mut work = MOST_WORK;
+        self.retargeted_within(from, to, &mut work).unwrap_or_else(|| AnimationClip { name: self.name.clone(), duration: self.duration, channels: Vec::new() })
+    }
+
+    /// As [`retargeted`](Self::retargeted), doing at most `work` (bones times keys, taken off
+    /// it): sampled more sparsely to keep within it, and not at all (`None`) if that would be
+    /// fewer than two keys.
+    pub(crate) fn retargeted_within(&self, from: &Skeleton, to: &Skeleton, work: &mut usize) -> Option<AnimationClip> {
         let mut keys = std::collections::HashMap::new();
         for (node, name) in from.names.iter().enumerate() {
-            keys.entry(bone_key(name)).or_insert(node);
+            let key = bone_key(name);
+            if !key.is_empty() {
+                keys.entry(key).or_insert(node);
+            }
         }
         // Each bone of `to` and the bone of `from` it follows.
-        let source: Vec<Option<usize>> = to.names.iter().map(|name| keys.get(&bone_key(name)).copied().filter(|_| !name.is_empty())).collect();
+        let source: Vec<Option<usize>> = to.names.iter().map(|name| keys.get(&bone_key(name)).copied()).collect();
         let count = from.names.len().min(from.parents.len()).min(from.rest.len());
-        let animated = |node: usize| self.channels.iter().any(|channel| channel.node == node);
-        // Those of `from` the clip turns or moves, with any above.
-        let moved: Vec<bool> = (0..count)
-            .map(|node| {
-                let mut at = Some(node);
-                for _ in 0..=count {
-                    match at {
-                        Some(bone) if animated(bone) => return true,
-                        Some(bone) => at = from.parents.get(bone).copied().flatten(),
-                        None => return false,
-                    }
-                }
-                false
-            })
-            .collect();
-        let follows = |node: usize| source.get(node).copied().flatten().filter(|&from| moved.get(from).copied().unwrap_or(false));
-        let turned: Vec<usize> = (0..to.names.len().min(to.rest.len())).filter(|&node| follows(node).is_some()).collect();
-        // The hips: the highest bone the clip moves from place to place that `to` has.
-        let depth = |skeleton: &Skeleton, mut node: usize| {
-            let mut depth = 0;
-            while let Some(parent) = skeleton.parents.get(node).copied().flatten() {
-                node = parent;
-                depth += 1;
-                if depth > skeleton.parents.len() {
-                    break;
-                }
+        // Which bones of `from` the clip turns or moves, and moves from place to place.
+        let (mut animated, mut translated) = (vec![false; count], vec![false; count]);
+        for channel in &self.channels {
+            if channel.node < count {
+                animated[channel.node] = true;
+                translated[channel.node] |= channel.property == Property::Translation;
             }
-            depth
-        };
-        let hips = turned
-            .iter()
-            .copied()
-            .filter(|&node| follows(node).is_some_and(|from| self.channels.iter().any(|c| c.node == from && c.property == Property::Translation)))
-            .min_by_key(|&node| depth(to, node));
-        if turned.is_empty() {
-            return AnimationClip { name: self.name.clone(), duration: self.duration, channels: Vec::new() };
         }
+        // Those it moves, with any above: parents first, down through `order`.
+        let mut moved = vec![false; count];
+        for &node in from.order.iter().filter(|&&node| node < count) {
+            let above = from.parents.get(node).copied().flatten().is_some_and(|parent| moved.get(parent).copied().unwrap_or(false));
+            moved[node] = animated[node] || above;
+        }
+        let follows = |node: usize| source.get(node).copied().flatten().filter(|&from| moved.get(from).copied().unwrap_or(false));
+        let bones = to.names.len().min(to.rest.len()).min(to.parents.len());
+        let turned: Vec<usize> = (0..bones).filter(|&node| follows(node).is_some()).collect();
+        if turned.is_empty() {
+            return Some(AnimationClip { name: self.name.clone(), duration: self.duration, channels: Vec::new() });
+        }
+        // The hips: the highest bone the clip moves from place to place that `to` has.
+        let mut depth = vec![0_usize; bones];
+        for &node in to.order.iter().filter(|&&node| node < bones) {
+            depth[node] = to.parents.get(node).copied().flatten().and_then(|parent| depth.get(parent)).map_or(0, |above| above + 1);
+        }
+        let hips = turned.iter().copied().filter(|&node| follows(node).is_some_and(|from| translated[from])).min_by_key(|&node| depth[node]);
 
-        let times = self.key_times(count + to.names.len());
+        // As many keys as the work left allows.
+        let size = count + to.names.len();
+        let most = MOST_KEYS.min(MOST_WORK.min(*work) / size.max(1));
+        if most < 2 {
+            *work = 0;
+            return None;
+        }
+        let times = self.key_times(most);
+        *work = work.saturating_sub(times.len() * size);
         let from_rest = from.globals(&from.rest);
         let to_rest = to.globals(&to.rest);
-        let rotation = |m: &Mat4| m.to_scale_rotation_translation().1;
+        // A bone scaled to nothing has no turn of its own: it is taken as unturned.
+        let rotation = |m: &Mat4| Some(m.to_scale_rotation_translation().1).filter(|r| r.is_finite()).unwrap_or(Quat::IDENTITY);
         let position = |m: &Mat4| m.w_axis.truncate();
         // How much bigger `to` is, by how high the hips rest.
         let scale = hips
@@ -110,17 +120,25 @@ impl AnimationClip {
                 let mut local = rest;
                 if let Some(bone) = follows(node) {
                     let want = rotation(&now[bone]) * rotation(&from_rest[bone]).inverse() * rotation(&to_rest[node]);
-                    local.1 = (rotation(&parent).inverse() * want).normalize();
+                    let turn = (rotation(&parent).inverse() * want).normalize();
+                    if turn.is_finite() {
+                        local.1 = turn;
+                    }
                     if Some(node) == hips {
                         let at = position(&to_rest[node]) + (position(&now[bone]) - position(&from_rest[bone])) * scale;
                         let inverse = parent.inverse();
-                        if inverse.is_finite() {
-                            local.0 = inverse.transform_point3(at);
+                        let at = inverse.transform_point3(at);
+                        if inverse.is_finite() && at.is_finite() {
+                            local.0 = at;
                         }
                     }
                 }
-                placed[node] = local;
-                globals[node] = parent * Mat4::from_scale_rotation_translation(local.2, local.1, local.0);
+                if let Some(slot) = placed.get_mut(node) {
+                    *slot = local;
+                }
+                if let Some(slot) = globals.get_mut(node) {
+                    *slot = parent * Mat4::from_scale_rotation_translation(local.2, local.1, local.0);
+                }
             }
             for (values, &node) in values.iter_mut().zip(&turned) {
                 values.push(placed[node].1.to_array());
@@ -130,22 +148,24 @@ impl AnimationClip {
                 travel.push([t.x, t.y, t.z, 0.0]);
             }
         }
+        // A clip that only steps from pose to pose still does.
+        let step = !self.channels.is_empty() && self.channels.iter().all(|channel| channel.step);
         let mut channels: Vec<Channel> = turned
             .iter()
             .zip(values)
-            .map(|(&node, values)| Channel { node, property: Property::Rotation, times: times.clone(), values, step: false })
+            .map(|(&node, values)| Channel { node, property: Property::Rotation, times: times.clone(), values, step })
             .collect();
         if let Some(hips) = hips {
-            channels.push(Channel { node: hips, property: Property::Translation, times: times.clone(), values: travel, step: false });
+            channels.push(Channel { node: hips, property: Property::Translation, times: times.clone(), values: travel, step });
         }
-        AnimationClip { name: self.name.clone(), duration: self.duration, channels }
+        Some(AnimationClip { name: self.name.clone(), duration: self.duration, channels })
     }
 
-    /// When to sample the clip, retargeting it to `bones` bones: at every key it has (within
-    /// bounds), or evenly if that is too many.
-    fn key_times(&self, bones: usize) -> Vec<f32> {
+    /// When to sample the clip: at every key it has (within bounds), or evenly at `most` if
+    /// that is too many.
+    fn key_times(&self, most: usize) -> Vec<f32> {
         let duration = if self.duration.is_finite() { self.duration.max(0.0) } else { 0.0 };
-        let most = MOST_KEYS.min(MOST_WORK / bones.max(1)).max(2);
+        let most = most.max(2);
         let mut times: Vec<f32> = self.channels.iter().flat_map(|channel| channel.times.iter().copied()).filter(|t| t.is_finite() && (0.0..=duration).contains(t)).collect();
         times.sort_by(f32::total_cmp);
         times.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
@@ -153,10 +173,13 @@ impl AnimationClip {
             let last = (most - 1) as f32;
             times = (0..most).map(|i| duration * i as f32 / last).collect();
         }
-        // Just short of the end, which the clip would read as its start again.
-        if let Some(end) = times.last_mut() {
-            if *end >= duration && duration > 0.0 {
-                *end = duration * (1.0 - 1e-5);
+        // Just short of the end, which the clip would read as its start again; a key already
+        // there or after is not kept, so they stay in order.
+        if duration > 0.0 && times.last().is_some_and(|&end| end >= duration) {
+            let end = duration * (1.0 - 1e-5);
+            times.pop();
+            if times.last().is_none_or(|&before| before < end) {
+                times.push(end);
             }
         }
         times
@@ -346,5 +369,117 @@ mod tests {
                 assert!(a.abs_diff_eq(*b, 1e-2), "at {time}: {a} and {b}");
             }
         }
+    }
+
+    fn finite(clip: &AnimationClip) -> bool {
+        clip.channels.iter().all(|channel| channel.values.iter().flatten().all(|v| v.is_finite()) && channel.times.iter().all(|t| t.is_finite()))
+    }
+
+    /// A bone scaled to nothing (resting so, in either rig, or keyed so for a moment, as a
+    /// prop is hidden) turns no bone's rotation to no number.
+    #[test]
+    fn a_bone_scaled_to_nothing_leaves_every_turn_a_number() {
+        let rig = |spine: Vec3| {
+            let mut rig = mixamo();
+            rig.rest[1].2 = spine;
+            rig
+        };
+        assert!(finite(&bend().retargeted(&rig(Vec3::ONE), &rig(Vec3::ZERO))));
+        assert!(finite(&bend().retargeted(&rig(Vec3::ZERO), &rig(Vec3::ONE))));
+        let mut hidden = bend();
+        hidden.channels.push(Channel { node: 1, property: Property::Scale, times: vec![0.0, 0.5, 1.0], values: vec![[1.0; 4], [0.0; 4], [1.0; 4]], step: false });
+        let played = hidden.retargeted(&mixamo(), &blender());
+        assert!(finite(&played) && !played.channels.is_empty());
+    }
+
+    /// Names in any script are matched as they are spelt; a name of no letters or digits
+    /// (none at all, say) matches nothing, not every other such name.
+    #[test]
+    fn names_of_no_letters_match_nothing() {
+        assert_eq!(bone_key("左腕"), "左腕");
+        assert_eq!(bone_key("Épaule_G"), "épauleg");
+        let still = (Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+        let from = skeleton(&["", "Hips", "--"], &[None, Some(0), Some(1)], &[still; 3]);
+        let to = skeleton(&["センター", "上半身", "__", ""], &[None, Some(0), Some(1), Some(2)], &[still; 4]);
+        let clip = AnimationClip {
+            name: "Turn".into(),
+            duration: 1.0,
+            channels: vec![
+                channel(0, Property::Rotation, vec![Quat::IDENTITY.to_array(), Quat::from_rotation_y(1.0).to_array()]),
+                channel(2, Property::Rotation, vec![Quat::IDENTITY.to_array(), Quat::from_rotation_y(1.0).to_array()]),
+            ],
+        };
+        assert!(clip.retargeted(&from, &to).channels.is_empty());
+        // The same names in both rigs, in any script, are matched.
+        let rig = skeleton(&["センター", "左腕"], &[None, Some(0)], &[still; 2]);
+        assert_eq!(clip.retargeted(&rig, &rig).channels.len(), 2);
+    }
+
+    /// A clip that steps from pose to pose steps still, rather than being smoothed between.
+    #[test]
+    fn a_clip_that_steps_still_steps() {
+        let mut clip = bend();
+        clip.channels.truncate(1);
+        clip.channels[0] = Channel {
+            node: 1,
+            property: Property::Rotation,
+            times: vec![0.0, 0.5, 1.0],
+            values: vec![Quat::IDENTITY.to_array(), Quat::from_rotation_z(1.0).to_array(), Quat::from_rotation_z(1.0).to_array()],
+            step: true,
+        };
+        let rig = mixamo();
+        let played = clip.retargeted(&rig, &rig);
+        for time in [0.25, 0.75] {
+            let (theirs, ours) = (globals_at(&clip, &rig, time), globals_at(&played, &rig, time));
+            assert!(turn(&theirs[1]).angle_between(turn(&ours[1])) < 1e-3, "at {time}");
+        }
+    }
+
+    /// Keys stay in order, the last moved just short of the end or let go if one is there.
+    #[test]
+    fn keys_stay_in_order() {
+        let mut clip = bend();
+        clip.duration = 1000.0;
+        clip.channels.truncate(1);
+        clip.channels[0].times = vec![0.0, 999.995, 1000.0];
+        clip.channels[0].values = vec![Quat::IDENTITY.to_array(); 3];
+        let played = clip.retargeted(&mixamo(), &mixamo());
+        for channel in &played.channels {
+            assert!(channel.times.windows(2).all(|pair| pair[0] < pair[1]), "{:?}", channel.times);
+            assert!(channel.times.iter().all(|&t| t < 1000.0));
+            assert_eq!(channel.times.len(), channel.values.len());
+        }
+    }
+
+    /// A long chain of bones with very many channels on its last costs about as much as
+    /// reading it: which bones move is worked out once, from the top down.
+    #[test]
+    fn a_long_chain_with_many_channels_costs_little() {
+        let n = 6000;
+        let names: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let parents: Vec<Option<usize>> = (0..n).map(|i: usize| i.checked_sub(1)).collect();
+        let chain = skeleton(&names, &parents, &vec![(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE); n]);
+        let leaf = Channel { node: n - 1, property: Property::Rotation, times: vec![0.0], values: vec![Quat::IDENTITY.to_array()], step: false };
+        let clip = AnimationClip { name: "Many".into(), duration: 1.0, channels: vec![leaf; n] };
+        let started = std::time::Instant::now();
+        let played = clip.retargeted(&chain, &mixamo());
+        assert!(played.channels.is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+    }
+
+    /// The work a clip may take is taken off what is left, and a clip with too little left
+    /// for two keys is not made.
+    #[test]
+    fn work_is_taken_off_what_is_left() {
+        let (from, to) = (mixamo(), blender());
+        let size = from.names.len() + to.names.len();
+        let mut work = size * 10;
+        let played = bend().retargeted_within(&from, &to, &mut work).unwrap();
+        assert!(played.channels.iter().all(|channel| channel.times.len() <= 10));
+        assert!(work < size * 10);
+        let mut little = size;
+        assert!(bend().retargeted_within(&from, &to, &mut little).is_none());
+        assert_eq!(little, 0);
     }
 }

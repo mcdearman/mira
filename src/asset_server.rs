@@ -914,7 +914,19 @@ impl AssetServer {
         if let Some(made) = self.retargeted.get(&key).filter(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other)) {
             return Some(made.clips.clone());
         }
-        let clips: Vec<Arc<AnimationClip>> = other.clips.iter().map(|clip| Arc::new(clip.retargeted(&other.nodes, &skeleton))).collect();
+        // Within a bound for the whole file, however many clips it has: those past it are
+        // not played.
+        let mut work = MOST_RETARGET_WORK;
+        let mut clips: Vec<Arc<AnimationClip>> = Vec::new();
+        for clip in &other.clips {
+            match clip.retargeted_within(&other.nodes, &skeleton, &mut work) {
+                Some(made) => clips.push(Arc::new(made)),
+                None => {
+                    log::warn!("{from} has more animation than is made for {to}: its clips from `{}` on are not played", clip.name);
+                    break;
+                }
+            }
+        }
         self.retargeted.insert(key, Retargeted { skeleton, from: other, clips: clips.clone() });
         Some(clips)
     }
@@ -1068,7 +1080,19 @@ struct Retargeted {
 }
 
 /// The most files of animations a model plays from.
-const MOST_ANIMATION_FILES: usize = 64;
+const MOST_ANIMATION_FILES: usize = 16;
+/// Bones times keys, at most, worked through making one file's clips for one skeleton.
+const MOST_RETARGET_WORK: usize = 4 * crate::render::retarget::MOST_WORK;
+
+/// A file's name as it is read: without what follows a `?` or `#`, nor any `./` before it,
+/// and with `/` between folders. Two names for one file are one.
+fn file_name(name: &str) -> String {
+    let mut name = file_part(name).replace('\\', "/");
+    while let Some(rest) = name.strip_prefix("./") {
+        name = rest.to_owned();
+    }
+    name
+}
 
 /// On an entity with a [`Model`]: which file's parts are under it now, and whose clips.
 pub struct ModelShown(String, Vec<String>);
@@ -1098,9 +1122,13 @@ pub(crate) fn show_models(world: &mut World) {
         .iter()
         .map(|(entity, model, shown)| {
             let mut animations: Vec<String> = Vec::new();
-            for file in model.animations.iter().filter(|file| !file.is_empty() && **file != model.name) {
-                if !animations.contains(file) && animations.len() < MOST_ANIMATION_FILES {
-                    animations.push(file.clone());
+            let own = file_name(&model.name);
+            for file in model.animations.iter().map(|file| file_name(file)) {
+                if animations.len() >= MOST_ANIMATION_FILES {
+                    break;
+                }
+                if !file.is_empty() && file != own && !animations.contains(&file) {
+                    animations.push(file);
                 }
             }
             let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations)
@@ -1385,7 +1413,12 @@ mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<Image>>()
             .add_systems(crate::app::Stage::PreUpdate, (update_asset_server, show_models));
-        let citizen = || Model::new("citizen.glb").with_animations("boy1.glb").with_animations("nowhere.glb");
+        // One file, however it is spelt, is read once; the model's own is not read again.
+        let citizen = || {
+            ["boy1.glb", "./boy1.glb", "boy1.glb?again", "boy1.glb#mesh0", "nowhere.glb", "./citizen.glb", "citizen.glb?2", ""]
+                .into_iter()
+                .fold(Model::new("citizen.glb"), Model::with_animations)
+        };
         let (one, two) = (app.world.spawn((Transform::IDENTITY, citizen())), app.world.spawn((Transform::IDENTITY, citizen())));
         let has = |app: &App, entity, clip: &str| app.world.get::<Animator>(entity).is_some_and(|animator| animator.clip(clip).is_some());
         for _ in 0..3000 {
@@ -1402,12 +1435,53 @@ mod tests {
             animator.clips[animator.clip("run").unwrap()].clone()
         };
         assert!(Arc::ptr_eq(&run(one), &run(two)), "made once, for both");
+        assert_eq!(app.world.get::<ModelShown>(one).unwrap().1, ["boy1.glb", "nowhere.glb"]);
+        let animator = app.world.get::<Animator>(one).unwrap();
+        assert_eq!(animator.clips.iter().filter(|clip| clip.name == "run").count(), 1, "the boy's clips once");
         let own = app.world.resource::<AssetServer>().model("citizen.glb").unwrap().skeleton.clone().unwrap();
         assert!(run(one).channels.iter().all(|channel| channel.node < own.names.len()));
         // Taken off the list, the clips go.
         app.world.get_mut::<Model>(one).unwrap().animations.clear();
         app.update();
         assert!(!has(&app, one, "run") && has(&app, one, "talk3"));
+    }
+
+    /// A file of very many long clips is made for a big skeleton within one bound of work,
+    /// however many clips it has: those past it are not played.
+    #[test]
+    fn a_file_of_very_many_clips_is_made_within_bounds() {
+        use crate::render::Skeleton;
+        let n = 1000;
+        let rig = Skeleton {
+            names: (0..n).map(|i| format!("b{i}")).collect(),
+            parents: (0..n).map(|i| (i > 0).then_some(0)).collect(),
+            rest: vec![(glam::Vec3::Y, glam::Quat::IDENTITY, glam::Vec3::ONE); n],
+            order: (0..n).collect(),
+            joints: Vec::new(),
+            inverse_bind: Vec::new(),
+        };
+        let rig = Arc::new(rig);
+        let times: Vec<f32> = (0..1024).map(|i| i as f32 / 1023.0).collect();
+        let long = AnimationClip {
+            name: "long".into(),
+            duration: 1.0,
+            channels: vec![crate::render::Channel {
+                node: 0,
+                property: crate::render::Property::Rotation,
+                times: times.clone(),
+                values: vec![glam::Quat::IDENTITY.to_array(); times.len()],
+                step: false,
+            }],
+        };
+        let mut server = AssetServer::new("game");
+        let model = GltfScene { skeleton: Some(rig.clone()), nodes: rig.clone(), ..Default::default() };
+        let moves = GltfScene { clips: (0..1000).map(|_| Arc::new(long.clone())).collect(), nodes: rig, ..Default::default() };
+        server.gltf.insert("rig.glb".into(), Arc::new(model));
+        server.gltf.insert("moves.glb".into(), Arc::new(moves));
+        let clips = server.retargeted("rig.glb", "moves.glb").unwrap();
+        let keys: usize = clips.iter().map(|clip| clip.channels.first().map_or(0, |channel| channel.times.len())).sum();
+        assert!(clips.len() < 1000 && !clips.is_empty(), "{} clips", clips.len());
+        assert!(keys * 2 * n <= MOST_RETARGET_WORK, "{keys} keys");
     }
 
     #[test]

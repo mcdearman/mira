@@ -55,6 +55,8 @@ pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
 pub use anim_graph::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition, BlendPoint};
 pub use animation::{AnimationClip, Animator, Palette, Playing, SkinWeights, Skeleton, Skinned};
 #[cfg(test)]
+pub(crate) use animation::{Channel, Property};
+#[cfg(test)]
 pub(crate) use animation::follow_playing;
 pub use gait::{Gait, Leg, Pattern};
 pub use reach::{Limb, Reach};
