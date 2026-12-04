@@ -58,10 +58,28 @@ so it is stopped by walls and carried by the ground as a player is; any other is
 itself and kept on the grid's ground. `arrived` says when it is there, `stuck` when there is
 no way, and `way()` gives the points still ahead.
 
+## Keeping out of each other's way
+
+Navigators keep out of each other's way, as a crowd does. Each is a circle on the ground,
+`radius` metres (0.3 unless set), and each frame:
+
+- one about to meet another within a second steers aside to its right, as people passing in
+  a corridor do, by as much as they would have touched;
+- one already against another is pushed apart from it;
+- one standing (with nowhere to go, or there) is gone round, and is not moved itself;
+- one making for where another stands already has arrived beside it, so two sent to one
+  place both get there rather than jostling for it for ever.
+
+A walker is never faster than its `speed`, whichever way it is steered, and never steered off
+the grid's ground. `avoids = false` walks it straight along its way, through the others, as
+before; a radius that is no number is none, and none is wider than 10 metres. Others are
+found by squares of the ground, so a crowd of hundreds costs little more than its neighbours.
+
 ## What it is and is not
 
 - One height to a cell: ground, slopes, stairs and floors seen from above. Not a bridge and
   the road under it at once, and nothing is walked under: a beam's top is the ground there.
 - Made when asked for. A level that changes makes it again, or sets the cells that changed.
-- Walkers do not keep out of each other's way.
+- Walkers keep out of each other's way by steering, not by planning: in a narrow corridor
+  two can still meet head on and have to sidle past.
 - Behaviour trees, to decide where to go, are not here yet.
