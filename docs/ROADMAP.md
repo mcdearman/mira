@@ -198,9 +198,12 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] Signal rules as text, and the text and the graph kept the same: a file saved changes
       the running rules, and a rule changed in the graph rewrites its line and no other
       (see [SIGNALS.md](SIGNALS.md#rules-as-text)). The first step toward the node editor below
+- [x] The node editor's ground: a Meadow script read as a tree that gives its text back to
+      the byte, with names for its definitions that outlast an edit (`meadowboot syntax
+      --json`, MeadowBoot pre.6), and edits spliced into the text (`plugin::syntax`)
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
-      either changes the other at once. For Meadow, whose tools must give a syntax tree
-      that loses nothing, types for the wires, and names for definitions that outlast an edit
+      either changes the other at once. Still to come: types for the wires (from Meadow),
+      and the boxes in the engine app
 - [ ] The rules' text beside their graph in the panel; where boxes sit kept with the text
 - [x] Events pushed, not polled, over the debug connection: failures, signal changes, pauses
       (`watch`, `mira-debug events`)
@@ -613,7 +616,7 @@ depends on resolution rather than scene size.
       are Meadow scripts (`examples/sound`, `sacred_sites`, `voxel_world`), each also in
       Haskell (`examples/haskell`); the editor's tests, the hosted game and the signal graph
       example play the Meadow sacred sites; CI runs the Meadow scripts on Linux, macOS and
-      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.5)
+      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.6)
 - [x] Scripts built by the engine itself, so that no shell is needed on any system: a game
       is a folder of scripts, built, loaded, and built again when one is saved
       (`mira-play <folder>`; see [PLUGINS.md](PLUGINS.md))
