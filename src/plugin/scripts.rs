@@ -179,24 +179,8 @@ pub fn build_haskell(name: &str, source: &Path, out: &Path) -> Result<PathBuf, S
 /// The script is made a package of its own under `out/meadow/<name>`, with the bindings
 /// beside it as the package it depends on, `Mira`, and MeadowBoot builds it.
 pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, String> {
-    let meadow = out.join("meadow");
-    let package = meadow.join(name);
-    let bindings = meadow.join("Mira");
-    for folder in [package.join("src"), bindings.join("src")] {
-        std::fs::create_dir_all(&folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
-    }
-    let _turn = Turn::take(&package.join("building"))?;
-    for (file, text) in MEADOW_BINDINGS {
-        written(&bindings.join(file), text)?;
-    }
-    // A package's name is a module's, so it begins with a capital, and has nothing in it but
-    // letters, digits and `_` (a file's name could have a quote or a line break, which would
-    // end up in Meadow.toml as more than a name).
-    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    let title: String = plain.chars().take(1).flat_map(char::to_uppercase).chain(plain.chars().skip(1)).collect();
-    written(&package.join("Meadow.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
     let text = std::fs::read_to_string(source).map_err(|err| format!("can't read {}: {err}", source.display()))?;
-    written(&package.join("src").join("Main.mw"), &text)?;
+    let (package, title, _turn) = meadow_package(name, &out.join("meadow"), &text)?;
 
     let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| PathBuf::from("meadowboot"), PathBuf::from);
     let began = std::time::SystemTime::now();
@@ -238,6 +222,35 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
     std::fs::copy(&made, &beside).map_err(|err| format!("can't copy {}: {err}", made.display()))?;
     std::fs::rename(&beside, &built).map_err(|err| format!("can't put {} in its place: {err}", built.display()))?;
     Ok(built)
+}
+
+/// Lays out the script `name`, whose text is `text`, as a package of its own under the
+/// folder `meadow` (`meadow/script_<name>`, its text as `src/Main.mw`), with the bindings
+/// beside it as the package it depends on, `Mira`: what MeadowBoot builds, or studies for
+/// types. Gives the package's folder, its name, and the turn at it, held until it is let go.
+pub(crate) fn meadow_package(name: &str, meadow: &Path, text: &str) -> Result<(PathBuf, String, impl Drop), String> {
+    // A package's name is a module's, so it begins with a capital, and has nothing in it but
+    // letters, digits and `_` (a file's name could have a quote or a line break, which would
+    // end up in Meadow.toml as more than a name).
+    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    // A script called `mira` is not the bindings: Meadow would take it for the package it
+    // depends on.
+    let own = if plain.eq_ignore_ascii_case("mira") { format!("{plain}_script") } else { plain };
+    // Its folder is always `script_` and letters, digits and `_`: never the bindings' (on
+    // Windows `mira.` is `Mira`), a folder above (`..`), nor a name Windows keeps (`con`).
+    let package = meadow.join(format!("script_{own}"));
+    let bindings = meadow.join("Mira");
+    for folder in [package.join("src"), bindings.join("src")] {
+        std::fs::create_dir_all(&folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
+    }
+    let turn = Turn::take(&package.join("building"))?;
+    for (file, text) in MEADOW_BINDINGS {
+        written(&bindings.join(file), text)?;
+    }
+    let title: String = own.chars().take(1).flat_map(char::to_uppercase).chain(own.chars().skip(1)).collect();
+    written(&package.join("Meadow.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
+    written(&package.join("src").join("Main.mw"), text)?;
+    Ok((package, title, turn))
 }
 
 /// Builds a script by what it is written in, as its file says.

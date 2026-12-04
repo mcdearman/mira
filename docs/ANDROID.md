@@ -61,7 +61,7 @@ the script is built ahead of time, on a desktop or a runner, into a library the 
 carries, and the app loads it where it is.
 
 ```sh
-# MeadowBoot from Meadow's release (v0.4.0 on; mira uses meadowboot-v0.1.0-pre.6): its archive carries the phones' runtimes.
+# MeadowBoot from Meadow's release (v0.4.0 on; mira uses meadowboot-v0.1.0-pre.7): its archive carries the phones' runtimes.
 ANDROID_NDK_HOME=... MIRA_MEADOWBOOT=.../MeadowBoot \
     sh scripts/meadow-for.sh examples/retro_dunk/Dunk.mw aarch64-linux-android android/retro_dunk/libs/arm64-v8a
 CARGO_PROFILE_DEV_OPT_LEVEL=3 cargo apk build -p retro_dunk_android

@@ -537,11 +537,13 @@ struct ScriptRead {
     /// When its file had last changed as it was read (nothing, for a file that wasn't found);
     /// nothing while it hasn't been read.
     read: Option<Option<std::time::SystemTime>>,
+    /// The reading under way, and when it is given up.
     reading: Option<(std::sync::mpsc::Receiver<ScriptReading>, std::time::Instant)>,
 }
 
-/// A script read: its parts and any mistake found, or why it couldn't be read.
-type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>);
+/// A script read: its parts and any mistake found, or why it couldn't be read; and whether
+/// that is all (its outline comes first, and then again with its types).
+type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>, bool);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Status {
@@ -3150,14 +3152,17 @@ fun main () : Float = area 2.0
         editor.script_read.shown = Some(file.clone());
         let read = |editor: &mut Editor, want: usize| {
             let began = std::time::Instant::now();
-            while editor.script.parts().len() != want {
-                assert!(began.elapsed() < std::time::Duration::from_secs(60), "never read: {:?}", editor.script.parts());
+            // Until it has been studied for its types as well.
+            while editor.script.parts().len() != want || editor.script_read.reading.is_some() {
+                assert!(began.elapsed() < std::time::Duration::from_secs(90), "never read: {:?}", editor.script.parts());
                 editor.keep_script_read();
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
         read(&mut editor, 2);
         assert_eq!(editor.script.parts()[1].uses, ["value:area"]);
+        assert_eq!(editor.script.parts()[0].ty.as_deref(), Some("Float -> Float"), "studied for its types");
+        assert!(folder.join(".mira").join("types").join("script_shapes").join("src").join("Main.mw").exists());
         // Saved with one more: read again.
         std::fs::write(&file, "fun area (r : Float) : Float = r * r
 
@@ -3169,6 +3174,30 @@ fun main () : Float = twice (area 2.0)
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
         read(&mut editor, 3);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The study of a script's types has its own while, from when its outline came: a
+    /// reading near the end of its minute is not given up before its types can come.
+    #[test]
+    fn a_scripts_types_are_waited_for_from_when_its_outline_came() {
+        let file = std::env::temp_dir().join(format!("mira-script-late-{}", std::process::id())).join("Late.mw");
+        let mut editor = Editor::new(mira::app::App::new());
+        editor.script_read.shown = Some(file.clone());
+        // Read as it is (not there), so no other reading is begun.
+        editor.script_read.read = Some(None);
+        let (tell, heard) = std::sync::mpsc::channel();
+        editor.script_read.reading = Some((heard, std::time::Instant::now() + std::time::Duration::from_millis(50)));
+        tell.send((file.clone(), Ok((Vec::new(), None)), false)).unwrap();
+        assert!(editor.keep_script_read());
+        let (_, until) = editor.script_read.reading.as_ref().expect("still studying its types");
+        assert!(*until > std::time::Instant::now() + panels::LONGEST_STUDY - std::time::Duration::from_secs(5));
+        // Past where the outline's minute would have ended, the types still come.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!editor.keep_script_read());
+        assert!(editor.script_read.reading.is_some(), "given up");
+        tell.send((file, Ok((Vec::new(), Some("typed".into()))), true)).unwrap();
+        assert!(editor.keep_script_read());
+        assert!(editor.script_read.reading.is_none());
     }
 
     /// A script that isn't there (deleted, renamed) is told of once, and not read again and

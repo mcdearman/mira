@@ -221,7 +221,7 @@ pub fn read_text(name: &str, text: &str) -> Result<SyntaxTree, String> {
     syntax(std::process::Command::new(meadowboot()).args(["syntax", "--json", "--stdin", &length, name]), Some(text), name)
 }
 
-fn meadowboot() -> std::path::PathBuf {
+pub(crate) fn meadowboot() -> std::path::PathBuf {
     std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from)
 }
 
