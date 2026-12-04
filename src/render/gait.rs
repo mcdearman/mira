@@ -18,7 +18,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use super::{Animator, Skeleton};
 use crate::{
-    ecs::{Component, Query, Res},
+    ecs::{Component, Entity, Local, Query, Res},
     physics::PhysicsWorld,
     time::Time,
     transform::{GlobalTransform, Parent, Transform},
@@ -33,7 +33,8 @@ pub const TROT: [f32; 4] = [0.0, 0.5, 0.5, 0.0];
 pub const BIPED: [f32; 2] = [0.0, 0.5];
 
 /// How a set of legs moves at some speed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, crate::reflect::Reflect)]
+#[reflect(name = "mira.GaitPattern", default)]
 pub struct Pattern {
     /// Used from this speed (m/s) up, until a faster pattern takes over.
     pub from_speed: f32,
@@ -50,7 +51,27 @@ pub struct Pattern {
     pub cadence: f32,
 }
 
+/// What is left out of a pattern set from outside: a walk of two legs.
+impl Default for Pattern {
+    fn default() -> Self {
+        Self::new(0.0, 1.2, 0.6, &BIPED, 0.12)
+    }
+}
+
 impl Pattern {
+    /// This pattern with every value a number, and none beyond reason.
+    fn within_reason(&mut self) {
+        let within = |value: f32, least: f32, most: f32, otherwise: f32| if value.is_finite() { value.clamp(least, most) } else { otherwise };
+        self.from_speed = within(self.from_speed, 0.0, 1e4, 0.0);
+        self.stride = within(self.stride, 0.05, 100.0, 1.2);
+        self.duty = within(self.duty, 0.05, 0.95, 0.6);
+        self.lift = within(self.lift, 0.0, 10.0, 0.12);
+        self.cadence = within(self.cadence, 0.05, 100.0, 0.8);
+        for phase in &mut self.phases {
+            *phase = if phase.is_finite() { phase.rem_euclid(1.0) } else { 0.0 };
+        }
+    }
+
     pub fn new(from_speed: f32, stride: f32, duty: f32, phases: &[f32], lift: f32) -> Self {
         Self { from_speed, stride, duty, phases: phases.to_vec(), lift, cadence: 0.8 }
     }
@@ -58,8 +79,10 @@ impl Pattern {
 
 /// One leg: a two-bone chain `upper` → `lower` → `end` that inverse kinematics bends, and the
 /// node at its tip that touches the ground (the end and everything under it keep their angle).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, crate::reflect::Reflect)]
+#[reflect(name = "mira.Leg", default)]
 pub struct Leg {
+    /// The bones, by their places in the skeleton (`mira.Animator` lists their names).
     pub upper: usize,
     pub lower: usize,
     pub end: usize,
@@ -69,14 +92,28 @@ pub struct Leg {
     pub curl: f32,
     /// Moves the point the middle joint bends toward (model space, from where the clip puts it).
     pub pole: Vec3,
-    /// Where the tip sits in the rest pose, in model space.
+    /// Where the tip sits in the rest pose, in model space: worked out from the skeleton as
+    /// the leg is first walked.
+    #[reflect(skip)]
     rest: Vec3,
+    #[reflect(skip)]
     foot: Vec3,
+    #[reflect(skip)]
     from: Vec3,
+    #[reflect(skip)]
     swing: f32,
+    #[reflect(skip)]
     planted: bool,
+    #[reflect(skip)]
     ready: bool,
+    #[reflect(skip)]
     bend: f32,
+}
+
+impl Default for Leg {
+    fn default() -> Self {
+        Self { upper: 0, lower: 0, end: 0, tip: 0, curl: 0.0, pole: Vec3::ZERO, rest: Vec3::ZERO, foot: Vec3::ZERO, from: Vec3::ZERO, swing: 0.0, planted: true, ready: false, bend: 0.0 }
+    }
 }
 
 impl Leg {
@@ -101,6 +138,10 @@ impl Leg {
         })
     }
 
+    fn bones(&self) -> [usize; 4] {
+        [self.upper, self.lower, self.end, self.tip]
+    }
+
     pub fn with_curl(mut self, curl: f32) -> Self {
         self.curl = curl;
         self
@@ -116,7 +157,10 @@ impl Leg {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Legs that step for themselves over the ground as the entity moves. Only the first 16 legs
+/// step; a gait naming bones the skeleton hasn't, or with no pattern, does nothing.
+#[derive(Clone, Debug, crate::reflect::Reflect)]
+#[reflect(name = "mira.Gait", default)]
 pub struct Gait {
     pub legs: Vec<Leg>,
     /// Slowest first; the fastest whose `from_speed` the entity exceeds is used.
@@ -138,13 +182,64 @@ pub struct Gait {
     /// steps it when the clip (or the body's motion) carries it too far. For characters whose
     /// clips already move their feet.
     pub follow_clip: bool,
+    #[reflect(skip)]
+    phase: f32,
+    #[reflect(skip)]
+    speed: f32,
+    #[reflect(skip)]
+    last: Option<Vec3>,
+    #[reflect(skip)]
+    body_offset: f32,
+    /// Whether the walk has been here before: a gait put in another's place (set from
+    /// outside) hasn't, and is given back where its feet were.
+    #[reflect(skip)]
+    kept: bool,
+}
+
+impl Component for Gait {}
+
+/// Where a gait is in its walk, kept by the system: a gait set again from outside (each frame
+/// by a script, or one value of it by an agent) is given back where it was, for the legs that
+/// name the same bones, rather than putting its feet back under the body.
+#[derive(Clone)]
+pub(super) struct Stride {
     phase: f32,
     speed: f32,
     last: Option<Vec3>,
     body_offset: f32,
+    legs: Vec<([usize; 4], Leg)>,
 }
 
-impl Component for Gait {}
+impl Stride {
+    fn of(gait: &Gait) -> Self {
+        Self {
+            phase: gait.phase,
+            speed: gait.speed,
+            last: gait.last,
+            body_offset: gait.body_offset,
+            legs: gait.legs.iter().take(MOST_LEGS).map(|leg| (leg.bones(), leg.clone())).collect(),
+        }
+    }
+
+    fn give_back(&self, gait: &mut Gait) {
+        (gait.phase, gait.speed, gait.last, gait.body_offset) = (self.phase, self.speed, self.last, self.body_offset);
+        for (leg, (bones, was)) in gait.legs.iter_mut().zip(&self.legs) {
+            if leg.bones() == *bones {
+                (leg.rest, leg.foot, leg.from, leg.swing, leg.planted, leg.ready, leg.bend) = (was.rest, was.foot, was.from, was.swing, was.planted, was.ready, was.bend);
+            }
+        }
+    }
+}
+
+/// What is left out of a gait set from outside is as one is made.
+impl Default for Gait {
+    fn default() -> Self {
+        Self::new(Pattern::default())
+    }
+}
+
+/// The most legs of one entity that step.
+pub const MOST_LEGS: usize = 16;
 
 impl Gait {
     pub fn new(pattern: Pattern) -> Self {
@@ -161,6 +256,7 @@ impl Gait {
             speed: 0.0,
             last: None,
             body_offset: 0.0,
+            kept: false,
         }
     }
 
@@ -217,6 +313,33 @@ impl Gait {
         }
     }
 
+    /// Whether it can walk on a skeleton of `bones` bones: every leg's bones, and the body's,
+    /// are there, and it has a pattern.
+    fn fits(&self, bones: usize) -> bool {
+        let legs = self.legs.iter().take(MOST_LEGS).all(|leg| [leg.upper, leg.lower, leg.end, leg.tip].iter().all(|&bone| bone < bones));
+        legs && self.body.is_none_or(|body| body < bones) && !self.patterns.is_empty()
+    }
+
+    /// Every value a number, and none beyond reason: set from outside (an agent, a script),
+    /// it may be anything.
+    fn within_reason(&mut self) {
+        let within = |value: f32, least: f32, most: f32, otherwise: f32| if value.is_finite() { value.clamp(least, most) } else { otherwise };
+        self.weight = within(self.weight, 0.0, 1.0, 0.0);
+        self.bob = within(self.bob, 0.0, 10.0, 0.25);
+        self.step_time = within(self.step_time, 0.05, 10.0, 0.3);
+        self.tolerance = within(self.tolerance, 0.0, 100.0, 0.25);
+        for pattern in &mut self.patterns {
+            pattern.within_reason();
+        }
+        self.patterns.sort_by(|a, b| a.from_speed.total_cmp(&b.from_speed));
+        for leg in &mut self.legs {
+            leg.curl = within(leg.curl, -10.0, 10.0, 0.0);
+            if !leg.pole.is_finite() {
+                leg.pole = Vec3::ZERO;
+            }
+        }
+    }
+
     fn pattern(&self) -> &Pattern {
         self.patterns.iter().rev().find(|p| self.speed >= p.from_speed).unwrap_or(&self.patterns[0])
     }
@@ -238,20 +361,33 @@ fn smooth(t: f32) -> f32 {
 pub(super) fn walk(
     time: Res<Time>,
     physics: Option<Res<PhysicsWorld>>,
-    mut walkers: Query<(&Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator)>,
+    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator)>,
+    mut strides: Local<std::collections::HashMap<Entity, Stride>>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.1);
     let physics = physics.as_deref();
-    for (transform, global, parent, mut gait, mut animator) in &mut walkers {
+    let mut seen = std::collections::HashMap::with_capacity(strides.len());
+    for (entity, transform, global, parent, mut gait, mut animator) in &mut walkers {
         let gait = &mut *gait;
-        if gait.legs.is_empty() {
+        let bones = animator.skeleton.rest.len();
+        if gait.legs.is_empty() || !gait.fits(bones) {
             continue;
+        }
+        gait.within_reason();
+        // Put in another's place: given back where it was.
+        if !std::mem::replace(&mut gait.kept, true) {
+            if let Some(stride) = strides.get(&entity) {
+                stride.give_back(gait);
+            }
         }
         if gait.weight <= 0.0 {
             // Off: forget the feet, so they start afresh from wherever the clip has them.
             gait.reset();
             continue;
         }
+        // Where each leg's tip rests, for legs walked for the first time (made from data, it
+        // isn't known until now).
+        let resting = gait.legs.iter().take(MOST_LEGS).any(|leg| !leg.ready).then(|| animator.skeleton.globals(&animator.skeleton.rest));
         // Where it is in the world: a horse between the shafts goes where its cart goes.
         let model = match (parent, global) {
             (Some(_), Some(global)) => global.0,
@@ -286,8 +422,11 @@ pub(super) fn walk(
         let clip = animator.globals();
         let start = gait.body_offset;
 
-        let count = gait.legs.len();
-        for (i, leg) in gait.legs.iter_mut().enumerate() {
+        let count = gait.legs.len().min(MOST_LEGS);
+        for (i, leg) in gait.legs.iter_mut().enumerate().take(MOST_LEGS) {
+            if let (false, Some(resting)) = (leg.ready, &resting) {
+                leg.rest = resting[leg.tip].w_axis.truncate();
+            }
             // Its resting place on the ground now, and where it would land from a swing.
             // Standing where the clip stands it (foot locking), or where the rest pose does.
             let rest = model.transform_point3(if gait.follow_clip { clip[leg.tip].w_axis.truncate() } else { leg.rest });
@@ -379,7 +518,7 @@ pub(super) fn walk(
 
         // Bend each leg to its foot.
         let sideways = Vec3::X;
-        for leg in &gait.legs {
+        for leg in gait.legs.iter().take(MOST_LEGS) {
             let curl = leg.bend;
             let g = animator.globals();
             let (end, tip) = (g[leg.end].w_axis.truncate(), g[leg.tip].w_axis.truncate());
@@ -395,7 +534,10 @@ pub(super) fn walk(
             }
         }
         animator.rebuild();
+        seen.insert(entity, Stride::of(gait));
     }
+    // Those of gaits gone are let go.
+    *strides = seen;
 }
 
 #[cfg(test)]
@@ -493,5 +635,131 @@ mod tests {
         for leg in 0..2 {
             assert!((toe(&world, leg).z - body.z).abs() < 0.8, "foot {leg} at {} with the body at {body}", toe(&world, leg));
         }
+    }
+
+    /// Runs the gait (and the clip under it) on `entity` for `frames` frames of a sixtieth,
+    /// walking it forward at `speed`.
+    fn walked(world: &mut World, entity: crate::ecs::Entity, frames: usize, speed: f32) {
+        let mut schedule = Schedule::default();
+        schedule.add_systems((|mut a: Query<&mut Animator>| {
+            for mut a in &mut a {
+                a.update(1.0 / 60.0);
+            }
+        }, walk));
+        schedule.initialize(world);
+        for _ in 0..frames {
+            world.get_mut::<Transform>(entity).unwrap().translation.z += speed / 60.0;
+            world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+            schedule.run(world);
+        }
+    }
+
+    /// A gait made from data, as a scene, an agent or a script gives it, walks as the one it
+    /// was saved from: its legs' resting places are worked out from the skeleton.
+    #[test]
+    fn a_gait_made_from_data_walks_as_one_made_in_code() {
+        use crate::reflect::Reflect;
+        let skeleton = walker();
+        let made = Gait::biped(&skeleton, "", "Toe0", Pattern::new(0.0, 1.2, 0.6, &BIPED, 0.1));
+        let read = Gait::from_value(&crate::reflect::json::parse(&crate::reflect::json::to_line(&made.to_value())).unwrap()).unwrap();
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        let a = world.spawn((Transform::IDENTITY, made, Animator::new(skeleton.clone(), Vec::new())));
+        let b = world.spawn((Transform::from_xyz(5.0, 0.0, 0.0), read, Animator::new(skeleton.clone(), Vec::new())));
+        walked(&mut world, a, 1, 0.0);
+        for _ in 0..90 {
+            for entity in [a, b] {
+                world.get_mut::<Transform>(entity).unwrap().translation.z += 1.2 / 60.0;
+            }
+            walked(&mut world, a, 1, 0.0);
+        }
+        let feet = |entity| world.get::<Gait>(entity).unwrap().legs.iter().map(Leg::foot).collect::<Vec<_>>();
+        for (here, there) in feet(a).into_iter().zip(feet(b)) {
+            assert!((there - here - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-3, "{here} and {there}");
+        }
+    }
+
+    /// A gait set from outside may name bones the skeleton hasn't, have no pattern, or say
+    /// what is no number: it walks nothing it can't, falls over on nothing, and the pose stays
+    /// numbers.
+    #[test]
+    fn a_gait_set_from_outside_walks_nothing_it_cannot() {
+        use crate::reflect::Reflect;
+        let skeleton = walker();
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        let mut wild = Vec::new();
+        wild.push(Gait::from_value(&crate::reflect::json::parse(r#"{"legs": [{"upper": 1, "lower": 2, "end": 3, "tip": 99}]}"#).unwrap()).unwrap());
+        wild.push(Gait::from_value(&crate::reflect::json::parse(r#"{"legs": [{"upper": 1, "lower": 2, "end": 3, "tip": 4}], "patterns": []}"#).unwrap()).unwrap());
+        wild.push(Gait::from_value(&crate::reflect::json::parse(r#"{"legs": [{"upper": 1, "lower": 2, "end": 3, "tip": 4}], "body": 99}"#).unwrap()).unwrap());
+        let mut numbers = Gait::biped(&skeleton, "", "Toe0", Pattern::new(f32::NAN, f32::INFINITY, f32::NAN, &[f32::NAN, f32::INFINITY], f32::NEG_INFINITY));
+        (numbers.weight, numbers.bob, numbers.step_time, numbers.tolerance) = (f32::NAN, f32::INFINITY, f32::NAN, f32::NEG_INFINITY);
+        numbers.legs[0].curl = f32::NAN;
+        numbers.legs[1].pole = Vec3::splat(f32::INFINITY);
+        wild.push(numbers);
+        let mut weighted = Gait::biped(&skeleton, "", "Toe0", Pattern::default());
+        weighted.weight = 1.0;
+        weighted.legs = vec![weighted.legs[0].clone(); 1000];
+        wild.push(weighted);
+        let entities: Vec<_> = wild.into_iter().map(|gait| world.spawn((Transform::IDENTITY, gait, Animator::new(skeleton.clone(), Vec::new())))).collect();
+        let started = std::time::Instant::now();
+        walked(&mut world, entities[0], 60, 1.2);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        for entity in entities {
+            let pose = &world.get::<Animator>(entity).unwrap().pose;
+            assert!(pose.iter().all(|(t, r, s)| t.is_finite() && r.is_finite() && s.is_finite()), "{pose:?}");
+        }
+    }
+
+    /// A gait set again by name every frame (a script fading its weight) walks as one left
+    /// alone: it steps, and a planted foot stays planted. And one value of it set by an agent
+    /// mid-stride moves no foot more than a frame of walking does.
+    #[test]
+    fn a_gait_set_again_walks_on_from_where_it_was() {
+        use crate::reflect::Reflect;
+        let skeleton = walker();
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        let gait = Gait::biped(&skeleton, "", "Toe0", Pattern::new(0.0, 1.2, 0.6, &BIPED, 0.1));
+        let entity = world.spawn((Transform::IDENTITY, gait, Animator::new(skeleton.clone(), Vec::new())));
+        let toe = |world: &World, leg: usize| {
+            let a = world.get::<Animator>(entity).unwrap();
+            let t = world.get::<Transform>(entity).unwrap().matrix();
+            let tip = world.get::<Gait>(entity).unwrap().legs[leg].tip;
+            t.transform_point3(a.globals()[tip].w_axis.truncate())
+        };
+        // One schedule throughout, as a game has: what the system keeps, it keeps.
+        let mut schedule = Schedule::default();
+        schedule.add_systems((|mut a: Query<&mut Animator>| {
+            for mut a in &mut a {
+                a.update(1.0 / 60.0);
+            }
+        }, walk));
+        schedule.initialize(&mut world);
+        let mut frame = |world: &mut World, speed: f32| {
+            world.get_mut::<Transform>(entity).unwrap().translation.z += speed / 60.0;
+            world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+            schedule.run(world);
+        };
+        for _ in 0..10 {
+            frame(&mut world, 0.0);
+        }
+        let (mut swings, mut slid, mut was): (usize, f32, Vec<(bool, Vec3)>) = (0, 0.0, Vec::new());
+        for _ in 0..180 {
+            let again = Gait::from_value(&world.get::<Gait>(entity).unwrap().to_value()).unwrap();
+            world.insert(entity, again);
+            frame(&mut world, 1.2);
+            let now: Vec<(bool, Vec3)> = (0..2).map(|leg| (world.get::<Gait>(entity).unwrap().legs[leg].is_planted(), toe(&world, leg))).collect();
+            for (leg, (planted, at)) in now.iter().enumerate() {
+                match was.get(leg) {
+                    Some((true, before)) if *planted => slid = slid.max(at.distance(*before)),
+                    Some((true, _)) => swings += 1,
+                    _ => {}
+                }
+            }
+            was = now;
+        }
+        assert!(swings >= 4, "{swings} steps");
+        assert!(slid < 0.01, "a planted foot slid {slid}");
     }
 }

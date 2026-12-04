@@ -194,7 +194,9 @@ game's state, change it, and control time and code. The means is the Model Conte
       sound sources and the listener, particle emitters, navigators
 - [x] Total knowledge, the animator: what clips a model can play and its bones, read by name
       (`mira.Animator`, never set), and limbs that reach saved and set (`mira.Reach`)
-- [ ] Total knowledge, the rest: gait, and the renderer's and physics' resources
+- [x] Total knowledge, gait: legs that step for themselves saved and set (`mira.Gait`,
+      `mira.Leg`, `mira.GaitPattern`), their resting places worked out from the skeleton
+- [ ] Total knowledge, the rest: the renderer's and physics' resources
 - [x] Signal rules as text, and the text and the graph kept the same: a file saved changes
       the running rules, and a rule changed in the graph rewrites its line and no other
       (see [SIGNALS.md](SIGNALS.md#rules-as-text)). The first step toward the node editor below
