@@ -168,14 +168,16 @@ impl InjectedInput {
     }
 
     /// The same with the finger numbered `finger`: two at once, on numbers of their own,
-    /// pinch and twist.
+    /// pinch and twist. The finger comes to `to` a frame before it is lifted, so that the last
+    /// of its way is seen with the fingers still down (a pinch is how far two fingers down
+    /// have moved).
     pub fn swipe_finger(&mut self, finger: u64, from: Vec2, to: Vec2, frames: u32) {
         let frames = frames.max(1);
         self.play(Played::TouchDown(finger, from));
-        for frame in 1..frames {
+        for frame in 1..=frames {
             self.play_after(frame, Played::TouchMove(finger, from.lerp(to, frame as f32 / frames as f32)));
         }
-        self.play_after(frames, Played::TouchUp(finger, to));
+        self.play_after(frames + 1, Played::TouchUp(finger, to));
     }
 
     /// Presses a key and lets it go `frames` frames later.

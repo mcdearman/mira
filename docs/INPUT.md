@@ -95,7 +95,8 @@ a game made for a phone. A test or an agent draws a finger across the screen wit
 `InjectedInput::swipe(from, to, frames)`, or from outside the game with
 `mira-debug input touch=[300,500] touch_to=[300,380] frames=3` (leave `touch_to` out for a tap);
 `touch2` and `touch2_to` are a second finger at the same time, to pinch or twist
-(`InjectedInput::swipe_finger` with a finger's own number).
+(`InjectedInput::swipe_finger` with a finger's own number). A finger played in comes to
+where it is drawn to a frame before it is lifted, so even a one-frame pinch is seen.
 
 ## Controllers
 

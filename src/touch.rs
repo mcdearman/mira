@@ -108,6 +108,10 @@ const MOUSE: u64 = u64::MAX;
 impl Touches {
     /// A finger went down.
     pub fn began(&mut self, id: u64, at: Vec2) {
+        // A place that is no number is nowhere on the screen.
+        if !at.is_finite() {
+            return;
+        }
         self.down.retain(|touch| touch.id != id);
         self.down.push(Touch { id, start: at, position: at, was: at, swiped: false });
     }
@@ -116,6 +120,9 @@ impl Touches {
     /// swiped, the way it has gone furthest.
     pub fn moved(&mut self, id: u64, to: Vec2) {
         let far = self.swipe_distance;
+        if !to.is_finite() {
+            return;
+        }
         let Some(touch) = self.down.iter_mut().find(|touch| touch.id == id) else { return };
         touch.position = to;
         let gone = to - touch.start;
@@ -439,6 +446,17 @@ mod tests {
         close.clear();
         close.moved(2, Vec2::new(0.0, 1.0));
         assert_eq!((close.pinch(), close.twist()), (1.0, 0.0));
+        // A place that is no number is nowhere: a finger isn't put there, nor moved there.
+        let mut odd = Touches::default();
+        odd.began(1, Vec2::new(0.0, 0.0));
+        odd.began(2, Vec2::new(f32::INFINITY, 0.0));
+        odd.began(3, Vec2::new(100.0, 0.0));
+        odd.clear();
+        odd.moved(3, Vec2::new(f32::NAN, 0.0));
+        odd.moved(1, Vec2::new(-100.0, 0.0));
+        assert_eq!(odd.iter().count(), 2);
+        assert!(odd.pinch().is_finite() && odd.pan().is_finite() && odd.twist().is_finite());
+        assert!((odd.pinch() - 2.0).abs() < 1e-5, "{}", odd.pinch());
         // One lifted: none of it.
         touches.ended(1, Vec2::new(160.0, 10.0));
         assert_eq!((touches.pinch(), touches.twist(), touches.pan()), (1.0, 0.0, Vec2::ZERO));

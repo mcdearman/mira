@@ -1989,6 +1989,15 @@ mod tests {
         assert!(zoom.contains(&1.0) && !zoom.contains(&-1.0), "{zoom:?}");
         assert_eq!(*zoom.last().unwrap(), 0.0, "lifted: still");
         assert!(refused(&mut app, "{'cmd': 'input', 'touch2': [1]}").contains("two numbers"));
+        // Over a single frame, as `frames` is unless it is said: the pinch is seen, not lost
+        // with the fingers' lifting.
+        ask(&mut app, "{'cmd': 'input', 'touch': [300, 500], 'touch_to': [200, 500], 'touch2': [400, 500], 'touch2_to': [500, 500]}");
+        let mut zoom = Vec::new();
+        for _ in 0..4 {
+            app.update();
+            zoom.push(app.world.resource::<Actions>().value("zoom"));
+        }
+        assert!(zoom.contains(&1.0), "{zoom:?}");
     }
 
     #[test]
