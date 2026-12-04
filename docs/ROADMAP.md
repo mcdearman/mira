@@ -476,7 +476,8 @@ dying in any order; the timer is right in every case because no code ever sets i
       with the hips' travel scaled (`Model.animations`); see [ANIMATION.md](ANIMATION.md)
 - [x] Animation: root motion that turns the character (`root_turn`), a walk around a bend
       going around it
-- [ ] Animation: retargeting by a map of bones
+- [x] Animation: retargeting by a map of bones, for rigs whose names differ more than in
+      spelling (`Model.bones`, `mira.BoneMatch`); see [ANIMATION.md](ANIMATION.md)
 - [ ] Physics: convex hulls, continuous collision, ragdolls; decide here whether to keep the
       custom solver or adopt Rapier
 - [x] Navigation: a grid of where there is standing, made from a level's colliders or a
