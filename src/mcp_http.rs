@@ -320,13 +320,15 @@ fn tell(mut stream: TcpStream, streams: &mpsc::Sender<Stream>) {
             self.0.store(true, Ordering::SeqCst);
         }
     }
-    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {EVENT_STREAM}\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n");
-    if stream.write_all(head.as_bytes()).and_then(|()| stream.flush()).is_err() {
-        return;
-    }
+    // Given to the game before the client is answered: a client that has its answer has a
+    // stream the game knows of, and is told of what happens from then on.
     let (told, news) = mpsc::sync_channel(MOST_WAITING_TOLD);
     let gone = Gone(Arc::new(AtomicBool::new(false)));
     if streams.send((told, gone.0.clone())).is_err() {
+        return;
+    }
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {EVENT_STREAM}\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n");
+    if stream.write_all(head.as_bytes()).and_then(|()| stream.flush()).is_err() {
         return;
     }
     let mut last_said = Instant::now();
@@ -869,8 +871,11 @@ mod tests {
         };
         wait_for(&mut app, "text/event-stream", &mut lines);
         // Once the stream is taken up, a change is told on it.
-        for _ in 0..5 {
+        let began = Instant::now();
+        while app.mcp.as_ref().unwrap().watching.is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(20), "the stream was never taken up");
             app.update();
+            std::thread::sleep(Duration::from_millis(2));
         }
         app.world.resource_mut::<Signals>().set("door.open", false);
         wait_for(&mut app, "door.open", &mut lines);
