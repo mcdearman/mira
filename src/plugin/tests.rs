@@ -1669,6 +1669,37 @@ fn build_haskell(workspace: &Workspace, step: &str) -> PathBuf {
     workspace.library("stepper")
 }
 
+/// A Haskell plugin with queries that take a component where it is (`maybeRead`) and only
+/// what was added since the system last ran (`added`): the entity at X 1 is tagged 7, the one
+/// at X 2 never; `look` writes each one's tag into Y, or -1 for none; `fresh` counts in Z each
+/// time it finds a tag added since it last ran.
+const HASKELL_MAYBE: &str = r#"
+{-# LANGUAGE ForeignFunctionInterface #-}
+module Maybes where
+
+import Control.Monad (when)
+import Data.Int (Int32)
+import Foreign (Ptr)
+import Foreign.C.Types (CInt (..))
+import Mira
+
+foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
+
+pluginMain :: Ptr () -> IO CInt
+pluginMain = plugin $ \app -> do
+  transform <- lookupComponent app "mira.Transform"
+  tags <- registerComponent app "hs.Tag" :: IO (Component Int32)
+  addSystem app "tagger" PreUpdate (readC transform <* without tags) $ \sys entity t ->
+    case translation t of
+      V3 x _ _ -> when (x == 1) $ insert sys entity tags 7
+  addSystem app "look" Update ((,) <$> write transform <*> maybeRead tags) $ \_ _ (place, tag) ->
+    modifyRef place $ \t -> case translation t of
+      V3 x _ z -> t {translation = V3 x (maybe (-1) fromIntegral tag) z}
+  addSystem app "fresh" Update (write transform <* added tags) $ \_ _ place ->
+    modifyRef place $ \t -> case translation t of
+      V3 x y z -> t {translation = V3 x y (z + 1)}
+"#;
+
 /// Makes sounds, plays one, gives one to an entity, and says what it found, as signals.
 const NOISY: &str = r#"
 static MiraComponent transform_c;
@@ -4023,3 +4054,29 @@ fn a_plugin_queries_what_may_be_there_and_what_is_new() {
     let new: Vec<f32> = entities.iter().map(|entity| scale(*entity).y - 1.0).collect();
     assert_eq!(new, [2.0, 2.0, 2.0, 0.0], "added or changed");
 }
+
+/// The Haskell bindings take a component where it is (`maybeRead`, a `Maybe`) and only what
+/// is new (`added`).
+#[test]
+fn a_haskell_plugin_queries_what_may_be_there_and_what_is_new() {
+    if !have_ghc() {
+        return;
+    }
+    let workspace = Workspace::new("hs-maybe");
+    let source = workspace.dir.join("Maybes.hs");
+    std::fs::write(&source, HASKELL_MAYBE).unwrap();
+    let output = haskell_build("maybes", &source, &workspace.dir);
+    assert!(output.status.success(), "building the Haskell plugin failed:
+{}", String::from_utf8_lossy(&output.stderr));
+    let mut app = app();
+    let tagged = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    let bare = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+    app.load_native_plugin(workspace.library("maybes")).unwrap();
+    for _ in 0..4 {
+        app.update();
+    }
+    let (tagged, bare) = (position(&app, tagged), position(&app, bare));
+    assert_eq!((tagged.y, bare.y), (7.0, -1.0), "a tag where there is one, and none");
+    assert_eq!((tagged.z, bare.z), (1.0, 0.0), "added once, and never");
+}
+

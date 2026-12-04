@@ -660,10 +660,12 @@ impl App {
     }
 }
 
+/// How many pointers the engine writes for one entity of a query: one for each term that
+/// gives one (a read or a write, of a component that must or may be there).
 fn pointer_count(terms: &[Term]) -> usize {
     terms
         .iter()
-        .filter(|t| matches!(t.0.access, sys::MIRA_READ | sys::MIRA_WRITE))
+        .filter(|t| matches!(t.0.access, sys::MIRA_READ | sys::MIRA_WRITE | sys::MIRA_MAYBE_READ | sys::MIRA_MAYBE_WRITE))
         .count()
 }
 
@@ -965,7 +967,7 @@ impl System {
     fn check<const N: usize>(&self) {
         assert!(
             N == self.pointers,
-            "this system has {} read/write terms, but {N} pointers were asked for",
+            "this system has {} pointer-giving terms (read, write, maybe read, maybe write), but {N} pointers were asked for",
             self.pointers
         );
     }
@@ -978,7 +980,7 @@ impl System {
         self.check::<N>();
         let mut entity = sys::MIRA_ENTITY_NONE;
         let mut pointers = [std::ptr::null_mut(); N];
-        // SAFETY: `pointers` has room for every read/write term (checked above).
+        // SAFETY: `pointers` has room for every pointer-giving term (checked above).
         let found = unsafe { (api().query_next)(self.raw, &mut entity, pointers.as_mut_ptr()) };
         (found != 0).then_some((Entity(entity), pointers))
     }
@@ -996,12 +998,12 @@ impl System {
     pub fn next_in<const N: usize>(&mut self, query: Query) -> Option<(Entity, [*mut c_void; N])> {
         assert!(
             N == query.pointers,
-            "this query has {} read/write terms",
+            "this query has {} pointer-giving terms (read, write, maybe read, maybe write)",
             query.pointers
         );
         let mut entity = sys::MIRA_ENTITY_NONE;
         let mut pointers = [std::ptr::null_mut(); N];
-        // SAFETY: `pointers` has room for every read/write term (checked above).
+        // SAFETY: `pointers` has room for every pointer-giving term (checked above).
         let found = unsafe {
             (api().query_next_in)(self.raw, query.index, &mut entity, pointers.as_mut_ptr())
         };
@@ -1016,7 +1018,7 @@ impl System {
     ) -> Option<[*mut c_void; N]> {
         assert!(
             N == query.pointers,
-            "this query has {} read/write terms",
+            "this query has {} pointer-giving terms (read, write, maybe read, maybe write)",
             query.pointers
         );
         let mut pointers = [std::ptr::null_mut(); N];
@@ -1505,4 +1507,20 @@ macro_rules! export_plugin {
             $crate::__unload()
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every term that gives a pointer is counted, so that the engine never writes more
+    /// pointers than a system's buffer has room for.
+    #[test]
+    fn every_term_that_gives_a_pointer_is_counted() {
+        let c = |id| Component::<u32> { id, _marker: PhantomData };
+        let terms = [c(1).read(), c(2).maybe_read(), c(3).maybe_write(), c(4).with(), c(5).without(), c(6).changed(), c(7).added(), c(8).write()];
+        assert_eq!(pointer_count(&terms), 4);
+        assert_eq!(pointer_count(&[c(1).maybe_write()]), 1);
+        assert_eq!(pointer_count(&[c(1).changed(), c(2).added()]), 0);
+    }
 }

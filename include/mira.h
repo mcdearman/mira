@@ -368,8 +368,9 @@ typedef struct MiraApi {
     float (*delta_seconds)(MiraSystem *system);    /* frame time, or the fixed timestep */
     double (*elapsed_seconds)(MiraSystem *system); /* since the app started */
 
-    /* Advances to the next matching entity. Writes one pointer per READ/WRITE term into
-     * `components`. Returns 0 when there are no more. */
+    /* Advances to the next matching entity. Writes one pointer per READ, WRITE, MAYBE_READ
+     * or MAYBE_WRITE term into `components`, in the order listed (NULL for a MAYBE term the
+     * entity is without). Returns 0 when there are no more. */
     uint8_t (*query_next)(MiraSystem *system, MiraEntity *entity, void **components);
 
     /* Looks up one entity directly. Returns 0 if it does not match the system's terms. */

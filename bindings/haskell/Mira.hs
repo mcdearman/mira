@@ -495,17 +495,17 @@ without (Component handle) = Query [(handle, 3)] 0 (\_ _ -> pure ())
 -- | The component's value where the entity has it, keeping no entity out.
 maybeRead :: Storable a => Component a -> Query (Maybe a)
 maybeRead (Component handle) =
-  Query [(handle, 4)] 1 $ ound at -> do
+  Query [(handle, 4)] 1 $ \found at -> do
     ptr <- peekElemOff found at
-    if ptr == nullPtr then pure Nothing else Just <$> peek (castPtr ptr)
+    if ptr == Foreign.nullPtr then pure Nothing else Just <$> peek (castPtr ptr)
 
 -- | A reference to change the component through where the entity has it, keeping no entity
 -- out.
 maybeWrite :: Component a -> Query (Maybe (Ref a))
 maybeWrite (Component handle) =
-  Query [(handle, 5)] 1 $ ound at -> do
+  Query [(handle, 5)] 1 $ \found at -> do
     ptr <- peekElemOff found at
-    pure (if ptr == nullPtr then Nothing else Just (Ref (castPtr ptr)))
+    pure (if ptr == Foreign.nullPtr then Nothing else Just (Ref (castPtr ptr)))
 
 -- | Only visit entities whose component was added or changed since the system last ran.
 changed :: Component a -> Query ()
