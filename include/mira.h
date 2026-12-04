@@ -308,6 +308,19 @@ typedef struct MiraTerm {
 
 typedef void (*MiraSystemFn)(MiraSystem *system, void *user);
 
+/* A hook: called at a moment of a component's (see hook_add), with the entity it is about.
+ * `system` is as a system's, with no query: it may queue work (applied when the hook
+ * returns), set signals, read and set components by name, and fail. */
+typedef void (*MiraHookFn)(MiraSystem *system, MiraEntity entity, void *user);
+
+/* A hook's moment: a component arriving on an entity that hadn't one (not one replaced), or
+ * about to leave an entity, by removal or because the entity is despawned (it is still there
+ * to be read). */
+enum {
+    MIRA_HOOK_ADDED = 0,
+    MIRA_HOOK_REMOVED = 1
+};
+
 typedef struct MiraSystemDesc {
     const char *name; /* unique within the plugin; a reloaded system replaces its namesake */
     size_t name_len;
@@ -715,6 +728,17 @@ typedef struct MiraApi {
      * with room for it. Returns -1 if the entity has no such component. */
     int64_t (*component_get_value)(MiraSystem *system, MiraEntity entity, const char *component,
                                    size_t component_len, char *out, size_t capacity);
+
+    /* ---- hooks ---- */
+
+    /* During load: has `run` called (with `user`) the moment `component` arrives on an entity
+     * that hadn't one (MIRA_HOOK_ADDED), or is about to leave one (MIRA_HOOK_REMOVED), by
+     * anything: a system of this plugin or another's, the engine, a scene. A plugin reloaded
+     * gives its hooks again; the old version's are never called once it is gone. Returns 0,
+     * or -1 for a component that doesn't exist, an unknown moment, no function, or more than
+     * 1024 hooks. */
+    int32_t (*hook_add)(MiraApp *app, MiraComponent component, uint32_t when, MiraHookFn run,
+                        void *user);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

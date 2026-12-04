@@ -120,7 +120,10 @@ contract is `include/mira.h`; see [PLUGINS.md](PLUGINS.md).
 - [x] Optional terms and change filters in queries: `MIRA_MAYBE_READ`, `MIRA_MAYBE_WRITE`,
       `MIRA_CHANGED`, `MIRA_ADDED` (and in the Rust, Haskell and Meadow bindings); see
       [PLUGINS.md](PLUGINS.md)
-- [ ] Hooks from plugins
+- [x] Hooks from plugins: a plugin's function called as its component arrives on an entity
+      or leaves one (`hook_add`, `MIRA_HOOK_ADDED`, `MIRA_HOOK_REMOVED`), let go before its
+      library is; see [PLUGINS.md](PLUGINS.md)
+- [ ] Hooks in the Rust, Haskell and Meadow bindings
 - [ ] Removing a plugin at runtime, with its components and systems
 - [ ] A generic script host for languages that can't build a shared library themselves
 - [x] Meadow bindings, once Meadow can export C functions (`bindings/meadow`)

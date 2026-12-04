@@ -25,6 +25,7 @@
 
 mod api;
 mod events;
+mod hooks;
 pub mod scripts;
 pub mod edit;
 pub mod syntax;
@@ -518,6 +519,7 @@ fn start(app: &mut App, plugin: &mut Loaded, library: Option<Library>, load: Loa
         components: Vec::new(),
         orders: Vec::new(),
         required: Vec::new(),
+        hooks: Vec::new(),
     };
     // SAFETY: as above. The registrar outlives the call, and the plugin may not keep it.
     let at: *mut std::ffi::c_void = (&raw mut registrar).cast();
@@ -527,6 +529,7 @@ fn start(app: &mut App, plugin: &mut Loaded, library: Option<Library>, load: Loa
         components,
         orders,
         required,
+        hooks,
         ..
     } = registrar;
 
@@ -590,6 +593,8 @@ fn start(app: &mut App, plugin: &mut Loaded, library: Option<Library>, load: Loa
             app.add_plugins(crate::voxel::VoxelPlugin::default());
         }
     }
+    // Its hooks, in place of any a version before had.
+    hooks::keep(&mut app.world, plugin.owner, &plugin.name, hooks);
     plugin.components = components;
     plugin.linked = library.is_none();
     plugin.library = library;
@@ -602,6 +607,8 @@ fn retire(app: &mut App, plugin: &mut Loaded) {
     let Some(library) = &plugin.library else {
         return;
     };
+    // Its hooks are let go first: nothing may call into it once it is gone.
+    hooks::forget(&mut app.world, plugin.owner);
     // The destructors of its components are about to disappear with it. Until the next
     // version registers new ones, values are leaked rather than destroyed.
     for &component in &plugin.components {
