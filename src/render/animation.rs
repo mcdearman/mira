@@ -254,7 +254,8 @@ impl crate::reflect::Reflect for Animator {
         AnimatorSeen {
             clips: self.clips.iter().map(|clip| ClipSeen { name: clip.name.clone(), duration: clip.duration }).collect(),
             bones: self.skeleton.names.clone(),
-            playing: self.playing().to_owned(),
+            // The clip's own name, which names it and no other.
+            playing: self.clips.get(self.current).map_or_else(String::new, |clip| clip.name.clone()),
             speed: self.speed,
         }
         .to_value()
@@ -398,8 +399,14 @@ impl Animator {
         if l1 < 1e-6 || l2 < 1e-6 {
             return;
         }
+        // A target so far off that its distance is no number is taken as that way, as far as
+        // the limb goes.
         let to = target - a;
-        let dist = to.length().clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9995);
+        let to = if to.length().is_finite() { to } else { to / to.abs().max_element() * (l1 + l2) };
+        // The nearest and furthest the end can be: with bones too short to tell apart, the
+        // nearest may come out past the furthest, which `clamp` won't have.
+        let nearest = (l1 - l2).abs() + 1e-4;
+        let dist = to.length().clamp(nearest.min((l1 + l2) * 0.9995), (l1 + l2) * 0.9995);
         let dir = to.normalize_or(Vec3::NEG_Y);
         // The middle joint: on the circle where the two lengths meet, turned toward the pole.
         let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);

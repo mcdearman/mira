@@ -120,10 +120,14 @@ skeleton a file's clips were made for.
 
 An agent or a script reads a model's `mira.Animator` by name: the clips it can play (each
 `name` and `duration`), its skeleton's `bones` by name in their places, what is `playing`,
-and its `speed`. That is what to name in a `mira.Playing` or a `mira.AnimationGraph`. It is
-never set: the model makes it. `mira.Reach` (limbs reaching for targets in the world, each
-naming its bones by their places) is saved and set like any component; a limb naming bones
-the skeleton hasn't, or a target that is no number, reaches for nothing.
+and its `speed`; `playing` is the clip's own name, which names it and no other. That is what
+to name in a `mira.Playing` or a `mira.AnimationGraph`. It is never set: the model makes it.
+`mira.Reach` (limbs reaching for targets in the world, each naming its bones by their
+places) is saved and set like any component: a limb left out of it is as one is made
+(reaching all the way, easing over a quarter of a second), one set again each frame (a
+script moving its target) goes on easing from where it was, a limb naming bones the
+skeleton hasn't or a target that is no number reaches for nothing, and only the first 32
+limbs reach.
 
 ## By hand
 
