@@ -631,3 +631,45 @@ fn a_hinges_limits_are_from_where_it_was_made() {
         assert!(swung < 0.2, "swung {swung} past limits of 0.1");
     }
 }
+
+/// Gravity and the solver's passes are read and set by name (`mira.PhysicsSettings`), as an
+/// agent or a script does: the world takes them, within reason; and what the game's code sets
+/// on the world is read there.
+#[test]
+fn physics_settings_are_read_and_set_by_name() {
+    use crate::{
+        app::App,
+        physics::{PhysicsPlugin, PhysicsSettings, PhysicsWorld},
+        reflect::{json, Reflect, TypeRegistry},
+    };
+    let mut app = App::new();
+    app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin).add_plugins(PhysicsPlugin);
+    app.update();
+    let set = |app: &mut App, text: &str| {
+        let value = json::parse(text).unwrap();
+        let registry = app.world.remove_resource::<TypeRegistry>().unwrap();
+        (registry.resource("mira.PhysicsSettings").expect("registered").insert)(&mut app.world, &value).unwrap();
+        app.world.insert_resource(registry);
+        app.update();
+    };
+    set(&mut app, r#"{"gravity": [0.0, -1.62, 0.0], "iterations": 20}"#);
+    let world = app.world.resource::<PhysicsWorld>();
+    assert_eq!((world.gravity.y, world.iterations), (-1.62, 20), "the moon");
+    // Past reason: passes are kept within bounds, and what is no number is not taken.
+    set(&mut app, r#"{"gravity": [0.0, -9.81, 0.0], "iterations": 100000}"#);
+    assert_eq!(app.world.resource::<PhysicsWorld>().iterations, crate::physics::MOST_ITERATIONS);
+    assert_eq!(app.world.resource::<PhysicsSettings>().iterations, crate::physics::MOST_ITERATIONS, "read back as taken");
+    let mut nan = app.world.resource::<PhysicsSettings>().to_value();
+    if let Some(gravity) = nan.field_mut("gravity") {
+        *gravity = glam::Vec3::new(0.0, f32::NAN, 0.0).to_value();
+    }
+    let registry = app.world.remove_resource::<TypeRegistry>().unwrap();
+    (registry.resource("mira.PhysicsSettings").unwrap().insert)(&mut app.world, &nan).unwrap();
+    app.world.insert_resource(registry);
+    app.update();
+    assert!(app.world.resource::<PhysicsWorld>().gravity.is_finite());
+    // The game's code sets the world's own: read by name after.
+    app.world.resource_mut::<PhysicsWorld>().gravity = glam::Vec3::new(0.0, -3.0, 0.0);
+    app.update();
+    assert_eq!(app.world.resource::<PhysicsSettings>().gravity.y, -3.0);
+}

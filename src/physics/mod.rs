@@ -306,6 +306,52 @@ pub struct ContactReport {
     pub impulse: f32,
 }
 
+/// The physics' settings as they are read and set by name (`mira.PhysicsSettings`): by an
+/// agent, a script, the engine app's world settings, a scene. Kept the same as the
+/// [`PhysicsWorld`]'s own, both ways: set here, the world takes them before its next step;
+/// set on the world by the game's code, they are read here.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.PhysicsSettings", default)]
+pub struct PhysicsSettings {
+    /// Metres a second, each second.
+    pub gravity: Vec3,
+    /// Solver passes each step, 1 to 64; more make stacks stiffer.
+    pub iterations: usize,
+}
+
+impl Default for PhysicsSettings {
+    fn default() -> Self {
+        let world = PhysicsWorld::default();
+        Self { gravity: world.gravity, iterations: world.iterations }
+    }
+}
+
+/// The most solver passes a step makes, set from outside.
+pub const MOST_ITERATIONS: usize = 64;
+
+/// Keeps the settings read by name and the world's the same: what changed since they were
+/// last the same, on either side, is taken by the other (the settings, if both did). Values
+/// that are no number, or past reason, are not taken.
+pub(crate) fn keep_settings(mut settings: ResMut<PhysicsSettings>, mut world: ResMut<PhysicsWorld>, mut last: crate::ecs::Local<Option<PhysicsSettings>>) {
+    let on_world = PhysicsSettings { gravity: world.gravity, iterations: world.iterations };
+    let agreed = match *last {
+        // Set by name since: the world takes them, as far as they are within reason.
+        Some(before) if *settings != before => PhysicsSettings {
+            gravity: if settings.gravity.is_finite() { settings.gravity } else { world.gravity },
+            iterations: settings.iterations.clamp(1, MOST_ITERATIONS),
+        },
+        // Otherwise the world's own, as the game's code may have set them.
+        _ => on_world,
+    };
+    if on_world != agreed {
+        (world.gravity, world.iterations) = (agreed.gravity, agreed.iterations);
+    }
+    if *settings != agreed {
+        *settings = agreed;
+    }
+    *last = Some(agreed);
+}
+
 /// Settings, and what the last step found: contacts, sensor overlaps, and every collider, for
 /// queries.
 pub struct PhysicsWorld {
@@ -421,7 +467,10 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Joint>()
             .register_type::<CharacterController>();
         app.init_resource::<PhysicsDebug>()
-            .register_resource_type::<PhysicsDebug>();
+            .register_resource_type::<PhysicsDebug>()
+            .init_resource::<PhysicsSettings>()
+            .register_resource_type::<PhysicsSettings>()
+            .add_systems(Stage::First, keep_settings);
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
