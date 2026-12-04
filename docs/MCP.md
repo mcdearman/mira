@@ -91,6 +91,7 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 | `mira_screenshot` | **seeing the scene**: the next rendered frame as an image, scaled to `width` (1024); or, given `from` and `at`, the scene from anywhere, with a camera of the game's own made for it (drawn a few frames to settle, then let go), so what the game shows is left as it is |
 | `mira_describe` | the scene in words: the camera, and what there is, things on screen first and nearest first, with where on the screen each appears |
 | `mira_entities`, `mira_get`, `mira_set`, `mira_remove`, `mira_spawn`, `mira_despawn` | entities and their components, by name |
+| `mira_changes` | what changed since you last asked: ask once for a `mark`, then with it as `since` for the entities spawned and despawned, the components added, removed and changed (with what each is now), and the resources changed, and a new mark; the last 8 marks are kept |
 | `mira_resource` | game-wide settings, read or set |
 | `mira_types`, `mira_schema`, `mira_unregistered` | what can be read and written, the shape of each type, and what can't be seen at all |
 | `mira_systems`, `mira_failures`, `mira_profile` | what runs, what it touches, what broke and where, and where the time goes |

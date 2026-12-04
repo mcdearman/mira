@@ -150,6 +150,7 @@ answered at the start of a frame, whether or not the game is paused.
 | `types` | | the names of registered components and resources |
 | `schema` | `name` | the shape of a registered type |
 | `unregistered` | | components and resources the world holds that are not registered, and so can't be reached by name |
+| `changes` | `since`, `limit` (200), `values` (true) | with no `since`, a `mark` for how every reflected component and resource is now; with a mark, what changed since it (`spawned`, `despawned`, `added`, `removed`, `changed`, `resources`, `more` past the limit) and a new `mark`. The last 8 marks are kept, so several askers can each follow from their own |
 | `describe` | `limit` (40) | the scene in words: the camera, then each placed entity with where it is and where on screen it shows |
 | `entities` | `with` (a component), `limit` (200) | entities and what each has |
 | `get` | `entity`, `component` (all) | the component's value, or every component's |
