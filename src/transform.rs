@@ -118,7 +118,8 @@ impl Default for GlobalTransform {
 }
 
 /// Read by name as the `Transform` it comes to in the world (where the entity is, however it
-/// is parented); set, it is that until the next frame works it out again.
+/// is parented). It is not set by name: it is worked out from `Transform`, which is what to
+/// set. A turn that a matrix scaled to nothing has none of reads as no turn.
 impl Reflect for GlobalTransform {
     fn type_name() -> &'static str {
         "mira.GlobalTransform"
@@ -126,11 +127,14 @@ impl Reflect for GlobalTransform {
 
     fn to_value(&self) -> crate::reflect::Value {
         let (scale, rotation, translation) = self.0.to_scale_rotation_translation();
+        let rotation = if rotation.is_finite() { rotation } else { Quat::IDENTITY };
         Transform { translation, rotation, scale }.to_value()
     }
 
-    fn from_value(value: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
-        Transform::from_value(value).map(|placed| Self(placed.matrix()))
+    fn from_value(_: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
+        Err(crate::reflect::ReflectError::new(
+            "mira.GlobalTransform is worked out each frame from mira.Transform (and the parents'): set that instead".to_owned(),
+        ))
     }
 
     fn schema() -> crate::reflect::Schema {
@@ -145,6 +149,23 @@ impl GlobalTransform {
 
     pub fn forward(&self) -> Vec3 {
         self.0.transform_vector3(Vec3::NEG_Z).normalize()
+    }
+}
+
+#[cfg(test)]
+mod global_tests {
+    use super::*;
+
+    /// Where an entity is in the world is read by name, never set: it is worked out from
+    /// `Transform`. One scaled to nothing reads as no turn, not as no number.
+    #[test]
+    fn world_positions_are_read_and_never_set_by_name() {
+        let placed = GlobalTransform(Mat4::from_scale_rotation_translation(Vec3::ZERO, Quat::from_rotation_y(1.0), Vec3::X));
+        let read = Transform::from_value(&placed.to_value()).unwrap();
+        assert_eq!(read.rotation, Quat::IDENTITY);
+        assert_eq!(read.translation, Vec3::X);
+        let err = GlobalTransform::from_value(&Transform::IDENTITY.to_value()).unwrap_err();
+        assert!(format!("{err}").contains("mira.Transform"), "{err}");
     }
 }
 

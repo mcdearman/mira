@@ -413,7 +413,7 @@ impl Context<'_> {
         // SAFETY: as above; the asset server is written too (the system declared it), and
         // nothing else holds it.
         let mut server = self.world.resource_cell::<AssetServer>().map(|server| unsafe { server.get_mut::<AssetServer>().0 });
-        let asset_name = if file { name.to_owned() } else { format!("made:{name}") };
+        let asset_name = if file { crate::asset_server::file_name(name) } else { format!("made:{name}") };
         if let Some(known) = server.as_ref().and_then(|server| server.find::<Sound>(&asset_name)).filter(|known| sounds.get(*known).is_some()) {
             names.0.insert(name.to_owned(), known);
             return Some(known.id());

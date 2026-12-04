@@ -32,6 +32,11 @@ Loading makes the world what was saved and nothing else. Everything a scene woul
 of the world as it is now is despawned, and what was saved is put in its place, its
 resources with it. A save is read in any run of the game, not only the one that made it.
 
+A type that comes to be saved is part of what loading replaces: sound sources, particle
+emitters and navigators are saved (as of December 2026), so an entity that has only one of
+them (a game's music, say) is despawned when a save from before then is loaded, which
+doesn't have it. Mark such an entity `NotSaved` if the program makes it itself.
+
 A component of a type the game no longer has, or whose value no longer fits, is left out
 and told of in `Spawned::skipped`; the rest of the save loads. So does a save from before a
 field was added, where the type is marked `#[reflect(default)]`.

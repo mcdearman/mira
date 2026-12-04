@@ -408,13 +408,16 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
                 None => nav.arrived = true,
             }
         }
+        // As fast as it says, if that is a number and not less than none: set from outside (an
+        // agent, a script), it may be anything.
+        let speed = if nav.speed.is_finite() { nav.speed.max(0.0) } else { 0.0 };
         match controller.as_deref_mut() {
-            Some(controller) => controller.desired_velocity = toward * nav.speed,
+            Some(controller) => controller.desired_velocity = toward * speed,
             None if toward != Vec3::ZERO => {
                 // No further than the point it is making for, so that it does not overshoot.
                 let point = nav.way[nav.next];
                 let left = Vec2::new(point.x - at.translation.x, point.z - at.translation.z).length();
-                at.translation += toward * (nav.speed * dt).min(left);
+                at.translation += toward * (speed * dt).min(left);
                 if let Some(ground) = grid.cell_at(at.translation).and_then(|cell| grid.height(cell)) {
                     at.translation.y = ground;
                 }
@@ -538,6 +541,31 @@ mod tests {
         assert_eq!(grid.height((1, 6)), None, "nothing to stand on over the hole");
         let way = grid.path(Vec3::new(1.5, 1.0, 3.5), Vec3::new(5.5, 1.0, 3.5)).unwrap();
         assert!(way.iter().all(|point| (point.y - 1.0).abs() < 1e-5) && way.len() >= 2, "round the pillar: {way:?}");
+    }
+
+    /// A navigator set from outside with a speed that is no number, or without end, or below
+    /// nothing, moves nothing to where no number is, with or without a controller.
+    #[test]
+    fn speeds_set_from_outside_leave_everything_a_number() {
+        use crate::{app::{App, Stage}, physics::CharacterController};
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
+        app.world.insert_resource(walled());
+        app.add_systems(Stage::Update, navigate);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(50)));
+        for speed in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MAX, -3.0] {
+            let mut nav = Navigator::new(speed);
+            nav.go_to(Vec3::new(10.5, 0.0, 3.5));
+            let walker = app.world.spawn((Transform::from_xyz(2.5, 0.0, 2.5), nav.clone()));
+            let driven = app.world.spawn((Transform::from_xyz(2.5, 0.0, 2.5), nav, CharacterController::new(1.8, 0.3)));
+            for _ in 0..3 {
+                app.update();
+            }
+            let at = app.world.get::<Transform>(walker).unwrap().translation;
+            assert!(at.is_finite(), "speed {speed}: {at}");
+            let velocity = app.world.get::<CharacterController>(driven).unwrap().desired_velocity;
+            assert!(velocity.is_finite(), "speed {speed}: {velocity}");
+        }
     }
 
     #[test]
