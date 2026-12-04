@@ -188,7 +188,8 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] What changed since last asked: `changes`, from a mark to now (entities spawned and
       despawned, components added, removed and changed, resources), for agents too
       (`mira_changes`)
-- [ ] Sizes and what hides what
+- [x] Sizes and what hides what: `describe` gives each drawn thing's size (the box it fills
+      in the world) and, of those on screen, what hides each from the camera
 - [x] The schema of every registered type, so an agent knows what it may read and write and
       in what shape
 - [x] A report of state that is not reflected, and so invisible (`unregistered`)

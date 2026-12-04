@@ -163,8 +163,9 @@ well as the game's. A plugin's components appear once the plugin
 ## What isn't here yet
 
 - Overlays on a screenshot (entity ids, colliders, the signal graph) are to come.
-- `mira_describe` places things by their origin; it doesn't know their size, or what hides
-  what.
+- `mira_describe` gives what is drawn its size (the box it fills in the world, not its exact
+  shape) and says what hides what by those boxes, from the camera to the middle of each: a
+  thing seen through a gap in a box, or around its edge, may be told as hidden.
 - What is told as it happens is told over HTTP only: `mira-mcp` (standard input and output)
   doesn't pass it on yet.
 - A hidden game still needs a display to make its (unseen) window on, so it can't yet run
