@@ -76,7 +76,7 @@ pub mod prelude {
             Children, GlobalTransform, HierarchyCommands, Interpolate, Name, Parent, Transform,
         },
         voxel::{BlockId, BlockRegistry, ChunkViewer, VoxelPlugin, VoxelSettings, VoxelWorld},
-        window::{Window, WindowFocused, WindowResized, WindowSettings},
+        window::{Lifecycle, Window, WindowFocused, WindowResized, WindowSettings},
     };
     pub use glam::{EulerRot, IVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 }

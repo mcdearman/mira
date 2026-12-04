@@ -327,6 +327,17 @@ impl Signals {
         }
     }
 
+    /// As [`set_fact`](Self::set_fact), unless the game has made the name something else
+    /// (a rule, a source of its own): then it is the game's, and left as it is. Says whether
+    /// it was told.
+    pub fn set_fact_if_free(&mut self, name: &str, value: impl Into<Signal>) -> bool {
+        let free = self.names.get(name).is_none_or(|&index| matches!(self.nodes[index].kind, Kind::Fact(_)));
+        if free {
+            self.set_fact(name, value);
+        }
+        free
+    }
+
     /// Where every signal stands now, to go back to.
     pub fn now(&self) -> SignalsAt {
         SignalsAt(

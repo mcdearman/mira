@@ -158,6 +158,11 @@ impl FixedTime {
         self.accumulator.as_secs_f32() / self.timestep_secs()
     }
 
+    /// Makes the next frame step at least once, however little time it takes.
+    pub(crate) fn owe_a_step(&mut self) {
+        self.accumulator = self.accumulator.max(self.timestep);
+    }
+
     pub(crate) fn accumulate(&mut self, delta: Duration) -> u32 {
         self.accumulator += delta;
         // No step at all would be stepped for ever; no limit is a limit of one.

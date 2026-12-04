@@ -98,6 +98,23 @@ mira-debug window to=back
 ```
 
 Away, frames are drawn off screen (a screenshot still works); back, they are shown again.
+
+A phone may end an app that is away without another word, so a game is told as it goes,
+in time to save what it must: one more frame is run as the app is put away, in which the
+event `Lifecycle::PutAway` is heard and the signal `app.away` comes true (for rules, and
+for scripts, which read it as any signal). That frame steps the fixed stages once, so a
+game that saves there hears it too, and runs even a game that is paused (by a debugger or
+an agent), which is paused again after. `Lifecycle::BroughtBack` is heard, and `app.away`
+is false again, when it is back. `app.away` is a fact the engine tells, never one of the
+game's rules, and a game that names a signal `app.away` itself keeps its own.
+
+```rust
+fn save_when_put_away(mut told: EventReader<Lifecycle>, saves: Res<SaveGames>, ...) {
+    if told.read().any(|what| *what == Lifecycle::PutAway) {
+        // write the save now: there may be no later
+    }
+}
+```
 Tried so on Windows, with Vulkan. Sound is held where it is while the app is away, and goes on when it is back.
 
 ## What there is not yet
