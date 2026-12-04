@@ -28,7 +28,7 @@ use crate::{
     assets::{Assets, Handle},
     ecs::{ResMut, World},
     reflect::{TypeRegistry, Value},
-    render::{Animator, GltfScene, Image, Mesh, Playing, Skinned},
+    render::{AnimationClip, Animator, GltfScene, Image, Mesh, Playing, Skinned},
     tasks::{Mailbox, TaskPool},
 };
 
@@ -163,6 +163,9 @@ pub struct AssetServer {
     imported: Mailbox<ImportedModel>,
     models_loading: HashSet<String>,
     models_failed: HashSet<String>,
+    /// Each file's clips made for each model's skeleton, by the model's file and theirs, with
+    /// the two as they were read: made once for every character that plays them.
+    retargeted: HashMap<(String, String), Retargeted>,
     watched_models: Vec<WatchedModel>,
     arrived: Vec<String>,
     /// The images being decoded, and those whose files could not be.
@@ -269,6 +272,7 @@ impl AssetServer {
             imported: Mailbox::default(),
             models_loading: HashSet::new(),
             models_failed: HashSet::new(),
+            retargeted: HashMap::new(),
             watched_models: Vec::new(),
             arrived: Vec::new(),
             images_loading: HashSet::new(),
@@ -901,6 +905,20 @@ impl AssetServer {
         self.gltf.get(name).cloned()
     }
 
+    /// The clips of the file `from` made for the skeleton of the model `to`: once for the two
+    /// as they are, and again only when either is read again.
+    fn retargeted(&mut self, to: &str, from: &str) -> Option<Vec<Arc<AnimationClip>>> {
+        let (model, other) = (self.gltf.get(to)?.clone(), self.gltf.get(from)?.clone());
+        let skeleton = model.skeleton.clone()?;
+        let key = (to.to_owned(), from.to_owned());
+        if let Some(made) = self.retargeted.get(&key).filter(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other)) {
+            return Some(made.clips.clone());
+        }
+        let clips: Vec<Arc<AnimationClip>> = other.clips.iter().map(|clip| Arc::new(clip.retargeted(&other.nodes, &skeleton))).collect();
+        self.retargeted.insert(key, Retargeted { skeleton, from: other, clips: clips.clone() });
+        Some(clips)
+    }
+
     /// Asks for a model file to be loaded without waiting for it: the file is read and
     /// decoded on a worker, and its scene is there (see [`model`](Self::model)) some frames
     /// later. Returns whether it is there already. A file that could not be read is not
@@ -1014,23 +1032,46 @@ pub(crate) fn update_asset_server(
 /// A model file, shown where this entity is: the engine reads the file without holding the
 /// game up, and puts each part of the model under the entity when it arrives, and again
 /// whenever the file is saved. Saved in a scene by the file's name alone.
+///
+/// A model with a skeleton plays its own file's clips, and those of the files named in
+/// `animations` too, [retargeted](crate::render::retarget) to its skeleton by bone name:
+/// a library of walks and jumps made once, played by every character.
 #[derive(Clone, Debug, Default, PartialEq, Eq, crate::reflect::Reflect)]
-#[reflect(name = "mira.Model")]
+#[reflect(name = "mira.Model", default)]
 pub struct Model {
     /// The file, by the name the asset server knows it by.
     pub name: String,
+    /// Other files whose clips it plays as well, after its own (a clip of the same name as
+    /// one before it is not reached by name).
+    pub animations: Vec<String>,
 }
 
 impl crate::ecs::Component for Model {}
 
 impl Model {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
+        Self { name: name.into(), animations: Vec::new() }
+    }
+
+    /// Plays the clips of `file` as well, retargeted.
+    pub fn with_animations(mut self, file: impl Into<String>) -> Self {
+        self.animations.push(file.into());
+        self
     }
 }
 
-/// On an entity with a [`Model`]: which file's parts are under it now.
-pub struct ModelShown(String);
+/// Clips made for a skeleton from another file's, and what from.
+struct Retargeted {
+    skeleton: Arc<crate::render::Skeleton>,
+    from: Arc<GltfScene>,
+    clips: Vec<Arc<AnimationClip>>,
+}
+
+/// The most files of animations a model plays from.
+const MOST_ANIMATION_FILES: usize = 64;
+
+/// On an entity with a [`Model`]: which file's parts are under it now, and whose clips.
+pub struct ModelShown(String, Vec<String>);
 
 impl crate::ecs::Component for ModelShown {}
 
@@ -1052,16 +1093,23 @@ pub(crate) fn show_models(world: &mut World) {
         return;
     }
     let arrived = world.resource_mut::<AssetServer>().take_arrived_models();
-    let wanted: Vec<(crate::ecs::Entity, String, bool)> = world
+    let wanted: Vec<(crate::ecs::Entity, String, Vec<String>, bool)> = world
         .query::<(crate::ecs::Entity, &Model, Option<&ModelShown>)>()
         .iter()
         .map(|(entity, model, shown)| {
-            let fresh =
-                shown.is_some_and(|shown| shown.0 == model.name) && !arrived.contains(&model.name);
-            (entity, model.name.clone(), fresh)
+            let mut animations: Vec<String> = Vec::new();
+            for file in model.animations.iter().filter(|file| !file.is_empty() && **file != model.name) {
+                if !animations.contains(file) && animations.len() < MOST_ANIMATION_FILES {
+                    animations.push(file.clone());
+                }
+            }
+            let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations)
+                && !arrived.contains(&model.name)
+                && !animations.iter().any(|file| arrived.contains(file));
+            (entity, model.name.clone(), animations, fresh)
         })
         .collect();
-    for (entity, name, fresh) in wanted {
+    for (entity, name, animations, fresh) in wanted {
         if fresh || name.is_empty() {
             continue;
         }
@@ -1070,6 +1118,19 @@ pub(crate) fn show_models(world: &mut World) {
             server.request_gltf(&name);
             continue;
         };
+        // The clips of the other files it plays, made for its skeleton; a file not read yet
+        // is asked for, and the model shown again when it comes.
+        let mut clips = scene.clips.clone();
+        if scene.skeleton.is_some() {
+            for file in &animations {
+                match server.retargeted(&name, file) {
+                    Some(made) => clips.extend(made),
+                    None => {
+                        server.request_gltf(file);
+                    }
+                }
+            }
+        }
         // Out with the parts that were there, in with this file's.
         let old: Vec<crate::ecs::Entity> = world
             .query::<(crate::ecs::Entity, &Parent, &ModelPart)>()
@@ -1088,7 +1149,7 @@ pub(crate) fn show_models(world: &mut World) {
         }
         // A model with a skeleton gets an animator, which its skinned parts follow.
         let palette = scene.skeleton.as_ref().map(|skeleton| {
-            let animator = Animator::new(skeleton.clone(), scene.clips.clone());
+            let animator = Animator::new(skeleton.clone(), clips);
             let palette = animator.palette.clone();
             world.insert(entity, (animator,));
             if let Some(playing) = world.get_mut::<Playing>(entity) {
@@ -1139,7 +1200,7 @@ pub(crate) fn show_models(world: &mut World) {
                 NotSaved,
             ));
         }
-        world.insert(entity, ModelShown(name));
+        world.insert(entity, ModelShown(name, animations));
     }
 }
 

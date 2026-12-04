@@ -12,7 +12,7 @@ use super::Mesh;
 use crate::{assets::Handle, ecs::Component};
 
 /// A joint hierarchy, as the nodes of a glTF file, and the joints a skin binds to.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Skeleton {
     pub names: Vec<String>,
     pub parents: Vec<Option<usize>>,

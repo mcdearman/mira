@@ -8,6 +8,7 @@ mod environment;
 pub mod frame_diff;
 pub mod gait;
 pub mod reach;
+pub mod retarget;
 mod gltf_scene;
 mod gpu;
 pub mod graph;

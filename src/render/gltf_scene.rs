@@ -56,6 +56,9 @@ pub struct GltfScene {
     /// The skeleton skinned parts bind to, and the file's animations, if it has them.
     pub skeleton: Option<std::sync::Arc<Skeleton>>,
     pub clips: Vec<std::sync::Arc<AnimationClip>>,
+    /// Every node of the file as a skeleton, skinned or not: the bones its clips move, for
+    /// them to be retargeted to another skeleton. Empty with no nodes.
+    pub nodes: std::sync::Arc<Skeleton>,
     /// The file's pictures as its materials use them: the picture's place in the file, whether
     /// it is used as colour (sRGB), and the image made of it, in that order. An image may be
     /// shared with another file that holds the same picture.
@@ -180,6 +183,7 @@ impl GltfScene {
             min: Vec3::splat(f32::MAX),
             max: Vec3::splat(f32::MIN),
             skeleton: read_skeleton(&document, &buffers).map(std::sync::Arc::new),
+            nodes: std::sync::Arc::new(read_nodes(&document)),
             clips: read_clips(&document, &buffers).into_iter().map(std::sync::Arc::new).collect(),
         };
         let root = document
@@ -308,6 +312,17 @@ impl GltfScene {
 /// Every node of the file as a joint hierarchy, with the first skin's joints.
 fn read_skeleton(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Option<Skeleton> {
     let skin = document.skins().next()?;
+    let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
+    let reader = skin.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+    let inverse_bind = match reader.read_inverse_bind_matrices() {
+        Some(m) => m.map(|m| Mat4::from_cols_array_2d(&m)).collect(),
+        None => vec![Mat4::IDENTITY; joints.len()],
+    };
+    Some(Skeleton { joints, inverse_bind, ..read_nodes(document) })
+}
+
+/// Every node of the file as a hierarchy, with no joints.
+fn read_nodes(document: &gltf::Document) -> Skeleton {
     let count = document.nodes().len();
     let mut parents = vec![None; count];
     for node in document.nodes() {
@@ -335,20 +350,14 @@ fn read_skeleton(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> O
         order.push(i);
         stack.extend(document.nodes().nth(i).into_iter().flat_map(|n| n.children().map(|c| c.index())));
     }
-    let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
-    let reader = skin.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
-    let inverse_bind = match reader.read_inverse_bind_matrices() {
-        Some(m) => m.map(|m| Mat4::from_cols_array_2d(&m)).collect(),
-        None => vec![Mat4::IDENTITY; joints.len()],
-    };
-    Some(Skeleton {
+    Skeleton {
         names,
         parents,
         rest,
         order,
-        joints,
-        inverse_bind,
-    })
+        joints: Vec::new(),
+        inverse_bind: Vec::new(),
+    }
 }
 
 fn read_clips(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Vec<AnimationClip> {
