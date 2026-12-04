@@ -883,9 +883,15 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 injected.swipe(from, to, frames);
                 played += 1;
             }
+            // A second finger beside it, over the same frames: the two pinch and twist.
+            if let Some(from) = pair("touch2")? {
+                let to = pair("touch2_to")?.unwrap_or(from);
+                injected.swipe_finger(1, from, to, frames);
+                played += 1;
+            }
             if played == 0 {
                 return Err(
-                    "give a `key`, a `mouse_button`, `mouse_motion`, `mouse_position`, `mouse_scroll`, `text`, `touch`, a `pad_button` or a `pad_axis`"
+                    "give a `key`, a `mouse_button`, `mouse_motion`, `mouse_position`, `mouse_scroll`, `text`, `touch` (and `touch2`), a `pad_button` or a `pad_axis`"
                         .to_owned(),
                 );
             }
@@ -1965,6 +1971,24 @@ mod tests {
         );
         let answer = json::parse(&respond(&mut app, r#"{"id": 12, "cmd": "status"}"#)).unwrap();
         assert_eq!(answer.field("id"), Some(&Value::Int(12)));
+    }
+
+    /// Two fingers played in at once pinch, and are bound as any finger is.
+    #[test]
+    fn two_fingers_are_played_in_from_outside_and_pinch() {
+        use crate::actions::{Actions, Binding};
+        let mut app = app();
+        app.add_plugins(crate::input::InputPlugin);
+        app.world.resource_mut::<Actions>().bind_axis("zoom", Binding::named("PinchIn").unwrap(), Binding::named("PinchOut").unwrap());
+        ask(&mut app, "{'cmd': 'input', 'touch': [300, 500], 'touch_to': [200, 500], 'touch2': [400, 500], 'touch2_to': [500, 500], 'frames': 4}");
+        let mut zoom = Vec::new();
+        for _ in 0..6 {
+            app.update();
+            zoom.push(app.world.resource::<Actions>().value("zoom"));
+        }
+        assert!(zoom.contains(&1.0) && !zoom.contains(&-1.0), "{zoom:?}");
+        assert_eq!(*zoom.last().unwrap(), 0.0, "lifted: still");
+        assert!(refused(&mut app, "{'cmd': 'input', 'touch2': [1]}").contains("two numbers"));
     }
 
     #[test]

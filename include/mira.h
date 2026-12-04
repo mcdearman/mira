@@ -649,8 +649,9 @@ typedef struct MiraApi {
      * `SwipeDown`, `SwipeLeft`, `SwipeRight`, `Tap`, `PadSouth`; and for a game steered on a
      * screen, `DragUp`, `DragDown`, `DragLeft`, `DragRight` (a finger held on the left half
      * and drawn that way: a stick), `TouchLeft`, `TouchRight`, `Touch` (a finger held down on a
-     * half, or anywhere) and `TapLeft`, `TapRight`. Returns 0, or -1 for a binding with no
-     * such name or an app without actions. */
+     * half, or anywhere) and `TapLeft`, `TapRight`; and two fingers moving apart or together
+     * (`PinchOut`, `PinchIn`) or turning (`TwistRight`, clockwise, and `TwistLeft`), held while
+     * they do. Returns 0, or -1 for a binding with no such name or an app without actions. */
     int32_t (*action_bind)(MiraApp *app, const char *action, size_t action_len,
                            const char *binding, size_t binding_len);
     /* During load: binds an axis to a pair, the first pulling it toward -1 and the second

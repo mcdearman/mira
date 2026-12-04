@@ -459,7 +459,11 @@ dying in any order; the timer is right in every case because no code ever sets i
       [INPUT.md](INPUT.md)); not yet tried on a phone
 - [x] Input: game controllers. Buttons bound to actions and sticks to axes, beside keys
       (see [INPUT.md](INPUT.md)); not yet tried with one plugged in
-- [ ] Input: two-finger gestures, a stick and buttons drawn on the screen; rumble
+- [x] Input: two-finger gestures. Pinch, twist and pan, as values and as bindings
+      (`PinchOut`, `PinchIn`, `TwistRight`, `TwistLeft`), and a second finger played in by an
+      agent (`touch2`); see [INPUT.md](INPUT.md)
+- [ ] Input: a stick and buttons drawn on the screen (with the game's own interface, below);
+      rumble
 - [x] Animation graph: states, each a clip or a blend of clips by a number kept in step,
       and transitions on signals with cross-fades (`AnimationGraph`, data that scenes save
       and agents and scripts set); see [ANIMATION.md](ANIMATION.md)

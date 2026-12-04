@@ -164,12 +164,18 @@ impl InjectedInput {
     /// and lifts it: a swipe, where it goes far enough, and a tap where the two are the
     /// same place.
     pub fn swipe(&mut self, from: Vec2, to: Vec2, frames: u32) {
+        self.swipe_finger(0, from, to, frames);
+    }
+
+    /// The same with the finger numbered `finger`: two at once, on numbers of their own,
+    /// pinch and twist.
+    pub fn swipe_finger(&mut self, finger: u64, from: Vec2, to: Vec2, frames: u32) {
         let frames = frames.max(1);
-        self.play(Played::TouchDown(0, from));
+        self.play(Played::TouchDown(finger, from));
         for frame in 1..frames {
-            self.play_after(frame, Played::TouchMove(0, from.lerp(to, frame as f32 / frames as f32)));
+            self.play_after(frame, Played::TouchMove(finger, from.lerp(to, frame as f32 / frames as f32)));
         }
-        self.play_after(frames, Played::TouchUp(0, to));
+        self.play_after(frames, Played::TouchUp(finger, to));
     }
 
     /// Presses a key and lets it go `frames` frames later.

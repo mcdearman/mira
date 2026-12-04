@@ -199,8 +199,10 @@ const TOOLS: &[Tool] = &[
             "mouse_position?: array: [x, y] of the cursor in pixels",
             "mouse_scroll?: array: [x, y] lines the wheel turns, where the cursor is; positive y scrolls up",
             "text?: string: text to type into whichever field of the game's interface has the keyboard (click the field first); a line break in it is Enter. It arrives even while the game is paused, and the game's own keys do not see it",
-            "touch?: array: [x, y] in pixels where a finger goes down on the screen; lifted there rames later, it is a tap",
+            "touch?: array: [x, y] in pixels where a finger goes down on the screen; lifted there `frames` later, it is a tap",
             "touch_to?: array: [x, y] where the finger is drawn to before it is lifted: a swipe, where that is far enough",
+            "touch2?: array: [x, y] where a second finger goes down at the same time, drawn over the same frames: the two pinch (drawn apart or together) and twist (turned about each other), as `PinchOut`, `PinchIn`, `TwistRight` and `TwistLeft` are bound",
+            "touch2_to?: array: [x, y] where the second finger is drawn to before it is lifted",
             "pad_button?: string: a button of a game controller, by where it is on it: South, East, West, North, LeftBumper, RightBumper, LeftTrigger, RightTrigger, Select, Start, LeftStick, RightStick, Up, Down, Left, Right. Pressed as a key is, with `action` and `frames`",
             "pad_axis?: string: a stick or trigger of a game controller to put at `value`: LeftX, LeftY, RightX, RightY (-1 to 1; right and up are more), LeftPull, RightPull (0 to 1). It stays there until put elsewhere",
             "value?: number: where `pad_axis` is put",
