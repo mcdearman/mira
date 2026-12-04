@@ -347,6 +347,12 @@ impl App {
         &mut self.native
     }
 
+    /// Each plugin loaded, by name, and how many times it has been loaded (1 at first, more
+    /// for each reload).
+    pub fn plugins_loaded(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.native.loaded()
+    }
+
     /// Reloads every plugin whose file has changed, right now, without waiting for the file
     /// to settle. Returns how many were reloaded. The frame loop does this by itself (with
     /// the wait); call it when you know a build has just finished.

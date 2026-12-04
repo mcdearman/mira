@@ -35,7 +35,7 @@ fn kept() -> &'static Mutex<Kept> {
     })
 }
 
-fn keep(level: log::Level, from: &str, text: String) {
+pub(crate) fn keep(level: log::Level, from: &str, text: String) {
     let mut kept = kept().lock().unwrap_or_else(|p| p.into_inner());
     let number = kept.next;
     kept.next += 1;
@@ -58,6 +58,50 @@ pub fn lines(after: Option<u64>) -> Vec<Line> {
         .filter(|line| after.is_none_or(|after| line.number > after))
         .cloned()
         .collect()
+}
+
+/// The lines logged after `after` (all, with none) up to `upto`, of `level` or worse: at most
+/// `most` of them, how many more there were, and how many lines of any level were let go
+/// from what is kept before they could be read.
+pub fn since(after: Option<u64>, upto: Option<u64>, level: log::Level, most: usize) -> Since {
+    let kept = kept().lock().unwrap_or_else(|p| p.into_inner());
+    let first_wanted = after.map_or(0, |after| after + 1);
+    let mut since = Since::default();
+    let Some(front) = kept.lines.front().map(|line| line.number) else {
+        since.lost = kept.next.min(upto.map_or(0, |upto| upto + 1)).saturating_sub(first_wanted);
+        return since;
+    };
+    since.lost = front.min(upto.map_or(0, |upto| upto + 1)).saturating_sub(first_wanted);
+    // Numbers are kept one after another: where to start is found, not looked for.
+    let start = first_wanted.saturating_sub(front) as usize;
+    for line in kept.lines.iter().skip(start) {
+        if upto.is_none_or(|upto| line.number > upto) {
+            break;
+        }
+        if line.level > level {
+            continue;
+        }
+        if since.lines.len() < most {
+            since.lines.push(line.clone());
+        } else {
+            since.more += 1;
+        }
+    }
+    since
+}
+
+/// What [`since`] found.
+#[derive(Debug, Default)]
+pub struct Since {
+    pub lines: Vec<Line>,
+    pub more: usize,
+    pub lost: u64,
+}
+
+/// The number the last line logged had, if any has been.
+pub fn last_number() -> Option<u64> {
+    let kept = kept().lock().unwrap_or_else(|p| p.into_inner());
+    kept.next.checked_sub(1)
 }
 
 /// Forgets the lines kept. Their numbers go on from where they were.
@@ -105,6 +149,33 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lines asked for since a moment are those of the level or worse, up to so many, with
+    /// how many more there were and how many were let go before they could be read: none
+    /// unaccounted for, however many were logged.
+    #[test]
+    fn lines_since_a_moment_are_all_accounted_for() {
+        keep(log::Level::Info, "test", "since: a mark".into());
+        let mark = last_number();
+        let logged = KEPT + 100;
+        for n in 0..logged {
+            keep(log::Level::Warn, "test", format!("since: {n}"));
+        }
+        let upto = last_number();
+        let found = since(mark, upto, log::Level::Warn, 64);
+        assert_eq!(found.lines.len(), 64);
+        // Other tests may log meanwhile: at least ours are all counted.
+        let counted = found.lines.len() + found.more + found.lost as usize;
+        assert!(counted >= logged, "{} told, {} more, {} lost, of {logged}", found.lines.len(), found.more, found.lost);
+        assert!(found.lost >= 100, "{}", found.lost);
+        // Only lines of the level or worse, and none past `upto`.
+        keep(log::Level::Info, "test", "since: only said".into());
+        keep(log::Level::Error, "test", "since: broken".into());
+        let now = since(upto, last_number(), log::Level::Warn, 64);
+        assert!(now.lines.iter().all(|line| line.level <= log::Level::Warn));
+        assert!(now.lines.iter().any(|line| line.text == "since: broken"));
+        assert!(since(upto, upto, log::Level::Warn, 64).lines.is_empty());
+    }
 
     #[test]
     fn what_is_logged_is_kept_and_numbered() {

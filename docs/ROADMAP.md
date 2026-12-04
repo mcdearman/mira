@@ -202,7 +202,9 @@ game's state, change it, and control time and code. The means is the Model Conte
       (`watch`, `mira-debug events`)
 - [x] The same events through MCP: a stream (Streamable HTTP's GET) tells failures, signal
       changes and pauses as log messages (see [MCP.md](MCP.md#told-as-it-happens))
-- [ ] Log lines and plugin reloads as events; the same over `mira-mcp`'s standard output
+- [x] Log lines (warnings and errors), plugin loads and reloads, and scripts that stop or
+      start building again, as events, over the debug connection, MCP's stream and
+      `mira-mcp`'s standard output
 - [x] Running to a condition: step frames and wait for them, or run until a signal is true
 - [x] Input from the agent: keys and mouse injected as if played, so an agent can play-test
       what it built

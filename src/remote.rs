@@ -56,7 +56,18 @@ pub(crate) struct Known {
     failures: usize,
     paused: bool,
     signals: Vec<(String, Signal)>,
+    /// The number of the last log line looked at.
+    logged: Option<u64>,
+    /// Each plugin loaded, and how many times.
+    plugins: Vec<(String, u32)>,
+    /// Each script that has a problem, and what.
+    problems: Vec<(String, String)>,
 }
+
+/// The most log lines told in one go: past that, how many more there were.
+const MOST_LINES_TOLD: usize = 64;
+/// The most of a log line's text told, in bytes.
+const MOST_LINE_TOLD: usize = 16 * 1024;
 
 impl Known {
     pub(crate) fn of(app: &App) -> Self {
@@ -74,6 +85,9 @@ impl Known {
                         .map(|node| (node.name, node.value))
                         .collect()
                 }),
+            logged: crate::logging::last_number(),
+            plugins: app.plugins_loaded().map(|(name, times)| (name.to_owned(), times)).collect(),
+            problems: app.script_problems().map(|(script, problem)| (script.display().to_string(), problem.to_owned())).collect(),
         }
     }
 
@@ -111,6 +125,63 @@ impl Known {
                     vec![("name", Value::Text(name.clone())), ("value", value)],
                 ));
             }
+        }
+        // Warnings and errors logged since, as many as is reasonable at once.
+        let since = crate::logging::since(self.logged, now.logged, log::Level::Warn, MOST_LINES_TOLD);
+        for line in &since.lines {
+            // A line of any length is told up to a point.
+            let mut text = line.text.clone();
+            if text.len() > MOST_LINE_TOLD {
+                let mut end = MOST_LINE_TOLD;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text.push_str(" [cut short]");
+            }
+            news.push(event(
+                "log",
+                vec![
+                    ("level", Value::Text(line.level.as_str().to_ascii_lowercase())),
+                    ("from", Value::Text(line.from.clone())),
+                    ("text", Value::Text(text)),
+                    ("number", Value::Int(line.number as i64)),
+                ],
+            ));
+        }
+        // Those past the most told at once, and those (of any level) let go from the log
+        // before they could be read.
+        if since.more > 0 || since.lost > 0 {
+            news.push(event(
+                "log_skipped",
+                vec![("lines", Value::Int(since.more as i64)), ("lost", Value::Int(since.lost.min(i64::MAX as u64) as i64))],
+            ));
+        }
+        // Plugins loaded, loaded again (a script built anew, a library replaced) or let go.
+        for (name, times) in &now.plugins {
+            match self.plugins.iter().find(|(known, _)| known == name) {
+                None => news.push(event("plugin_loaded", vec![("name", Value::Text(name.clone()))])),
+                Some((_, before)) if before != times => news.push(event(
+                    "plugin_reloaded",
+                    vec![("name", Value::Text(name.clone())), ("times", Value::Int(i64::from(*times)))],
+                )),
+                Some(_) => {}
+            }
+        }
+        for (name, _) in self.plugins.iter().filter(|(known, _)| !now.plugins.iter().any(|(name, _)| name == known)) {
+            news.push(event("plugin_unloaded", vec![("name", Value::Text(name.clone()))]));
+        }
+        // Scripts that won't build or load, and those that do again.
+        for (script, problem) in &now.problems {
+            if !self.problems.iter().any(|known| known.0 == *script && known.1 == *problem) {
+                news.push(event(
+                    "script_problem",
+                    vec![("script", Value::Text(script.clone())), ("problem", Value::Text(problem.clone()))],
+                ));
+            }
+        }
+        for (script, _) in self.problems.iter().filter(|(known, _)| !now.problems.iter().any(|(script, _)| script == known)) {
+            news.push(event("script_fixed", vec![("script", Value::Text(script.clone()))]));
         }
         if now.paused != self.paused {
             let frame = app
@@ -2405,6 +2476,36 @@ Content-Length: 17
         }
         assert!(app.debug.as_ref().unwrap().clients.is_empty());
     }
+    /// Warnings and errors logged are news, each once; lines that say less are not; and a
+    /// flood of them is told up to a point, then how many more there were.
+    #[test]
+    fn warnings_and_errors_logged_are_news() {
+        let app = app();
+        let mut known = Known::of(&app);
+        let ours = |news: Vec<Value>| -> Vec<Value> {
+            news.into_iter()
+                .filter(|event| matches!(event.field("text"), Some(Value::Text(text)) if text.starts_with("logged-news")))
+                .collect()
+        };
+        crate::logging::keep(log::Level::Info, "game", "logged-news: only said".into());
+        crate::logging::keep(log::Level::Warn, "game", "logged-news: careful".into());
+        crate::logging::keep(log::Level::Error, "game", "logged-news: broken".into());
+        let told = ours(known.news(&app));
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0].field("level"), Some(&Value::Text("warn".into())));
+        assert_eq!(told[0].field("from"), Some(&Value::Text("game".into())));
+        assert_eq!(told[1].field("level"), Some(&Value::Text("error".into())));
+        assert!(ours(known.news(&app)).is_empty(), "each once");
+        for n in 0..100 {
+            crate::logging::keep(log::Level::Warn, "game", format!("logged-news: {n}"));
+        }
+        let told = known.news(&app);
+        let lines = told.iter().filter(|event| event.field("event") == Some(&Value::Text("log".into()))).count();
+        assert!(lines <= MOST_LINES_TOLD, "{lines}");
+        let skipped = told.iter().find(|event| event.field("event") == Some(&Value::Text("log_skipped".into()))).expect("told how many more");
+        assert!(matches!(skipped.field("lines"), Some(Value::Int(n)) if *n >= 100 - MOST_LINES_TOLD as i64));
+    }
+
     #[test]
     fn a_watching_client_is_told_what_happens() {
         fn fragile(broken: Option<Res<Broken>>) {
