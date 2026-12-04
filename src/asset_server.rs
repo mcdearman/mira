@@ -1421,12 +1421,15 @@ mod tests {
         };
         let (one, two) = (app.world.spawn((Transform::IDENTITY, citizen())), app.world.spawn((Transform::IDENTITY, citizen())));
         let has = |app: &App, entity, clip: &str| app.world.get::<Animator>(entity).is_some_and(|animator| animator.clip(clip).is_some());
-        for _ in 0..3000 {
+        // Two whole people read and made in a build that isn't optimised, on a machine running
+        // every other test too: waited for by time.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(120) {
             app.update();
             if has(&app, one, "run") && has(&app, two, "run") {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_millis(5));
         }
         assert!(has(&app, one, "run") && has(&app, two, "run"), "the boy's run, played by each citizen");
         assert!(has(&app, one, "talk3"), "and the citizen's own clips first");
