@@ -18,7 +18,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use super::{Animator, Skeleton};
 use crate::{
-    ecs::{Component, Query, Res},
+    ecs::{Component, Entity, Local, Query, Res},
     physics::PhysicsWorld,
     time::Time,
     transform::{GlobalTransform, Parent, Transform},
@@ -138,6 +138,10 @@ impl Leg {
         })
     }
 
+    fn bones(&self) -> [usize; 4] {
+        [self.upper, self.lower, self.end, self.tip]
+    }
+
     pub fn with_curl(mut self, curl: f32) -> Self {
         self.curl = curl;
         self
@@ -186,9 +190,46 @@ pub struct Gait {
     last: Option<Vec3>,
     #[reflect(skip)]
     body_offset: f32,
+    /// Whether the walk has been here before: a gait put in another's place (set from
+    /// outside) hasn't, and is given back where its feet were.
+    #[reflect(skip)]
+    kept: bool,
 }
 
 impl Component for Gait {}
+
+/// Where a gait is in its walk, kept by the system: a gait set again from outside (each frame
+/// by a script, or one value of it by an agent) is given back where it was, for the legs that
+/// name the same bones, rather than putting its feet back under the body.
+#[derive(Clone)]
+pub(super) struct Stride {
+    phase: f32,
+    speed: f32,
+    last: Option<Vec3>,
+    body_offset: f32,
+    legs: Vec<([usize; 4], Leg)>,
+}
+
+impl Stride {
+    fn of(gait: &Gait) -> Self {
+        Self {
+            phase: gait.phase,
+            speed: gait.speed,
+            last: gait.last,
+            body_offset: gait.body_offset,
+            legs: gait.legs.iter().take(MOST_LEGS).map(|leg| (leg.bones(), leg.clone())).collect(),
+        }
+    }
+
+    fn give_back(&self, gait: &mut Gait) {
+        (gait.phase, gait.speed, gait.last, gait.body_offset) = (self.phase, self.speed, self.last, self.body_offset);
+        for (leg, (bones, was)) in gait.legs.iter_mut().zip(&self.legs) {
+            if leg.bones() == *bones {
+                (leg.rest, leg.foot, leg.from, leg.swing, leg.planted, leg.ready, leg.bend) = (was.rest, was.foot, was.from, was.swing, was.planted, was.ready, was.bend);
+            }
+        }
+    }
+}
 
 /// What is left out of a gait set from outside is as one is made.
 impl Default for Gait {
@@ -215,6 +256,7 @@ impl Gait {
             speed: 0.0,
             last: None,
             body_offset: 0.0,
+            kept: false,
         }
     }
 
@@ -319,25 +361,33 @@ fn smooth(t: f32) -> f32 {
 pub(super) fn walk(
     time: Res<Time>,
     physics: Option<Res<PhysicsWorld>>,
-    mut walkers: Query<(&Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator)>,
+    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator)>,
+    mut strides: Local<std::collections::HashMap<Entity, Stride>>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.1);
     let physics = physics.as_deref();
-    for (transform, global, parent, mut gait, mut animator) in &mut walkers {
+    let mut seen = std::collections::HashMap::with_capacity(strides.len());
+    for (entity, transform, global, parent, mut gait, mut animator) in &mut walkers {
         let gait = &mut *gait;
         let bones = animator.skeleton.rest.len();
         if gait.legs.is_empty() || !gait.fits(bones) {
             continue;
         }
         gait.within_reason();
-        // Where each leg's tip rests, for legs walked for the first time (made from data, it
-        // isn't known until now).
-        let resting = gait.legs.iter().any(|leg| !leg.ready).then(|| animator.skeleton.globals(&animator.skeleton.rest));
+        // Put in another's place: given back where it was.
+        if !std::mem::replace(&mut gait.kept, true) {
+            if let Some(stride) = strides.get(&entity) {
+                stride.give_back(gait);
+            }
+        }
         if gait.weight <= 0.0 {
             // Off: forget the feet, so they start afresh from wherever the clip has them.
             gait.reset();
             continue;
         }
+        // Where each leg's tip rests, for legs walked for the first time (made from data, it
+        // isn't known until now).
+        let resting = gait.legs.iter().take(MOST_LEGS).any(|leg| !leg.ready).then(|| animator.skeleton.globals(&animator.skeleton.rest));
         // Where it is in the world: a horse between the shafts goes where its cart goes.
         let model = match (parent, global) {
             (Some(_), Some(global)) => global.0,
@@ -484,7 +534,10 @@ pub(super) fn walk(
             }
         }
         animator.rebuild();
+        seen.insert(entity, Stride::of(gait));
     }
+    // Those of gaits gone are let go.
+    *strides = seen;
 }
 
 #[cfg(test)]
@@ -656,5 +709,57 @@ mod tests {
             let pose = &world.get::<Animator>(entity).unwrap().pose;
             assert!(pose.iter().all(|(t, r, s)| t.is_finite() && r.is_finite() && s.is_finite()), "{pose:?}");
         }
+    }
+
+    /// A gait set again by name every frame (a script fading its weight) walks as one left
+    /// alone: it steps, and a planted foot stays planted. And one value of it set by an agent
+    /// mid-stride moves no foot more than a frame of walking does.
+    #[test]
+    fn a_gait_set_again_walks_on_from_where_it_was() {
+        use crate::reflect::Reflect;
+        let skeleton = walker();
+        let mut world = World::new();
+        world.insert_resource(Time::default());
+        let gait = Gait::biped(&skeleton, "", "Toe0", Pattern::new(0.0, 1.2, 0.6, &BIPED, 0.1));
+        let entity = world.spawn((Transform::IDENTITY, gait, Animator::new(skeleton.clone(), Vec::new())));
+        let toe = |world: &World, leg: usize| {
+            let a = world.get::<Animator>(entity).unwrap();
+            let t = world.get::<Transform>(entity).unwrap().matrix();
+            let tip = world.get::<Gait>(entity).unwrap().legs[leg].tip;
+            t.transform_point3(a.globals()[tip].w_axis.truncate())
+        };
+        // One schedule throughout, as a game has: what the system keeps, it keeps.
+        let mut schedule = Schedule::default();
+        schedule.add_systems((|mut a: Query<&mut Animator>| {
+            for mut a in &mut a {
+                a.update(1.0 / 60.0);
+            }
+        }, walk));
+        schedule.initialize(&mut world);
+        let mut frame = |world: &mut World, speed: f32| {
+            world.get_mut::<Transform>(entity).unwrap().translation.z += speed / 60.0;
+            world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+            schedule.run(world);
+        };
+        for _ in 0..10 {
+            frame(&mut world, 0.0);
+        }
+        let (mut swings, mut slid, mut was): (usize, f32, Vec<(bool, Vec3)>) = (0, 0.0, Vec::new());
+        for _ in 0..180 {
+            let again = Gait::from_value(&world.get::<Gait>(entity).unwrap().to_value()).unwrap();
+            world.insert(entity, again);
+            frame(&mut world, 1.2);
+            let now: Vec<(bool, Vec3)> = (0..2).map(|leg| (world.get::<Gait>(entity).unwrap().legs[leg].is_planted(), toe(&world, leg))).collect();
+            for (leg, (planted, at)) in now.iter().enumerate() {
+                match was.get(leg) {
+                    Some((true, before)) if *planted => slid = slid.max(at.distance(*before)),
+                    Some((true, _)) => swings += 1,
+                    _ => {}
+                }
+            }
+            was = now;
+        }
+        assert!(swings >= 4, "{swings} steps");
+        assert!(slid < 0.01, "a planted foot slid {slid}");
     }
 }
