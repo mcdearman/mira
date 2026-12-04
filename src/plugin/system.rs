@@ -25,7 +25,16 @@ pub(crate) struct Term {
 
 impl Term {
     fn yields_pointer(&self) -> bool {
-        matches!(self.access, sys::MIRA_READ | sys::MIRA_WRITE)
+        matches!(self.access, sys::MIRA_READ | sys::MIRA_WRITE | sys::MIRA_MAYBE_READ | sys::MIRA_MAYBE_WRITE)
+    }
+
+    /// Whether an entity must have the component to be visited.
+    fn needs(&self) -> bool {
+        matches!(self.access, sys::MIRA_READ | sys::MIRA_WRITE | sys::MIRA_WITH | sys::MIRA_CHANGED | sys::MIRA_ADDED)
+    }
+
+    fn writes(&self) -> bool {
+        matches!(self.access, sys::MIRA_WRITE | sys::MIRA_MAYBE_WRITE)
     }
 }
 
@@ -43,6 +52,14 @@ pub(crate) fn access_of(terms: &[Term]) -> FilteredAccess {
                 access.with_key(term.key, &term.name);
             }
             sys::MIRA_WITH => access.with_key(term.key, &term.name),
+            // As `Option<&T>` and `Option<&mut T>`: reaching it, but keeping nothing out.
+            sys::MIRA_MAYBE_READ => access.read_key(term.key, &term.name),
+            sys::MIRA_MAYBE_WRITE => access.write_key(term.key, &term.name),
+            // As `Changed<T>` and `Added<T>`: read before anything is given, and needed there.
+            sys::MIRA_CHANGED | sys::MIRA_ADDED => {
+                access.filter_read_key(term.key, &term.name);
+                access.with_key(term.key, &term.name);
+            }
             _ => access.without_key(term.key, &term.name),
         }
     }
@@ -74,6 +91,8 @@ pub(crate) struct DynamicSystem {
     /// This system's reader in `PluginEvents`, found by name on its first run.
     reader: Option<u32>,
     access: Option<Access>,
+    /// The change tick of its last run: what was added or changed since is new to it.
+    last_run: Tick,
 }
 
 impl DynamicSystem {
@@ -99,6 +118,7 @@ impl DynamicSystem {
             entities: Vec::new(),
             reader: None,
             access: None,
+            last_run: 0,
         }
     }
 
@@ -160,9 +180,16 @@ impl System for DynamicSystem {
         self.entities.resize_with(self.queries.len(), Vec::new);
         let mut cursors = Vec::with_capacity(self.queries.len());
         for (terms, entities) in self.queries.iter().zip(&mut self.entities) {
+            // A component nothing has had yet has no storage: none has it. A term that needs it
+            // matches nothing, so the system has nothing to do; one that may be without it
+            // (or must be) matches as if every entity were without it.
             let Some(storages) = terms
                 .iter()
-                .map(|term| world_ref.erased_storage(term.key))
+                .map(|term| match world_ref.erased_storage(term.key) {
+                    Some(storage) => Some(Some(storage)),
+                    None if !term.needs() => Some(None),
+                    None => None,
+                })
                 .collect::<Option<Vec<_>>>()
             else {
                 return;
@@ -172,8 +199,8 @@ impl System for DynamicSystem {
             let driver = terms
                 .iter()
                 .zip(&storages)
-                .filter(|(term, _)| term.access != sys::MIRA_WITHOUT)
-                .map(|(_, storage)| storage.entities())
+                .filter(|(term, _)| term.needs())
+                .filter_map(|(_, storage)| storage.map(|storage| storage.entities()))
                 .min_by_key(|entities| entities.len());
             match driver {
                 Some(driver) => entities.extend_from_slice(driver),
@@ -184,6 +211,7 @@ impl System for DynamicSystem {
                 storages,
                 entities,
                 position: 0,
+                last_run: self.last_run,
             });
         }
 
@@ -212,6 +240,8 @@ impl System for DynamicSystem {
         // reaches through the context, and the context outlives the call.
         let at: *mut c_void = (&raw mut context).cast();
         super::api::while_running(at, || unsafe { (self.run)(at.cast(), self.user) });
+        // What it has seen is what was there as it ran, failed or not.
+        self.last_run = tick;
         if let Some((message, trace)) = context.failure.take() {
             // As when a typed system panics: what it had queued is lost, and so are the
             // entities it had made to put things on.
@@ -233,9 +263,11 @@ impl System for DynamicSystem {
 /// One query's progress through a run.
 struct Cursor<'a> {
     terms: &'a [Term],
-    storages: Vec<&'a dyn ErasedStorage>,
+    storages: Vec<Option<&'a dyn ErasedStorage>>,
     entities: &'a [Entity],
     position: usize,
+    /// The system's last run, for `MIRA_CHANGED` and `MIRA_ADDED`.
+    last_run: Tick,
 }
 
 impl Cursor<'_> {
@@ -245,11 +277,16 @@ impl Cursor<'_> {
     /// # Safety
     /// `out` must have room for one pointer per read/write term.
     unsafe fn fetch(&self, entity: Entity, tick: Tick, out: *mut *mut c_void) -> bool {
-        let matches = self
-            .terms
-            .iter()
-            .zip(&self.storages)
-            .all(|(term, storage)| storage.contains(entity) != (term.access == sys::MIRA_WITHOUT));
+        let last_run = self.last_run;
+        let matches = self.terms.iter().zip(&self.storages).all(|(term, storage)| match (term.access, storage) {
+            (sys::MIRA_WITHOUT, storage) => !storage.is_some_and(|storage| storage.contains(entity)),
+            (sys::MIRA_MAYBE_READ | sys::MIRA_MAYBE_WRITE, _) => true,
+            (_, None) => false,
+            // SAFETY: the system was given a filter's read of it.
+            (sys::MIRA_CHANGED, Some(storage)) => storage.change_ticks(entity).is_some_and(|ticks| ticks.is_changed(last_run)),
+            (sys::MIRA_ADDED, Some(storage)) => storage.change_ticks(entity).is_some_and(|ticks| ticks.is_added(last_run)),
+            (_, Some(storage)) => storage.contains(entity),
+        });
         if !matches {
             return false;
         }
@@ -260,13 +297,18 @@ impl Cursor<'_> {
             }
             // SAFETY: the system has exclusive use of the world while it runs, and its
             // queries were checked not to reach the same component of the same entity twice.
-            let Some(value) = storage.value_ptr(entity) else {
-                return false;
+            let value = match (storage.and_then(|storage| storage.value_ptr(entity)), term.needs()) {
+                (Some(value), _) => {
+                    if let (true, Some(storage)) = (term.writes(), storage) {
+                        storage.mark_changed(entity, tick);
+                    }
+                    value.cast()
+                }
+                // One it may be without: none.
+                (None, false) => std::ptr::null_mut(),
+                (None, true) => return false,
             };
-            if term.access == sys::MIRA_WRITE {
-                storage.mark_changed(entity, tick);
-            }
-            out.add(slot).write(value.cast());
+            out.add(slot).write(value);
             slot += 1;
         }
         true

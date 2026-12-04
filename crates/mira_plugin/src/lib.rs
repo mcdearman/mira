@@ -145,6 +145,27 @@ impl<T> Component<T> {
     pub fn without(self) -> Term {
         self.term(sys::MIRA_WITHOUT)
     }
+
+    /// Get a pointer to this component, or null on an entity that hasn't it, without
+    /// keeping any entity out.
+    pub fn maybe_read(self) -> Term {
+        self.term(sys::MIRA_MAYBE_READ)
+    }
+
+    /// As [`maybe_read`](Self::maybe_read), to change it.
+    pub fn maybe_write(self) -> Term {
+        self.term(sys::MIRA_MAYBE_WRITE)
+    }
+
+    /// Only visit entities whose component was added or changed since the system last ran.
+    pub fn changed(self) -> Term {
+        self.term(sys::MIRA_CHANGED)
+    }
+
+    /// Only visit entities whose component was added since the system last ran.
+    pub fn added(self) -> Term {
+        self.term(sys::MIRA_ADDED)
+    }
 }
 
 /// One part of a system's query. Made by the methods on [`Component`].

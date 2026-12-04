@@ -117,7 +117,10 @@ contract is `include/mira.h`; see [PLUGINS.md](PLUGINS.md).
       voxel terrain, text and UI, sound
 - [x] Ordering a plugin's systems (`system_order`); orthographic cameras
       (`set_camera_orthographic`)
-- [ ] Optional terms and change filters in queries; hooks from plugins
+- [x] Optional terms and change filters in queries: `MIRA_MAYBE_READ`, `MIRA_MAYBE_WRITE`,
+      `MIRA_CHANGED`, `MIRA_ADDED` (and in the Rust, Haskell and Meadow bindings); see
+      [PLUGINS.md](PLUGINS.md)
+- [ ] Hooks from plugins
 - [ ] Removing a plugin at runtime, with its components and systems
 - [ ] A generic script host for languages that can't build a shared library themselves
 - [x] Meadow bindings, once Meadow can export C functions (`bindings/meadow`)

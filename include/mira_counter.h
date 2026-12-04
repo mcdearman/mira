@@ -40,18 +40,30 @@ enum {
     MIRA_STAGE_POST_UPDATE = 5,
     MIRA_STAGE_LAST = 6
 };
-/* How a system uses a component. READ and WRITE terms yield a pointer per entity, in the
- * order they are listed; WITH and WITHOUT only filter. WRITE marks the value as changed. */
+/* How a system uses a component. READ, WRITE, MAYBE_READ and MAYBE_WRITE terms yield a
+ * pointer per entity, in the order they are listed; the rest only filter. WRITE and
+ * MAYBE_WRITE mark the value as changed.
+ *   READ, WRITE    only entities that have it, and a pointer to it
+ *   WITH, WITHOUT  only entities that have it, or that haven't
+ *   MAYBE_READ, MAYBE_WRITE  keep no entity out: a pointer to it, or NULL where it isn't
+ *   CHANGED        only entities whose value was added or changed since the system last ran
+ *   ADDED          only entities whose value was added since the system last ran
+ * A system's first run finds everything added and changed. */
 enum {
     MIRA_READ = 0,
     MIRA_WRITE = 1,
     MIRA_WITH = 2,
-    MIRA_WITHOUT = 3
+    MIRA_WITHOUT = 3,
+    MIRA_MAYBE_READ = 4,
+    MIRA_MAYBE_WRITE = 5,
+    MIRA_CHANGED = 6,
+    MIRA_ADDED = 7
 };
 
 typedef struct MiraTerm {
     MiraComponent component;
-    uint32_t access; /* MIRA_READ, MIRA_WRITE, MIRA_WITH or MIRA_WITHOUT */
+    uint32_t access; /* MIRA_READ, MIRA_WRITE, MIRA_WITH, MIRA_WITHOUT, MIRA_MAYBE_READ,
+                        MIRA_MAYBE_WRITE, MIRA_CHANGED or MIRA_ADDED */
 } MiraTerm;
 
 typedef void (*MiraSystemFn)(MiraSystem *system, void *user);

@@ -195,6 +195,16 @@ fun describeField (room : Ptr) (i : Int) (field : (String, Int, Int, Int)) =
 @pub fun having (component : Int) = (component, 2)
 @pub fun lacking (component : Int) = (component, 3)
 
+-- Or reads or writes it where it is there, keeping no entity out: the pointer is null
+-- (`Ffi.null`) on one without it.
+@pub fun mayRead (component : Int) = (component, 4)
+@pub fun mayWrite (component : Int) = (component, 5)
+
+-- Or only the entities whose component is new to the system since it last ran: added or
+-- changed, or added. A system's first run finds every one new.
+@pub fun changedSince (component : Int) = (component, 6)
+@pub fun addedSince (component : Int) = (component, 7)
+
 -- Adds a system: its name, its stage, the name of the exported function that runs it, and
 -- the entities it visits. Answers 0, or why not as another number.
 --

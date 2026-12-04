@@ -61,6 +61,12 @@ impl FilteredAccess {
         self.writes.insert(key);
     }
 
+    /// A filter's read of a component without a Rust type (`filter_read`'s `_key` form).
+    pub fn filter_read_key(&mut self, key: ComponentKey, name: &str) {
+        let key = self.name(key, name);
+        self.filter_reads.insert(key);
+    }
+
     pub fn with_key(&mut self, key: ComponentKey, name: &str) {
         self.name(key, name);
         self.with.insert(key);

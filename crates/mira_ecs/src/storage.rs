@@ -207,6 +207,12 @@ pub trait ErasedStorage {
     /// The caller must hold write access to this component.
     unsafe fn mark_changed(&self, entity: Entity, tick: Tick);
 
+    /// When the entity's value was added and last changed, if it has one.
+    ///
+    /// # Safety
+    /// The caller must hold access to this component (a filter's read is enough).
+    unsafe fn change_ticks(&self, entity: Entity) -> Option<ComponentTicks>;
+
     /// Moves a value in from raw bytes, replacing any existing one. `src` may be unaligned.
     ///
     /// # Safety
@@ -248,6 +254,10 @@ impl<T: Component> ErasedStorage for ComponentSet<T> {
         if let Some(dense) = self.dense_index(entity) {
             (*self.ticks[dense].get()).changed = tick;
         }
+    }
+
+    unsafe fn change_ticks(&self, entity: Entity) -> Option<ComponentTicks> {
+        self.ticks(entity)
     }
 
     unsafe fn insert_raw(&mut self, entity: Entity, src: *const u8, tick: Tick) {
@@ -392,6 +402,11 @@ impl ErasedStorage for BlobSet {
         if let Some(dense) = self.dense_index(entity) {
             (*self.ticks[dense].get()).changed = tick;
         }
+    }
+
+    unsafe fn change_ticks(&self, entity: Entity) -> Option<ComponentTicks> {
+        let dense = self.dense_index(entity)?;
+        Some(*self.ticks[dense].get())
     }
 
     unsafe fn insert_raw(&mut self, entity: Entity, src: *const u8, tick: Tick) {

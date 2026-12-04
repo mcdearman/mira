@@ -410,7 +410,7 @@ unsafe fn read_terms(
             let named = component_id(raw.component)
                 .and_then(|id| world.named_component(id))
                 .ok_or("a term names a component that doesn't exist")?;
-            if raw.access > sys::MIRA_WITHOUT {
+            if raw.access > sys::MIRA_ADDED {
                 return Err("a term has an unknown access mode");
             }
             Ok(Term {

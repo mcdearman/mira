@@ -42,6 +42,10 @@ module Mira
   , write
   , with
   , without
+  , maybeRead
+  , maybeWrite
+  , changed
+  , added
   , Ref
   , readRef
   , writeRef
@@ -487,6 +491,29 @@ with (Component handle) = Query [(handle, 2)] 0 (\_ _ -> pure ())
 -- | Only visit entities that don't have the component.
 without :: Component a -> Query ()
 without (Component handle) = Query [(handle, 3)] 0 (\_ _ -> pure ())
+
+-- | The component's value where the entity has it, keeping no entity out.
+maybeRead :: Storable a => Component a -> Query (Maybe a)
+maybeRead (Component handle) =
+  Query [(handle, 4)] 1 $ ound at -> do
+    ptr <- peekElemOff found at
+    if ptr == nullPtr then pure Nothing else Just <$> peek (castPtr ptr)
+
+-- | A reference to change the component through where the entity has it, keeping no entity
+-- out.
+maybeWrite :: Component a -> Query (Maybe (Ref a))
+maybeWrite (Component handle) =
+  Query [(handle, 5)] 1 $ ound at -> do
+    ptr <- peekElemOff found at
+    pure (if ptr == nullPtr then Nothing else Just (Ref (castPtr ptr)))
+
+-- | Only visit entities whose component was added or changed since the system last ran.
+changed :: Component a -> Query ()
+changed (Component handle) = Query [(handle, 6)] 0 (\_ _ -> pure ())
+
+-- | Only visit entities whose component was added since the system last ran.
+added :: Component a -> Query ()
+added (Component handle) = Query [(handle, 7)] 0 (\_ _ -> pure ())
 
 readRef :: Storable a => Ref a -> IO a
 readRef (Ref ptr) = peek ptr
