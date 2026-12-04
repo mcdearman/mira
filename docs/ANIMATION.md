@@ -91,8 +91,8 @@ commands.entity(character).insert(Model::new("people/citizen.glb").with_animatio
 or, from a scene file or a script, `{"name": "people/citizen.glb", "animations": ["moves/run.glb"]}`.
 
 - Bones are matched by name, without case, without anything up to a `:` (`mixamorig:Hips`
-  is `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`). A bone
-  with no namesake rests.
+  is `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`), in any
+  script. A name with no letter or digit matches nothing. A bone with no namesake rests.
 - Each bone is turned in the model's space as its namesake is turned from where it rests,
   so rigs whose bones point their own axes different ways, or that stand under a turned and
   scaled armature (as Blender's do), take the same pose. Both should rest in the same pose
@@ -100,7 +100,10 @@ or, from a scene file or a script, `{"name": "people/citizen.glb", "animations":
 - The hips (the highest bone the clip moves from place to place) go as far as the clip's,
   times how much higher or lower they rest; every other bone keeps its own length.
 - The clips are made once for each model file and animation file, and shared by every
-  character of that model. Each clip is sampled at its keys, up to 1024 of them.
+  character of that model. Each clip is sampled at its keys, up to 1024 of them; a clip that
+  only steps from pose to pose still steps. A model plays from at most 16 files, and one
+  file's clips are made within a bound of work (a file of very many long clips for a big
+  skeleton has those past it left out, with a warning).
 - A clip of the same name as one before it (the model's own first) isn't reached by name.
 
 `AnimationClip::retargeted(from, to)` does the same from code, with `GltfScene::nodes` as the
