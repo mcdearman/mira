@@ -304,7 +304,7 @@ its entities, as the sacred sites' facts are.
 
 To build Meadow scripts the engine needs MeadowBoot: `MIRA_MEADOWBOOT` saying where it is
 (or `meadowboot` on the path), and clang on the path. It comes with Meadow's release
-([meadowboot-v0.1.0-pre.5](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.5), the `meadow-` archives:
+([meadowboot-v0.1.0-pre.6](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.6), the `meadow-` archives:
 Windows on x86-64, Linux and macOS on x86-64 and ARM), unpacked anywhere: it finds the
 `meadow` and `lib/Std` beside it. CI tests the Meadow scripts on Linux, macOS and Windows
 with it, and fails if it cannot run them. The editor's tests, the hosted game and the signal

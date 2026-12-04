@@ -387,4 +387,68 @@ mod tests {
         assert!(renames(&before, &other).is_empty());
         assert!(renames(&before, &before).is_empty());
     }
+
+    /// Whether there is a MeadowBoot to run; told, and failed, if one is required and isn't.
+    fn have_meadowboot() -> bool {
+        if std::process::Command::new(meadowboot()).arg("--version").output().is_ok() {
+            return true;
+        }
+        assert!(std::env::var("MIRA_REQUIRE_MEADOWBOOT").as_deref() != Ok("1"), "MeadowBoot is required but could not be run");
+        eprintln!("skipped: MeadowBoot is not here, so real trees were not read");
+        false
+    }
+
+    /// Every Meadow script mira has, read as a tree by the real MeadowBoot: each tree gives
+    /// back its file to the byte, with no mistakes; each declaration's id is its own (for its
+    /// role) and its name is in its text; and the text read from an editor (standard input)
+    /// is the same tree as the file.
+    #[test]
+    fn every_script_mira_has_reads_as_a_tree_that_gives_it_back() {
+        if !have_meadowboot() {
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let scripts = ["bindings/meadow/src/Lib.mw", "examples/nine_greens/Greens.mw", "examples/retro_dunk/Dunk.mw", "examples/sacred_sites/Sites.mw", "examples/sound/Sound.mw", "examples/tail_lights_script/TailLights.mw", "examples/voxel_world/World.mw"];
+        for script in scripts {
+            let path = root.join(script);
+            let source = std::fs::read_to_string(&path).unwrap();
+            let tree = read_script(&path).unwrap_or_else(|err| panic!("{script}: {err}"));
+            assert!(tree.errors.is_empty(), "{script}: {:?}", tree.errors.first());
+            assert_eq!(tree.bytes, source.len(), "{script}");
+            assert!(tree.is_of(&source), "{script}: the tree doesn't give the file back");
+            let declarations = tree.declarations();
+            assert!(!declarations.is_empty(), "{script}: no declarations");
+            let mut seen = std::collections::HashSet::new();
+            for declaration in &declarations {
+                assert!(seen.insert((declaration.id.clone(), declaration.role.clone())), "{script}: {} {} twice", declaration.role, declaration.id);
+                let name = declaration.id.split_once(':').map_or(declaration.id.as_str(), |(_, name)| name);
+                let name = name.split(['/', '#']).next_back().filter(|name| !name.is_empty()).unwrap_or(name);
+                let name = name.split('#').next().unwrap_or(name);
+                let (from, to) = declaration.span;
+                assert!(source.get(from..to).is_some_and(|text| text.contains(name.split('/').next_back().unwrap_or(name))), "{script}: {} not in its own text", declaration.id);
+                assert!(tree.declaration(&declaration.id).is_some(), "{script}: {} not found by its id", declaration.id);
+            }
+            // As an editor has it, not yet saved.
+            let typed = read_text(script, &source).unwrap_or_else(|err| panic!("{script} from standard input: {err}"));
+            assert!(typed.is_of(&source), "{script} from standard input");
+            assert_eq!(typed.declarations().len(), declarations.len(), "{script}");
+        }
+    }
+
+    /// A definition renamed in its text, and read again, is known to be the one it was.
+    #[test]
+    fn a_definition_renamed_in_its_text_is_known_by_the_real_meadowboot() {
+        if !have_meadowboot() {
+            return;
+        }
+        let before = "fun greet (n : Int) : Int = n + 1
+
+fun main () : Int = greet 41
+";
+        let after = before.replace("greet", "welcome");
+        let (a, b) = (read_text("Greet.mw", before).unwrap(), read_text("Greet.mw", &after).unwrap());
+        assert!(a.errors.is_empty() && b.errors.is_empty(), "{:?} {:?}", a.errors, b.errors);
+        let renamed = renames(&a.declarations(), &b.declarations());
+        assert!(renamed.iter().any(|(from, to)| from.ends_with("greet") && to.ends_with("welcome")), "{renamed:?}");
+    }
 }
