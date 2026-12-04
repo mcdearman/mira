@@ -482,6 +482,94 @@ MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
 }
 "#;
 
+/// Queries with terms that keep nothing out and terms that let through only what is new.
+///
+/// `tagger` tags the entities whose transform's X is 1 and 3 on the first frame, and the one
+/// at 2 on the fourth; nothing tags the one at 4. `look` (a transform to write, a tag that may
+/// not be there) writes each entity's tag into its Y, or -1 where it hasn't one. `fresh`
+/// counts into scale X each time it finds a tag added since it last ran, and `fresh_or_new`
+/// into scale Y each time one was added or changed. `poke` (only a tag that may not be there)
+/// adds 100 to every tag on the seventh frame, which changes them but adds none.
+const NEWS: &str = r#"
+typedef struct { int32_t n; } Tag;
+static MiraComponent transform_c, tag_c;
+static int32_t *frame;
+
+static void tagger(MiraSystem *s, void *user) {
+    MiraEntity e;
+    void *found[1];
+    while (api->query_next(s, &e, found)) {
+        MiraTransform *t = found[0];
+        int x = (int)t->translation[0];
+        if (((x == 1 || x == 3) && *frame == 0) || (x == 2 && *frame == 3)) {
+            Tag tag = {x};
+            api->insert(s, e, tag_c, &tag);
+        }
+    }
+}
+
+static void look(MiraSystem *s, void *user) {
+    MiraEntity e;
+    void *found[2];
+    while (api->query_next(s, &e, found)) {
+        MiraTransform *t = found[0];
+        Tag *tag = found[1];
+        t->translation[1] = tag ? (float)tag->n : -1.0f;
+    }
+}
+
+static void fresh(MiraSystem *s, void *user) {
+    MiraEntity e;
+    void *found[1];
+    while (api->query_next(s, &e, found)) ((MiraTransform *)found[0])->scale[0] += 1.0f;
+}
+
+static void fresh_or_new(MiraSystem *s, void *user) {
+    MiraEntity e;
+    void *found[1];
+    while (api->query_next(s, &e, found)) ((MiraTransform *)found[0])->scale[1] += 1.0f;
+}
+
+static void poke(MiraSystem *s, void *user) {
+    if (*frame != 6) return;
+    MiraEntity e;
+    void *found[1];
+    while (api->query_next(s, &e, found)) {
+        Tag *tag = found[0];
+        if (tag) tag->n += 100;
+    }
+}
+
+static void tick(MiraSystem *s, void *user) { *frame += 1; }
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    transform_c = api->component_lookup(app, MIRA_STR("mira.Transform"), NULL, NULL);
+    tag_c = api->component_register(app, MIRA_STR("test.Tag"), sizeof(Tag), _Alignof(Tag), NULL);
+    frame = api->state(app, MIRA_STR("news.frame"), sizeof(int32_t), _Alignof(int32_t));
+    MiraTerm tagger_terms[] = {{transform_c, MIRA_READ}, {tag_c, MIRA_WITHOUT}};
+    MiraTerm look_terms[] = {{transform_c, MIRA_WRITE}, {tag_c, MIRA_MAYBE_READ}};
+    MiraTerm fresh_terms[] = {{transform_c, MIRA_WRITE}, {tag_c, MIRA_ADDED}};
+    MiraTerm new_terms[] = {{transform_c, MIRA_WRITE}, {tag_c, MIRA_CHANGED}};
+    MiraTerm poke_terms[] = {{tag_c, MIRA_MAYBE_WRITE}};
+    MiraSystemDesc systems[] = {
+        {MIRA_STR("tagger"), MIRA_STAGE_PRE_UPDATE, 0, tagger, NULL, tagger_terms, 2},
+        {MIRA_STR("poke"), MIRA_STAGE_PRE_UPDATE, 0, poke, NULL, poke_terms, 1},
+        {MIRA_STR("look"), MIRA_STAGE_UPDATE, 0, look, NULL, look_terms, 2},
+        {MIRA_STR("fresh"), MIRA_STAGE_UPDATE, 0, fresh, NULL, fresh_terms, 2},
+        {MIRA_STR("fresh_or_new"), MIRA_STAGE_UPDATE, 0, fresh_or_new, NULL, new_terms, 2},
+        {MIRA_STR("tick"), MIRA_STAGE_LAST, 0, tick, NULL, NULL, 0},
+    };
+    for (int i = 0; i < 6; i++)
+        if (api->system_add(app, &systems[i]) != 0) return -3;
+    /* A term of an unknown kind is refused. */
+    MiraTerm odd[] = {{tag_c, 8}};
+    MiraSystemDesc bad = {MIRA_STR("odd"), MIRA_STAGE_UPDATE, 0, tick, NULL, odd, 1};
+    if (api->system_add(app, &bad) == 0) return -4;
+    return 0;
+}
+"#;
+
 struct Workspace {
     dir: PathBuf,
 }
@@ -1580,6 +1668,37 @@ fn build_haskell(workspace: &Workspace, step: &str) -> PathBuf {
     );
     workspace.library("stepper")
 }
+
+/// A Haskell plugin with queries that take a component where it is (`maybeRead`) and only
+/// what was added since the system last ran (`added`): the entity at X 1 is tagged 7, the one
+/// at X 2 never; `look` writes each one's tag into Y, or -1 for none; `fresh` counts in Z each
+/// time it finds a tag added since it last ran.
+const HASKELL_MAYBE: &str = r#"
+{-# LANGUAGE ForeignFunctionInterface #-}
+module Maybes where
+
+import Control.Monad (when)
+import Data.Int (Int32)
+import Foreign (Ptr)
+import Foreign.C.Types (CInt (..))
+import Mira
+
+foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
+
+pluginMain :: Ptr () -> IO CInt
+pluginMain = plugin $ \app -> do
+  transform <- lookupComponent app "mira.Transform"
+  tags <- registerComponent app "hs.Tag" :: IO (Component Int32)
+  addSystem app "tagger" PreUpdate (readC transform <* without tags) $ \sys entity t ->
+    case translation t of
+      V3 x _ _ -> when (x == 1) $ insert sys entity tags 7
+  addSystem app "look" Update ((,) <$> write transform <*> maybeRead tags) $ \_ _ (place, tag) ->
+    modifyRef place $ \t -> case translation t of
+      V3 x _ z -> t {translation = V3 x (maybe (-1) fromIntegral tag) z}
+  addSystem app "fresh" Update (write transform <* added tags) $ \_ _ place ->
+    modifyRef place $ \t -> case translation t of
+      V3 x y z -> t {translation = V3 x y (z + 1)}
+"#;
 
 /// Makes sounds, plays one, gives one to an entity, and says what it found, as signals.
 const NOISY: &str = r#"
@@ -3909,3 +4028,55 @@ fn nine_greens_is_putted_with_the_mouse() {
     assert_eq!(said(&app, "greens.total.0"), 2.0, "in, in two");
     assert_eq!(said(&app, "greens.phase"), 4.0, "the card, everyone being in");
 }
+
+/// A plugin's queries may take a component where it is (a pointer, or null where it isn't,
+/// keeping no entity out), and only what was added, or added or changed, since the system
+/// last ran.
+#[test]
+fn a_plugin_queries_what_may_be_there_and_what_is_new() {
+    let workspace = Workspace::new("news");
+    let library = workspace.compile("news", NEWS, &["ABI=MIRA_ABI_VERSION"]);
+    let mut app = app();
+    let at = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
+    let entities: Vec<Entity> = (1..=4).map(|x| app.world.spawn(at(x as f32))).collect();
+    app.load_native_plugin(&library).unwrap();
+    for _ in 0..10 {
+        app.update();
+    }
+    let scale = |entity: Entity| app.world.get::<Transform>(entity).unwrap().scale;
+    // Each tag as `look` read it (after `poke` added 100), or -1 for the one never tagged.
+    let tags: Vec<f32> = entities.iter().map(|entity| position(&app, *entity).y).collect();
+    assert_eq!(tags, [101.0, 102.0, 103.0, -1.0], "tags as read, or none");
+    // Added once each (the untagged one never), whenever it was added.
+    let added: Vec<f32> = entities.iter().map(|entity| scale(*entity).x - 1.0).collect();
+    assert_eq!(added, [1.0, 1.0, 1.0, 0.0], "added");
+    // Added, then changed once by `poke`: twice each.
+    let new: Vec<f32> = entities.iter().map(|entity| scale(*entity).y - 1.0).collect();
+    assert_eq!(new, [2.0, 2.0, 2.0, 0.0], "added or changed");
+}
+
+/// The Haskell bindings take a component where it is (`maybeRead`, a `Maybe`) and only what
+/// is new (`added`).
+#[test]
+fn a_haskell_plugin_queries_what_may_be_there_and_what_is_new() {
+    if !have_ghc() {
+        return;
+    }
+    let workspace = Workspace::new("hs-maybe");
+    let source = workspace.dir.join("Maybes.hs");
+    std::fs::write(&source, HASKELL_MAYBE).unwrap();
+    let output = haskell_build("maybes", &source, &workspace.dir);
+    assert!(output.status.success(), "building the Haskell plugin failed:
+{}", String::from_utf8_lossy(&output.stderr));
+    let mut app = app();
+    let tagged = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    let bare = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+    app.load_native_plugin(workspace.library("maybes")).unwrap();
+    for _ in 0..4 {
+        app.update();
+    }
+    let (tagged, bare) = (position(&app, tagged), position(&app, bare));
+    assert_eq!((tagged.y, bare.y), (7.0, -1.0), "a tag where there is one, and none");
+    assert_eq!((tagged.z, bare.z), (1.0, 0.0), "added once, and never");
+}
+

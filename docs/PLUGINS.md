@@ -69,7 +69,13 @@ Three exported functions:
 
 A system's terms say which entities it visits and what it does with each component:
 `MIRA_READ` and `MIRA_WRITE` give a pointer to the value, `MIRA_WITH` and `MIRA_WITHOUT` only
-filter. Inside the system, `query_next` steps through the matching entities. `spawn`,
+filter. `MIRA_MAYBE_READ` and `MIRA_MAYBE_WRITE` keep no entity out and give a pointer to the
+value, or `NULL` on an entity without it (as `Option<&T>` in a Rust query). `MIRA_CHANGED` lets
+through only entities whose value was added or changed since the system last ran, and
+`MIRA_ADDED` only those whose value was added (as `Changed<T>` and `Added<T>`): a system's
+first run finds everything new, and a value is changed when anything reaches it to write
+(`MIRA_WRITE`, `MIRA_MAYBE_WRITE`, or Rust's `&mut`). Inside the system, `query_next` steps
+through the matching entities. `spawn`,
 `despawn`, `insert` and `remove` queue changes that apply when the system returns.
 
 A system can have more queries (`system_add_query`), for rules that relate two kinds of
@@ -346,8 +352,10 @@ pluginMain = plugin $ \app -> do
     modifyRef place $ \t -> t {translation = translation t + V3 0 dt 0}
 ```
 
-A system's query is a value built from `readC`, `write`, `with` and `without` and combined
-applicatively, for example `(,) <$> write transform <*> readC velocity <* without frozen`. The
+A system's query is a value built from `readC`, `write`, `with` and `without` (and
+`maybeRead`, `maybeWrite`, giving a `Maybe`, and `changed`, `added`, which only let through
+what is new to the system) and combined applicatively, for example
+`(,) <$> write transform <*> readC velocity <* without frozen`. The
 query decides both which entities are visited and what the system's function receives for
 each, so a system cannot read a component it did not ask for, and there is nothing to cast.
 A component is any type with a `Storable` instance.

@@ -35,6 +35,15 @@ pub const MIRA_READ: u32 = 0;
 pub const MIRA_WRITE: u32 = 1;
 pub const MIRA_WITH: u32 = 2;
 pub const MIRA_WITHOUT: u32 = 3;
+/// Every entity the other terms let through, with a pointer to the component, or null where
+/// it hasn't one.
+pub const MIRA_MAYBE_READ: u32 = 4;
+/// As `MIRA_MAYBE_READ`, the value to change (and marked changed).
+pub const MIRA_MAYBE_WRITE: u32 = 5;
+/// Only entities whose component was added or changed since the system last ran.
+pub const MIRA_CHANGED: u32 = 6;
+/// Only entities whose component was added since the system last ran.
+pub const MIRA_ADDED: u32 = 7;
 
 pub const MIRA_KEY_A: u32 = 0;
 pub const MIRA_KEY_Z: u32 = 25;

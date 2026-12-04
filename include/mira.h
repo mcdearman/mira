@@ -74,13 +74,24 @@ enum {
     MIRA_STAGE_LAST = 6
 };
 
-/* How a system uses a component. READ and WRITE terms yield a pointer per entity, in the
- * order they are listed; WITH and WITHOUT only filter. WRITE marks the value as changed. */
+/* How a system uses a component. READ, WRITE, MAYBE_READ and MAYBE_WRITE terms yield a
+ * pointer per entity, in the order they are listed; the rest only filter. WRITE and
+ * MAYBE_WRITE mark the value as changed.
+ *   READ, WRITE    only entities that have it, and a pointer to it
+ *   WITH, WITHOUT  only entities that have it, or that haven't
+ *   MAYBE_READ, MAYBE_WRITE  keep no entity out: a pointer to it, or NULL where it isn't
+ *   CHANGED        only entities whose value was added or changed since the system last ran
+ *   ADDED          only entities whose value was added since the system last ran
+ * A system's first run finds everything added and changed. */
 enum {
     MIRA_READ = 0,
     MIRA_WRITE = 1,
     MIRA_WITH = 2,
-    MIRA_WITHOUT = 3
+    MIRA_WITHOUT = 3,
+    MIRA_MAYBE_READ = 4,
+    MIRA_MAYBE_WRITE = 5,
+    MIRA_CHANGED = 6,
+    MIRA_ADDED = 7
 };
 
 /* Keys, by position on a US keyboard (so WASD is the same four keys on every layout). */
@@ -291,7 +302,8 @@ enum {
 
 typedef struct MiraTerm {
     MiraComponent component;
-    uint32_t access; /* MIRA_READ, MIRA_WRITE, MIRA_WITH or MIRA_WITHOUT */
+    uint32_t access; /* MIRA_READ, MIRA_WRITE, MIRA_WITH, MIRA_WITHOUT, MIRA_MAYBE_READ,
+                        MIRA_MAYBE_WRITE, MIRA_CHANGED or MIRA_ADDED */
 } MiraTerm;
 
 typedef void (*MiraSystemFn)(MiraSystem *system, void *user);
@@ -356,8 +368,9 @@ typedef struct MiraApi {
     float (*delta_seconds)(MiraSystem *system);    /* frame time, or the fixed timestep */
     double (*elapsed_seconds)(MiraSystem *system); /* since the app started */
 
-    /* Advances to the next matching entity. Writes one pointer per READ/WRITE term into
-     * `components`. Returns 0 when there are no more. */
+    /* Advances to the next matching entity. Writes one pointer per READ, WRITE, MAYBE_READ
+     * or MAYBE_WRITE term into `components`, in the order listed (NULL for a MAYBE term the
+     * entity is without). Returns 0 when there are no more. */
     uint8_t (*query_next)(MiraSystem *system, MiraEntity *entity, void **components);
 
     /* Looks up one entity directly. Returns 0 if it does not match the system's terms. */
