@@ -201,12 +201,9 @@ pub fn types_of_text(name: &str, text: &str, out: &Path) -> Result<TypeMap, Stri
     // MeadowBoot finds the package a file is in from the file itself: it is studied as
     // saved there, not given on standard input (where it wouldn't find `Mira`).
     let main = package.join("src").join("Main.mw");
-    let output = std::process::Command::new(super::syntax::meadowboot())
-        .args(["types", "--json"])
-        .arg(&main)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("can't run MeadowBoot: {err}"))?;
+    // Within a time: the turn at the package is held while MeadowBoot studies it, and one
+    // that never finished would keep every later study of the script waiting.
+    let output = output_within(std::process::Command::new(super::syntax::meadowboot()).args(["types", "--json"]).arg(&main), LONGEST_STUDY)?;
     if !output.status.success() {
         return Err(format!("MeadowBoot didn't study {name} for its types: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
@@ -215,6 +212,44 @@ pub fn types_of_text(name: &str, text: &str, out: &Path) -> Result<TypeMap, Stri
         true => Ok(map),
         false => Err(format!("MeadowBoot's types for {name} are of other text than it was given")),
     }
+}
+
+/// The longest MeadowBoot is given to study a script for its types (the longest of mira's
+/// take some seconds).
+const LONGEST_STUDY: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// What `command` writes, once it has finished; stopped, and an error, if it hasn't within
+/// `limit`.
+fn output_within(command: &mut std::process::Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|err| format!("can't run MeadowBoot: {err}"))?;
+    // Read beside the waiting, so that a full pipe can't stall it.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut said);
+            }
+            said
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
+    let began = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if began.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("MeadowBoot didn't finish within {} s, and was stopped", limit.as_secs()));
+            }
+            Err(err) => return Err(format!("MeadowBoot stopped: {err}")),
+        }
+    };
+    Ok(std::process::Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
 }
 
 fn text_of(value: &Value) -> Option<&str> {
@@ -316,22 +351,70 @@ mod tests {
         assert!(TypeMap::from_json(&deep).is_err());
     }
 
-    /// A script called `mira` is laid out as a package of its own, not over the bindings,
-    /// whose folder would be its own on Windows.
+    /// A script is laid out as a package of its own, in a folder of its own within the one
+    /// given: never over the bindings (whose folder `mira` is, and on Windows `mira.` and
+    /// `MIRA ` too), never a folder above (`..`), nor a name Windows keeps for a device.
     #[test]
-    fn a_script_called_mira_is_not_laid_out_over_the_bindings() {
+    fn a_script_is_laid_out_in_a_folder_of_its_own_whatever_it_is_called() {
         let out = std::env::temp_dir().join(format!("mira-types-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
-        let (package, title, turn) = crate::plugin::scripts::meadow_package("mira", &out, "fun main () : Int = 1\n").unwrap();
-        drop(turn);
-        let lib = std::fs::read_to_string(out.join("Mira").join("src").join("Lib.mw")).unwrap();
-        assert_eq!(lib, include_str!("../../bindings/meadow/src/Lib.mw"));
-        assert!(std::fs::read_to_string(out.join("Mira").join("Meadow.toml")).unwrap().contains("name = \"Mira\""));
-        assert!(!out.join("Mira").join("src").join("Main.mw").exists());
-        assert_ne!(package, out.join("Mira"));
-        assert!(!title.eq_ignore_ascii_case("mira"), "{title}");
-        assert_eq!(std::fs::read_to_string(package.join("src").join("Main.mw")).unwrap(), "fun main () : Int = 1\n");
+        let mut folders = std::collections::HashSet::new();
+        for name in ["mira", "MIRA", "mira.", "mira ", "mira..", "..", ".", "con", "nul", "a/../../b", "c:", "green"] {
+            let text = format!("-- {name}
+");
+            let (package, title, turn) = crate::plugin::scripts::meadow_package(name, &out, &text).unwrap_or_else(|err| panic!("{name:?}: {err}"));
+            drop(turn);
+            assert_eq!(package.parent(), Some(out.as_path()), "{name:?}: {}", package.display());
+            let folder = package.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(folder.starts_with("script_") && folder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{name:?}: {folder}");
+            assert!(!title.eq_ignore_ascii_case("mira"), "{name:?}: {title}");
+            assert_eq!(std::fs::read_to_string(package.join("src").join("Main.mw")).unwrap(), text, "{name:?}");
+            folders.insert(folder);
+            // The bindings are as they were, and nothing of the script's is among them.
+            let lib = std::fs::read_to_string(out.join("Mira").join("src").join("Lib.mw")).unwrap();
+            assert_eq!(lib, include_str!("../../bindings/meadow/src/Lib.mw"), "{name:?}");
+            assert!(std::fs::read_to_string(out.join("Mira").join("Meadow.toml")).unwrap().contains("name = \"Mira\""), "{name:?}");
+            assert!(!out.join("Mira").join("src").join("Main.mw").exists(), "{name:?}");
+            assert!(!out.join("Main.mw").exists() && !out.join("src").exists() && !out.join("Meadow.toml").exists(), "{name:?}");
+        }
+        assert!(folders.contains("script_green") && folders.contains("script_mira_script"), "{folders:?}");
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A MeadowBoot that never finishes is stopped, and said to have been, within its time.
+    #[test]
+    fn a_study_that_never_ends_is_stopped() {
+        let mut hang = match cfg!(windows) {
+            true => {
+                let mut ping = std::process::Command::new("ping");
+                ping.args(["-n", "60", "127.0.0.1"]);
+                ping
+            }
+            false => {
+                let mut sleep = std::process::Command::new("sleep");
+                sleep.arg("60");
+                sleep
+            }
+        };
+        let began = std::time::Instant::now();
+        let err = output_within(&mut hang, std::time::Duration::from_secs(1)).unwrap_err();
+        assert!(err.contains("didn't finish"), "{err}");
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
+        // And one that does is heard out.
+        let mut quick = match cfg!(windows) {
+            true => {
+                let mut cmd = std::process::Command::new("cmd");
+                cmd.args(["/C", "echo said"]);
+                cmd
+            }
+            false => {
+                let mut echo = std::process::Command::new("echo");
+                echo.arg("said");
+                echo
+            }
+        };
+        let output = output_within(&mut quick, std::time::Duration::from_secs(30)).unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("said"));
     }
 
     fn have_meadowboot() -> bool {
@@ -394,7 +477,7 @@ mod tests {
         assert!(!map.errors.is_empty());
         assert_eq!(map.declaration("value:greet").and_then(|decl| decl.ty.as_deref()), Some("Int -> Int"));
         assert!(map.references.iter().any(|reference| reference.id == "value:greet" && reference.module.is_none()), "{:?}", map.references);
-        assert!(folder.join(".mira").join("types").join("broken").join("src").join("Main.mw").exists());
+        assert!(folder.join(".mira").join("types").join("script_broken").join("src").join("Main.mw").exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

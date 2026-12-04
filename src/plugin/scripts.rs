@@ -225,14 +225,20 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
 }
 
 /// Lays out the script `name`, whose text is `text`, as a package of its own under the
-/// folder `meadow` (`meadow/<name>`, its text as `src/Main.mw`), with the bindings beside it
-/// as the package it depends on, `Mira`: what MeadowBoot builds, or studies for types. Gives
-/// the package's folder, its name, and the turn at it, held until it is let go.
+/// folder `meadow` (`meadow/script_<name>`, its text as `src/Main.mw`), with the bindings
+/// beside it as the package it depends on, `Mira`: what MeadowBoot builds, or studies for
+/// types. Gives the package's folder, its name, and the turn at it, held until it is let go.
 pub(crate) fn meadow_package(name: &str, meadow: &Path, text: &str) -> Result<(PathBuf, String, impl Drop), String> {
-    // A script called `mira` is not the bindings, though on Windows its folder would be
-    // theirs, and Meadow would take it for the package it depends on.
-    let own = if name.eq_ignore_ascii_case("mira") { format!("{name}_script") } else { name.to_owned() };
-    let package = meadow.join(&own);
+    // A package's name is a module's, so it begins with a capital, and has nothing in it but
+    // letters, digits and `_` (a file's name could have a quote or a line break, which would
+    // end up in Meadow.toml as more than a name).
+    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    // A script called `mira` is not the bindings: Meadow would take it for the package it
+    // depends on.
+    let own = if plain.eq_ignore_ascii_case("mira") { format!("{plain}_script") } else { plain };
+    // Its folder is always `script_` and letters, digits and `_`: never the bindings' (on
+    // Windows `mira.` is `Mira`), a folder above (`..`), nor a name Windows keeps (`con`).
+    let package = meadow.join(format!("script_{own}"));
     let bindings = meadow.join("Mira");
     for folder in [package.join("src"), bindings.join("src")] {
         std::fs::create_dir_all(&folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
@@ -241,11 +247,7 @@ pub(crate) fn meadow_package(name: &str, meadow: &Path, text: &str) -> Result<(P
     for (file, text) in MEADOW_BINDINGS {
         written(&bindings.join(file), text)?;
     }
-    // A package's name is a module's, so it begins with a capital, and has nothing in it but
-    // letters, digits and `_` (a file's name could have a quote or a line break, which would
-    // end up in Meadow.toml as more than a name).
-    let plain: String = own.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    let title: String = plain.chars().take(1).flat_map(char::to_uppercase).chain(plain.chars().skip(1)).collect();
+    let title: String = own.chars().take(1).flat_map(char::to_uppercase).chain(own.chars().skip(1)).collect();
     written(&package.join("Meadow.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
     written(&package.join("src").join("Main.mw"), text)?;
     Ok((package, title, turn))
