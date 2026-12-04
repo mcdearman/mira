@@ -346,6 +346,15 @@ const TOOLS: &[Tool] = &[
             "text: string: the whole script",
         ],
     },
+    Tool {
+        command: "script_rename",
+        about: "Renames a definition in one of the game's Meadow scripts: where it is declared, and wherever a name in the script means it (as MeadowBoot says), not wherever the same letters are written, so parameters and other modules' names of that name are left alone. The definition is named by its id: `value:area` for a function or value, `type:Shape` for a type, `type:Shape/Circle` for a constructor. MeadowBoot checks the script renamed means what it did, and a new name that something already there would take over is refused; a definition exported with `@export` (the engine finds it by its name) and a field are not renamed. It takes some seconds, beside the game: the answer says it has begun, and an event says how it went (`script_renamed`, or `script_rename_refused` with why), after which the script is built again as one saved is.",
+        arguments: &[
+            "script: string: the script's file name, as `Greens.mw`, or its plugin's name",
+            "id: string: the definition's id, as `value:area` or `type:Shape/Circle`",
+            "to: string: its new name",
+        ],
+    },
 ];
 
 fn map(fields: Vec<(&str, Value)>) -> Value {
@@ -535,7 +544,7 @@ pub fn level_of(event: &Value) -> &'static str {
     match (event.field("event"), event.field("level")) {
         (Some(Value::Text(kind)), _) if kind == "failure" || kind == "script_problem" => "error",
         (Some(Value::Text(kind)), Some(Value::Text(level))) if kind == "log" && level == "error" => "error",
-        (Some(Value::Text(kind)), _) if kind == "log" || kind == "log_skipped" => "warning",
+        (Some(Value::Text(kind)), _) if kind == "log" || kind == "log_skipped" || kind == "script_rename_refused" => "warning",
         _ => "info",
     }
 }
@@ -591,6 +600,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "signals_load",
     "reload_plugins",
     "script_write",
+    "script_rename",
     "approve",
 ];
 

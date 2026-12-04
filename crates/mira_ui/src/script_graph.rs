@@ -349,6 +349,32 @@ impl ScriptGraph {
     pub fn chosen(&self) -> Option<&Part> {
         self.chosen.as_ref().and_then(|chosen| self.parts.iter().find(|part| part.id == *chosen))
     }
+
+    /// A part renamed in the script shown (`key`), from the id `was` to `now`: it keeps where
+    /// it was put, and stays chosen if it was, once the script is read again; and its box
+    /// says its new name until then.
+    pub fn rename_part(&mut self, key: &str, was: &str, now: &str) {
+        if key != self.key || was == now {
+            return;
+        }
+        if let Some(at) = self.placed.remove(was) {
+            self.placed.insert(now.to_owned(), at);
+        }
+        if self.chosen.as_deref() == Some(was) {
+            self.chosen = Some(now.to_owned());
+        }
+        if let Some(part) = self.parts.iter_mut().find(|part| part.id == was) {
+            part.id = now.to_owned();
+            part.name = mira::plugin::edit::name_of(now).to_owned();
+        }
+        for part in &mut self.parts {
+            for used in &mut part.uses {
+                if used == was {
+                    *used = now.to_owned();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -935,6 +961,43 @@ mod tests {
         ));
         assert_eq!(uses(&parts, "w"), ["type:Inner"]);
         assert_eq!(uses(&parts, "area"), ["type:Shape"]);
+    }
+
+    /// A part renamed keeps where it was put and stays chosen, under its new id, once the
+    /// script is read again; what uses it is wired to it still; and a rename in another
+    /// script changes nothing here.
+    #[test]
+    fn a_part_renamed_keeps_its_place_and_its_wires() {
+        let (tree, source) = shapes();
+        let mut graph = ScriptGraph::default();
+        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
+        graph.placed.insert("value:area".into(), Point::new(40.0, 50.0));
+        graph.chosen = Some("value:area".into());
+        graph.rename_part("Other.mw", "value:area", "value:size");
+        assert!(graph.placed.contains_key("value:area"), "another script's rename");
+        graph.rename_part("Shapes.mw", "value:area", "value:size");
+        assert_eq!(graph.placed.get("value:size"), Some(&Point::new(40.0, 50.0)));
+        assert!(!graph.placed.contains_key("value:area"));
+        assert_eq!(graph.chosen().map(|part| part.name.as_str()), Some("size"));
+        assert_eq!(graph.parts()[2].uses, ["value:size", "type:Shape"]);
+        // Read again with the new name: still where it was, and chosen.
+        let renamed = source.replace("area", "size");
+        let mut tree = tree.clone();
+        let mut stack = vec![&mut tree.tree];
+        while let Some(node) = stack.pop() {
+            if node.id.as_deref() == Some("value:area") {
+                node.id = Some("value:size".into());
+            }
+            if let Some(text) = &mut node.text {
+                *text = text.replace("area", "size");
+            }
+            stack.extend(node.children.iter_mut());
+        }
+        // ("size" is as long as "area": the spans still hold.)
+        assert!(tree.is_of(&renamed));
+        graph.show("Shapes.mw", "Shapes.mw", &tree, &renamed);
+        assert_eq!(graph.chosen().map(|part| part.id.as_str()), Some("value:size"));
+        assert!(graph.placed.contains_key("value:size"));
     }
 
     /// A script that couldn't be read starts the next afresh; and a script is known by its

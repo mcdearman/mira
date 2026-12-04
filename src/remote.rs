@@ -62,6 +62,8 @@ pub(crate) struct Known {
     plugins: Vec<(String, u32)>,
     /// Each script that has a problem, and what.
     problems: Vec<(String, String)>,
+    /// The number of the last rename in a script that has finished.
+    renamed: u64,
 }
 
 /// The most log lines told in one go: past that, how many more there were.
@@ -88,6 +90,7 @@ impl Known {
             logged: crate::logging::last_number(),
             plugins: app.plugins_loaded().map(|(name, times)| (name.to_owned(), times)).collect(),
             problems: app.script_problems().map(|(script, problem)| (script.display().to_string(), problem.to_owned())).collect(),
+            renamed: app.script_renames().last().map_or(0, |renamed| renamed.number),
         }
     }
 
@@ -182,6 +185,26 @@ impl Known {
         }
         for (script, _) in self.problems.iter().filter(|(known, _)| !now.problems.iter().any(|(script, _)| script == known)) {
             news.push(event("script_fixed", vec![("script", Value::Text(script.clone()))]));
+        }
+        // Renames in scripts finished since: made, or why not; and how many were let go
+        // before they could be told (the game keeps the last few).
+        let oldest = app.script_renames().next().map_or(0, |renamed| renamed.number);
+        if oldest > self.renamed + 1 {
+            news.push(event("script_renames_skipped", vec![("renames", Value::Int((oldest - self.renamed - 1).min(i64::MAX as u64) as i64))]));
+        }
+        for renamed in app.script_renames().filter(|renamed| renamed.number > self.renamed) {
+            let mut fields = vec![
+                ("script", Value::Text(renamed.script.display().to_string())),
+                ("id", Value::Text(renamed.id.clone())),
+                ("to", Value::Text(renamed.to.clone())),
+            ];
+            match &renamed.problem {
+                None => news.push(event("script_renamed", fields)),
+                Some(problem) => {
+                    fields.push(("problem", Value::Text(problem.clone())));
+                    news.push(event("script_rename_refused", fields));
+                }
+            }
         }
         if now.paused != self.paused {
             let frame = app
@@ -1382,6 +1405,13 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             let (source, new) = app.write_script(&name, text(request, "text")?)?;
             Ok(map([("script", Value::Text(source.display().to_string())), ("new", Value::Bool(new))]))
         }
+        "script_rename" => {
+            // A definition renamed in a Meadow script where it is meant, beside the game: told
+            // of as `script_renamed` (or `script_rename_refused`) when it is done.
+            let name = text(request, "script")?.to_owned();
+            let source = app.rename_in_script(&name, text(request, "id")?, text(request, "to")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("renaming", Value::Bool(true))]))
+        }
         "spawn_prefab" => {
             // An instance of a prefab, at a place: built from the prefab's file the next frame.
             let name = text(request, "prefab")?.to_owned();
@@ -2226,6 +2256,81 @@ mod tests {
         assert!(refused(&mut app, "{'cmd': 'script_write', 'script': '../Chase.mw', 'text': 'x'}").contains(".mw"));
         assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.mw"));
         assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw'}").contains("`text`"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A watcher that falls behind the renames the game keeps is told how many it missed,
+    /// then those still kept, each once.
+    #[test]
+    fn renames_let_go_before_they_are_told_are_counted() {
+        let mut app = app();
+        let mut known = Known::of(&app);
+        let script = std::path::Path::new("Shapes.mw");
+        for at in 0..40 {
+            app.tell_renamed(script, "value:area", &format!("a{at}"), None);
+        }
+        let news = known.news(&app);
+        let kinds: Vec<&Value> = news.iter().filter_map(|event| event.field("event")).collect();
+        assert_eq!(kinds[0], &Value::Text("script_renames_skipped".into()), "{news:?}");
+        assert_eq!(news[0].field("renames"), Some(&Value::Int(8)));
+        assert_eq!(kinds.iter().filter(|kind| **kind == &Value::Text("script_renamed".into())).count(), 32);
+        assert!(known.news(&app).is_empty(), "each once");
+        app.tell_renamed(script, "value:a39", "b", Some("no".into()));
+        let news = known.news(&app);
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_rename_refused".into())));
+    }
+
+    /// An agent renames a definition in a Meadow script: begun at once, done beside the game,
+    /// told of when it is (made, or refused and why), and the script written only when made.
+    #[test]
+    fn an_agent_renames_in_a_script_and_is_told_how_it_went() {
+        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
+        if std::process::Command::new(boot).arg("--version").output().is_err() {
+            eprintln!("skipped: no MeadowBoot here");
+            return;
+        }
+        let mut app = app();
+        let folder = std::env::temp_dir().join(format!("mira-remote-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_scripts(&folder).unwrap();
+        // Not built while it is renamed in: this is about the rename.
+        app.native_plugins().hot_reload = false;
+        let text = "fun area (r : Float) : Float = r * r\n\nfun twice (x : Float) : Float = area x + area x\n\nfun main () : Float = twice 2.0\n";
+        ask(&mut app, &format!("{{'cmd': 'script_write', 'script': 'Shapes.mw', 'text': '{}'}}", text.replace('\n', "\\n")));
+        let mut known = Known::of(&app);
+        let mut told = |app: &mut App| {
+            let began = std::time::Instant::now();
+            loop {
+                app.update();
+                let news: Vec<Value> = known.news(app).into_iter().filter(|event| matches!(event.field("event"), Some(Value::Text(kind)) if kind.starts_with("script_rename"))).collect();
+                if !news.is_empty() {
+                    return news;
+                }
+                assert!(began.elapsed() < Duration::from_secs(120), "never told");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let begun = ask(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:area', 'to': 'square'}");
+        assert_eq!(begun.field("renaming"), Some(&Value::Bool(true)));
+        // One at a time in a script.
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:twice', 'to': 'double'}").contains("already"));
+        let news = told(&mut app);
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_renamed".into())));
+        assert_eq!(news[0].field("id"), Some(&Value::Text("value:area".into())));
+        let written = std::fs::read_to_string(folder.join("Shapes.mw")).unwrap();
+        assert_eq!(written, text.replace("area", "square"));
+        // A name a parameter would take over (`twice`'s `x`): refused, saying why, and
+        // nothing written.
+        ask(&mut app, "{'cmd': 'script_rename', 'script': 'shapes', 'id': 'value:square', 'to': 'x'}");
+        let news = told(&mut app);
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_rename_refused".into())), "{news:?}");
+        assert!(matches!(news[0].field("problem"), Some(Value::Text(why)) if !why.is_empty()));
+        assert_eq!(std::fs::read_to_string(folder.join("Shapes.mw")).unwrap(), written);
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'nothing', 'id': 'value:a', 'to': 'b'}").contains("Shapes.mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:a'}").contains("`to`"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

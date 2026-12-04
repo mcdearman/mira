@@ -203,7 +203,7 @@ pub fn types_of_text(name: &str, text: &str, out: &Path) -> Result<TypeMap, Stri
     let main = package.join("src").join("Main.mw");
     // Within a time: the turn at the package is held while MeadowBoot studies it, and one
     // that never finished would keep every later study of the script waiting.
-    let output = output_within(std::process::Command::new(super::syntax::meadowboot()).args(["types", "--json"]).arg(&main), LONGEST_STUDY)?;
+    let output = super::syntax::output_within(std::process::Command::new(super::syntax::meadowboot()).args(["types", "--json"]).arg(&main), None, LONGEST_STUDY)?;
     if !output.status.success() {
         return Err(format!("MeadowBoot didn't study {name} for its types: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
@@ -217,40 +217,6 @@ pub fn types_of_text(name: &str, text: &str, out: &Path) -> Result<TypeMap, Stri
 /// The longest MeadowBoot is given to study a script for its types (the longest of mira's
 /// take some seconds).
 const LONGEST_STUDY: std::time::Duration = std::time::Duration::from_secs(90);
-
-/// What `command` writes, once it has finished; stopped, and an error, if it hasn't within
-/// `limit`.
-fn output_within(command: &mut std::process::Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
-    use std::io::Read;
-    use std::process::Stdio;
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|err| format!("can't run MeadowBoot: {err}"))?;
-    // Read beside the waiting, so that a full pipe can't stall it.
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut said = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut said);
-            }
-            said
-        })
-    };
-    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let began = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if began.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("MeadowBoot didn't finish within {} s, and was stopped", limit.as_secs()));
-            }
-            Err(err) => return Err(format!("MeadowBoot stopped: {err}")),
-        }
-    };
-    Ok(std::process::Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
-}
 
 fn text_of(value: &Value) -> Option<&str> {
     match value {
@@ -397,7 +363,7 @@ mod tests {
             }
         };
         let began = std::time::Instant::now();
-        let err = output_within(&mut hang, std::time::Duration::from_secs(1)).unwrap_err();
+        let err = super::super::syntax::output_within(&mut hang, None, std::time::Duration::from_secs(1)).unwrap_err();
         assert!(err.contains("didn't finish"), "{err}");
         assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
         // And one that does is heard out.
@@ -413,8 +379,20 @@ mod tests {
                 echo
             }
         };
-        let output = output_within(&mut quick, std::time::Duration::from_secs(30)).unwrap();
+        let output = super::super::syntax::output_within(&mut quick, None, std::time::Duration::from_secs(30)).unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("said"));
+        // Given text on standard input (a script as an editor has it), as the reading of a
+        // tree is.
+        let mut back = match cfg!(windows) {
+            true => {
+                let mut findstr = std::process::Command::new("findstr");
+                findstr.arg("^");
+                findstr
+            }
+            false => std::process::Command::new("cat"),
+        };
+        let output = super::super::syntax::output_within(&mut back, Some("given\n"), std::time::Duration::from_secs(30)).unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).contains("given"), "{output:?}");
     }
 
     fn have_meadowboot() -> bool {

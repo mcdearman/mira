@@ -26,6 +26,7 @@
 mod api;
 mod events;
 pub mod scripts;
+pub mod edit;
 pub mod syntax;
 pub mod types;
 mod system;
@@ -196,6 +197,10 @@ pub struct NativePlugins {
     scripts: Vec<scripts::Script>,
     /// The folders scripts were loaded from, where a new one is written.
     script_folders: Vec<PathBuf>,
+    /// Renames under way in scripts, and the last of those finished, by number.
+    renaming: Vec<scripts::Renaming>,
+    renamed: Vec<scripts::ScriptRenamed>,
+    renames_told: u64,
     /// Each plugin's state blocks, by its name and theirs.
     states: HashMap<(String, String), StateBlock>,
     last_check: Option<Instant>,
@@ -227,6 +232,9 @@ impl Default for NativePlugins {
             plugins: Vec::new(),
             scripts: Vec::new(),
             script_folders: Vec::new(),
+            renaming: Vec::new(),
+            renamed: Vec::new(),
+            renames_told: 0,
             states: HashMap::new(),
             last_check: None,
             check_interval: Duration::from_millis(200),
@@ -372,6 +380,9 @@ impl App {
 
     /// Called once a frame.
     pub(crate) fn check_native_plugins(&mut self) {
+        if !self.native.renaming.is_empty() {
+            self.keep_renames();
+        }
         if self.native.hot_reload && !self.native.scripts.is_empty() {
             self.keep_scripts_built();
         }

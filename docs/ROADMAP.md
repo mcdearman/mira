@@ -211,9 +211,12 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] Wires from what MeadowBoot says each name means, and each definition's type on its
       box (`meadowboot types --json`, `meadow-types/1`, MeadowBoot pre.7; `plugin::types`):
       a script studied as it is built, with mira's bindings
+- [x] The first edit made in the boxes: a definition renamed where it is meant, checked by
+      MeadowBoot to change nothing else (`plugin::edit`; the Script panel, and agents'
+      `script_rename` with `script_renamed` events)
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
-      either changes the other at once. Still to come: edits made in the boxes, and a box's
-      inputs and outputs from its calls' arguments
+      either changes the other at once. Still to come: more edits made in the boxes (a call
+      added, an argument changed), and a box's inputs and outputs from its calls' arguments
 - [ ] The rules' text beside their graph in the panel; where boxes sit kept with the text
 - [x] Events pushed, not polled, over the debug connection: failures, signal changes, pauses
       (`watch`, `mira-debug events`)
