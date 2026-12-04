@@ -310,6 +310,12 @@ impl NavGrid {
 /// entity with a [`CharacterController`] is steered, and so is stopped by walls and carried
 /// by the ground as it is when a player moves it; any other is moved itself and kept on the
 /// grid's ground. `arrived` says when it is there, and `stuck` when there is no way.
+///
+/// Navigators keep out of each other's way (`avoids`): each is a circle of `radius` on the
+/// ground, steers aside from those it is about to meet (away from their side; to its right of
+/// one dead ahead, as people passing do),
+/// and is pushed apart from those it is already against. One standing (with nowhere to go, or
+/// there) is gone round; one making for where another stands there already has arrived.
 #[derive(Clone, Debug, crate::reflect::Reflect)]
 #[reflect(name = "mira.Navigator", default)]
 pub struct Navigator {
@@ -324,12 +330,19 @@ pub struct Navigator {
     pub stuck: bool,
     /// Whether to turn to face the way it goes.
     pub turns: bool,
+    /// How much room it takes on the ground, in metres from its middle.
+    pub radius: f32,
+    /// Whether it keeps out of other navigators' way.
+    pub avoids: bool,
     #[reflect(skip)]
     way: Vec<Vec3>,
     #[reflect(skip)]
     next: usize,
     #[reflect(skip)]
     found_for: Option<Vec3>,
+    /// How long it has been held up (making little headway along its way), in seconds.
+    #[reflect(skip)]
+    held: f32,
 }
 
 impl Default for Navigator {
@@ -342,7 +355,7 @@ impl Component for Navigator {}
 
 impl Navigator {
     pub fn new(speed: f32) -> Self {
-        Self { goal: None, speed, near: 0.25, arrived: false, stuck: false, turns: true, way: Vec::new(), next: 0, found_for: None }
+        Self { goal: None, speed, near: 0.25, arrived: false, stuck: false, turns: true, radius: 0.3, avoids: true, way: Vec::new(), next: 0, found_for: None, held: 0.0 }
     }
 
     /// Sends it somewhere.
@@ -371,12 +384,46 @@ impl crate::app::Plugin for NavPlugin {
     }
 }
 
+/// The most room a navigator is taken to take, in metres from its middle.
+const LARGEST_RADIUS: f32 = 10.0;
+/// How far ahead, in seconds, a navigator looks for others it would meet.
+const LOOK_AHEAD: f32 = 1.0;
+/// How long, in seconds, a navigator held up keeps fully out of the way before it begins to
+/// squeeze through; after as long again, it no longer keeps out of the way until it is free.
+const PATIENCE: f32 = 1.5;
+/// The widest square of the ground others are found by, in metres.
+const LARGEST_SQUARE: f32 = 4.0;
+/// The most squares either way a navigator looks over for others (one very fast looks no
+/// further than this).
+const MOST_SQUARES_AROUND: i64 = 8;
+
+/// A navigator as the others see it this frame.
+struct Seen {
+    entity: crate::ecs::Entity,
+    at: Vec2,
+    radius: f32,
+    /// Where it means to go, metres a second.
+    wants: Vec2,
+    speed: f32,
+    avoids: bool,
+    /// Standing: with nowhere to go, or there.
+    standing: bool,
+    /// The end of its way, while it is on the last leg there.
+    end: Option<Vec2>,
+    /// How much it still keeps out of the way: 1, until it has been held up a while, and
+    /// then less and less, so that a crowd jammed together squeezes through.
+    patience: f32,
+}
+
 /// Finds the way for each navigator whose goal has changed, and moves every one along its
-/// way.
-pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers: Query<(&mut Navigator, &mut Transform, Option<&mut CharacterController>)>) {
+/// way, keeping out of the others' way.
+pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers: Query<(crate::ecs::Entity, &mut Navigator, &mut Transform, Option<&mut CharacterController>)>) {
     let Some(grid) = grid else { return };
     let dt = time.delta_secs();
-    for (mut nav, mut at, mut controller) in &mut walkers {
+    let flat = |v: Vec3| Vec2::new(v.x, v.z);
+    // First the ways, and where each means to go.
+    let mut seen: Vec<Seen> = Vec::new();
+    for (entity, mut nav, at, _) in &mut walkers {
         // A goal that moved within the cell it was in (one chasing something, say) keeps its
         // way, with the new goal at its end: the way is found again only when it moves to
         // another cell.
@@ -396,36 +443,172 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
             (nav.stuck, nav.arrived, nav.next) = (nav.goal.is_some() && way.is_none(), false, 0);
             nav.way = way.unwrap_or_default();
         }
-        let mut toward = Vec3::ZERO;
+        let mut toward = Vec2::ZERO;
         if nav.goal.is_some() && !nav.stuck {
             // Past each point it has come near enough to.
-            let flat = |a: Vec3, b: Vec3| Vec2::new(a.x - b.x, a.z - b.z).length();
-            while nav.next < nav.way.len() && flat(nav.way[nav.next], at.translation) <= nav.near {
+            while nav.next < nav.way.len() && flat(nav.way[nav.next] - at.translation).length() <= nav.near {
                 nav.next += 1;
             }
             match nav.way.get(nav.next) {
-                Some(point) => toward = Vec3::new(point.x - at.translation.x, 0.0, point.z - at.translation.z).normalize_or_zero(),
+                Some(point) => toward = flat(*point - at.translation).normalize_or_zero(),
                 None => nav.arrived = true,
             }
         }
         // As fast as it says, if that is a number and not less than none: set from outside (an
-        // agent, a script), it may be anything.
+        // agent, a script), it may be anything. And as wide.
         let speed = if nav.speed.is_finite() { nav.speed.max(0.0) } else { 0.0 };
-        match controller.as_deref_mut() {
-            Some(controller) => controller.desired_velocity = toward * speed,
-            None if toward != Vec3::ZERO => {
-                // No further than the point it is making for, so that it does not overshoot.
-                let point = nav.way[nav.next];
-                let left = Vec2::new(point.x - at.translation.x, point.z - at.translation.z).length();
-                at.translation += toward * (speed * dt).min(left);
-                if let Some(ground) = grid.cell_at(at.translation).and_then(|cell| grid.height(cell)) {
-                    at.translation.y = ground;
+        let radius = if nav.radius.is_finite() { nav.radius.clamp(0.0, LARGEST_RADIUS) } else { 0.0 };
+        let last_leg = !nav.way.is_empty() && nav.next + 1 >= nav.way.len();
+        seen.push(Seen {
+            entity,
+            at: flat(at.translation),
+            radius,
+            wants: toward * speed,
+            speed,
+            avoids: nav.avoids,
+            standing: toward == Vec2::ZERO,
+            end: nav.way.last().filter(|_| last_leg && toward != Vec2::ZERO).map(|end| flat(*end)),
+            patience: (1.0 - (nav.held - PATIENCE).max(0.0) / PATIENCE).clamp(0.0, 1.0),
+        });
+    }
+    // Then how each steers aside, from those near it, found by squares of the ground: as wide
+    // as the furthest most look, and no wider (one fast walker doesn't make every square the
+    // whole level); one that looks further looks over more of them.
+    let looks = |walker: &Seen| 2.0 * walker.radius + walker.speed.min(100.0) * LOOK_AHEAD;
+    let side = seen.iter().map(looks).fold(0.5_f32, f32::max).min(LARGEST_SQUARE);
+    // A place far off (set from outside) is in a square far off, not one past counting.
+    let square = |at: Vec2| {
+        let key = |v: f32| (f64::from(v) / f64::from(side)).floor().clamp(-1e15, 1e15) as i64;
+        (key(at.x), key(at.y))
+    };
+    let mut squares: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+    for (index, walker) in seen.iter().enumerate() {
+        if walker.at.is_finite() {
+            squares.entry(square(walker.at)).or_default().push(index);
+        }
+    }
+    let steers: Vec<(Vec2, bool)> = seen
+        .iter()
+        .enumerate()
+        .map(|(index, me)| {
+            if !me.avoids || me.standing || !me.at.is_finite() {
+                return (Vec2::ZERO, false);
+            }
+            let (x, z) = square(me.at);
+            let mut aside = Vec2::ZERO;
+            let mut there = false;
+            let around = ((looks(me) / side).ceil() as i64).clamp(1, MOST_SQUARES_AROUND);
+            let near = (-around..=around)
+                .flat_map(|dx| (-around..=around).map(move |dz| (x.saturating_add(dx), z.saturating_add(dz))))
+                .filter_map(|key| squares.get(&key))
+                .flatten()
+                .copied();
+            for other in near {
+                if other == index {
+                    continue;
                 }
+                let them = &seen[other];
+                let room = me.radius + them.radius;
+                let mut apart = me.at - them.at;
+                let far = apart.length();
+                // On top of each other: apart the same way each time, by which came first.
+                if far < 1e-4 {
+                    apart = if index < other { Vec2::X } else { -Vec2::X };
+                }
+                let away = apart.normalize_or_zero();
+                // Making for where one stands already: there.
+                if let Some(end) = me.end {
+                    if them.standing && them.at.distance(end) < room && me.at.distance(end) < room + me.radius + 0.25 {
+                        there = true;
+                    }
+                }
+                let going = me.wants.normalize_or_zero();
+                // Against it: pushed apart, the more the further in; from one standing, only
+                // aside (not back), so that it is slid round rather than stopped behind.
+                if far < room {
+                    let push = if them.standing { away - going * away.dot(going).min(0.0) } else { away };
+                    aside += push.normalize_or_zero() * (room - far) / room.max(1e-3) * me.speed.max(0.5) * 2.0;
+                    continue;
+                }
+                // About to meet it: aside to the right, by as much as it would miss by.
+                let closing = me.wants - them.wants;
+                let closing_speed = closing.length_squared();
+                if closing_speed < 1e-6 {
+                    continue;
+                }
+                let when = -(apart.dot(closing)) / closing_speed;
+                if !(0.0..=LOOK_AHEAD).contains(&when) {
+                    continue;
+                }
+                let miss = (apart + closing * when).length();
+                if miss >= room {
+                    continue;
+                }
+                // Aside, away from the side it is on: to the right (seen from above, x across and
+                // z down) of one dead ahead, as people passing do, and so both of two meeting.
+                let right = Vec2::new(-going.y, going.x);
+                let on_right = (them.at - me.at).dot(right) > 1e-3;
+                let way = if on_right { -right } else { right };
+                let urgency = (1.0 - when / LOOK_AHEAD) * (room - miss) / room.max(1e-3);
+                aside += way * urgency * me.speed;
+            }
+            (aside * me.patience, there)
+        })
+        .collect();
+    // Then each is moved: along its way, and aside as it steers, never off the grid.
+    for (me, (aside, there)) in seen.iter().zip(steers) {
+        let Some((_, mut nav, mut at, mut controller)) = walkers.get_mut(me.entity) else { continue };
+        if there {
+            nav.arrived = true;
+            nav.next = nav.way.len();
+        }
+        let wants = if there { Vec2::ZERO } else { me.wants };
+        // No faster than it goes, whichever way it is steered.
+        let mut going = wants + aside;
+        if going.length() > me.speed {
+            going = going.normalize_or_zero() * me.speed;
+        }
+        if !going.is_finite() {
+            going = Vec2::ZERO;
+        }
+        // Held up while it means to go somewhere and makes little headway: for long enough,
+        // it keeps out of the way less (see `patience`); free again, it is patient again.
+        let headway = going.dot(wants.normalize_or_zero());
+        nav.held = match wants != Vec2::ZERO && headway < me.speed * 0.25 {
+            true => (nav.held + dt).min(4.0 * PATIENCE),
+            false => (nav.held - dt).max(0.0),
+        };
+        let toward = Vec3::new(going.x, 0.0, going.y);
+        match controller.as_deref_mut() {
+            Some(controller) => controller.desired_velocity = toward,
+            None if toward != Vec3::ZERO => {
+                // Along the way, no further than the point it is making for, so that it does not
+                // overshoot: as a walker alone goes, whatever the ground (a way's corner cut, a
+                // grid made again under it). Aside as far as it steers, but only onto ground.
+                let (forward, sideways) = match (nav.way.get(nav.next), wants.normalize_or_zero()) {
+                    (Some(point), way) if way != Vec2::ZERO => {
+                        let left = flat(*point - at.translation).length();
+                        let forward = going.dot(way).max(0.0);
+                        (way * (forward * dt).min(left), (going - way * forward) * dt)
+                    }
+                    _ => (Vec2::ZERO, going * dt),
+                };
+                let ground = |place: Vec3| grid.cell_at(place).and_then(|cell| grid.height(cell));
+                let mut next = at.translation + Vec3::new(forward.x, 0.0, forward.y);
+                let aside = next + Vec3::new(sideways.x, 0.0, sideways.y);
+                if ground(aside).is_some() {
+                    next = aside;
+                }
+                if let Some(height) = ground(next) {
+                    next.y = height;
+                }
+                at.translation = next;
             }
             None => {}
         }
-        if nav.turns && toward != Vec3::ZERO {
-            at.rotation = glam::Quat::from_rotation_y(f32::atan2(-toward.x, -toward.z));
+        let facing = if wants != Vec2::ZERO { wants } else { going };
+        if nav.turns && facing != Vec2::ZERO {
+            at.rotation = glam::Quat::from_rotation_y(f32::atan2(-facing.x, -facing.y));
         }
     }
 }
@@ -611,4 +794,171 @@ mod tests {
         assert!(nav.stuck && !nav.arrived && nav.way().is_empty());
         assert!(app.world.get::<Transform>(walker).unwrap().translation.distance(at) < 1e-4);
     }
+
+    /// A plain twenty metres square, and an app that walks navigators over it.
+    fn open_app() -> crate::app::App {
+        use crate::app::{App, Stage};
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
+        app.world.insert_resource(NavGrid::flat(Vec2::ZERO, 1.0, 20, 20, 0.0));
+        app.add_systems(Stage::Update, navigate);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(50)));
+        app
+    }
+
+    fn walker(app: &mut crate::app::App, from: Vec3, to: Option<Vec3>, avoids: bool) -> crate::ecs::Entity {
+        let mut nav = Navigator::new(2.0);
+        nav.avoids = avoids;
+        if let Some(to) = to {
+            nav.go_to(to);
+        }
+        app.world.spawn((Transform::from_translation(from), nav))
+    }
+
+    /// Runs until every one has arrived (or `frames` run out), and says the nearest any two
+    /// came, and whether all arrived.
+    fn walk(app: &mut crate::app::App, walkers: &[crate::ecs::Entity], goals: usize, frames: usize) -> (f32, bool) {
+        let mut nearest = f32::MAX;
+        for _ in 0..frames {
+            app.update();
+            let at: Vec<Vec3> = walkers.iter().map(|walker| app.world.get::<Transform>(*walker).unwrap().translation).collect();
+            for (i, a) in at.iter().enumerate() {
+                assert!(a.is_finite(), "{a}");
+                for b in &at[i + 1..] {
+                    nearest = nearest.min(Vec2::new(a.x - b.x, a.z - b.z).length());
+                }
+            }
+            if walkers[..goals].iter().all(|walker| app.world.get::<Navigator>(*walker).unwrap().arrived) {
+                return (nearest, true);
+            }
+        }
+        (nearest, false)
+    }
+
+    /// Two walking at each other along one line pass, each on its right, without walking
+    /// through each other, and both get there.
+    #[test]
+    fn two_walking_at_each_other_pass_and_both_get_there() {
+        let mut app = open_app();
+        let (left, right) = (Vec3::new(2.5, 0.0, 10.5), Vec3::new(17.5, 0.0, 10.5));
+        let a = walker(&mut app, left, Some(right), true);
+        let b = walker(&mut app, right, Some(left), true);
+        let (nearest, arrived) = walk(&mut app, &[a, b], 2, 400);
+        assert!(arrived, "both get there");
+        assert!(nearest > 0.45, "they came {nearest} apart, each 0.3 wide");
+        for (who, goal) in [(a, right), (b, left)] {
+            assert!(app.world.get::<Transform>(who).unwrap().translation.distance(goal) < 0.6);
+        }
+    }
+
+    /// One standing in the way is gone round, and isn't moved; with avoiding turned off, the
+    /// walker goes straight through it, as before.
+    #[test]
+    fn one_standing_in_the_way_is_gone_round() {
+        let mut app = open_app();
+        let (from, to, there) = (Vec3::new(2.5, 0.0, 10.5), Vec3::new(17.5, 0.0, 10.5), Vec3::new(10.0, 0.0, 10.5));
+        let a = walker(&mut app, from, Some(to), true);
+        let b = walker(&mut app, there, None, true);
+        let (nearest, arrived) = walk(&mut app, &[a, b], 1, 400);
+        assert!(arrived);
+        assert!(nearest > 0.45, "came {nearest} near");
+        assert!(app.world.get::<Transform>(b).unwrap().translation.distance(there) < 1e-4, "one standing is not moved");
+        let mut app = open_app();
+        let a = walker(&mut app, from, Some(to), false);
+        let b = walker(&mut app, there, None, true);
+        let (nearest, arrived) = walk(&mut app, &[a, b], 1, 400);
+        assert!(arrived && nearest < 0.1, "not avoiding, it walks through: {nearest}");
+    }
+
+    /// Two making for one place: the first there stands there, and the second, come to it,
+    /// has arrived beside it, rather than pushing about it for ever.
+    #[test]
+    fn two_making_for_one_place_both_arrive() {
+        let mut app = open_app();
+        let goal = Vec3::new(10.5, 0.0, 10.5);
+        let a = walker(&mut app, Vec3::new(4.5, 0.0, 10.5), Some(goal), true);
+        let b = walker(&mut app, Vec3::new(17.5, 0.0, 10.5), Some(goal), true);
+        let (nearest, arrived) = walk(&mut app, &[a, b], 2, 600);
+        assert!(arrived, "both have arrived");
+        assert!(nearest > 0.3, "{nearest}");
+        for who in [a, b] {
+            assert!(app.world.get::<Transform>(who).unwrap().translation.distance(goal) < 1.5);
+        }
+    }
+
+    /// A radius set from outside that is no number, or without end, or below nothing,
+    /// leaves every place a number; and a crowd crossing a square all get there.
+    #[test]
+    fn radii_past_reason_and_a_crowd_leave_everything_a_number() {
+        let mut app = open_app();
+        let mut walkers = Vec::new();
+        for (at, radius) in [f32::NAN, f32::INFINITY, -2.0, 1e30, 0.0].into_iter().enumerate() {
+            let who = walker(&mut app, Vec3::new(2.5 + at as f32 * 0.1, 0.0, 5.5), Some(Vec3::new(15.5, 0.0, 5.5)), true);
+            app.world.get_mut::<Navigator>(who).unwrap().radius = radius;
+            walkers.push(who);
+        }
+        walk(&mut app, &walkers, 0, 50);
+        // A hundred crossing from four sides.
+        let mut app = open_app();
+        let mut crowd = Vec::new();
+        for i in 0..25 {
+            let along = 0.5 + (i % 5) as f32 * 0.6 + (i / 5) as f32 * 3.0;
+            let side = [
+                (Vec3::new(1.5, 0.0, 3.5 + along), Vec3::new(18.5, 0.0, 3.5 + along)),
+                (Vec3::new(18.5, 0.0, 3.5 + along), Vec3::new(1.5, 0.0, 3.5 + along)),
+                (Vec3::new(3.5 + along, 0.0, 1.5), Vec3::new(3.5 + along, 0.0, 18.5)),
+                (Vec3::new(3.5 + along, 0.0, 18.5), Vec3::new(3.5 + along, 0.0, 1.5)),
+            ];
+            for (from, to) in side {
+                crowd.push(walker(&mut app, from, Some(to), true));
+            }
+        }
+        // All get there, each place a number throughout (`walk` sees to that). How near two
+        // come is not asked: jammed together, they squeeze through (see `patience`); two
+        // alone keep apart (the tests above).
+        let (_, arrived) = walk(&mut app, &crowd, crowd.len(), 1500);
+        let there = crowd.iter().filter(|who| app.world.get::<Navigator>(**who).unwrap().arrived).count();
+        assert!(arrived, "the crowd all got there: {there} of {}", crowd.len());
+    }
+
+    /// A walker moved far off (by a script, say) while it has a way is looked for others
+    /// about it there, not past counting.
+    #[test]
+    fn a_walker_moved_far_off_is_still_looked_after() {
+        let mut app = open_app();
+        let a = walker(&mut app, Vec3::new(2.5, 0.0, 2.5), Some(Vec3::new(17.5, 0.0, 2.5)), true);
+        let b = walker(&mut app, Vec3::new(5.5, 0.0, 2.5), Some(Vec3::new(17.5, 0.0, 9.5)), true);
+        app.update();
+        app.world.get_mut::<Transform>(a).unwrap().translation = Vec3::new(1e30, 0.0, -1e30);
+        app.world.get_mut::<Transform>(b).unwrap().translation = Vec3::new(f32::MAX, 0.0, f32::MIN);
+        for _ in 0..3 {
+            app.update();
+        }
+    }
+
+    /// A walker alone gets there as it did before walkers kept out of each other's way: a way
+    /// whose last leg cuts a wall's corner, and a walker standing where the grid has no ground.
+    #[test]
+    fn walkers_off_the_middle_lines_still_get_there() {
+        for (from, to) in [(Vec3::new(5.5, 0.0, 5.5), Vec3::new(8.01, 0.0, 9.99)), (Vec3::new(4.5, 0.0, 6.5), Vec3::new(2.5, 0.0, 2.5))] {
+            let mut app = open_app();
+            app.world.insert_resource(walled());
+            let who = walker(&mut app, from, Some(to), true);
+            assert!(walk(&mut app, &[who], 1, 600).1, "froze at {}", app.world.get::<Transform>(who).unwrap().translation);
+        }
+    }
+
+    /// One standing by a wall, a little to the wall's side of a walker's way: the walker goes
+    /// round it on the open side, not pinned against the wall for good.
+    #[test]
+    fn one_standing_by_a_wall_does_not_pin_a_walker() {
+        let mut app = open_app();
+        for x in 0..20 {
+            app.world.resource_mut::<NavGrid>().set((x, 10), None);
+        }
+        let a = walker(&mut app, Vec3::new(2.5, 0.0, 9.5), Some(Vec3::new(17.5, 0.0, 9.5)), true);
+        let b = walker(&mut app, Vec3::new(10.5, 0.0, 9.6), None, true);
+        assert!(walk(&mut app, &[a, b], 1, 600).1, "pinned at {}", app.world.get::<Transform>(a).unwrap().translation);
+    }
 }
+

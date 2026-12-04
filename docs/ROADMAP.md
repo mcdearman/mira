@@ -483,8 +483,11 @@ dying in any order; the timer is right in every case because no code ever sets i
 - [x] Navigation: a grid of where there is standing, made from a level's colliders or a
       world's blocks; the way over it; and a component that walks it (see
       [NAVIGATION.md](NAVIGATION.md))
-- [ ] Navigation: more than one height to a cell (a true navmesh), walkers keeping out of
-      each other's way; behaviour trees
+- [x] Navigation: walkers keeping out of each other's way. Each a circle (`radius`) that
+      steers aside, on its right, from those it is about to meet, is pushed apart from those
+      it is against, goes round those standing, and has arrived where another stands at its
+      goal (`avoids`); see [NAVIGATION.md](NAVIGATION.md)
+- [ ] Navigation: more than one height to a cell (a true navmesh); behaviour trees
 - [x] Save games, built on Phase 1: the world saved under a name and loaded in any run (see
       [SAVES.md](SAVES.md))
 - [ ] Voxels: save edited chunks to region files; player collision against blocks
