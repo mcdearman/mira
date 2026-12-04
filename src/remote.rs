@@ -1228,7 +1228,7 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 Some(mark) => Some(mark.as_f64().filter(|mark| *mark >= 0.0 && mark.fract() == 0.0).ok_or("`since` is a mark, as a `changes` answer gave")? as u64),
             };
             let limit = match request.field("limit") {
-                None => None,
+                None | Some(Value::Null) => None,
                 Some(limit) => Some(limit.as_f64().filter(|limit| *limit >= 0.0).ok_or("`limit` is how many changes, at most")? as usize),
             };
             let values = !matches!(request.field("values"), Some(Value::Bool(false)));
@@ -2029,19 +2029,57 @@ mod tests {
         assert!(!has("changed", still, Some("mira.Transform")), "what didn't change isn't told");
         assert!(matches!(told.field("despawned"), Some(Value::List(gone_list)) if gone_list.contains(&Value::Int(gone.to_bits() as i64))));
         assert!(matches!(told.field("resources"), Some(Value::List(resources)) if resources.iter().any(|resource| resource.field("name") == Some(&Value::Text("mira.Fog".into())))));
-        // From the new mark, none of that again; the old mark still tells it.
+        // From the new mark, none of that again; the mark asked from gave way to it.
         let next = told.field("mark").and_then(Value::as_f64).unwrap();
-        let after = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {next}, 'values': false}}"));
+        assert!(refused(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}")).contains("no mark"));
+        let after = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {next}, 'values': false, 'limit': null}}"));
         assert_eq!(after.field("changed"), Some(&Value::List(Vec::new())));
-        let again = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}, 'limit': 1}}"));
-        assert!(again.field("more").and_then(Value::as_f64).unwrap() >= 3.0, "{again:?}");
+        // Only so many told at once, with how many more.
+        let base = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        for at in 0..4 {
+            app.world.spawn(Transform::from_xyz(at as f32, 1.0, 0.0));
+        }
+        let some = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {base}, 'limit': 1}}"));
+        assert_eq!(some.field("more"), Some(&Value::Int(3)), "{some:?}");
+        // One asker following the game, however often, holds one mark: another's stays.
+        let theirs = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        let mut mine = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        for _ in 0..3 * crate::changes::MOST_MARKS {
+            mine = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mine}}}")).field("mark").and_then(Value::as_f64).unwrap();
+        }
+        ask(&mut app, &format!("{{'cmd': 'changes', 'since': {theirs}}}"));
         // Marks past the last kept are gone.
         for _ in 0..crate::changes::MOST_MARKS {
             ask(&mut app, "{'cmd': 'changes'}");
         }
-        assert!(refused(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}")).contains("no mark"));
+        assert!(refused(&mut app, &format!("{{'cmd': 'changes', 'since': {mine}}}")).contains("no mark"));
         assert!(refused(&mut app, "{'cmd': 'changes', 'since': -1}").contains("mark"));
         assert!(refused(&mut app, "{'cmd': 'changes', 'limit': 'many'}").contains("limit"));
+    }
+
+    /// An entity that only loses (or gains) what can be told of it is not despawned (or
+    /// spawned); a resource taken away is told of.
+    #[test]
+    fn what_is_told_of_an_entity_alive_throughout_and_a_resource_taken_away() {
+        let mut app = app();
+        let bare = app.world.spawn(RigidBody::kinematic());
+        let empty = app.world.spawn_empty();
+        app.world.insert_resource(crate::render::Fog::default());
+        let mark = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        app.world.remove::<RigidBody>(bare);
+        app.world.insert(empty, RigidBody::kinematic());
+        app.world.remove_resource::<crate::render::Fog>();
+        let told = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}"));
+        let id = |e: Entity| Value::Int(e.to_bits() as i64);
+        let list = |name: &str| match told.field(name) {
+            Some(Value::List(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        assert!(!list("despawned").contains(&id(bare)), "still alive: {told:?}");
+        assert!(list("removed").iter().any(|item| item.field("entity") == Some(&id(bare))), "{told:?}");
+        assert!(!list("spawned").iter().any(|item| item.field("entity") == Some(&id(empty))), "it was there before: {told:?}");
+        assert!(list("added").iter().any(|item| item.field("entity") == Some(&id(empty))), "{told:?}");
+        assert!(list("resources").iter().any(|item| item.field("name") == Some(&Value::Text("mira.Fog".into())) && item.field("removed") == Some(&Value::Bool(true))), "{told:?}");
     }
 
     /// Two fingers played in at once pinch, and are bound as any finger is.

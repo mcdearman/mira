@@ -5,14 +5,15 @@
 //! component of every entity, and every reflected resource) and answers with a mark for it.
 //! Asked again with that mark (`since`), it answers what has changed since: the entities
 //! spawned and despawned, the components added, removed and changed, the resources changed,
-//! each with what it is now; and a new mark, for next time. A few marks are kept at once, so
-//! more than one asker can follow the game, each from its own last look.
+//! each with what it is now; and a new mark, for next time, in place of the one asked from.
+//! A few marks are kept at once, so more than one asker can follow the game, each from its own
+//! last look.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::{
     app::App,
-    reflect::{json, TypeRegistry, Value},
+    reflect::{TypeRegistry, Value},
 };
 
 /// How many marks are kept: past this, the oldest is let go.
@@ -22,10 +23,11 @@ const MOST_TOLD: usize = 200;
 /// The most changes that may be asked for at once.
 const MOST_ASKED: usize = 5_000;
 
-/// How everything was at a mark: each entity's components, and each resource, by a hash of
-/// its value as it is written.
+/// How everything was at a mark: every entity alive, each one's reflected components and
+/// each resource, by a hash of its value.
 #[derive(Default)]
 struct Snapshot {
+    alive: std::collections::BTreeSet<u64>,
     entities: BTreeMap<u64, BTreeMap<&'static str, u64>>,
     resources: BTreeMap<&'static str, u64>,
 }
@@ -37,15 +39,40 @@ pub(crate) struct ChangeMarks {
     marks: VecDeque<(u64, Snapshot)>,
 }
 
+/// A hash of a value: the same for equal values (floats by their bits), without writing it
+/// out first.
 fn hash(value: &Value) -> u64 {
     use std::hash::{Hash, Hasher};
+    fn feed(value: &Value, hasher: &mut std::collections::hash_map::DefaultHasher) {
+        std::mem::discriminant(value).hash(hasher);
+        match value {
+            Value::Null => {}
+            Value::Bool(b) => b.hash(hasher),
+            Value::Int(n) => n.hash(hasher),
+            Value::Float(f) => f.to_bits().hash(hasher),
+            Value::Text(text) => text.hash(hasher),
+            Value::Entity(bits) => bits.hash(hasher),
+            Value::Asset { kind, name } => (kind, name).hash(hasher),
+            Value::List(items) => {
+                items.len().hash(hasher);
+                items.iter().for_each(|item| feed(item, hasher));
+            }
+            Value::Map(fields) => {
+                fields.len().hash(hasher);
+                for (name, item) in fields {
+                    name.hash(hasher);
+                    feed(item, hasher);
+                }
+            }
+        }
+    }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    json::to_line(value).hash(&mut hasher);
+    feed(value, &mut hasher);
     hasher.finish()
 }
 
 fn snapshot(app: &App) -> Snapshot {
-    let mut taken = Snapshot::default();
+    let mut taken = Snapshot { alive: app.world.entities().iter().map(|entity| entity.to_bits()).collect(), ..Snapshot::default() };
     let Some(registry) = app.world.get_resource::<TypeRegistry>() else { return taken };
     for component in registry.iter() {
         for entity in (component.entities)(&app.world) {
@@ -70,9 +97,13 @@ pub(crate) fn changes(app: &mut App, since: Option<u64>, limit: Option<usize>, v
     let mut marks = app.world.remove_resource::<ChangeMarks>().unwrap_or_default();
     let answer = match since {
         None => Ok(None),
-        Some(since) => match marks.marks.iter().find(|(mark, _)| *mark == since) {
-            Some((_, was)) => Ok(Some(told(app, was, &now, limit.unwrap_or(MOST_TOLD).min(MOST_ASKED), values))),
-            None => Err(format!("there is no mark {since} (only the last {MOST_MARKS} are kept); ask without `since` to begin again")),
+        // The mark asked from gives way to the new one: each asker holds one.
+        Some(since) => match marks.marks.iter().position(|(mark, _)| *mark == since) {
+            Some(at) => {
+                let (_, was) = marks.marks.remove(at).expect("found");
+                Ok(Some(told(app, &was, &now, limit.unwrap_or(MOST_TOLD).min(MOST_ASKED), values)))
+            }
+            None => Err(format!("there is no mark {since} (the last {MOST_MARKS} given are kept); ask without `since` to begin again")),
         },
     };
     let answer = answer.map(|told| {
@@ -115,38 +146,41 @@ fn told(app: &App, was: &Snapshot, now: &Snapshot, limit: usize, values: bool) -
         registry.and_then(|registry| registry.get(name)).and_then(|component| (component.get)(&app.world, entity))
     };
     let (mut spawned, mut despawned, mut added, mut removed, mut changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (&bits, components) in &now.entities {
-        match was.entities.get(&bits) {
-            None => {
-                if room() {
-                    let names: Vec<Value> = components.keys().map(|name| Value::Text((*name).to_owned())).collect();
-                    spawned.push(Value::Map(vec![("entity".to_owned(), entity_value(bits)), ("components".to_owned(), Value::List(names))]));
+    let nothing = BTreeMap::new();
+    // Alive now and not then: spawned (if anything of it can be told of).
+    for (&bits, components) in now.entities.iter().filter(|(bits, _)| !was.alive.contains(*bits)) {
+        if room() {
+            let names: Vec<Value> = components.keys().map(|name| Value::Text((*name).to_owned())).collect();
+            spawned.push(Value::Map(vec![("entity".to_owned(), entity_value(bits)), ("components".to_owned(), Value::List(names))]));
+        }
+    }
+    // Alive then and now: what of it was added, removed or changed (an entity that had nothing
+    // to tell of then, or has nothing now, among them).
+    let both: std::collections::BTreeSet<u64> = now.entities.keys().chain(was.entities.keys()).copied().filter(|bits| was.alive.contains(bits) && now.alive.contains(bits)).collect();
+    for bits in both {
+        let (before, components) = (was.entities.get(&bits).unwrap_or(&nothing), now.entities.get(&bits).unwrap_or(&nothing));
+        for (&name, &now_hash) in components {
+            let kind = match before.get(name) {
+                None => &mut added,
+                Some(&was_hash) if was_hash != now_hash => &mut changed,
+                Some(_) => continue,
+            };
+            if room() {
+                let mut fields = vec![("entity".to_owned(), entity_value(bits)), ("component".to_owned(), Value::Text(name.to_owned()))];
+                if values {
+                    fields.push(("value".to_owned(), value_of(bits, name).unwrap_or(Value::Null)));
                 }
+                kind.push(Value::Map(fields));
             }
-            Some(before) => {
-                for (&name, &now_hash) in components {
-                    let kind = match before.get(name) {
-                        None => &mut added,
-                        Some(&was_hash) if was_hash != now_hash => &mut changed,
-                        Some(_) => continue,
-                    };
-                    if room() {
-                        let mut fields = vec![("entity".to_owned(), entity_value(bits)), ("component".to_owned(), Value::Text(name.to_owned()))];
-                        if values {
-                            fields.push(("value".to_owned(), value_of(bits, name).unwrap_or(Value::Null)));
-                        }
-                        kind.push(Value::Map(fields));
-                    }
-                }
-                for &name in before.keys().filter(|name| !components.contains_key(*name)) {
-                    if room() {
-                        removed.push(Value::Map(vec![("entity".to_owned(), entity_value(bits)), ("component".to_owned(), Value::Text(name.to_owned()))]));
-                    }
-                }
+        }
+        for &name in before.keys().filter(|name| !components.contains_key(*name)) {
+            if room() {
+                removed.push(Value::Map(vec![("entity".to_owned(), entity_value(bits)), ("component".to_owned(), Value::Text(name.to_owned()))]));
             }
         }
     }
-    for &bits in was.entities.keys().filter(|bits| !now.entities.contains_key(*bits)) {
+    // Alive then and not now: despawned (if anything of it could be told of then).
+    for &bits in was.entities.keys().filter(|bits| !now.alive.contains(*bits)) {
         if room() {
             despawned.push(entity_value(bits));
         }
@@ -160,6 +194,12 @@ fn told(app: &App, was: &Snapshot, now: &Snapshot, limit: usize, values: bool) -
                 fields.push(("value".to_owned(), value.unwrap_or(Value::Null)));
             }
             resources.push(Value::Map(fields));
+        }
+    }
+    // Those taken away.
+    for &name in was.resources.keys().filter(|name| !now.resources.contains_key(*name)) {
+        if room() {
+            resources.push(Value::Map(vec![("name".to_owned(), Value::Text(name.to_owned())), ("removed".to_owned(), Value::Bool(true))]));
         }
     }
     vec![

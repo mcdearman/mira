@@ -332,7 +332,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         command: "changes",
-        about: "What changed in the game since you last asked, instead of reading the world again. Ask with no `since` first: the answer is a `mark` for how everything is now (and how many entities, components and resources there are). Ask again with that mark as `since`: the answer has the entities `spawned` (with their components) and `despawned`, the components `added`, `removed` and `changed` (each with its entity and what it is now), the `resources` changed, `more` (how many changes past `limit` weren't told), and a new `mark` for next time. The last 8 marks are kept.",
+        about: "What changed in the game since you last asked, instead of reading the world again. Ask with no `since` first: the answer is a `mark` for how everything is now (and how many entities, components and resources there are). Ask again with that mark as `since`: the answer has the entities `spawned` (with their components) and `despawned`, the components `added`, `removed` and `changed` (each with its entity and what it is now), the `resources` changed, `more` (how many changes past `limit` weren't told), and a new `mark` for next time, in place of the one asked from. The last 8 marks given are kept, each asker holding one.",
         arguments: &[
             "since?: integer: the mark of the last look; without it, the answer is a mark to begin from",
             "limit?: integer: the most changes told (default 200)",
