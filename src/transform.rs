@@ -117,6 +117,27 @@ impl Default for GlobalTransform {
     }
 }
 
+/// Read by name as the `Transform` it comes to in the world (where the entity is, however it
+/// is parented); set, it is that until the next frame works it out again.
+impl Reflect for GlobalTransform {
+    fn type_name() -> &'static str {
+        "mira.GlobalTransform"
+    }
+
+    fn to_value(&self) -> crate::reflect::Value {
+        let (scale, rotation, translation) = self.0.to_scale_rotation_translation();
+        Transform { translation, rotation, scale }.to_value()
+    }
+
+    fn from_value(value: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
+        Transform::from_value(value).map(|placed| Self(placed.matrix()))
+    }
+
+    fn schema() -> crate::reflect::Schema {
+        Transform::schema()
+    }
+}
+
 impl GlobalTransform {
     pub fn translation(&self) -> Vec3 {
         self.0.w_axis.truncate()
@@ -348,7 +369,8 @@ impl Plugin for TransformPlugin {
         app.register_type::<Transform>()
             .register_type::<Parent>()
             .register_type::<Name>()
-            .register_type::<Interpolate>();
+            .register_type::<Interpolate>()
+            .register_unsaved_type::<GlobalTransform>();
         if TRANSFORM_MATCHES_HEADER {
             app.world.export_component::<Transform>("mira.Transform");
         } else {

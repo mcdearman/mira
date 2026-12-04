@@ -109,7 +109,7 @@ impl Scene {
     ) -> Self {
         // Ordered by entity, so the same world always gives the same file.
         let mut entities: BTreeMap<Entity, Vec<(String, Value)>> = BTreeMap::new();
-        for component in registry.iter() {
+        for component in registry.saved() {
             for entity in (component.entities)(world) {
                 if !keep(entity) {
                     continue;
@@ -152,7 +152,7 @@ impl Scene {
     /// more. Entities marked [`NotSaved`], and those with no registered component, are left.
     pub fn replace(&self, world: &mut World, registry: &TypeRegistry) -> Spawned {
         let mut there = Vec::new();
-        for component in registry.iter() {
+        for component in registry.saved() {
             for entity in (component.entities)(world) {
                 if !world.has::<NotSaved>(entity) {
                     there.push(entity);
@@ -174,7 +174,7 @@ impl Scene {
     pub fn restore(&self, world: &mut World, registry: &TypeRegistry) -> Spawned {
         let saved: std::collections::HashSet<u64> = self.entities.iter().map(|e| e.id).collect();
         let mut made_since = Vec::new();
-        for component in registry.iter() {
+        for component in registry.saved() {
             for entity in (component.entities)(world) {
                 if !saved.contains(&entity.to_bits()) && !world.has::<NotSaved>(entity) {
                     made_since.push(entity);
@@ -192,7 +192,7 @@ impl Scene {
             .map(|saved| {
                 let entity = Entity::from_bits(saved.id);
                 if world.contains_entity(entity) {
-                    for component in registry.iter() {
+                    for component in registry.saved() {
                         let kept = saved
                             .components
                             .iter()

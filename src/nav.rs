@@ -310,7 +310,8 @@ impl NavGrid {
 /// entity with a [`CharacterController`] is steered, and so is stopped by walls and carried
 /// by the ground as it is when a player moves it; any other is moved itself and kept on the
 /// grid's ground. `arrived` says when it is there, and `stuck` when there is no way.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, crate::reflect::Reflect)]
+#[reflect(name = "mira.Navigator", default)]
 pub struct Navigator {
     /// Where to go. None is nowhere: it stands.
     pub goal: Option<Vec3>,
@@ -323,9 +324,18 @@ pub struct Navigator {
     pub stuck: bool,
     /// Whether to turn to face the way it goes.
     pub turns: bool,
+    #[reflect(skip)]
     way: Vec<Vec3>,
+    #[reflect(skip)]
     next: usize,
+    #[reflect(skip)]
     found_for: Option<Vec3>,
+}
+
+impl Default for Navigator {
+    fn default() -> Self {
+        Self::new(1.5)
+    }
 }
 
 impl Component for Navigator {}
@@ -357,7 +367,7 @@ pub struct NavPlugin;
 
 impl crate::app::Plugin for NavPlugin {
     fn build(&self, app: &mut crate::app::App) {
-        app.add_systems(crate::app::Stage::Update, navigate);
+        app.add_systems(crate::app::Stage::Update, navigate).register_type::<Navigator>();
     }
 }
 

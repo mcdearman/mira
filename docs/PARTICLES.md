@@ -45,4 +45,6 @@ differ. `Particles::wind` is the breeze that carries them off.
   everything opaque.
 - They cast no shadows, are not in traced reflections, and leave no trace in the blend over
   time of how they moved.
-- An emitter is not saved in a scene yet.
+- An emitter is saved in a scene (`mira.ParticleEmitter`), and can be set by name from JSON
+  by an agent or a script, as can the particles it lets out (`mira.Particle`); the
+  particles in the air are not saved.

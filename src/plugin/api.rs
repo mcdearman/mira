@@ -1600,7 +1600,7 @@ unsafe extern "C" fn sound_tone(system: *mut MiraSystem, hertz: f32, seconds: f3
         let Some(context) = context(system) else {
             return 0;
         };
-        context.sound(&format!("tone:{hertz}:{seconds}"), || Ok(Sound::tone(hertz, seconds))).map_or(0, |id| id + 1)
+        context.sound(&format!("tone:{hertz}:{seconds}"), false, || Ok(Sound::tone(hertz, seconds))).map_or(0, |id| id + 1)
     })
 }
 
@@ -1609,12 +1609,13 @@ unsafe extern "C" fn sound_load(system: *mut MiraSystem, name: *const u8, len: u
         let (Some(context), Some(name)) = (context(system), text(name, len)) else {
             return 0;
         };
-        // Beside the app's other files, where there is an asset server to say where.
+        // Beside the app's other files, where there is an asset server to say where (and
+        // never outside them).
         let path = match context.world().get_resource::<AssetServer>() {
-            Some(server) => server.root().join(name),
+            Some(server) => server.path(name),
             None => std::path::PathBuf::from(name),
         };
-        context.sound(name, || Sound::load(&path)).map_or(0, |id| id + 1)
+        context.sound(name, true, || Sound::load(&path)).map_or(0, |id| id + 1)
     })
 }
 
@@ -1906,7 +1907,7 @@ unsafe extern "C" fn sound_create(
             return 0;
         }
         let samples = std::slice::from_raw_parts(samples, count).to_vec();
-        context.sound(name, || Ok(Sound::new(rate, channels as u16, samples))).map_or(0, |id| id + 1)
+        context.sound(name, false, || Ok(Sound::new(rate, channels as u16, samples))).map_or(0, |id| id + 1)
     })
 }
 

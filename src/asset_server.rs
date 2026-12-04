@@ -238,6 +238,12 @@ impl AssetServer {
                 .context("this app has no image assets")?;
             Ok(server.load_image(images, name).id())
         });
+        resolvers.insert("sound", |server, world, name| {
+            let sounds = world
+                .get_resource_mut::<Assets<crate::audio::Sound>>()
+                .context("this app has no sound")?;
+            Ok(server.load_sound(sounds, name)?.id())
+        });
         resolvers.insert("mesh", |server, world, name| {
             if name.starts_with("shape:") {
                 let meshes = world
@@ -903,6 +909,18 @@ impl AssetServer {
     /// The scene of a model file, if it has been loaded.
     pub fn model(&self, name: &str) -> Option<Arc<GltfScene>> {
         self.gltf.get(name).cloned()
+    }
+
+    /// Reads a sound file (`.wav` or `.ogg`) by its name, once: a scene's sound sources name
+    /// their sounds so. Read whole, at once.
+    pub fn load_sound(&mut self, sounds: &mut Assets<crate::audio::Sound>, name: &str) -> anyhow::Result<Handle<crate::audio::Sound>> {
+        if let Some(known) = self.find::<crate::audio::Sound>(name).filter(|known| sounds.get(*known).is_some()) {
+            return Ok(known);
+        }
+        let sound = crate::audio::Sound::load(self.path(name))?;
+        let handle = sounds.add(sound);
+        self.name("sound", handle, name);
+        Ok(handle)
     }
 
     /// The clips of the file `from` made for the skeleton of the model `to`: once for the two
@@ -1966,6 +1984,59 @@ mod tests {
         );
     }
 
+    /// A sound source is saved in a scene by its sound's file name, and in a later run the
+    /// file is read by that name; one that isn't there is told of.
+    #[test]
+    fn a_sound_source_is_saved_by_its_sounds_name() {
+        use crate::audio::{AudioSource, Sound};
+        let dir = TempDir::new("sounds");
+        // A tenth of a second of 16-bit mono silence at 8 kHz.
+        let samples = 800_u32;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + samples * 2).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(8000_u32.to_le_bytes());
+        wav.extend(16000_u32.to_le_bytes());
+        wav.extend(2_u16.to_le_bytes());
+        wav.extend(16_u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((samples * 2).to_le_bytes());
+        wav.extend(vec![0_u8; samples as usize * 2]);
+        std::fs::write(dir.0.join("bang.wav"), &wav).unwrap();
+
+        let with_sound = |root: &Path| {
+            let (mut world, mut registry) = world(root);
+            world.init_resource::<Assets<Sound>>();
+            registry.register::<AudioSource>();
+            (world, registry)
+        };
+        let (mut first, registry) = with_sound(&dir.0);
+        let bang = first.resource_scope(|world, server: &mut AssetServer| server.load_sound(world.resource_mut::<Assets<Sound>>(), "bang.wav")).unwrap();
+        first.spawn(AudioSource::new(bang).looping().with_volume(0.25));
+        let text = Scene::capture(&first, &registry).to_json();
+        assert!(text.contains(r#"{"$asset": "sound", "name": "bang.wav"}"#), "{text}");
+
+        // A later run, with other sounds already holding the low ids.
+        let (mut second, registry) = with_sound(&dir.0);
+        second.resource_mut::<Assets<Sound>>().add(Sound::tone(440.0, 0.1));
+        let spawned = Scene::from_json(&text).unwrap().spawn(&mut second, &registry);
+        assert!(spawned.skipped.is_empty(), "{:?}", spawned.skipped);
+        let source = *second.get::<AudioSource>(spawned.entities[0]).unwrap();
+        assert_eq!((source.volume, source.looping), (0.25, true));
+        assert_eq!(second.resource::<AssetServer>().name_of(source.sound), Some("bang.wav"));
+        assert_eq!(second.resource::<Assets<Sound>>().get(source.sound).unwrap().samples.len(), samples as usize);
+
+        // Gone by then: told of, and the rest goes on.
+        std::fs::remove_file(dir.0.join("bang.wav")).unwrap();
+        let (mut third, registry) = with_sound(&dir.0);
+        let spawned = Scene::from_json(&text).unwrap().spawn(&mut third, &registry);
+        assert_eq!(spawned.skipped.len(), 1, "{:?}", spawned.skipped);
+    }
+
     #[test]
     fn assets_that_cannot_be_loaded_are_reported() {
         let registry = {
@@ -1983,7 +2054,7 @@ mod tests {
         let spawned = scene.spawn(&mut with_server, &registry);
         assert_eq!(spawned.skipped.len(), 2, "{:?}", spawned.skipped);
         assert!(spawned.skipped[0].contains("there is no shape called `blob`"));
-        assert!(spawned.skipped[1].contains("nothing knows how to load a `sound`"));
+        assert!(spawned.skipped[1].contains("this app has no sound"), "{}", spawned.skipped[1]);
 
         // A world with no asset server at all.
         let spawned = scene.spawn(&mut World::new(), &registry);

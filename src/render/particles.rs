@@ -28,7 +28,8 @@ const PUFF_LAYERS: u32 = 4;
 pub const MAX_PARTICLES: usize = 16_384;
 
 /// One particle. Make one with [`Particles::puff`] and change what is to differ.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::reflect::Reflect)]
+#[reflect(name = "mira.Particle", default)]
 pub struct Particle {
     pub position: Vec3,
     pub velocity: Vec3,
@@ -140,7 +141,8 @@ impl Particles {
 /// Lets particles out steadily from where its entity is: so many a second, each like
 /// `particle` but turned and shaped at random, and thrown a little aside by `scatter`. The
 /// particle's velocity is turned as the entity is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, crate::reflect::Reflect)]
+#[reflect(name = "mira.ParticleEmitter", default)]
 pub struct ParticleEmitter {
     /// How many a second.
     pub rate: f32,
@@ -149,7 +151,14 @@ pub struct ParticleEmitter {
     /// How far each one's velocity strays from the particle's, in metres a second.
     pub scatter: f32,
     /// What is owed of a particle since the last was let out.
+    #[reflect(skip)]
     owed: f32,
+}
+
+impl Default for ParticleEmitter {
+    fn default() -> Self {
+        Self::new(10.0, Particle::default())
+    }
 }
 
 impl Component for ParticleEmitter {}
