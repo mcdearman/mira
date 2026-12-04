@@ -2005,6 +2005,8 @@ mod tests {
         for list in ["spawned", "despawned", "added", "removed", "changed"] {
             assert_eq!(quiet.field(list), Some(&Value::List(Vec::new())), "{list}: {quiet:?}");
         }
+        // Followed on from the mark that answer gave (the one asked from gave way to it).
+        let mark = quiet.field("mark").and_then(Value::as_f64).unwrap();
         app.world.get_mut::<Transform>(moved).unwrap().translation.y = 5.0;
         app.world.despawn(gone);
         let new = app.world.spawn(Transform::from_xyz(9.0, 0.0, 0.0));
