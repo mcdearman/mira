@@ -34,10 +34,21 @@ own [signals](SIGNALS.md).
 - **`root_motion`**: on, how the clips move the root bone over the ground (`root_bone`;
   empty for the skeleton's first root) moves the entity instead, turned and scaled as the
   entity is. A walk carries the character as far as its feet go, with no sliding, and the
-  root stays over the entity; its rise and fall stay in the pose.
+  root stays over the entity; its rise and fall stay in the pose. With `root_turn` on as
+  well, how the clips turn the root about the up axis turns the entity too, and the root
+  keeps facing the way the entity does: a turn on the spot turns the character, and a walk
+  around a bend goes around it. It is off by default, since most walks sway their hips a
+  little, which would rock the character (and a camera behind it).
+- **`layers`** are more state machines played over the graph's, each over all before it,
+  with `states`, `transitions` and `state` of their own: an upper body that waves or aims
+  while the legs walk. A layer plays on the bones it names in `bones` and every bone below
+  each (empty for all of them), and shows by `weight` (0 to 1), or by the number the signal
+  `weight_signal` holds. It replaces the pose below on its bones, or, `additive`, adds how
+  its clips move from their first frame: a lean, a breath or a flinch on top of whatever
+  plays. Layers play in place; only the graph's own states carry the entity.
 
 ```rust
-use mira::render::{AnimationGraph, AnimationState, AnimationTransition};
+use mira::render::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition};
 
 let graph = AnimationGraph::new("ground")
     .with_state(AnimationState::blend("ground", "player.speed", [(0.0, "Idle"), (1.5, "Walk"), (4.0, "Run")]))
@@ -51,6 +62,19 @@ let strafing = AnimationGraph::new("move")
         (0.0, 0.0, "Idle"), (1.0, 0.0, "Walk"), (-1.0, 0.0, "WalkBack"), (0.0, -1.0, "StrafeLeft"), (0.0, 1.0, "StrafeRight"),
     ]))
     .with_root_motion("Hips");
+
+// Turning on the spot, the character turns as the clip does.
+let turning = AnimationGraph::new("turn").with_state(AnimationState::clip("turn", "TurnLeft")).with_root_motion("Hips").with_root_turn();
+
+// Waving with the right arm, as much as `player.greeting` says, while walking.
+let waving = graph.with_layer(
+    AnimationLayer::new("arm", "down")
+        .with_state(AnimationState::clip("down", "ArmDown"))
+        .with_state(AnimationState::clip("wave", "Wave"))
+        .with_transition(AnimationTransition::new("down", "wave", "player.greeting"))
+        .on_bones(["RightShoulder"])
+        .weighted_by("player.greeting"),
+);
 ```
 
 From a Meadow script it is the same as JSON:
@@ -61,6 +85,37 @@ M.setComponentValue sys character "mira.AnimationGraph" "{\"states\": [{\"name\"
 
 A model with a graph plays what the graph says, and not a `Playing`.
 
+## Clips from other files: retargeting
+
+A `Model` plays its own file's clips, and those of the files it names in `animations`,
+made for its skeleton: a library of walks, runs and jumps made once and played by every
+character, however each is built.
+
+```rust
+commands.entity(character).insert(Model::new("people/citizen.glb").with_animations("moves/run.glb"));
+```
+
+or, from a scene file or a script, `{"name": "people/citizen.glb", "animations": ["moves/run.glb"]}`.
+
+- Bones are matched by name, without case, without anything up to a `:` (`mixamorig:Hips`
+  is `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`), in any
+  script. A name with no letter or digit matches nothing. A bone with no namesake rests.
+- Each bone is turned in the model's space as its namesake is turned from where it rests,
+  so rigs whose bones point their own axes different ways, or that stand under a turned and
+  scaled armature (as Blender's do), take the same pose. Both should rest in the same pose
+  (both in a T, say).
+- The hips (the highest bone the clip moves from place to place) go as far as the clip's,
+  times how much higher or lower they rest; every other bone keeps its own length.
+- The clips are made once for each model file and animation file, and shared by every
+  character of that model. Each clip is sampled at its keys, up to 1024 of them; a clip that
+  only steps from pose to pose still steps. A model plays from at most 16 files, and one
+  file's clips are made within a bound of work (a file of very many long clips for a big
+  skeleton has those past it left out, with a warning).
+- A clip of the same name as one before it (the model's own first) isn't reached by name.
+
+`AnimationClip::retargeted(from, to)` does the same from code, with `GltfScene::nodes` as the
+skeleton a file's clips were made for.
+
 ## By hand
 
 `Animator::play(name, fade, offset)` cross-fades from code, and its `pose` can be changed
@@ -69,6 +124,5 @@ procedural motion, and `gait::walk` for feet that keep to the ground.
 
 ## Not yet
 
-Layers and masks in the graph (an upper body that waves while the legs walk), root motion
-turning the character as well as moving it, and retargeting a clip from one skeleton to
-another are still to come ([ROADMAP.md](ROADMAP.md)).
+Retargeting by a map of bones (for rigs whose names differ more than in spelling) is still
+to come ([ROADMAP.md](ROADMAP.md)).

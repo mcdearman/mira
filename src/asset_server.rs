@@ -28,7 +28,7 @@ use crate::{
     assets::{Assets, Handle},
     ecs::{ResMut, World},
     reflect::{TypeRegistry, Value},
-    render::{Animator, GltfScene, Image, Mesh, Playing, Skinned},
+    render::{AnimationClip, Animator, GltfScene, Image, Mesh, Playing, Skinned},
     tasks::{Mailbox, TaskPool},
 };
 
@@ -163,6 +163,9 @@ pub struct AssetServer {
     imported: Mailbox<ImportedModel>,
     models_loading: HashSet<String>,
     models_failed: HashSet<String>,
+    /// Each file's clips made for each model's skeleton, by the model's file and theirs, with
+    /// the two as they were read: made once for every character that plays them.
+    retargeted: HashMap<(String, String), Retargeted>,
     watched_models: Vec<WatchedModel>,
     arrived: Vec<String>,
     /// The images being decoded, and those whose files could not be.
@@ -269,6 +272,7 @@ impl AssetServer {
             imported: Mailbox::default(),
             models_loading: HashSet::new(),
             models_failed: HashSet::new(),
+            retargeted: HashMap::new(),
             watched_models: Vec::new(),
             arrived: Vec::new(),
             images_loading: HashSet::new(),
@@ -901,6 +905,32 @@ impl AssetServer {
         self.gltf.get(name).cloned()
     }
 
+    /// The clips of the file `from` made for the skeleton of the model `to`: once for the two
+    /// as they are, and again only when either is read again.
+    fn retargeted(&mut self, to: &str, from: &str) -> Option<Vec<Arc<AnimationClip>>> {
+        let (model, other) = (self.gltf.get(to)?.clone(), self.gltf.get(from)?.clone());
+        let skeleton = model.skeleton.clone()?;
+        let key = (to.to_owned(), from.to_owned());
+        if let Some(made) = self.retargeted.get(&key).filter(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other)) {
+            return Some(made.clips.clone());
+        }
+        // Within a bound for the whole file, however many clips it has: those past it are
+        // not played.
+        let mut work = MOST_RETARGET_WORK;
+        let mut clips: Vec<Arc<AnimationClip>> = Vec::new();
+        for clip in &other.clips {
+            match clip.retargeted_within(&other.nodes, &skeleton, &mut work) {
+                Some(made) => clips.push(Arc::new(made)),
+                None => {
+                    log::warn!("{from} has more animation than is made for {to}: its clips from `{}` on are not played", clip.name);
+                    break;
+                }
+            }
+        }
+        self.retargeted.insert(key, Retargeted { skeleton, from: other, clips: clips.clone() });
+        Some(clips)
+    }
+
     /// Asks for a model file to be loaded without waiting for it: the file is read and
     /// decoded on a worker, and its scene is there (see [`model`](Self::model)) some frames
     /// later. Returns whether it is there already. A file that could not be read is not
@@ -1014,23 +1044,58 @@ pub(crate) fn update_asset_server(
 /// A model file, shown where this entity is: the engine reads the file without holding the
 /// game up, and puts each part of the model under the entity when it arrives, and again
 /// whenever the file is saved. Saved in a scene by the file's name alone.
+///
+/// A model with a skeleton plays its own file's clips, and those of the files named in
+/// `animations` too, [retargeted](crate::render::retarget) to its skeleton by bone name:
+/// a library of walks and jumps made once, played by every character.
 #[derive(Clone, Debug, Default, PartialEq, Eq, crate::reflect::Reflect)]
-#[reflect(name = "mira.Model")]
+#[reflect(name = "mira.Model", default)]
 pub struct Model {
     /// The file, by the name the asset server knows it by.
     pub name: String,
+    /// Other files whose clips it plays as well, after its own (a clip of the same name as
+    /// one before it is not reached by name).
+    pub animations: Vec<String>,
 }
 
 impl crate::ecs::Component for Model {}
 
 impl Model {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
+        Self { name: name.into(), animations: Vec::new() }
+    }
+
+    /// Plays the clips of `file` as well, retargeted.
+    pub fn with_animations(mut self, file: impl Into<String>) -> Self {
+        self.animations.push(file.into());
+        self
     }
 }
 
-/// On an entity with a [`Model`]: which file's parts are under it now.
-pub struct ModelShown(String);
+/// Clips made for a skeleton from another file's, and what from.
+struct Retargeted {
+    skeleton: Arc<crate::render::Skeleton>,
+    from: Arc<GltfScene>,
+    clips: Vec<Arc<AnimationClip>>,
+}
+
+/// The most files of animations a model plays from.
+const MOST_ANIMATION_FILES: usize = 16;
+/// Bones times keys, at most, worked through making one file's clips for one skeleton.
+const MOST_RETARGET_WORK: usize = 4 * crate::render::retarget::MOST_WORK;
+
+/// A file's name as it is read: without what follows a `?` or `#`, nor any `./` before it,
+/// and with `/` between folders. Two names for one file are one.
+fn file_name(name: &str) -> String {
+    let mut name = file_part(name).replace('\\', "/");
+    while let Some(rest) = name.strip_prefix("./") {
+        name = rest.to_owned();
+    }
+    name
+}
+
+/// On an entity with a [`Model`]: which file's parts are under it now, and whose clips.
+pub struct ModelShown(String, Vec<String>);
 
 impl crate::ecs::Component for ModelShown {}
 
@@ -1052,16 +1117,27 @@ pub(crate) fn show_models(world: &mut World) {
         return;
     }
     let arrived = world.resource_mut::<AssetServer>().take_arrived_models();
-    let wanted: Vec<(crate::ecs::Entity, String, bool)> = world
+    let wanted: Vec<(crate::ecs::Entity, String, Vec<String>, bool)> = world
         .query::<(crate::ecs::Entity, &Model, Option<&ModelShown>)>()
         .iter()
         .map(|(entity, model, shown)| {
-            let fresh =
-                shown.is_some_and(|shown| shown.0 == model.name) && !arrived.contains(&model.name);
-            (entity, model.name.clone(), fresh)
+            let mut animations: Vec<String> = Vec::new();
+            let own = file_name(&model.name);
+            for file in model.animations.iter().map(|file| file_name(file)) {
+                if animations.len() >= MOST_ANIMATION_FILES {
+                    break;
+                }
+                if !file.is_empty() && file != own && !animations.contains(&file) {
+                    animations.push(file);
+                }
+            }
+            let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations)
+                && !arrived.contains(&model.name)
+                && !animations.iter().any(|file| arrived.contains(file));
+            (entity, model.name.clone(), animations, fresh)
         })
         .collect();
-    for (entity, name, fresh) in wanted {
+    for (entity, name, animations, fresh) in wanted {
         if fresh || name.is_empty() {
             continue;
         }
@@ -1070,6 +1146,19 @@ pub(crate) fn show_models(world: &mut World) {
             server.request_gltf(&name);
             continue;
         };
+        // The clips of the other files it plays, made for its skeleton; a file not read yet
+        // is asked for, and the model shown again when it comes.
+        let mut clips = scene.clips.clone();
+        if scene.skeleton.is_some() {
+            for file in &animations {
+                match server.retargeted(&name, file) {
+                    Some(made) => clips.extend(made),
+                    None => {
+                        server.request_gltf(file);
+                    }
+                }
+            }
+        }
         // Out with the parts that were there, in with this file's.
         let old: Vec<crate::ecs::Entity> = world
             .query::<(crate::ecs::Entity, &Parent, &ModelPart)>()
@@ -1088,7 +1177,7 @@ pub(crate) fn show_models(world: &mut World) {
         }
         // A model with a skeleton gets an animator, which its skinned parts follow.
         let palette = scene.skeleton.as_ref().map(|skeleton| {
-            let animator = Animator::new(skeleton.clone(), scene.clips.clone());
+            let animator = Animator::new(skeleton.clone(), clips);
             let palette = animator.palette.clone();
             world.insert(entity, (animator,));
             if let Some(playing) = world.get_mut::<Playing>(entity) {
@@ -1139,7 +1228,7 @@ pub(crate) fn show_models(world: &mut World) {
                 NotSaved,
             ));
         }
-        world.insert(entity, ModelShown(name));
+        world.insert(entity, ModelShown(name, animations));
     }
 }
 
@@ -1306,6 +1395,96 @@ mod tests {
             .spawn((Transform::IDENTITY, Model::new("bird.glb")));
         app.update();
         assert!(app.world.get::<ModelShown>(second).is_some());
+    }
+
+    /// A model plays the clips of the files it names, made for its skeleton once and shared
+    /// by every model like it; a file still on its way, or never coming, holds nothing up.
+    #[test]
+    fn a_model_plays_the_clips_of_other_files() {
+        use crate::{app::App, transform::TransformPlugin};
+        let dir = TempDir::new("retarget");
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("res/paris/models");
+        for file in ["citizen.glb", "boy1.glb"] {
+            std::fs::copy(models.join(file), dir.0.join(file)).unwrap();
+        }
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin)
+            .insert_resource(AssetServer::new(&dir.0))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(crate::app::Stage::PreUpdate, (update_asset_server, show_models));
+        // One file, however it is spelt, is read once; the model's own is not read again.
+        let citizen = || {
+            ["boy1.glb", "./boy1.glb", "boy1.glb?again", "boy1.glb#mesh0", "nowhere.glb", "./citizen.glb", "citizen.glb?2", ""]
+                .into_iter()
+                .fold(Model::new("citizen.glb"), Model::with_animations)
+        };
+        let (one, two) = (app.world.spawn((Transform::IDENTITY, citizen())), app.world.spawn((Transform::IDENTITY, citizen())));
+        let has = |app: &App, entity, clip: &str| app.world.get::<Animator>(entity).is_some_and(|animator| animator.clip(clip).is_some());
+        // Two whole people read and made in a build that isn't optimised, on a machine running
+        // every other test too: waited for by time.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(120) {
+            app.update();
+            if has(&app, one, "run") && has(&app, two, "run") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(has(&app, one, "run") && has(&app, two, "run"), "the boy's run, played by each citizen");
+        assert!(has(&app, one, "talk3"), "and the citizen's own clips first");
+        let run = |entity| {
+            let animator = app.world.get::<Animator>(entity).unwrap();
+            animator.clips[animator.clip("run").unwrap()].clone()
+        };
+        assert!(Arc::ptr_eq(&run(one), &run(two)), "made once, for both");
+        assert_eq!(app.world.get::<ModelShown>(one).unwrap().1, ["boy1.glb", "nowhere.glb"]);
+        let animator = app.world.get::<Animator>(one).unwrap();
+        assert_eq!(animator.clips.iter().filter(|clip| clip.name == "run").count(), 1, "the boy's clips once");
+        let own = app.world.resource::<AssetServer>().model("citizen.glb").unwrap().skeleton.clone().unwrap();
+        assert!(run(one).channels.iter().all(|channel| channel.node < own.names.len()));
+        // Taken off the list, the clips go.
+        app.world.get_mut::<Model>(one).unwrap().animations.clear();
+        app.update();
+        assert!(!has(&app, one, "run") && has(&app, one, "talk3"));
+    }
+
+    /// A file of very many long clips is made for a big skeleton within one bound of work,
+    /// however many clips it has: those past it are not played.
+    #[test]
+    fn a_file_of_very_many_clips_is_made_within_bounds() {
+        use crate::render::Skeleton;
+        let n = 1000;
+        let rig = Skeleton {
+            names: (0..n).map(|i| format!("b{i}")).collect(),
+            parents: (0..n).map(|i| (i > 0).then_some(0)).collect(),
+            rest: vec![(glam::Vec3::Y, glam::Quat::IDENTITY, glam::Vec3::ONE); n],
+            order: (0..n).collect(),
+            joints: Vec::new(),
+            inverse_bind: Vec::new(),
+        };
+        let rig = Arc::new(rig);
+        let times: Vec<f32> = (0..1024).map(|i| i as f32 / 1023.0).collect();
+        let long = AnimationClip {
+            name: "long".into(),
+            duration: 1.0,
+            channels: vec![crate::render::Channel {
+                node: 0,
+                property: crate::render::Property::Rotation,
+                times: times.clone(),
+                values: vec![glam::Quat::IDENTITY.to_array(); times.len()],
+                step: false,
+            }],
+        };
+        let mut server = AssetServer::new("game");
+        let model = GltfScene { skeleton: Some(rig.clone()), nodes: rig.clone(), ..Default::default() };
+        let moves = GltfScene { clips: (0..1000).map(|_| Arc::new(long.clone())).collect(), nodes: rig, ..Default::default() };
+        server.gltf.insert("rig.glb".into(), Arc::new(model));
+        server.gltf.insert("moves.glb".into(), Arc::new(moves));
+        let clips = server.retargeted("rig.glb", "moves.glb").unwrap();
+        let keys: usize = clips.iter().map(|clip| clip.channels.first().map_or(0, |channel| channel.times.len())).sum();
+        assert!(clips.len() < 1000 && !clips.is_empty(), "{} clips", clips.len());
+        assert!(keys * 2 * n <= MOST_RETARGET_WORK, "{keys} keys");
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod environment;
 pub mod frame_diff;
 pub mod gait;
 pub mod reach;
+pub mod retarget;
 mod gltf_scene;
 mod gpu;
 pub mod graph;
@@ -51,8 +52,10 @@ pub use particles::{Particle, ParticleEmitter, Particles, MAX_PARTICLES};
 pub use post::PostProcess;
 pub use shaders::{Install, Rebuild, Shader, ShaderReload};
 pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
-pub use anim_graph::{AnimationGraph, AnimationState, AnimationTransition, BlendPoint};
+pub use anim_graph::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition, BlendPoint};
 pub use animation::{AnimationClip, Animator, Palette, Playing, SkinWeights, Skeleton, Skinned};
+#[cfg(test)]
+pub(crate) use animation::{Channel, Property};
 #[cfg(test)]
 pub(crate) use animation::follow_playing;
 pub use gait::{Gait, Leg, Pattern};

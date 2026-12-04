@@ -37,7 +37,7 @@ read and change.
 | Lighting | Ray-traced shadows, AO and reflections (Vulkan), probes baked once | Dynamic global illumination; anything ray-traced on Metal |
 | Voxels | Chunks, threaded generation and greedy meshing with AO, streaming, raycasts, saved edits | Chunk LOD, transparent blocks, voxel lighting, region files |
 | Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes | Convex hulls, continuous collision, ragdolls, vehicles, cloth, destruction |
-| Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, and root motion | Layers in the graph, retargeting, root motion that turns |
+| Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, root motion that moves and turns, layers on some bones or all, replacing or adding, and clips retargeted between skeletons by bone name | A map of bones for retargeting |
 | Runtime | Keys, mouse, touch and controllers bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game | Behaviour trees, a true navmesh, networking |
 | Scripts and plugins | Games written as Meadow (or Haskell) scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts; removing a plugin at runtime |
 | Agents | MCP served by the game and the engine app themselves, kept to the machine; every registered type readable and writable; screenshots, input, stepping, rewinding and the signal graph as tools; notifications as they happen; screenshots from any viewpoint; scripts read and written, scenes loaded and saved, prefabs placed; the app's own agent, which asks before touching files | Prefabs made from what is in the world; the same tools inside the engine app |
@@ -439,8 +439,14 @@ dying in any order; the timer is right in every case because no code ever sets i
       and agents and scripts set); see [ANIMATION.md](ANIMATION.md)
 - [x] Animation: blends in two dimensions (gradient bands, by two signals) and root
       motion moving the character; see [ANIMATION.md](ANIMATION.md)
-- [ ] Animation: layers and masks in the graph, retargeting between skeletons, root
-      motion that turns the character
+- [x] Animation: layers in the graph, each a state machine of its own on the bones it
+      names (and all below), shown by a weight or a signal, replacing or adding to what is
+      below; see [ANIMATION.md](ANIMATION.md)
+- [x] Animation: retargeting clips between skeletons by bone name, in the model's space,
+      with the hips' travel scaled (`Model.animations`); see [ANIMATION.md](ANIMATION.md)
+- [x] Animation: root motion that turns the character (`root_turn`), a walk around a bend
+      going around it
+- [ ] Animation: retargeting by a map of bones
 - [ ] Physics: convex hulls, continuous collision, ragdolls; decide here whether to keep the
       custom solver or adopt Rapier
 - [x] Navigation: a grid of where there is standing, made from a level's colliders or a
@@ -648,8 +654,8 @@ project grows.
 ## Next three steps
 
 1. What a person making a game reaches for first in Unity or Unreal and doesn't find here:
-   the node editor for scripts (play in editor, blends in two dimensions and root motion
-   are done), then layers in the animation graph.
+   the node editor for scripts (play in editor, blends in two dimensions, root motion,
+   animation layers and retargeting are done).
 2. Agents at the controls in full: notifications over MCP (failures, signals, frames),
    screenshots from any camera, and tools that edit what the game is made of (scenes,
    prefabs, scripts, rules) as well as what it is doing; then the same tools inside the

@@ -180,6 +180,15 @@ impl Interpolate {
         }
     }
 
+    /// Turns the recorded steps by `by`, as the entity is turned in its own space, for the
+    /// same reason.
+    pub fn turn(&mut self, by: Quat) {
+        if let Some((previous, current)) = &mut self.steps {
+            previous.rotation = (previous.rotation * by).normalize();
+            current.rotation = (current.rotation * by).normalize();
+        }
+    }
+
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
     pub fn reset(&mut self) {
         self.steps = None;
