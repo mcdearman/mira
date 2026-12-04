@@ -2510,6 +2510,7 @@ Content-Length: 17
 
     #[test]
     fn a_watching_client_is_told_what_happens() {
+        let _writing = crate::logging::writing_to_the_log();
         fn fragile(broken: Option<Res<Broken>>) {
             assert!(broken.is_none(), "it broke");
         }

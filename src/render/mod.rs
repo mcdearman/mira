@@ -1430,6 +1430,8 @@ impl Plugin for RenderPlugin {
             .register_type::<Playing>()
             .register_type::<AnimationGraph>()
             .register_type::<particles::ParticleEmitter>()
+            .register_type::<reach::Reach>()
+            .register_unsaved_type::<Animator>()
             .register_type::<Material>()
             .register_type::<Surface>()
             .register_type::<Lods>()

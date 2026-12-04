@@ -222,6 +222,56 @@ pub struct Animator {
 }
 impl Component for Animator {}
 
+/// An [`Animator`] as it is read by name: what it can play, the bones it moves, and what it
+/// plays now. For an agent or a script to know what clips there are to name in a
+/// `mira.Playing` or a `mira.AnimationGraph`, and which bones a `mira.Reach` may use.
+#[derive(crate::reflect::Reflect)]
+#[reflect(name = "mira.Animator")]
+struct AnimatorSeen {
+    clips: Vec<ClipSeen>,
+    /// The skeleton's bones, by name, in their places.
+    bones: Vec<String>,
+    playing: String,
+    speed: f32,
+}
+
+#[derive(crate::reflect::Reflect)]
+#[reflect(name = "mira.Clip")]
+struct ClipSeen {
+    name: String,
+    /// Seconds.
+    duration: f32,
+}
+
+/// Read by name, never set: an animator is made by its model, and played through
+/// `mira.Playing` or `mira.AnimationGraph`.
+impl crate::reflect::Reflect for Animator {
+    fn type_name() -> &'static str {
+        AnimatorSeen::type_name()
+    }
+
+    fn to_value(&self) -> crate::reflect::Value {
+        AnimatorSeen {
+            clips: self.clips.iter().map(|clip| ClipSeen { name: clip.name.clone(), duration: clip.duration }).collect(),
+            bones: self.skeleton.names.clone(),
+            // The clip's own name, which names it and no other.
+            playing: self.clips.get(self.current).map_or_else(String::new, |clip| clip.name.clone()),
+            speed: self.speed,
+        }
+        .to_value()
+    }
+
+    fn from_value(_: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
+        Err(crate::reflect::ReflectError::new(
+            "mira.Animator is made by its model: play its clips with mira.Playing or mira.AnimationGraph".to_owned(),
+        ))
+    }
+
+    fn schema() -> crate::reflect::Schema {
+        AnimatorSeen::schema()
+    }
+}
+
 impl Animator {
     pub fn new(skeleton: Arc<Skeleton>, clips: Vec<Arc<AnimationClip>>) -> Self {
         let palette = Arc::new(Mutex::new(vec![Mat4::IDENTITY; skeleton.joints.len()]));
@@ -248,9 +298,10 @@ impl Animator {
             .or_else(|| self.clips.iter().position(|c| c.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('_'))))
     }
 
-    /// The name of the clip playing, as passed to `play`.
+    /// The name of the clip playing, as passed to `play` (nothing, with no clips).
     pub fn playing(&self) -> &str {
-        let name = &self.clips[self.current].name;
+        let Some(clip) = self.clips.get(self.current) else { return "" };
+        let name = &clip.name;
         name.split('_').next().unwrap_or(name)
     }
 
@@ -348,8 +399,14 @@ impl Animator {
         if l1 < 1e-6 || l2 < 1e-6 {
             return;
         }
+        // A target so far off that its distance is no number is taken as that way, as far as
+        // the limb goes.
         let to = target - a;
-        let dist = to.length().clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9995);
+        let to = if to.length().is_finite() { to } else { to / to.abs().max_element() * (l1 + l2) };
+        // The nearest and furthest the end can be: with bones too short to tell apart, the
+        // nearest may come out past the furthest, which `clamp` won't have.
+        let nearest = (l1 - l2).abs() + 1e-4;
+        let dist = to.length().clamp(nearest.min((l1 + l2) * 0.9995), (l1 + l2) * 0.9995);
         let dir = to.normalize_or(Vec3::NEG_Y);
         // The middle joint: on the circle where the two lengths meet, turned toward the pole.
         let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
