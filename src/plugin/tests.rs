@@ -570,6 +570,112 @@ MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
 }
 "#;
 
+/// Hooks: `tagger` tags every entity with a transform and no tag; the hook on a tag's
+/// arrival sets the entity's transform Y to `MARK`; the hook on its leaving adds `MARK` to the
+/// signal `hooks.gone`. Built again with another `MARK`, only the new version's hooks are
+/// called.
+const HOOKED: &str = r#"
+typedef struct { int32_t n; } Tag;
+static MiraComponent transform_c, tag_c;
+
+static void tagger(MiraSystem *s, void *user) {
+    MiraEntity e;
+    void *found[1];
+    while (api->query_next(s, &e, found)) {
+        Tag tag = {1};
+        api->insert(s, e, tag_c, &tag);
+    }
+}
+
+static void arrived(MiraSystem *s, MiraEntity e, void *user) {
+    MiraTransform t = {{0, MARK, 0}, 0, {0, 0, 0, 1}, {1, 1, 1}, 0};
+    api->insert(s, e, transform_c, &t);
+}
+
+static void leaving(MiraSystem *s, MiraEntity e, void *user) {
+    double gone = 0;
+    api->signal_get(s, MIRA_STR("hooks.gone"), &gone);
+    api->signal_set(s, MIRA_STR("hooks.gone"), gone + MARK, 1);
+}
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    transform_c = api->component_lookup(app, MIRA_STR("mira.Transform"), NULL, NULL);
+    tag_c = api->component_register(app, MIRA_STR("test.Hooked"), sizeof(Tag), _Alignof(Tag), NULL);
+    MiraTerm terms[] = {{transform_c, MIRA_WITH}, {tag_c, MIRA_WITHOUT}};
+    MiraSystemDesc tag_them = {MIRA_STR("tagger"), MIRA_STAGE_UPDATE, 0, tagger, NULL, terms, 2};
+    if (api->system_add(app, &tag_them) != 0) return -2;
+    if (api->hook_add(app, tag_c, MIRA_HOOK_ADDED, arrived, NULL) != 0) return -3;
+    if (api->hook_add(app, tag_c, MIRA_HOOK_REMOVED, leaving, NULL) != 0) return -4;
+    /* Refused: a moment that isn't one, a component that isn't one, no function. */
+    if (api->hook_add(app, tag_c, 2, arrived, NULL) == 0) return -5;
+    if (api->hook_add(app, 999999, MIRA_HOOK_ADDED, arrived, NULL) == 0) return -6;
+    if (api->hook_add(app, tag_c, MIRA_HOOK_ADDED, NULL, NULL) == 0) return -7;
+    return 0;
+}
+"#;
+
+/// Hooks at their edges. Loaded after the game has begun, its startup puts a transform on a
+/// new entity (heard: `edge.seen`); later a system sets a transform by name, with X 42, which
+/// the hook reads back by name (`edge.read`). Built with `RUNAWAY`, a hook on `test.Edge`
+/// puts a `test.Edge` on a new entity each time it hears of one.
+const EDGES: &str = r#"
+#include <string.h>
+typedef struct { int32_t n; } Edge;
+static MiraComponent transform_c, edge_c;
+static int32_t *placed;
+
+static void boot(MiraSystem *s, void *user) {
+    MiraEntity e = api->spawn(s);
+    MiraTransform t = {{0, 0, 0}, 0, {0, 0, 0, 1}, {1, 1, 1}, 0};
+    api->insert(s, e, transform_c, &t);
+    Edge g = {1};
+    api->insert(s, api->spawn(s), edge_c, &g);
+}
+
+static void place(MiraSystem *s, void *user) {
+    if (*placed) return;
+    *placed = 1;
+    const char *json = "{\"translation\": [42.0, 0.0, 0.0], \"rotation\": [0.0, 0.0, 0.0, 1.0], \"scale\": [1.0, 1.0, 1.0]}";
+    api->component_set_value(s, api->spawn(s), MIRA_STR("mira.Transform"), json, strlen(json));
+}
+
+static void heard(MiraSystem *s, MiraEntity e, void *user) {
+    api->signal_set(s, MIRA_STR("edge.seen"), 1, 0);
+    char buf[512];
+    int64_t got = api->component_get_value(s, e, MIRA_STR("mira.Transform"), buf, sizeof buf - 1);
+    if (got >= 0 && got < (int64_t)sizeof buf) {
+        buf[got] = 0;
+        if (strstr(buf, "42")) api->signal_set(s, MIRA_STR("edge.read"), 1, 0);
+    }
+}
+
+#ifdef RUNAWAY
+static void again(MiraSystem *s, MiraEntity e, void *user) {
+    Edge g = {2};
+    api->insert(s, api->spawn(s), edge_c, &g);
+}
+#endif
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    transform_c = api->component_lookup(app, MIRA_STR("mira.Transform"), NULL, NULL);
+    edge_c = api->component_register(app, MIRA_STR("test.Edge"), sizeof(Edge), _Alignof(Edge), NULL);
+    placed = api->state(app, MIRA_STR("edges.placed"), sizeof(int32_t), _Alignof(int32_t));
+    MiraSystemDesc systems[] = {
+        {MIRA_STR("boot"), MIRA_STAGE_STARTUP, 0, boot, NULL, NULL, 0},
+        {MIRA_STR("place"), MIRA_STAGE_UPDATE, 0, place, NULL, NULL, 0},
+    };
+    for (int i = 0; i < 2; i++)
+        if (api->system_add(app, &systems[i]) != 0) return -2;
+    if (api->hook_add(app, transform_c, MIRA_HOOK_ADDED, heard, NULL) != 0) return -3;
+#ifdef RUNAWAY
+    if (api->hook_add(app, edge_c, MIRA_HOOK_ADDED, again, NULL) != 0) return -4;
+#endif
+    return 0;
+}
+"#;
+
 struct Workspace {
     dir: PathBuf,
 }
@@ -3439,6 +3545,7 @@ fn a_state_block_is_never_freed_under_its_owner() {
             components: Vec::new(),
             orders: Vec::new(),
             required: Vec::new(),
+            hooks: Vec::new(),
         };
         let at: *mut std::ffi::c_void = (&raw mut registrar).cast();
         super::api::while_loading(at, || unsafe { (API.state)(at.cast(), "score".as_ptr(), 5, size, 4).cast() })
@@ -4078,5 +4185,63 @@ fn a_haskell_plugin_queries_what_may_be_there_and_what_is_new() {
     let (tagged, bare) = (position(&app, tagged), position(&app, bare));
     assert_eq!((tagged.y, bare.y), (7.0, -1.0), "a tag where there is one, and none");
     assert_eq!((tagged.z, bare.z), (1.0, 0.0), "added once, and never");
+}
+
+/// A plugin's hooks are called the moment its component arrives on an entity and is about to
+/// leave one (despawned); built again, only the new version's are called, and never the old
+/// one's once it is gone.
+#[test]
+fn a_plugin_hears_its_component_arrive_and_leave_and_a_reload_replaces_its_hooks() {
+    use crate::signal::{Signal, Signals};
+    let workspace = Workspace::new("hooked");
+    let library = workspace.compile("hooked", HOOKED, &["ABI=MIRA_ABI_VERSION", "MARK=5"]);
+    let mut app = app();
+    let first = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    app.load_native_plugin(&library).unwrap();
+    app.update();
+    app.update();
+    assert_eq!(position(&app, first).y, 5.0, "told of its tag's arrival");
+    app.world.despawn(first);
+    app.update();
+    assert_eq!(app.world.resource::<Signals>().get("hooks.gone"), Some(Signal::Number(5.0)), "told of its leaving");
+    // Built again: the old version's hooks go with it.
+    workspace.compile("hooked", HOOKED, &["ABI=MIRA_ABI_VERSION", "MARK=7"]);
+    assert_eq!(app.reload_native_plugins(), 1);
+    let second = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+    app.update();
+    app.update();
+    assert_eq!(position(&app, second).y, 7.0, "the new version's hook");
+    app.world.despawn(second);
+    app.update();
+    assert_eq!(app.world.resource::<Signals>().get("hooks.gone"), Some(Signal::Number(12.0)), "told once, by the new version");
+}
+
+/// A plugin loaded after the game has begun hears what its own startup adds; a component set
+/// by name (the registry of types lent out as it is) is heard once the registry is back, and
+/// can be read by name then; and a hook that adds what it hears of, over and over, is stopped
+/// some way down rather than taking the program with it.
+#[test]
+fn hooks_hear_a_late_startup_and_what_is_set_by_name_and_go_only_so_deep() {
+    use crate::signal::Signals;
+    let workspace = Workspace::new("edges");
+    let library = workspace.compile("edges", EDGES, &["ABI=MIRA_ABI_VERSION"]);
+    let mut app = app();
+    app.update();
+    app.load_native_plugin(&library).unwrap();
+    app.update();
+    assert!(app.world.resource::<Signals>().is_true("edge.seen"), "its late startup's transform was heard");
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world.resource::<Signals>().is_true("edge.read"), "the transform set by name was heard, and read by name");
+
+    let runaway = workspace.compile("runaway", EDGES, &["ABI=MIRA_ABI_VERSION", "RUNAWAY"]);
+    let mut wild = self::app();
+    wild.load_native_plugin(&runaway).unwrap();
+    wild.update();
+    wild.update();
+    let id = wild.world.named_component_id("test.Edge").unwrap();
+    let edges = wild.world.erased_storage(wild.world.named_component(id).unwrap().key).map_or(0, |storage| storage.entities().len());
+    assert!((2..=70).contains(&edges), "{edges} edges: stopped some way down");
 }
 

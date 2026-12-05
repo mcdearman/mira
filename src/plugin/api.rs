@@ -84,6 +84,8 @@ pub(crate) struct Registrar<'a> {
     pub orders: Vec<(String, bool, String)>,
     /// The parts of the engine the plugin said the game needs.
     pub required: Vec<String>,
+    /// Its hooks: functions to call at a moment of a component's.
+    pub hooks: Vec<super::hooks::Asked>,
 }
 
 pub(crate) static API: MiraApi = MiraApi {
@@ -173,6 +175,7 @@ pub(crate) static API: MiraApi = MiraApi {
     pointer_on_ground,
     component_set_value,
     component_get_value,
+    hook_add,
 };
 
 /// Runs `body`, turning a panic into `fallback` so it never unwinds into the plugin.
@@ -421,6 +424,35 @@ unsafe fn read_terms(
         })
         .collect()
 }
+
+/// During load: has `run` called whenever `component` arrives on an entity that hadn't one
+/// (`MIRA_HOOK_ADDED`), or is about to leave one (`MIRA_HOOK_REMOVED`).
+unsafe extern "C" fn hook_add(app: *mut MiraApp, component: MiraComponent, when: u32, run: Option<sys::MiraHookFn>, user: *mut c_void) -> i32 {
+    guard("hook_add", -1, || {
+        let Some(registrar) = registrar(app) else { return -1 };
+        let fail = |why: &str| {
+            log::error!(target: "plugin", "{}: hook not added: {why}", registrar.plugin);
+            -1
+        };
+        let Some(key) = component_id(component).and_then(|id| registrar.world.named_component(id)).map(|named| named.key) else {
+            return fail("it names a component that doesn't exist");
+        };
+        if when > sys::MIRA_HOOK_REMOVED {
+            return fail("its moment is neither MIRA_HOOK_ADDED nor MIRA_HOOK_REMOVED");
+        }
+        let Some(run) = run else {
+            return fail("it has no function");
+        };
+        if registrar.hooks.len() >= MOST_HOOKS {
+            return fail("the plugin has as many hooks as a plugin may");
+        }
+        registrar.hooks.push(super::hooks::Asked { key, when, run, user });
+        0
+    })
+}
+
+/// The most hooks one plugin may add.
+const MOST_HOOKS: usize = 1024;
 
 unsafe extern "C" fn system_add_query(
     app: *mut MiraApp,

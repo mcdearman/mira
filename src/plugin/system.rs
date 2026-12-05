@@ -491,3 +491,44 @@ impl Context<'_> {
 /// same image, so a plugin loaded anew has the images it had.
 #[derive(Default)]
 pub(crate) struct ImageNames(pub(crate) std::collections::HashMap<String, crate::assets::Handle<Image>>);
+
+/// Calls a plugin's hook `run` on `entity`, as a system with no queries is run: it may queue
+/// work (applied when it returns), send signals and read the world; one that says it failed
+/// has its work dropped, as a system's is.
+pub(crate) fn run_hook(world: &mut World, plugin: &str, run: sys::MiraHookFn, user: *mut c_void, entity: Entity) {
+    let tick = world.increment_change_tick();
+    let mut queue = CommandQueue::default();
+    let world_ref: &World = world;
+    let time = world_ref.get_resource::<Time>();
+    let mut context = Context {
+        world: world_ref,
+        queries: Vec::new(),
+        queue: &mut queue,
+        reader: None,
+        tick,
+        delta: time.map_or(0.0, Time::delta_secs),
+        elapsed: time.map_or(0.0, |t| t.elapsed().as_secs_f64()),
+        failure: None,
+        spawned: Vec::new(),
+    };
+    // SAFETY: as for a system's run: the context outlives the call, and the plugin is loaded
+    // (its hooks are let go before it is closed).
+    let at: *mut c_void = (&raw mut context).cast();
+    super::api::while_running(at, || unsafe { run(at.cast(), entity.to_bits(), user) });
+    if let Some((message, trace)) = context.failure.take() {
+        let spawned = std::mem::take(&mut context.spawned);
+        drop(context);
+        for made in spawned {
+            world.despawn(made);
+        }
+        // As a system's failure: raised where failures are kept (the editor, a playtest).
+        if crate::ecs::guard::active() {
+            crate::ecs::guard::raise(format!("a hook of `{plugin}`: {message}"), trace);
+        }
+        log::error!(target: "plugin", "a hook of `{plugin}` failed: {message}\n{trace}");
+        return;
+    }
+    drop(context);
+    queue.apply(world);
+}
+

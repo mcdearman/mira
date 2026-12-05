@@ -78,6 +78,17 @@ first run finds everything new, and a value is changed when anything reaches it 
 through the matching entities. `spawn`,
 `despawn`, `insert` and `remove` queue changes that apply when the system returns.
 
+A plugin can also be told the moment one of a component arrives on an entity, or is about to
+leave one (removed, or the entity despawned), whoever did it: `hook_add(app, component,
+MIRA_HOOK_ADDED or MIRA_HOOK_REMOVED, run, user)` during load. A hook is called as a system
+with no query is: it may queue work, which is applied when it returns, set signals, read and
+set components by name, and fail. A plugin built again gives its hooks again, and the old
+version's are never called once it is gone. A component that arrives while the engine is
+spawning a scene or a prefab, or setting a component by name, is heard once that is done (at
+the latest when the next frame begins), so the hook can read it by name; and hooks that call
+hooks (one adding what it hears of) go no deeper than 64. (The Rust, Haskell and Meadow bindings don't wrap
+hooks yet.)
+
 A system can have more queries (`system_add_query`), for rules that relate two kinds of
 entity: the player and the things it can collect, say. Two queries of one system may reach the
 same component only if neither writes it, or if `WITH`/`WITHOUT` terms guarantee they never
