@@ -4340,7 +4340,7 @@ foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
 
 pluginMain :: Ptr () -> IO CInt
 pluginMain = plugin $ \app -> do
-  transform <- lookupComponent app "mira.Transform"
+  transform <- lookupComponent app "mira.Transform" :: IO (Component Transform)
   tags <- registerComponent app "hshook.Tag" :: IO (Component Int32)
   onAdd app tags $ \sys _ -> bump sys "hshook.arrived"
   onRemove app tags $ \sys _ -> bump sys "hshook.left"
@@ -4350,7 +4350,9 @@ pluginMain = plugin $ \app -> do
     bump sys name = signal sys name >>= setSignalNumber sys name . maybe 1 (+ 1)
 "#;
 
-/// The Haskell bindings' hooks are called the moment the tag arrives and leaves.
+/// The Haskell bindings' hooks are called the moment the tag arrives and leaves; built again
+/// and reloaded, only the new version's are (the old one's let go before their stable
+/// pointers are freed).
 #[test]
 fn a_haskell_plugin_hears_its_component_arrive_and_leave() {
     use crate::signal::{Signal, Signals};
@@ -4359,19 +4361,32 @@ fn a_haskell_plugin_hears_its_component_arrive_and_leave() {
     }
     let workspace = Workspace::new("hs-hooks");
     let source = workspace.dir.join("Hooks.hs");
-    std::fs::write(&source, HASKELL_HOOKS).unwrap();
-    let output = haskell_build("hooks", &source, &workspace.dir);
-    assert!(output.status.success(), "building the Haskell plugin failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    let build = |text: &str| {
+        std::fs::write(&source, text).unwrap();
+        let output = haskell_build("hooks", &source, &workspace.dir);
+        assert!(output.status.success(), "building the Haskell plugin failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    };
+    build(HASKELL_HOOKS);
     let mut app = app();
-    let entity = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    let first = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    let second = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
     app.load_native_plugin(workspace.library("hooks")).unwrap();
     for _ in 0..3 {
         app.update();
     }
-    assert_eq!(app.world.resource::<Signals>().get("hshook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
-    app.world.despawn(entity);
+    let signal = |app: &App, name: &str| app.world.resource::<Signals>().get(name);
+    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(2.0)), "told of each tag's arrival, once");
+    app.world.despawn(first);
     app.update();
-    assert_eq!(app.world.resource::<Signals>().get("hshook.left"), Some(Signal::Number(1.0)), "told of its leaving");
+    assert_eq!(signal(&app, "hshook.left"), Some(Signal::Number(1.0)), "told of its leaving");
+    // Built again, saying so in another signal: the old version's hook is never called.
+    build(&HASKELL_HOOKS.replace("\"hshook.left\"", "\"hshook.later\""));
+    assert_eq!(app.reload_native_plugins(), 1);
+    app.update();
+    app.world.despawn(second);
+    app.update();
+    assert_eq!(signal(&app, "hshook.later"), Some(Signal::Number(1.0)), "the new version's hook");
+    assert_eq!(signal(&app, "hshook.left"), Some(Signal::Number(1.0)), "and not the old one's");
 }
 
 /// The Meadow bindings' hooks (`onAdd`, `onRemove`) are called the moment the tag arrives and
