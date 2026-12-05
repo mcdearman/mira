@@ -99,7 +99,7 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 | `mira_pause`, `mira_resume`, `mira_step`, `mira_time_scale` | time; `mira_step` waits for its frames and answers with the status after them |
 | `mira_run_until` | runs until a [signal](SIGNALS.md) is true, then pauses: getting the game to a moment worth looking at |
 | `mira_approve` | asks the person at the engine app whether something may be done, and waits for the answer: what an agent run from the app is told to use for its permission questions |
-| `mira_input` | **playing the game**: keys, mouse buttons, mouse motion, position and wheel, and text typed into the interface, as if at the keyboard |
+| `mira_input` | **playing the game**: keys, mouse buttons, mouse motion, position and wheel, a game controller's buttons and sticks (`pad_button`, `pad_axis`), and text typed into the interface, as if at the keyboard |
 | `mira_record`, `mira_history`, `mira_rewind` | going back |
 | `mira_signals`, `mira_signal_set`, `mira_signal_force`, `mira_signal_connect`, `mira_signal_define`, `mira_signal_rename`, `mira_signal_remove` | the [signal graph](SIGNALS.md): the game's rules, drawn and listed, and changed live |
 | `mira_reload_plugins`, `mira_save_scene`, `mira_load_scene` | code and data: a scene file saved, or put into the world beside what is there |
@@ -171,5 +171,4 @@ well as the game's. A plugin's components appear once the plugin
 - A hidden game still needs a display to make its (unseen) window on, so it can't yet run
   on a machine with none. Stepped frames are each `Live::step` long (1/60 s), so a stepped
   run is repeatable as far as the game itself is.
-- Input is keys, mouse buttons and mouse movement; no gamepad, no text entry.
 - Without a token, any program on the machine can reach the server; see above.

@@ -239,7 +239,8 @@ game's state, change it, and control time and code. The means is the Model Conte
       it down
 - [x] Running with the window hidden (`MIRA_HIDDEN=1`), rendering off screen; a game an
       agent launches is hidden by default
-- [ ] Rendering on a machine with no display; seeding; gamepad and text input
+- [x] Gamepad and text input from the agent (`mira_input`: `pad_button`, `pad_axis`, `text`)
+- [ ] Rendering on a machine with no display; seeding
 - [x] Editing through the same door: scripts read and written (and built while the game
       runs), prefabs saved from what is in the world and placed, scenes saved and loaded,
       signals defined, plugins reloaded, without leaving the conversation
@@ -497,7 +498,10 @@ dying in any order; the timer is right in every case because no code ever sets i
 - [ ] Navigation: more than one height to a cell (a true navmesh); behaviour trees
 - [x] Save games, built on Phase 1: the world saved under a name and loaded in any run (see
       [SAVES.md](SAVES.md))
-- [ ] Voxels: save edited chunks to region files; player collision against blocks
+- [x] Voxels: characters walk on the blocks and are stopped by them (`CharacterController`,
+      `PhysicsWorld::slide_among`), waiting where the ground isn't loaded yet
+- [ ] Voxels: save edited chunks to region files, written as they unload; rigid bodies
+      against blocks
 
 **Exit test:** ship a small complete game (menu, saves, sound, enemies that find their way)
 using only the engine.

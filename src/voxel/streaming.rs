@@ -43,7 +43,7 @@ impl Default for VoxelSettings {
 }
 
 impl VoxelSettings {
-    fn in_vertical_range(&self, chunk: IVec3) -> bool {
+    pub(crate) fn in_vertical_range(&self, chunk: IVec3) -> bool {
         (self.min_chunk_y..=self.max_chunk_y).contains(&chunk.y)
     }
 }

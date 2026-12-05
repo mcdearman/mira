@@ -703,3 +703,67 @@ fn settings_past_reason_are_taken_within_it() {
         }
     }
 }
+
+/// A voxel world's blocks, from `VoxelWorld`: a floor of blocks one high across the chunk at
+/// the origin, and a wall three high at x 8 to 9.
+fn blocky(sim: &mut Sim) {
+    use crate::voxel::{Block, BlockRegistry, ChunkData, VoxelSettings, VoxelWorld};
+    let mut registry = BlockRegistry::default();
+    let stone = registry.register(Block::uniform("stone", 0));
+    let mut chunk = ChunkData::default();
+    for z in 0..32 {
+        for x in 0..32 {
+            chunk.set(glam::IVec3::new(x, 0, z), stone);
+            if x == 8 {
+                for y in 1..=3 {
+                    chunk.set(glam::IVec3::new(x, y, z), stone);
+                }
+            }
+        }
+    }
+    let mut world = VoxelWorld::default();
+    world.insert_chunk(glam::IVec3::ZERO, chunk);
+    sim.world.insert_resource(world);
+    sim.world.insert_resource(registry);
+    // Only the chunks at height 0 exist: above them is air, never loaded.
+    sim.world.insert_resource(VoxelSettings { min_chunk_y: 0, max_chunk_y: 0, ..VoxelSettings::default() });
+}
+
+/// A character stands on a voxel world's blocks and is stopped by them, as by colliders; it
+/// falls through the air above the world's chunks, and waits where the ground isn't loaded.
+#[test]
+fn a_character_walks_on_blocks_and_stops_at_a_wall_of_them() {
+    let mut sim = Sim::new();
+    blocky(&mut sim);
+    let mut c = CharacterController::new(1.8, 0.3);
+    c.desired_velocity = Vec3::X * 2.0;
+    // Dropped from above the world's chunks (y 32 on is air), onto the floor (its top at 1).
+    let walker = sim.world.spawn((Transform::from_xyz(2.5, 40.0, 4.5), GlobalTransform::default(), c));
+    let waiting = sim.world.spawn((Transform::from_xyz(40.5, 10.0, 4.5), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    sim.run(4.0);
+    let p = sim.at(walker);
+    assert!((p.y - 1.9).abs() < 0.05, "standing on the floor of blocks, at {p}");
+    assert!(sim.world.get::<CharacterController>(walker).unwrap().grounded);
+    assert!(p.x < 7.72 && p.x > 7.5, "the wall of blocks stops it, at {p}");
+    // Over a chunk not loaded: held where it was, not falling through the world.
+    assert!((sim.at(waiting).y - 10.0).abs() < 0.05, "waiting for the ground, at {}", sim.at(waiting));
+}
+
+/// Sliding among solid cells: a shape pushed into a block is pushed back out, onto its face,
+/// and one too big to look at every cell it covers meets none.
+#[test]
+fn a_shape_slides_among_solid_cells() {
+    let world = PhysicsWorld::default();
+    let floor = |cell: glam::IVec3| cell.y < 0;
+    let ball = super::shape::Shape::sphere(0.5);
+    let start = super::shape::Iso::new(Vec3::new(0.3, 2.0, 0.3), glam::Quat::IDENTITY);
+    let (at, ground) = world.slide_among(&ball, start, Vec3::NEG_Y * 3.0, None, |_| false, &floor);
+    assert!((at.y - 0.5).abs() < 0.02 && ground.is_some_and(|up| up.y > 0.99), "resting on the cells' top, at {at}, {ground:?}");
+    // No cells: falls the whole way.
+    let (free, _) = world.slide_among(&ball, start, Vec3::NEG_Y * 3.0, None, |_| false, &|_| false);
+    assert!((free.y + 1.0).abs() < 1e-4);
+    // Too big to look at each cell: met as if there were none, rather than stalling.
+    let huge = super::shape::Shape::sphere(20.0);
+    let (through, _) = world.slide_among(&huge, start, Vec3::NEG_Y, None, |_| false, &floor);
+    assert!((through.y - 1.0).abs() < 1e-4, "{through}");
+}

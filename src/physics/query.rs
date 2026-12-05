@@ -1,7 +1,7 @@
 //! Asking the world things: what a ray hits, what overlaps a shape; and moving characters
 //! through it without passing into walls.
 
-use glam::{Quat, Vec3};
+use glam::{I64Vec3, IVec3, Quat, Vec3};
 
 use super::{
     collide::{self, Manifold},
@@ -13,6 +13,9 @@ use crate::{
     time::FixedTime,
     transform::Transform,
 };
+
+/// The most cells of a grid of blocks a moving shape looks at, at once.
+const MOST_CELLS: i64 = 4096;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RayHit {
@@ -76,6 +79,14 @@ impl PhysicsWorld {
     /// where it ends up and the steepest ground normal it stood on (if any). Solid colliders
     /// that `ignore` returns true for are passed through.
     pub fn slide(&self, shape: &Shape, iso: Iso, motion: Vec3, exclude: Option<Entity>, ignore: impl Fn(Entity) -> bool) -> (Vec3, Option<Vec3>) {
+        self.slide_among(shape, iso, motion, exclude, ignore, &|_| false)
+    }
+
+    /// As [`slide`](Self::slide), meeting as well the solid cells of a grid of one-metre blocks
+    /// (a voxel world's): `solid(cell)` says whether the block from `cell` to `cell + 1` is.
+    /// A shape too big to look at each cell it covers (more than 4096) meets none.
+    pub fn slide_among(&self, shape: &Shape, iso: Iso, motion: Vec3, exclude: Option<Entity>, ignore: impl Fn(Entity) -> bool, solid: &dyn Fn(IVec3) -> bool) -> (Vec3, Option<Vec3>) {
+        let block = Shape::cuboid(Vec3::splat(0.5));
         let mut position = iso.position;
         let mut ground: Option<Vec3> = None;
         // Move in small enough pieces not to pass through thin things.
@@ -93,21 +104,42 @@ impl PhysicsWorld {
                 let here = Iso::new(position, iso.rotation);
                 let bounds: Aabb = shape.aabb(&here).expand(0.01);
                 let mut pushed = false;
+                // Out of what it overlaps: the manifold normal points from us to them, so we
+                // move the other way.
+                let mut push_out = |scratch: &[Manifold]| {
+                    for m in scratch {
+                        let depth = m.points.iter().map(|p| p.1).fold(0.0f32, f32::max);
+                        if depth > 1e-4 {
+                            position -= m.normal * depth;
+                            pushed = true;
+                            let up = -m.normal;
+                            if up.y > 0.5 && ground.is_none_or(|g| up.y > g.y) {
+                                ground = Some(up);
+                            }
+                        }
+                    }
+                };
                 for c in &self.colliders {
                     if c.sensor || Some(c.entity) == exclude || ignore(c.entity) || !c.aabb.overlaps(&bounds) {
                         continue;
                     }
                     scratch.clear();
                     collide::contact(shape, &here, &c.shape, &c.iso, &mut scratch);
-                    for m in &scratch {
-                        let depth = m.points.iter().map(|p| p.1).fold(0.0f32, f32::max);
-                        if depth > 1e-4 {
-                            // The manifold normal points from us to them; move the other way.
-                            position -= m.normal * depth;
-                            pushed = true;
-                            let up = -m.normal;
-                            if up.y > 0.5 && ground.is_none_or(|g| up.y > g.y) {
-                                ground = Some(up);
+                    push_out(&scratch);
+                }
+                let (low, high) = (bounds.min.floor().as_ivec3(), bounds.max.floor().as_ivec3());
+                let cells = (high.as_i64vec3() - low.as_i64vec3() + I64Vec3::ONE).max(I64Vec3::ZERO);
+                if cells.x.saturating_mul(cells.y).saturating_mul(cells.z) <= MOST_CELLS {
+                    for z in low.z..=high.z {
+                        for y in low.y..=high.y {
+                            for x in low.x..=high.x {
+                                let cell = IVec3::new(x, y, z);
+                                if !solid(cell) {
+                                    continue;
+                                }
+                                scratch.clear();
+                                collide::contact(shape, &here, &block, &Iso::new(cell.as_vec3() + Vec3::splat(0.5), Quat::IDENTITY), &mut scratch);
+                                push_out(&scratch);
                             }
                         }
                     }
@@ -167,12 +199,36 @@ pub(super) fn move_characters(
     fixed: Res<FixedTime>,
     world: Res<PhysicsWorld>,
     settings: Option<Res<super::PhysicsSettings>>,
+    voxels: Option<Res<crate::voxel::VoxelWorld>>,
+    blocks: Option<Res<crate::voxel::BlockRegistry>>,
+    voxel_settings: Option<Res<crate::voxel::VoxelSettings>>,
     mut characters: Query<(Entity, &mut Transform, &mut CharacterController)>,
 ) {
     let dt = fixed.timestep_secs();
+    // A voxel world's blocks are met as boxes: those loaded. A character near space that isn't
+    // loaded yet, within the world's chunks, waits for it (rather than falling through the
+    // ground still to come); space above and below its chunks, which never loads, is air.
+    let voxels = voxels.as_deref().zip(blocks.as_deref());
+    let solid = |cell: IVec3| voxels.is_some_and(|(world, registry)| world.get_block(cell).is_some_and(|id| registry.is_solid(id)));
+    let unloaded = |bounds: Aabb| {
+        let Some((world, _)) = voxels else { return false };
+        let corners = [bounds.min, bounds.max];
+        (0..8).any(|corner: usize| {
+            let at = Vec3::new(corners[corner & 1].x, corners[(corner >> 1) & 1].y, corners[corner >> 2].z);
+            let chunk = crate::voxel::chunk_of(at.floor().as_ivec3());
+            voxel_settings.as_deref().is_none_or(|range| range.in_vertical_range(chunk)) && !world.contains_chunk(chunk)
+        })
+    };
     let gravity = super::PhysicsSettings::of(settings.as_deref()).gravity;
     for (entity, mut transform, mut c) in &mut characters {
         let shape = c.shape();
+        // As far as it could go this step, and a block more.
+        let reach = (c.desired_velocity.length() + c.vertical_velocity.abs() + c.jump_speed) * dt + c.step_height + 1.0;
+        if unloaded(shape.aabb(&Iso::new(transform.translation, Quat::IDENTITY)).expand(reach)) {
+            c.vertical_velocity = 0.0;
+            c.grounded = false;
+            continue;
+        }
         if c.grounded && c.jump {
             c.vertical_velocity = c.jump_speed;
         }
@@ -185,7 +241,7 @@ pub(super) fn move_characters(
         // takes it, and stops rising if something is overhead.
         if c.vertical_velocity > 0.0 {
             let rise = c.vertical_velocity * dt;
-            let (free, _) = world.slide(&shape, iso, horizontal + Vec3::Y * rise, Some(entity), |_| false);
+            let (free, _) = world.slide_among(&shape, iso, horizontal + Vec3::Y * rise, Some(entity), |_| false, &solid);
             if free.y - iso.position.y < rise * 0.5 {
                 c.vertical_velocity = 0.0;
             }
@@ -195,16 +251,16 @@ pub(super) fn move_characters(
         }
         // Lift by the step height, move across, then settle back down: steps are climbed.
         let lifted = Iso::new(iso.position + Vec3::Y * c.step_height, Quat::IDENTITY);
-        let (across, _) = world.slide(&shape, lifted, horizontal, Some(entity), |_| false);
+        let (across, _) = world.slide_among(&shape, lifted, horizontal, Some(entity), |_| false, &solid);
         let fall = (c.vertical_velocity * dt - c.step_height).min(-c.step_height);
-        let (settled, ground) = world.slide(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false);
+        let (settled, ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
         let grounded = ground.is_some() && c.vertical_velocity <= 0.0;
         // Only snap down onto ground within a step; otherwise fall freely from where we were.
         let dropped = across.y - settled.y;
         transform.translation = if grounded || dropped <= c.step_height + 1e-3 {
             settled
         } else {
-            let (free, _) = world.slide(&shape, iso, horizontal + Vec3::Y * c.vertical_velocity * dt, Some(entity), |_| false);
+            let (free, _) = world.slide_among(&shape, iso, horizontal + Vec3::Y * c.vertical_velocity * dt, Some(entity), |_| false, &solid);
             free
         };
         c.grounded = grounded;
