@@ -98,25 +98,43 @@ impl Place {
     }
 }
 
+/// What a name that MeadowBoot says is a field's is, where it is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Label {
+    /// Only the field's name (`p.x`, `{ x = a }`), or not a field's at all.
+    Name,
+    /// The field's name and a variable's at once (`{ x }`, in a pattern, a record built or one
+    /// updated).
+    Pun,
+    /// The field's name and something more, with no value given (`{ x as v }`): not known to
+    /// be safe to rename.
+    Unclear,
+}
+
 /// Whether the name at `span` names a field and binds (or is) a variable at once (`{ x }`, in
-/// a pattern or a record built): MeadowBoot says a field is named there, and the field's place
-/// in the record (`PField`, `BraceItem`) is no more than the name.
-fn pun_at(tree: &SyntaxTree, types: &TypeMap, span: (usize, usize)) -> bool {
+/// a pattern, a record built or one updated): MeadowBoot says a field is named there, and the
+/// field's place in the record (`PField`, `BraceItem`, `UpdBare`, `UpdField`) is no more than
+/// the name. One that is more than the name but gives the field no value is unclear.
+fn pun_at(tree: &SyntaxTree, types: &TypeMap, span: (usize, usize)) -> Label {
     if !types.references.iter().any(|reference| reference.span == span && is_field(&reference.id)) {
-        return false;
+        return Label::Name;
     }
     let mut at = &tree.tree;
     let mut field = None;
     loop {
-        if matches!(at.kind.as_str(), "PField" | "BraceItem") {
-            field = Some(at.span);
+        if matches!(at.kind.as_str(), "PField" | "BraceItem" | "UpdBare" | "UpdField") {
+            field = Some(at);
         }
         match at.children.iter().find(|child| !child.trivia && child.span.0 <= span.0 && span.1 <= child.span.1) {
             Some(child) => at = child,
             None => break,
         }
     }
-    field == Some(span)
+    match field {
+        Some(field) if field.span == span => Label::Pun,
+        Some(field) if field.span.0 == span.0 && !field.children.iter().any(|child| matches!(child.kind.as_str(), "Eq" | "FieldValue" | "PFieldValue" | "UpdValue")) => Label::Unclear,
+        _ => Label::Name,
+    }
 }
 
 /// `source` with the declaration `id` renamed `to`: where it is declared, and wherever a name
@@ -164,14 +182,15 @@ pub fn renamed(tree: &SyntaxTree, types: &TypeMap, source: &str, id: &str, to: &
     // A field named and bound at once is written out, the field's name first: renaming the
     // field, the variable keeps its name (`{ z = x }`); renaming the variable, the field keeps
     // its (`{ x = w }`).
-    let places: Vec<Place> = spans
+    let places = spans
         .into_iter()
         .map(|span| match pun_at(tree, types, span) {
-            true if field => Place { span, written: format!("{to} = {from}"), label: Some(to.len()) },
-            true => Place { span, written: format!("{from} = {to}"), label: Some(from.len()) },
-            false => Place { span, written: to.to_owned(), label: None },
+            Label::Pun if field => Ok(Place { span, written: format!("{to} = {from}"), label: Some(to.len()) }),
+            Label::Pun => Ok(Place { span, written: format!("{from} = {to}"), label: Some(from.len()) }),
+            Label::Unclear => Err(format!("at byte {}, `{from}` names a field and is written with more than its name but no value: not renamed", span.0)),
+            Label::Name => Ok(Place { span, written: to.to_owned(), label: None }),
         })
-        .collect();
+        .collect::<Result<Vec<Place>, String>>()?;
     let mut edited = String::with_capacity(source.len() + places.iter().map(|place| place.written.len()).sum::<usize>());
     let mut at = 0;
     for place in &places {
@@ -448,13 +467,13 @@ mod tests {
     #[test]
     fn a_field_named_and_bound_at_once_is_written_out() {
         let (tree, types, _) = built();
-        assert!(pun_at(&tree, &types, (16, 17)), "`x` alone, a field");
-        assert!(!pun_at(&tree, &types, (19, 20)), "`y = a`: given a value");
-        assert!(!pun_at(&tree, &types, (23, 24)), "`a`: no field");
+        assert_eq!(pun_at(&tree, &types, (16, 17)), Label::Pun, "`x` alone, a field");
+        assert_eq!(pun_at(&tree, &types, (19, 20)), Label::Name, "`y = a`: given a value");
+        assert_eq!(pun_at(&tree, &types, (23, 24)), Label::Name, "`a`: no field");
         // A block's lone name (`{ x }`) MeadowBoot doesn't say is a field: not one.
         let mut block = types.clone();
         block.references.remove(0);
-        assert!(!pun_at(&tree, &block, (16, 17)));
+        assert_eq!(pun_at(&tree, &block, (16, 17)), Label::Name);
         // The field renamed: the variable keeps its name, after the field's new one.
         let field = Place { span: (16, 17), written: "zed = x".into(), label: Some(3) };
         assert_eq!(field.moved(16, true), (16, 19));
@@ -465,6 +484,50 @@ mod tests {
         assert_eq!(variable.moved(16, false), (20, 21));
         let plain = Place { span: (19, 20), written: "zed".into(), label: None };
         assert_eq!(plain.moved(21, true), (21, 24));
+    }
+
+    /// A node of a tree made by hand: a name, or one holding others.
+    fn token(kind: &str, start: usize, text: &str) -> Node {
+        Node { kind: kind.into(), span: (start, start + text.len()), text: Some(text.into()), trivia: false, id: None, role: None, children: Vec::new() }
+    }
+
+    fn inner(kind: &str, span: (usize, usize), children: Vec<Node>) -> Node {
+        Node { kind: kind.into(), span, text: None, trivia: false, id: None, role: None, children }
+    }
+
+    fn field_named(spans: &[((usize, usize), &str)], source: &str, root: Node) -> (SyntaxTree, TypeMap) {
+        let tree = SyntaxTree { file: "Fields.mw".into(), bytes: source.len(), errors: Vec::new(), tree: inner("File", (0, source.len()), vec![root]) };
+        let references = spans.iter().map(|&(span, id)| crate::plugin::types::Reference { span, id: id.into(), module: None, ty: None }).collect();
+        (tree, TypeMap { bytes: source.len(), references, ..TypeMap::default() })
+    }
+
+    #[test]
+    fn a_field_named_and_bound_at_once_in_an_update_or_a_pattern_is_found() {
+        // `{ p | x, y = a }`: `x` alone after `|` is `x = x`; and `{ p | y = a, x }`.
+        let source = "fun f = { p | x, y = a }\n";
+        let bare = inner("UpdBare", (14, 15), vec![token("LowerIdent", 14, "x")]);
+        let set = inner("UpdField", (17, 22), vec![token("LowerIdent", 17, "y"), inner("UpdValue", (19, 22), vec![token("Eq", 19, "="), token("LowerIdent", 21, "a")])]);
+        let subject = inner("BraceItem", (10, 11), vec![inner("AsExpr", (10, 11), vec![token("LowerIdent", 10, "p")])]);
+        let tail = inner("BraceTail", (12, 22), vec![token("Bar", 12, "|"), inner("UpdBares", (14, 22), vec![bare, token("Comma", 15, ","), set])]);
+        let (tree, types) = field_named(&[((14, 15), "type:Point/x"), ((17, 18), "type:Point/y")], source, inner("BraceE", (8, 24), vec![token("LBrace", 8, "{"), subject, tail, token("RBrace", 23, "}")]));
+        assert_eq!(pun_at(&tree, &types, (14, 15)), Label::Pun, "`x` alone in an update");
+        assert_eq!(pun_at(&tree, &types, (17, 18)), Label::Name, "`y = a` in an update");
+        let source = "fun f = { p | y = a, x }\n";
+        let set = inner("UpdSet", (14, 19), vec![token("LowerIdent", 14, "y"), token("Eq", 16, "="), token("LowerIdent", 18, "a")]);
+        let last = inner("UpdField", (21, 22), vec![token("LowerIdent", 21, "x")]);
+        let tail = inner("BraceTail", (12, 22), vec![token("Bar", 12, "|"), set, token("Comma", 19, ","), last]);
+        let (tree, types) = field_named(&[((14, 15), "type:Point/y"), ((21, 22), "type:Point/x")], source, inner("BraceE", (8, 24), vec![tail]));
+        assert_eq!(pun_at(&tree, &types, (21, 22)), Label::Pun, "`x` alone, last in an update");
+        // A pattern's `{ x = q }`: given a pattern, not bound by its name.
+        let source = "Point { x = q }";
+        let named = inner("PField", (8, 13), vec![token("LowerIdent", 8, "x"), inner("PFieldValue", (10, 13), vec![token("Eq", 10, "="), token("LowerIdent", 12, "q")])]);
+        let (tree, types) = field_named(&[((8, 9), "type:Point/x")], source, inner("RecPat", (6, 15), vec![named]));
+        assert_eq!(pun_at(&tree, &types, (8, 9)), Label::Name);
+        // `{ x as v }`: more than the name, and no value: not guessed at.
+        let source = "Point { x as v }";
+        let item = inner("BraceItem", (8, 14), vec![inner("AsExpr", (8, 14), vec![token("LowerIdent", 8, "x"), inner("AsTail", (10, 14), vec![token("As", 10, "as"), token("LowerIdent", 13, "v")])])]);
+        let (tree, types) = field_named(&[((8, 9), "type:Point/x")], source, inner("BraceE", (6, 16), vec![item]));
+        assert_eq!(pun_at(&tree, &types, (8, 9)), Label::Unclear);
     }
 
     #[test]
@@ -542,7 +605,10 @@ mod tests {
             "fun make (a : Float) : Point = Point { x = a, y = 0.0 }\n\n",
             "fun moved (p : Point) : Point = { p | x = p.x + 1.0 }\n\n",
             "fun pat (p : Point) : Float = match p with\n  | Point { x, y } -> x + y\n\n",
-            "fun built (x : Float) : Point = Point { x, y = 0.0 }\n",
+            "fun built (x : Float) : Point = Point { x, y = 0.0 }\n\n",
+            "fun pat2 (p : Point) : Float = match p with\n  | Point { x = q } -> q\n\n",
+            "fun shift (p : Point) (x : Float) (z : Float) : Point = { p | x, y = z }\n\n",
+            "fun shift2 (p : Point) (x : Float) : Point = { p | y = 1.0, x }\n",
         );
         let edited = rename_in(&path, fields, "type:Point/x", "z").unwrap();
         assert_eq!(
@@ -553,9 +619,16 @@ mod tests {
                 "fun make (a : Float) : Point = Point { z = a, y = 0.0 }\n\n",
                 "fun moved (p : Point) : Point = { p | z = p.z + 1.0 }\n\n",
                 "fun pat (p : Point) : Float = match p with\n  | Point { z = x, y } -> x + y\n\n",
-                "fun built (x : Float) : Point = Point { z = x, y = 0.0 }\n",
+                "fun built (x : Float) : Point = Point { z = x, y = 0.0 }\n\n",
+                "fun pat2 (p : Point) : Float = match p with\n  | Point { z = q } -> q\n\n",
+                // A `z` there already isn't what the field is given: it is still `x`.
+                "fun shift (p : Point) (x : Float) (z : Float) : Point = { p | z = x, y = z }\n\n",
+                "fun shift2 (p : Point) (x : Float) : Point = { p | y = 1.0, z = x }\n",
             )
         );
+        // `{ x as v }`: not guessed at.
+        let written_as = "record Point = { x : Float, y : Float }\n\nfun asv (x : Float) : Point = Point { x as v, y = 0.0 }\n";
+        assert!(rename_in(&path, written_as, "type:Point/x", "z").unwrap_err().contains("no value"));
         // Another field's name is taken.
         assert!(rename_in(&path, fields, "type:Point/x", "y").unwrap_err().contains("already"));
         assert!(!path.exists(), "nothing written where the script is");
