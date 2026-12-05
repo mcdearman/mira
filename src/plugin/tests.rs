@@ -4369,13 +4369,19 @@ fn a_haskell_plugin_hears_its_component_arrive_and_leave() {
     build(HASKELL_HOOKS);
     let mut app = app();
     let first = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
-    let second = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
     app.load_native_plugin(workspace.library("hooks")).unwrap();
     for _ in 0..3 {
         app.update();
     }
     let signal = |app: &App, name: &str| app.world.resource::<Signals>().get(name);
-    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(2.0)), "told of each tag's arrival, once");
+    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
+    // Another, frames later (a signal read in a frame is as it was when the frame began, so
+    // two hooks counting in one frame would both count from the same number).
+    let second = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(2.0)), "and of the next one's");
     app.world.despawn(first);
     app.update();
     assert_eq!(signal(&app, "hshook.left"), Some(Signal::Number(1.0)), "told of its leaving");
