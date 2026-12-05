@@ -631,6 +631,10 @@ mod tests {
         assert!(rename_in(&path, written_as, "type:Point/x", "z").unwrap_err().contains("no value"));
         // Another field's name is taken.
         assert!(rename_in(&path, fields, "type:Point/x", "y").unwrap_err().contains("already"));
+        // The record renamed: where it is declared, named in a signature, and where a record of
+        // it is built or matched (MeadowBoot pre.9); its fields go with it.
+        let edited = rename_in(&path, fields, "type:Point", "Spot").unwrap();
+        assert_eq!(edited, fields.replace("Point", "Spot"));
         assert!(!path.exists(), "nothing written where the script is");
         let _ = std::fs::remove_dir_all(&folder);
     }
