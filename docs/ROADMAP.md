@@ -221,6 +221,10 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] The first edit made in the boxes: a definition renamed where it is meant, checked by
       MeadowBoot to change nothing else (`plugin::edit`; the Script panel, and agents'
       `script_rename` with `script_renamed` events)
+- [x] A record's field renamed wherever it is named (read, given, updated, matched), one
+      named and bound at once (`Point { x }`) written out (`Point { z = x }`) so the variable
+      keeps its name (MeadowBoot pre.8). Still to come: a record's type renamed where it
+      builds or matches a record, which MeadowBoot doesn't yet say (refused for now)
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
       either changes the other at once. Still to come: more edits made in the boxes (a call
       added, an argument changed), and a box's inputs and outputs from its calls' arguments
@@ -646,7 +650,7 @@ depends on resolution rather than scene size.
       are Meadow scripts (`examples/sound`, `sacred_sites`, `voxel_world`), each also in
       Haskell (`examples/haskell`); the editor's tests, the hosted game and the signal graph
       example play the Meadow sacred sites; CI runs the Meadow scripts on Linux, macOS and
-      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.7)
+      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.8)
 - [x] Scripts built by the engine itself, so that no shell is needed on any system: a game
       is a folder of scripts, built, loaded, and built again when one is saved
       (`mira-play <folder>`; see [PLUGINS.md](PLUGINS.md))

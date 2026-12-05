@@ -78,7 +78,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 50
     env:
-      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.7
+      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.8
       IPHONEOS_DEPLOYMENT_TARGET: '16.0'
       CARGO_PROFILE_DEV_OPT_LEVEL: 3
       CARGO_PROFILE_DEV_DEBUG: 0

@@ -4,13 +4,15 @@
 //! A definition renamed is its name replaced where it is declared (its signature and its
 //! definition) and wherever a name means it ([`types`](super::types)'s references): not
 //! wherever the same letters are written, so a parameter or a `let` of that name, another
-//! module's, or a field of it, is left alone. The script so edited is studied again, and the
+//! module's, or a field of it, is left alone. A field is renamed in its record's declaration
+//! and wherever it is named (read, given in a record built or updated, matched in a pattern);
+//! one named and bound at once (`{ x }`, in a pattern or a record built) is written out
+//! (`{ z = x }`), so the variable keeps its name. The script so edited is studied again, and the
 //! edit is kept only if every name means what it meant before, the renamed one by its new
 //! name, and nothing is newly wrong: a new name that a parameter of the same name would take
 //! over (`fun f (x : Int) = g x` with `g` renamed `x`) is refused, not made. Names are
 //! compared where they are, not counted, so a mistake already in the script can't hide one.
-//! Not renamed: a definition exported (`@export`), which the engine finds by its name; and a
-//! field, as MeadowBoot doesn't yet say each place one is named (in a record built with it).
+//! Not renamed: a definition exported (`@export`), which the engine finds by its name.
 
 use std::path::Path;
 
@@ -38,24 +40,25 @@ pub fn id_renamed(id: &str, to: &str) -> String {
     }
 }
 
-/// Whether `to` can name what `id` names: a value's name begins with a small letter or `_`,
-/// a type's or a constructor's with a capital; then letters, digits, `_` and `'`. A field is
-/// not renamed: MeadowBoot doesn't yet say each place one is named (a record built with it).
+/// Whether `id` is a record's field (`type:Point/x`), not a constructor (`type:Shape/Circle`).
+fn is_field(id: &str) -> bool {
+    id.starts_with("type:") && id.contains('/') && !name_of(id).starts_with(|c: char| c.is_uppercase())
+}
+
+/// Whether `to` can name what `id` names: a value's or a field's name begins with a small
+/// letter or `_`, a type's or a constructor's with a capital; then letters, digits, `_` and `'`.
 fn fits(id: &str, to: &str) -> Result<(), String> {
     let kind = id.split(':').next().unwrap_or_default();
-    let constructor = kind == "type" && id.contains('/') && name_of(id).starts_with(|c: char| c.is_uppercase());
-    if kind == "type" && id.contains('/') && !constructor {
-        return Err(format!("{id} is a field, and a field can't be renamed yet: not every place it is named is known"));
-    }
     let mut chars = to.chars();
     let first = chars.next().ok_or("a name has at least a letter")?;
+    let small = kind == "value" || is_field(id);
     let begins = match kind {
-        "value" => first.is_ascii_lowercase() || first == '_',
+        "value" | "type" if small => first.is_ascii_lowercase() || first == '_',
         "type" => first.is_ascii_uppercase(),
         _ => return Err(format!("{id} is not a definition that can be renamed here")),
     };
     if !begins {
-        let wanted = if kind == "value" { "a small letter or `_`" } else { "a capital" };
+        let wanted = if small { "a small letter or `_`" } else { "a capital" };
         return Err(format!("`{to}` can't name {id}: its name begins with {wanted}"));
     }
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'') || to.len() > 256 {
@@ -69,7 +72,51 @@ fn fits(id: &str, to: &str) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Renamed {
     pub text: String,
-    pub places: Vec<(usize, usize)>,
+    pub places: Vec<Place>,
+}
+
+/// A place in a script where a name was replaced: where, in the text as it was, and what is
+/// written there instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub span: (usize, usize),
+    pub written: String,
+    /// For a field named and bound at once (`{ x }`) written out (`{ z = x }`): how long the
+    /// field's name is, before ` = ` and the variable's.
+    pub label: Option<usize>,
+}
+
+impl Place {
+    /// Where a name that was at this place is in the text after: a field's name, of one
+    /// written out, at its start; any other name, after ` = `.
+    fn moved(&self, start: usize, field: bool) -> (usize, usize) {
+        match self.label {
+            Some(label) if field => (start, start + label),
+            Some(label) => (start + label + 3, start + self.written.len()),
+            None => (start, start + self.written.len()),
+        }
+    }
+}
+
+/// Whether the name at `span` names a field and binds (or is) a variable at once (`{ x }`, in
+/// a pattern or a record built): MeadowBoot says a field is named there, and the field's place
+/// in the record (`PField`, `BraceItem`) is no more than the name.
+fn pun_at(tree: &SyntaxTree, types: &TypeMap, span: (usize, usize)) -> bool {
+    if !types.references.iter().any(|reference| reference.span == span && is_field(&reference.id)) {
+        return false;
+    }
+    let mut at = &tree.tree;
+    let mut field = None;
+    loop {
+        if matches!(at.kind.as_str(), "PField" | "BraceItem") {
+            field = Some(at.span);
+        }
+        match at.children.iter().find(|child| !child.trivia && child.span.0 <= span.0 && span.1 <= child.span.1) {
+            Some(child) => at = child,
+            None => break,
+        }
+    }
+    field == Some(span)
 }
 
 /// `source` with the declaration `id` renamed `to`: where it is declared, and wherever a name
@@ -101,6 +148,7 @@ pub fn renamed(tree: &SyntaxTree, types: &TypeMap, source: &str, id: &str, to: &
         let named = first_name(node, from).ok_or_else(|| format!("{id}'s name isn't written where it is declared"))?;
         spans.push(named);
     }
+    let field = is_field(id);
     for reference in types.references.iter().filter(|reference| reference.id == id && reference.module.is_none()) {
         let (start, end) = reference.span;
         match source.get(start..end) {
@@ -113,29 +161,39 @@ pub fn renamed(tree: &SyntaxTree, types: &TypeMap, source: &str, id: &str, to: &
     if spans.windows(2).any(|two| two[0].1 > two[1].0) {
         return Err(format!("places where {id} is named overlap"));
     }
-    let mut edited = String::with_capacity(source.len() + spans.len() * to.len());
+    // A field named and bound at once is written out, the field's name first: renaming the
+    // field, the variable keeps its name (`{ z = x }`); renaming the variable, the field keeps
+    // its (`{ x = w }`).
+    let places: Vec<Place> = spans
+        .into_iter()
+        .map(|span| match pun_at(tree, types, span) {
+            true if field => Place { span, written: format!("{to} = {from}"), label: Some(to.len()) },
+            true => Place { span, written: format!("{from} = {to}"), label: Some(from.len()) },
+            false => Place { span, written: to.to_owned(), label: None },
+        })
+        .collect();
+    let mut edited = String::with_capacity(source.len() + places.iter().map(|place| place.written.len()).sum::<usize>());
     let mut at = 0;
-    for &(start, end) in &spans {
-        edited.push_str(&source[at..start]);
-        edited.push_str(to);
-        at = end;
+    for place in &places {
+        edited.push_str(&source[at..place.span.0]);
+        edited.push_str(&place.written);
+        at = place.span.1;
     }
     edited.push_str(&source[at..]);
-    Ok(Renamed { text: edited, places: spans })
+    Ok(Renamed { text: edited, places })
 }
 
-/// Whether a rename of `id` to `renamed` (`to_length` bytes, put at `places`) did only that:
-/// each name means, in the same place (moved by the rename), what it meant before (one that
-/// meant `id` meaning `renamed`), no name means anything that didn't, and nothing is wrong
-/// that wasn't.
-pub fn rename_holds(before: &TypeMap, after: &TypeMap, id: &str, renamed: &str, places: &[(usize, usize)], to_length: usize) -> Result<(), String> {
+/// Whether a rename of `id` to `renamed` (written at `places`) did only that: each name means,
+/// in the same place (moved by the rename), what it meant before (one that meant `id` meaning
+/// `renamed`), no name means anything that didn't, and nothing is wrong that wasn't.
+pub fn rename_holds(before: &TypeMap, after: &TypeMap, id: &str, renamed: &str, places: &[Place]) -> Result<(), String> {
     if after.errors.len() > before.errors.len() {
         let new = after.errors.iter().find(|error| !before.errors.iter().any(|was| was.message == error.message)).or(after.errors.last());
         return Err(format!("renamed, the script has a mistake: {}", new.map_or("", |error| error.message.as_str())));
     }
     // Where a place in the text before is in the text after.
     let moved = |at: usize| {
-        let shift: isize = places.iter().filter(|(_, end)| *end <= at).map(|(start, end)| to_length as isize - (end - start) as isize).sum();
+        let shift: isize = places.iter().filter(|place| place.span.1 <= at).map(|place| place.written.len() as isize - (place.span.1 - place.span.0) as isize).sum();
         at.saturating_add_signed(shift)
     };
     let mut was: Vec<((usize, usize), String, Option<String>)> = before
@@ -149,7 +207,11 @@ pub fn rename_holds(before: &TypeMap, after: &TypeMap, id: &str, renamed: &str, 
                 (true, false, Some(rest)) => format!("{renamed}{rest}"),
                 _ => reference.id.clone(),
             };
-            ((moved(reference.span.0), moved(reference.span.1)), means, reference.module.clone())
+            let span = match places.iter().find(|place| place.span == reference.span) {
+                Some(place) => place.moved(moved(reference.span.0), is_field(&reference.id)),
+                None => (moved(reference.span.0), moved(reference.span.1)),
+            };
+            (span, means, reference.module.clone())
         })
         .collect();
     let mut is: Vec<((usize, usize), String, Option<String>)> = after.references.iter().map(|reference| (reference.span, reference.id.clone(), reference.module.clone())).collect();
@@ -183,7 +245,7 @@ pub fn rename_in(path: &Path, source: &str, id: &str, to: &str) -> Result<String
         return Err(format!("`{to}` can't be written there: {}", tree_after.errors.last().map_or("", |error| error.message.as_str())));
     }
     let after = super::types::read_types(path, &edit.text)?;
-    rename_holds(&before, &after, id, &id_renamed(id, to), &edit.places, to.len())?;
+    rename_holds(&before, &after, id, &id_renamed(id, to), &edit.places)?;
     Ok(edit.text)
 }
 
@@ -274,7 +336,8 @@ mod tests {
         let (tree, types, source) = shapes();
         let edit = renamed(&tree, &types, &source, "value:area", "square").unwrap();
         assert_eq!(edit.text, "fun square r = r\nfun main = square square\n");
-        assert_eq!(edit.places, [(4, 8), (26, 30), (31, 35)]);
+        assert_eq!(edit.places.iter().map(|place| place.span).collect::<Vec<_>>(), [(4, 8), (26, 30), (31, 35)]);
+        assert!(edit.places.iter().all(|place| place.written == "square" && place.label.is_none()));
         // Only where a name means it: one the types don't say is `area`'s is left.
         let mut fewer = types.clone();
         fewer.references.pop();
@@ -293,7 +356,8 @@ mod tests {
             ("value:gone", "here", "declares no"),
             ("trait:Add/(+)", "plus", "can be renamed"),
             ("type:Shape", "shape", "a capital"),
-            ("type:Point/x", "y", "a field"),
+            ("type:Point/x", "Y", "small letter"),
+            ("type:Shape/Circle", "round", "a capital"),
         ] {
             let err = renamed(&tree, &types, &source, id, to).unwrap_err();
             assert!(err.contains(because), "{id} -> {to}: {err}");
@@ -321,8 +385,8 @@ mod tests {
         let (_, before, _) = shapes();
         // `area` renamed `square` (two bytes longer) at three places: the names after are
         // where those before were, moved along.
-        let places = [(4, 8), (26, 30), (31, 35)];
-        let holds = |after: &TypeMap| rename_holds(&before, after, "value:area", "value:square", &places, 6);
+        let places = [(4, 8), (26, 30), (31, 35)].map(|span| Place { span, written: "square".into(), label: None });
+        let holds = |after: &TypeMap| rename_holds(&before, after, "value:area", "value:square", &places);
         let mut after = before.clone();
         after.declarations[0].id = "value:square".into();
         for (reference, at) in after.references.iter_mut().zip([28, 35]) {
@@ -356,8 +420,70 @@ mod tests {
         assert_eq!(name_of("value:f#2"), "f");
         assert_eq!(id_renamed("type:Shape/Circle", "Round"), "type:Shape/Round");
         assert_eq!(id_renamed("value:f#2", "g"), "value:g");
-        assert!(fits("type:Point/x", "y").unwrap_err().contains("field"));
+        assert!(fits("type:Point/x", "z").is_ok());
+        assert!(fits("type:Point/x", "_z").is_ok());
+        assert!(fits("type:Point/x", "Z").unwrap_err().contains("small letter"));
+        assert!(is_field("type:Point/x") && !is_field("type:Shape/Circle") && !is_field("type:Point") && !is_field("value:x"));
         assert!(fits("type:Shape/Circle", "round").is_err());
+    }
+
+    /// `Point { x, y = a }`, as MeadowBoot reads it: `x` a field named and bound at once, `y`
+    /// a field given a value.
+    fn built() -> (SyntaxTree, TypeMap, String) {
+        let source = "fun f = Point { x, y = a }\n".to_owned();
+        let leaf = |kind: &str, start: usize, text: &str| Node { kind: kind.into(), span: (start, start + text.len()), text: Some(text.into()), trivia: false, id: None, role: None, children: Vec::new() };
+        let inner = |kind: &str, span: (usize, usize), children: Vec<Node>| Node { kind: kind.into(), span, text: None, trivia: false, id: None, role: None, children };
+        let x = inner("BraceItem", (16, 17), vec![inner("AsExpr", (16, 17), vec![leaf("LowerIdent", 16, "x")])]);
+        let y = inner("BraceItem", (19, 24), vec![inner("AsExpr", (19, 20), vec![leaf("LowerIdent", 19, "y")]), inner("FieldValue", (21, 24), vec![leaf("Eq", 21, "="), leaf("LowerIdent", 23, "a")])]);
+        let brace = inner("BraceE", (14, 26), vec![leaf("LBrace", 14, "{"), x, leaf("Comma", 17, ","), y, leaf("RBrace", 25, "}")]);
+        let decl = Node { kind: "Decl".into(), span: (0, 26), text: None, trivia: false, id: Some("value:f".into()), role: Some("definition".into()), children: vec![leaf("Fun", 0, "fun"), leaf("LowerIdent", 4, "f"), leaf("Eq", 6, "="), leaf("UpperIdent", 8, "Point"), brace] };
+        let tree = SyntaxTree { file: "Built.mw".into(), bytes: source.len(), errors: Vec::new(), tree: inner("File", (0, source.len()), vec![decl]) };
+        let reference = |span: (usize, usize), id: &str| crate::plugin::types::Reference { span, id: id.into(), module: None, ty: None };
+        let types = TypeMap { bytes: source.len(), references: vec![reference((16, 17), "type:Point/x"), reference((19, 20), "type:Point/y"), reference((23, 24), "value:a")], ..TypeMap::default() };
+        assert_eq!(&source[16..17], "x");
+        assert_eq!(&source[19..20], "y");
+        (tree, types, source)
+    }
+
+    #[test]
+    fn a_field_named_and_bound_at_once_is_written_out() {
+        let (tree, types, _) = built();
+        assert!(pun_at(&tree, &types, (16, 17)), "`x` alone, a field");
+        assert!(!pun_at(&tree, &types, (19, 20)), "`y = a`: given a value");
+        assert!(!pun_at(&tree, &types, (23, 24)), "`a`: no field");
+        // A block's lone name (`{ x }`) MeadowBoot doesn't say is a field: not one.
+        let mut block = types.clone();
+        block.references.remove(0);
+        assert!(!pun_at(&tree, &block, (16, 17)));
+        // The field renamed: the variable keeps its name, after the field's new one.
+        let field = Place { span: (16, 17), written: "zed = x".into(), label: Some(3) };
+        assert_eq!(field.moved(16, true), (16, 19));
+        assert_eq!(field.moved(16, false), (22, 23));
+        // The variable renamed: the field keeps its name, and the variable's is after it.
+        let variable = Place { span: (16, 17), written: "x = w".into(), label: Some(1) };
+        assert_eq!(variable.moved(16, true), (16, 17));
+        assert_eq!(variable.moved(16, false), (20, 21));
+        let plain = Place { span: (19, 20), written: "zed".into(), label: None };
+        assert_eq!(plain.moved(21, true), (21, 24));
+    }
+
+    #[test]
+    fn a_field_written_out_holds_where_its_names_went() {
+        let (_, before, _) = built();
+        // `x` renamed `zed`, written out at `{ x }` as `{ zed = x }` (6 bytes longer): `y` and
+        // `a` after it are moved along; the field's name is where `x` was.
+        let places = [Place { span: (16, 17), written: "zed = x".into(), label: Some(3) }];
+        let holds = |after: &TypeMap| rename_holds(&before, after, "type:Point/x", "type:Point/zed", &places);
+        let mut after = before.clone();
+        after.declarations.push(TypedDeclaration { id: "type:Point/zed".into(), role: None, span: (0, 0), ty: None, params: Vec::new(), result: None });
+        after.references[0] = crate::plugin::types::Reference { span: (16, 19), id: "type:Point/zed".into(), module: None, ty: None };
+        after.references[1].span = (25, 26);
+        after.references[2].span = (29, 30);
+        assert!(holds(&after).is_ok(), "{:?}", holds(&after));
+        // Told of as the whole of what was written: not where the field's name is.
+        let mut whole = after.clone();
+        whole.references[0].span = (16, 23);
+        assert!(holds(&whole).unwrap_err().contains("mean something else"));
     }
 
     fn have_meadowboot() -> bool {
@@ -408,9 +534,30 @@ mod tests {
         // Exported: the engine finds it by its name.
         let exported = "@export\nfun go_setup (s : Int) : Int = s\n";
         assert!(rename_in(&path, exported, "value:go_setup", "start").unwrap_err().contains("exported"));
-        // A field: not every place it is named is said, so it is not renamed.
-        let fields = "record Point = { x : Float, y : Float }\n\nfun px (p : Point) : Float = p.x\n";
-        assert!(rename_in(&path, fields, "type:Point/x", "z").unwrap_err().contains("field"));
+        // A field: where its record declares it, read, given in a record built or updated, and
+        // matched; named and bound at once (`{ x }`), written out, so the variable is still `x`.
+        let fields = concat!(
+            "record Point = { x : Float, y : Float }\n\n",
+            "fun px (p : Point) : Float = p.x\n\n",
+            "fun make (a : Float) : Point = Point { x = a, y = 0.0 }\n\n",
+            "fun moved (p : Point) : Point = { p | x = p.x + 1.0 }\n\n",
+            "fun pat (p : Point) : Float = match p with\n  | Point { x, y } -> x + y\n\n",
+            "fun built (x : Float) : Point = Point { x, y = 0.0 }\n",
+        );
+        let edited = rename_in(&path, fields, "type:Point/x", "z").unwrap();
+        assert_eq!(
+            edited,
+            concat!(
+                "record Point = { z : Float, y : Float }\n\n",
+                "fun px (p : Point) : Float = p.z\n\n",
+                "fun make (a : Float) : Point = Point { z = a, y = 0.0 }\n\n",
+                "fun moved (p : Point) : Point = { p | z = p.z + 1.0 }\n\n",
+                "fun pat (p : Point) : Float = match p with\n  | Point { z = x, y } -> x + y\n\n",
+                "fun built (x : Float) : Point = Point { z = x, y = 0.0 }\n",
+            )
+        );
+        // Another field's name is taken.
+        assert!(rename_in(&path, fields, "type:Point/x", "y").unwrap_err().contains("already"));
         assert!(!path.exists(), "nothing written where the script is");
         let _ = std::fs::remove_dir_all(&folder);
     }
