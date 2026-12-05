@@ -123,7 +123,8 @@ contract is `include/mira.h`; see [PLUGINS.md](PLUGINS.md).
 - [x] Hooks from plugins: a plugin's function called as its component arrives on an entity
       or leaves one (`hook_add`, `MIRA_HOOK_ADDED`, `MIRA_HOOK_REMOVED`), let go before its
       library is; see [PLUGINS.md](PLUGINS.md)
-- [ ] Hooks in the Rust, Haskell and Meadow bindings
+- [x] Hooks in the Rust, Haskell and Meadow bindings (`App::on_add`/`on_remove`, `onAdd`/
+      `onRemove`, `M.onAdd`/`M.onRemove`)
 - [ ] Removing a plugin at runtime, with its components and systems
 - [ ] A generic script host for languages that can't build a shared library themselves
 - [x] Meadow bindings, once Meadow can export C functions (`bindings/meadow`)
