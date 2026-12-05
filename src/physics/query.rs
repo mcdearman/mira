@@ -9,13 +9,15 @@ use super::{
     PhysicsWorld,
 };
 use crate::{
-    ecs::{Component, Entity, Query, Res},
+    ecs::{Component, Entity, Query, Res, With},
     time::FixedTime,
-    transform::Transform,
+    transform::{GlobalTransform, Transform},
 };
 
 /// The most cells of a grid of blocks a moving shape looks at, at once.
 const MOST_CELLS: i64 = 4096;
+/// The most chunks around a character looked at for whether it waits for them to load.
+const MOST_CHUNKS: i64 = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RayHit {
@@ -106,15 +108,15 @@ impl PhysicsWorld {
                 let mut pushed = false;
                 // Out of what it overlaps: the manifold normal points from us to them, so we
                 // move the other way.
-                let mut push_out = |scratch: &[Manifold]| {
+                let push_out = |scratch: &[Manifold], position: &mut Vec3, pushed: &mut bool, ground: &mut Option<Vec3>| {
                     for m in scratch {
                         let depth = m.points.iter().map(|p| p.1).fold(0.0f32, f32::max);
                         if depth > 1e-4 {
-                            position -= m.normal * depth;
-                            pushed = true;
+                            *position -= m.normal * depth;
+                            *pushed = true;
                             let up = -m.normal;
                             if up.y > 0.5 && ground.is_none_or(|g| up.y > g.y) {
-                                ground = Some(up);
+                                *ground = Some(up);
                             }
                         }
                     }
@@ -125,7 +127,7 @@ impl PhysicsWorld {
                     }
                     scratch.clear();
                     collide::contact(shape, &here, &c.shape, &c.iso, &mut scratch);
-                    push_out(&scratch);
+                    push_out(&scratch, &mut position, &mut pushed, &mut ground);
                 }
                 let (low, high) = (bounds.min.floor().as_ivec3(), bounds.max.floor().as_ivec3());
                 let cells = (high.as_i64vec3() - low.as_i64vec3() + I64Vec3::ONE).max(I64Vec3::ZERO);
@@ -137,9 +139,18 @@ impl PhysicsWorld {
                                 if !solid(cell) {
                                     continue;
                                 }
+                                // From where the blocks before have pushed it: two blocks of
+                                // one wall don't each push it the whole way.
                                 scratch.clear();
-                                collide::contact(shape, &here, &block, &Iso::new(cell.as_vec3() + Vec3::splat(0.5), Quat::IDENTITY), &mut scratch);
-                                push_out(&scratch);
+                                collide::contact(shape, &Iso::new(position, iso.rotation), &block, &Iso::new(cell.as_vec3() + Vec3::splat(0.5), Quat::IDENTITY), &mut scratch);
+                                // Only out through a face with no block beyond it: a push
+                                // into the next block (off an edge or face between two) is
+                                // a seam, not a surface.
+                                scratch.retain(|m| {
+                                    let out = -m.normal;
+                                    (0..3).all(|axis| out[axis].abs() <= 1e-3 || !solid(cell + IVec3::AXES[axis] * out[axis].signum() as i32))
+                                });
+                                push_out(&scratch, &mut position, &mut pushed, &mut ground);
                             }
                         }
                     }
@@ -195,36 +206,52 @@ impl CharacterController {
 /// The fastest a character falls, in metres a second (about a person's speed in free fall).
 pub const MAX_FALL_SPEED: f32 = 55.0;
 
+/// A voxel world, if there is one: its blocks, what kinds they are, and which chunks it has.
+type Voxels<'w> = (Option<Res<'w, crate::voxel::VoxelWorld>>, Option<Res<'w, crate::voxel::BlockRegistry>>, Option<Res<'w, crate::voxel::VoxelSettings>>);
+
 pub(super) fn move_characters(
     fixed: Res<FixedTime>,
     world: Res<PhysicsWorld>,
     settings: Option<Res<super::PhysicsSettings>>,
-    voxels: Option<Res<crate::voxel::VoxelWorld>>,
-    blocks: Option<Res<crate::voxel::BlockRegistry>>,
-    voxel_settings: Option<Res<crate::voxel::VoxelSettings>>,
+    (voxels, blocks, voxel_settings): Voxels,
+    viewers: Query<&GlobalTransform, With<crate::voxel::ChunkViewer>>,
     mut characters: Query<(Entity, &mut Transform, &mut CharacterController)>,
 ) {
     let dt = fixed.timestep_secs();
-    // A voxel world's blocks are met as boxes: those loaded. A character near space that isn't
-    // loaded yet, within the world's chunks, waits for it (rather than falling through the
-    // ground still to come); space above and below its chunks, which never loads, is air.
+    // A voxel world's blocks are met as boxes: those loaded. A character near space that the
+    // world is bringing (around its viewer, as streaming does) but hasn't yet waits for it,
+    // rather than falling through the ground still to come. Space nothing brings, such as above
+    // and below the world's chunks or beyond the viewer's reach, holds no blocks.
     let voxels = voxels.as_deref().zip(blocks.as_deref());
     let solid = |cell: IVec3| voxels.is_some_and(|(world, registry)| world.get_block(cell).is_some_and(|id| registry.is_solid(id)));
-    let unloaded = |bounds: Aabb| {
-        let Some((world, _)) = voxels else { return false };
-        let corners = [bounds.min, bounds.max];
-        (0..8).any(|corner: usize| {
-            let at = Vec3::new(corners[corner & 1].x, corners[(corner >> 1) & 1].y, corners[corner >> 2].z);
-            let chunk = crate::voxel::chunk_of(at.floor().as_ivec3());
-            voxel_settings.as_deref().is_none_or(|range| range.in_vertical_range(chunk)) && !world.contains_chunk(chunk)
-        })
+    let viewer = viewers.iter().next().map(GlobalTransform::translation);
+    let waiting = |bounds: Aabb| {
+        let (Some((world, _)), Some(range), Some(viewer)) = (voxels, voxel_settings.as_deref(), viewer) else { return false };
+        let (low, high) = (crate::voxel::chunk_of(bounds.min.floor().as_ivec3()), crate::voxel::chunk_of(bounds.max.floor().as_ivec3()));
+        let chunks = (high.as_i64vec3() - low.as_i64vec3() + I64Vec3::ONE).max(I64Vec3::ZERO);
+        // Spanning more than a few chunks a step is a thing flung, not walking: not held.
+        if chunks.x.saturating_mul(chunks.y).saturating_mul(chunks.z) > MOST_CHUNKS {
+            return false;
+        }
+        (low.z..=high.z).any(|z| (low.y..=high.y).any(|y| (low.x..=high.x).any(|x| {
+            let chunk = IVec3::new(x, y, z);
+            range.brings(viewer, chunk) && !world.contains_chunk(chunk)
+        })))
     };
     let gravity = super::PhysicsSettings::of(settings.as_deref()).gravity;
     for (entity, mut transform, mut c) in &mut characters {
         let shape = c.shape();
         // As far as it could go this step, and a block more.
         let reach = (c.desired_velocity.length() + c.vertical_velocity.abs() + c.jump_speed) * dt + c.step_height + 1.0;
-        if unloaded(shape.aabb(&Iso::new(transform.translation, Quat::IDENTITY)).expand(reach)) {
+        if waiting(shape.aabb(&Iso::new(transform.translation, Quat::IDENTITY)).expand(reach)) {
+            c.vertical_velocity = 0.0;
+            c.grounded = false;
+            continue;
+        }
+        // Buried in a block (the ground came in around it): it climbs straight out, a block a
+        // step, as no face of a block among others pushes it out.
+        if transform.translation.is_finite() && solid(transform.translation.floor().as_ivec3()) {
+            transform.translation.y = transform.translation.y.floor() + 1.0 + c.height * 0.5;
             c.vertical_velocity = 0.0;
             c.grounded = false;
             continue;

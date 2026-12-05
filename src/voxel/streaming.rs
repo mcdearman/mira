@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use glam::{IVec3, Vec3Swizzles};
+use glam::{IVec3, Vec3, Vec3Swizzles};
 
 use super::{
     block::{BlockId, BlockRegistry},
@@ -45,6 +45,16 @@ impl Default for VoxelSettings {
 impl VoxelSettings {
     pub(crate) fn in_vertical_range(&self, chunk: IVec3) -> bool {
         (self.min_chunk_y..=self.max_chunk_y).contains(&chunk.y)
+    }
+
+    /// Whether streaming around a viewer at `viewer` loads `chunk` (or keeps it loaded): the
+    /// chunks it is bringing.
+    pub(crate) fn brings(&self, viewer: Vec3, chunk: IVec3) -> bool {
+        if !viewer.is_finite() || !self.in_vertical_range(chunk) {
+            return false;
+        }
+        let center = chunk_of(viewer.floor().as_ivec3()).clamp(IVec3::splat(-FURTHEST), IVec3::splat(FURTHEST));
+        horizontal_distance_squared(chunk, center) <= i64::from(self.view_radius.saturating_add(1)).pow(2)
     }
 }
 
