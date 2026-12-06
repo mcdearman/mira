@@ -172,6 +172,17 @@ impl World {
 
     // --- hooks ---
 
+    /// As [`on_add`](Self::on_add), for a component known by its key (one with no Rust type:
+    /// a plugin's).
+    pub fn on_add_key(&mut self, key: ComponentKey, hook: impl Fn(&mut World, Entity) + Send + Sync + 'static) {
+        self.hooks.entry(key).or_default().on_add.push(std::sync::Arc::new(hook));
+    }
+
+    /// As [`on_remove`](Self::on_remove), for a component known by its key.
+    pub fn on_remove_key(&mut self, key: ComponentKey, hook: impl Fn(&mut World, Entity) + Send + Sync + 'static) {
+        self.hooks.entry(key).or_default().on_remove.push(std::sync::Arc::new(hook));
+    }
+
     /// Runs `hook` whenever a `C` is put on an entity that didn't have one (not when one is
     /// replaced), once everything inserted with it is in place: the way to keep something
     /// else in step with a component without a system that polls for it.

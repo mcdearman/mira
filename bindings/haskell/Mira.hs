@@ -56,6 +56,8 @@ module Mira
   , Entity
   , addSystem
   , addSystem_
+  , onAdd
+  , onRemove
   , runBefore
   , runAfter
   , Each
@@ -254,6 +256,8 @@ foreign import ccall unsafe "mira_hs_elapsed_seconds" c_elapsed_seconds :: Ptr (
 foreign import ccall unsafe "mira_hs_system_add_queries"
   c_system_add_queries ::
     Ptr () -> Ptr CChar -> CSize -> Word32 -> Ptr () -> Ptr Word32 -> Ptr CSize -> CSize -> IO CInt
+foreign import ccall unsafe "mira_hs_hook_add"
+  c_hook_add :: Ptr () -> Word32 -> Word32 -> Ptr () -> IO CInt
 foreign import ccall unsafe "mira_hs_query_next_in"
   c_query_next_in :: Ptr () -> Word32 -> Ptr Word64 -> Ptr (Ptr ()) -> IO Word8
 foreign import ccall unsafe "mira_hs_query_get_in"
@@ -530,6 +534,11 @@ modifyRef ref f = readRef ref >>= writeRef ref . f
 systems :: IORef [StablePtr (Ptr () -> IO ())]
 systems = unsafePerformIO (newIORef [])
 
+-- The plugin's hooks, likewise.
+{-# NOINLINE hooks #-}
+hooks :: IORef [StablePtr (Ptr () -> Word64 -> IO ())]
+hooks = unsafePerformIO (newIORef [])
+
 -- | One of a system's queries, ready to be walked while the system runs.
 data Each a = Each (Ptr ()) Word32 (Query a)
 
@@ -598,6 +607,29 @@ order relation (App app) name other =
 -- | Adds a system that runs once each time its stage comes round, visiting nothing.
 addSystem_ :: App -> String -> Stage -> (System -> IO ()) -> IO ()
 addSystem_ app name stage body = register app name stage [[]] (body . System)
+
+-- | Has the function called the moment a component arrives on an entity that hadn't one (not
+-- one replaced), by anything: a system of this plugin's or another's, the engine, a scene.
+-- The 'System' it is given has no query: it may queue work (done when the function
+-- returns), set signals, read and set components by name, and fail. A plugin reloaded gives
+-- its hooks again; the old version's are never called once it is gone.
+onAdd :: App -> Component a -> (System -> Entity -> IO ()) -> IO ()
+onAdd = addHook 0
+
+-- | Has the function called the moment a component is about to leave an entity: removed, or
+-- the entity despawned (it is still there to be read). See 'onAdd'.
+onRemove :: App -> Component a -> (System -> Entity -> IO ()) -> IO ()
+onRemove = addHook 1
+
+addHook :: Word32 -> App -> Component a -> (System -> Entity -> IO ()) -> IO ()
+addHook moment (App app) (Component handle) body = do
+  closure <- newStablePtr (\sys entity -> body (System sys) (Entity entity))
+  status <- c_hook_add app handle moment (castStablePtrToPtr closure)
+  if status == 0
+    then atomicModifyIORef' hooks (\held -> (closure : held, ()))
+    else do
+      freeStablePtr closure
+      ioError (userError "could not add a hook: an unknown component, or more than 1024 hooks")
 
 -- | Adds a system that runs once each time its stage comes round, with a query to walk
 -- ('forEach') or look entities up in ('fetch') as it chooses.
@@ -1239,10 +1271,25 @@ dispatch system user = do
       withCStringLen (displayException err) $ \(chars, len) ->
         c_system_fail system chars (fromIntegral len)
 
+-- What the engine calls for every Haskell hook: `user` is the stable pointer to its function.
+foreign export ccall "mira_hs_hook" dispatchHook :: Ptr () -> Word64 -> Ptr () -> IO ()
+
+dispatchHook :: Ptr () -> Word64 -> Ptr () -> IO ()
+dispatchHook system entity user = do
+  run <- deRefStablePtr (castPtrToStablePtr user)
+  result <- try (run system entity)
+  case result of
+    Right () -> pure ()
+    Left (err :: SomeException) ->
+      withCStringLen (displayException err) $ \(chars, len) ->
+        c_system_fail system chars (fromIntegral len)
+
 foreign export ccall "mira_hs_unload" unload :: IO ()
 
 unload :: IO ()
-unload = atomicModifyIORef' systems ([],) >>= mapM_ freeStablePtr
+unload = do
+  atomicModifyIORef' systems ([],) >>= mapM_ freeStablePtr
+  atomicModifyIORef' hooks ([],) >>= mapM_ freeStablePtr
 
 -- | A vector of three floats.
 data V3 = V3 !Float !Float !Float

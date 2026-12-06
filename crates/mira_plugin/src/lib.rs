@@ -658,6 +658,36 @@ impl App {
         }
         Ok(())
     }
+
+    /// Has `run` called the moment `component` arrives on an entity that hadn't one (not one
+    /// replaced), by anything: a system of this plugin's or another's, the engine, a scene.
+    /// The hook's [`System`] has no query: it may queue work (done when the hook returns), set
+    /// signals, read and set components by name, and fail. A plugin reloaded gives its hooks
+    /// again; the old version's are never called once it is gone.
+    pub fn on_add<T>(&mut self, component: Component<T>, run: fn(&mut System, Entity)) -> Result<(), Error> {
+        self.hook(component.id, sys::MIRA_HOOK_ADDED, run)
+    }
+
+    /// Has `run` called the moment `component` is about to leave an entity: removed, or the
+    /// entity despawned (it is still there to be read). See [`App::on_add`].
+    pub fn on_remove<T>(&mut self, component: Component<T>, run: fn(&mut System, Entity)) -> Result<(), Error> {
+        self.hook(component.id, sys::MIRA_HOOK_REMOVED, run)
+    }
+
+    fn hook(&mut self, component: sys::MiraComponent, when: u32, run: fn(&mut System, Entity)) -> Result<(), Error> {
+        // Leaked on purpose, as a system's is: the engine may call the hook until the library
+        // is unloaded.
+        let callback = Box::into_raw(Box::new(run));
+        // SAFETY: called during load with the engine's pointer; `callback` outlives the
+        // library's use of it.
+        let status = unsafe { (api().hook_add)(self.raw, component, when, Some(hook_trampoline), callback.cast()) };
+        if status == 0 {
+            return Ok(());
+        }
+        // SAFETY: refused, so the engine never holds it.
+        drop(unsafe { Box::from_raw(callback) });
+        Err(Error("could not add a hook: an unknown component, or more than 1024 hooks".to_owned()))
+    }
 }
 
 /// How many pointers the engine writes for one entity of a query: one for each term that
@@ -676,10 +706,23 @@ unsafe extern "C" fn trampoline(system: *mut sys::MiraSystem, user: *mut c_void)
         raw: system,
         pointers: callback.pointers,
     };
-    // A panic must not unwind into the engine: it is caught here, and the engine told.
     let raw = system.raw;
+    guarded(raw, || (callback.run)(&mut system));
+}
+
+unsafe extern "C" fn hook_trampoline(system: *mut sys::MiraSystem, entity: sys::MiraEntity, user: *mut c_void) {
+    // SAFETY: `user` is the function leaked in `App::hook`.
+    let run = *user.cast::<fn(&mut System, Entity)>();
+    // A hook's run has no query: nothing for it to point at.
+    let mut hooked = System { raw: system, pointers: 0 };
+    guarded(system, || run(&mut hooked, Entity(entity)));
+}
+
+/// Runs a plugin's function for the engine. A panic must not unwind into the engine: it is
+/// caught here, and the engine told, as of a system that failed.
+unsafe fn guarded(raw: *mut sys::MiraSystem, run: impl FnOnce()) {
     failure::watch(true);
-    let result = catch_unwind(AssertUnwindSafe(|| (callback.run)(&mut system)));
+    let result = catch_unwind(AssertUnwindSafe(run));
     failure::watch(false);
     if let Err(payload) = result {
         let message = if let Some(text) = payload.downcast_ref::<&str>() {
