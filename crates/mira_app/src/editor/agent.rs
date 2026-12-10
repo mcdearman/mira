@@ -153,7 +153,7 @@ struct Reading {
 }
 
 /// The bytes that base64 text stands for, or nothing if it isn't base64.
-fn from_base64(text: &str) -> Option<Vec<u8>> {
+pub(super) fn from_base64(text: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len() * 3 / 4);
     let (mut held, mut bits) = (0u32, 0);
     for letter in text.bytes().filter(|letter| !letter.is_ascii_whitespace()) {

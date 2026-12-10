@@ -1876,6 +1876,19 @@ impl Approvals {
     }
 }
 
+/// The commands the protocol understands, by name: for offering them as one is typed (the
+/// engine app's command line).
+pub const COMMANDS: &[&str] = &[
+    "press", "release", "tap", "status", "quit", "pause", "resume", "step", "run_until",
+    "input", "window", "time_scale", "record", "history", "rewind", "failures", "systems",
+    "passes", "assets", "types", "schema", "profile", "unregistered", "describe", "screenshot",
+    "screenshot_from", "changes", "entities", "get", "set", "remove", "spawn", "despawn",
+    "resource", "scripts", "script_read", "script_write", "script_rename", "spawn_prefab",
+    "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
+    "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
+    "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
+];
+
 /// Answers one line of the protocol with one line.
 pub fn respond(app: &mut App, line: &str) -> String {
     let (id, answer) = match json::parse(line) {
@@ -1995,6 +2008,21 @@ mod tests {
     }
 
     /// Sends a request written with single quotes for double, and returns what `ok` holds.
+    /// Each command offered by name is one the protocol answers: an arm of its own in the
+    /// match that runs commands (read from this file, so that none has to be run to see it).
+    #[test]
+    fn the_commands_offered_are_ones_there_are() {
+        let source = include_str!("remote.rs");
+        for name in COMMANDS {
+            let arm = [format!("\"{name}\" =>"), format!("\"{name}\" |")];
+            assert!(arm.iter().any(|arm| source.contains(arm.as_str())), "`{name}` is offered and not a command");
+        }
+        let mut sorted = COMMANDS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), COMMANDS.len(), "a command is offered twice");
+    }
+
     fn ask(app: &mut App, request: &str) -> Value {
         let answer = json::parse(&respond(app, &request.replace('\'', "\""))).unwrap();
         match answer.field("ok") {

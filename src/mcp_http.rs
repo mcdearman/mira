@@ -23,9 +23,10 @@
 use std::{
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -47,6 +48,149 @@ const IDLE: Duration = Duration::from_secs(120);
 /// How long a tool call waits for the game to answer one command.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// One thing a client did through the server: a tool it called, or its saying who it is.
+/// Kept so that the engine app can show what agents are doing to the game.
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpCall {
+    /// Counts up from the first, so that a reader can ask for what is new.
+    pub number: u64,
+    pub at: std::time::SystemTime,
+    /// Who: the name the client gave when it began (`clientInfo`), else what its requests
+    /// say they come from (`User-Agent`).
+    pub client: String,
+    /// The tool (`mira_pause`), or empty for a client beginning (`initialize`).
+    pub tool: String,
+    /// What it was given, as JSON, cut short if long.
+    pub arguments: String,
+    /// What came back: its text, cut short if long; a picture is said as one.
+    pub answer: String,
+    pub failed: bool,
+    pub took: Duration,
+}
+
+/// How many calls are kept.
+pub const MCP_CALLS_KEPT: usize = 300;
+/// The most of a call's arguments, and of its answer, kept.
+const ARGUMENTS_KEPT: usize = 400;
+const ANSWER_KEPT: usize = 4000;
+
+/// The calls made through one server, the newest last.
+#[derive(Default)]
+struct Journal {
+    calls: Mutex<(VecDeque<McpCall>, u64)>,
+    /// The name each client gave when it began, by what its requests say they come from, so
+    /// that its later calls are put down to it by that name. A few only.
+    names: Mutex<Vec<(String, String)>>,
+}
+
+impl Journal {
+    /// The name a client goes by: the one it gave, if it gave one (now or before).
+    fn name(&self, client: &str, given: Option<String>) -> String {
+        let mut names = self.names.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match given {
+            Some(given) => {
+                names.retain(|(agent, _)| agent != client);
+                names.push((client.to_owned(), cut(&given, 80)));
+                if names.len() > 32 {
+                    names.remove(0);
+                }
+                cut(&given, 80)
+            }
+            None => names.iter().find(|(agent, _)| agent == client).map_or_else(|| client.to_owned(), |(_, name)| name.clone()),
+        }
+    }
+
+    fn keep(&self, mut call: McpCall) {
+        let mut kept = self.calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        call.number = kept.1;
+        kept.1 += 1;
+        kept.0.push_back(call);
+        while kept.0.len() > MCP_CALLS_KEPT {
+            kept.0.pop_front();
+        }
+    }
+
+    fn since(&self, after: Option<u64>) -> Vec<McpCall> {
+        let kept = self.calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.0.iter().filter(|call| after.is_none_or(|after| call.number > after)).cloned().collect()
+    }
+}
+
+/// At most `most` bytes of `text`, ended on a character, with `…` if anything was left off.
+fn cut(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.to_owned();
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// Answers one message as [`handle_message`] does, and keeps it in the journal if it was a
+/// tool call or a client beginning.
+fn heard(line: &str, game: &mut dyn Game, journal: &Journal, client: &str) -> Option<String> {
+    let began = Instant::now();
+    let answer = handle_message(line, game);
+    let Ok(message) = json::parse(line) else {
+        return answer;
+    };
+    let method = message.field("method").and_then(|method| match method {
+        Value::Text(method) => Some(method.as_str()),
+        _ => None,
+    });
+    let params = message.field("params");
+    let field = |value: Option<&Value>, name: &str| match value.and_then(|value| value.field(name)) {
+        Some(Value::Text(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let (tool, arguments) = match method {
+        Some("tools/call") => (
+            field(params, "name").unwrap_or_default(),
+            params.and_then(|params| params.field("arguments")).map(json::to_string).unwrap_or_default(),
+        ),
+        Some("initialize") => (String::new(), String::new()),
+        _ => return answer,
+    };
+    let named = field(params.and_then(|params| params.field("clientInfo")), "name");
+    let answered = answer.as_deref().and_then(|answer| json::parse(answer).ok());
+    let (said, failed) = match answered.as_ref().and_then(|answered| answered.field("result")) {
+        Some(result) if !tool.is_empty() => {
+            let failed = matches!(result.field("isError"), Some(Value::Bool(true)));
+            let parts = match result.field("content") {
+                Some(Value::List(parts)) => parts.as_slice(),
+                _ => &[],
+            };
+            let said: Vec<String> = parts
+                .iter()
+                .map(|part| match (field(Some(part), "type").as_deref(), field(Some(part), "text")) {
+                    (Some("image"), _) => "(a picture)".to_owned(),
+                    (_, Some(text)) => text,
+                    _ => String::new(),
+                })
+                .collect();
+            (said.join("\n"), failed)
+        }
+        Some(_) => ("began".to_owned(), false),
+        None => {
+            let why = answered.as_ref().and_then(|answered| field(answered.field("error"), "message"));
+            (why.unwrap_or_else(|| "no answer".to_owned()), true)
+        }
+    };
+    journal.keep(McpCall {
+        number: 0,
+        at: std::time::SystemTime::now(),
+        client: journal.name(client, named),
+        tool,
+        arguments: cut(&arguments, ARGUMENTS_KEPT),
+        answer: cut(&said, ANSWER_KEPT),
+        failed,
+        took: began.elapsed(),
+    });
+    answer
+}
+
 /// One command put to the game, and where its answer goes.
 pub(crate) struct Asked {
     line: String,
@@ -65,6 +209,10 @@ pub(crate) struct McpEndpoint {
     stop: Arc<AtomicBool>,
     /// What is told is of this level and worse (`logging/setLevel`).
     least: Arc<std::sync::atomic::AtomicU8>,
+    /// The tools called through it, and the clients that began.
+    journal: Arc<Journal>,
+    /// Whether a client must send a token.
+    guarded: bool,
 }
 
 /// A stream of what happens, as the game holds it: where to send each event, and whether the
@@ -90,6 +238,7 @@ struct Rules {
     token: Option<String>,
     /// The least level of what streams are told, as a client last asked.
     least: Arc<std::sync::atomic::AtomicU8>,
+    journal: Arc<Journal>,
 }
 
 impl McpEndpoint {
@@ -106,10 +255,13 @@ impl McpEndpoint {
         let (open, streams) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let least = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let journal = Arc::new(Journal::default());
         let rules = Rules {
             token: token.filter(|token| !token.is_empty()),
             least: least.clone(),
+            journal: journal.clone(),
         };
+        let guarded = rules.token.is_some();
         let stopping = stop.clone();
         std::thread::Builder::new()
             .name("mira-mcp-http".to_owned())
@@ -121,6 +273,8 @@ impl McpEndpoint {
             address,
             stop,
             least,
+            journal,
+            guarded,
         })
     }
 }
@@ -587,16 +741,17 @@ fn answer(request: &Request, game: &mut dyn Game, rules: &Rules) -> Answer {
         }
     }
     let body = String::from_utf8_lossy(&request.body);
+    let client = request.header("user-agent").map_or_else(|| "a client".to_owned(), |agent| cut(agent.trim(), 80));
     // A batch is a list of messages; each is answered in turn and the answers sent together.
     let answers = match json::parse(&body) {
         Ok(Value::List(messages)) if !messages.is_empty() => {
             let answers: Vec<String> = messages
                 .iter()
-                .filter_map(|message| handle_message(&json::to_line(message), game))
+                .filter_map(|message| heard(&json::to_line(message), game, &rules.journal, &client))
                 .collect();
             (!answers.is_empty()).then(|| format!("[{}]", answers.join(",")))
         }
-        _ => handle_message(body.trim(), game),
+        _ => heard(body.trim(), game, &rules.journal, &client),
     };
     match answers {
         Some(line) => Answer::json(line),
@@ -607,6 +762,103 @@ fn answer(request: &Request, game: &mut dyn Game, rules: &Rules) -> Answer {
             body: Vec::new(),
         },
     }
+}
+
+/// What a tool gave back to [`call_tool`]: its text, its pictures (PNG, as base64), and
+/// whether it failed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolAnswer {
+    pub text: String,
+    pub pictures: Vec<String>,
+    pub failed: bool,
+}
+
+/// Calls one tool of the MCP server at `address` (on this machine) as an agent would, as
+/// `client`, with the server's token if it wants one, and waits for the answer. For a person
+/// to call tools by hand: the engine app's command line does. Blocks; call it off the game's
+/// thread, which must go on running frames to answer.
+pub fn call_tool(address: SocketAddr, token: Option<&str>, client: &str, tool: &str, arguments: Value) -> Result<ToolAnswer, String> {
+    if !address.ip().is_loopback() {
+        return Err(format!("{address} is not this machine"));
+    }
+    let body = json::to_line(&Value::Map(vec![
+        ("jsonrpc".to_owned(), Value::Text("2.0".to_owned())),
+        ("id".to_owned(), Value::Int(1)),
+        ("method".to_owned(), Value::Text("tools/call".to_owned())),
+        (
+            "params".to_owned(),
+            Value::Map(vec![("name".to_owned(), Value::Text(tool.to_owned())), ("arguments".to_owned(), arguments)]),
+        ),
+    ]));
+    let mut head = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nUser-Agent: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        client.replace(['\r', '\n'], " "),
+        body.len()
+    );
+    if let Some(token) = token {
+        head.push_str(&format!("Authorization: Bearer {}\r\n", token.replace(['\r', '\n'], "")));
+    }
+    head.push_str("\r\n");
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(|err| format!("can't reach {address}: {err}"))?;
+    // Long enough for a tool that runs frames (`run_until`) or waits for one (a screenshot).
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(150)));
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(body.as_bytes()))
+        .map_err(|err| format!("can't send to {address}: {err}"))?;
+    let mut said = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    let (status, body) = loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err("the server closed the connection before answering".to_owned()),
+            Ok(count) => said.extend_from_slice(&chunk[..count]),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(format!("no answer from {address}: {err}")),
+        }
+        if said.len() > MAX_BODY * 2 {
+            return Err("the answer is too large".to_owned());
+        }
+        let Some(end) = find(&said, b"\r\n\r\n") else { continue };
+        let head = String::from_utf8_lossy(&said[..end]).to_string();
+        let length = head
+            .lines()
+            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|value| value.trim().parse::<usize>()))
+            .transpose()
+            .map_err(|_| "the answer's length is not a number".to_owned())?
+            .unwrap_or(0);
+        if said.len() >= end + 4 + length {
+            let status: u16 = head.split(' ').nth(1).and_then(|status| status.parse().ok()).unwrap_or(0);
+            break (status, String::from_utf8_lossy(&said[end + 4..end + 4 + length]).to_string());
+        }
+    };
+    if status != 200 {
+        return Err(format!("the server refused ({status}): {}", body.trim()));
+    }
+    let answer = json::parse(&body).map_err(|err| format!("the answer was not JSON: {err}"))?;
+    if let Some(error) = answer.field("error") {
+        let why = match error.field("message") {
+            Some(Value::Text(why)) => why.clone(),
+            _ => json::to_string(error),
+        };
+        return Err(why);
+    }
+    let result = answer.field("result").ok_or("the answer has no result")?;
+    let mut told = ToolAnswer { failed: matches!(result.field("isError"), Some(Value::Bool(true))), ..ToolAnswer::default() };
+    if let Some(Value::List(parts)) = result.field("content") {
+        for part in parts {
+            match (part.field("type"), part.field("text"), part.field("data")) {
+                (Some(Value::Text(kind)), _, Some(Value::Text(data))) if kind == "image" => told.pictures.push(data.clone()),
+                (_, Some(Value::Text(text)), _) => {
+                    if !told.text.is_empty() {
+                        told.text.push('\n');
+                    }
+                    told.text.push_str(text);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(told)
 }
 
 /// A token no one could guess, for [`App::serve_mcp_with_token`]: 256 bits from the hashing
@@ -659,6 +911,18 @@ impl App {
     /// Where the game serves MCP, if it does.
     pub fn mcp_address(&self) -> Option<SocketAddr> {
         self.mcp.as_ref().map(|endpoint| endpoint.address)
+    }
+
+    /// Whether the game's MCP server wants a token from its clients.
+    pub fn mcp_guarded(&self) -> bool {
+        self.mcp.as_ref().is_some_and(|endpoint| endpoint.guarded)
+    }
+
+    /// The tools agents have called through the game's MCP server, and the clients that
+    /// began, oldest first (the last [`MCP_CALLS_KEPT`]); with `after`, only those numbered
+    /// higher. Empty if the game serves no MCP.
+    pub fn mcp_calls(&self, after: Option<u64>) -> Vec<McpCall> {
+        self.mcp.as_ref().map(|endpoint| endpoint.journal.since(after)).unwrap_or_default()
     }
 
     /// Serves MCP where `MIRA_MCP` says (`MIRA_MCP=127.0.0.1:7880`), if it is set.
@@ -829,6 +1093,80 @@ mod tests {
         let (status, _, body) = exchange(&mut app, post("{oops", ""));
         assert_eq!(status, 200);
         assert!(body.contains("-32700"), "{body}");
+    }
+
+    /// Every tool called and every client that began is kept, with who it was, what it was
+    /// given and what came back, for the engine app to show; other messages are not.
+    #[test]
+    fn the_calls_agents_make_are_kept() {
+        let mut app = game();
+        app.serve_mcp("127.0.0.1:0").unwrap();
+        assert!(app.mcp_calls(None).is_empty());
+        exchange(
+            &mut app,
+            post(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"9"}}}"#, "User-Agent: tester/1\r\n"),
+        );
+        exchange(&mut app, post(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#, "User-Agent: tester/1\r\n"));
+        exchange(
+            &mut app,
+            post(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mira_signal_set","arguments":{"name":"door.open","value":false}}}"#, "User-Agent: tester/1\r\n"),
+        );
+        exchange(&mut app, post(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mira_nothing","arguments":{}}}"#, "User-Agent: other/2\r\n"));
+        let calls = app.mcp_calls(None);
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!((calls[0].tool.as_str(), calls[0].client.as_str(), calls[0].failed), ("", "claude-code", false));
+        // A later call is put down to the name the client gave when it began.
+        assert_eq!((calls[1].tool.as_str(), calls[1].client.as_str(), calls[1].failed), ("mira_signal_set", "claude-code", false));
+        assert!(calls[1].arguments.contains("door.open"), "{:?}", calls[1]);
+        assert_eq!((calls[2].tool.as_str(), calls[2].client.as_str(), calls[2].failed), ("mira_nothing", "other/2", true));
+        assert!(calls[2].answer.contains("no tool"), "{:?}", calls[2]);
+        // What is new since the last one read.
+        assert_eq!(app.mcp_calls(Some(calls[1].number)), calls[2..].to_vec());
+        assert!(!app.mcp_guarded());
+    }
+
+    /// A long answer is cut short on a character, and only so many calls are kept.
+    #[test]
+    fn what_is_kept_of_calls_is_bounded() {
+        assert_eq!(cut("abc", 3), "abc");
+        assert_eq!(cut("aé", 2), "a…");
+        let journal = Journal::default();
+        for _ in 0..MCP_CALLS_KEPT + 5 {
+            journal.keep(McpCall { number: 0, at: std::time::SystemTime::now(), client: String::new(), tool: "t".into(), arguments: String::new(), answer: String::new(), failed: false, took: Duration::ZERO });
+        }
+        let kept = journal.since(None);
+        assert_eq!(kept.len(), MCP_CALLS_KEPT);
+        assert_eq!(kept[0].number, 5);
+    }
+
+    /// A tool is called by hand as an agent calls it, with the token the server wants, and
+    /// what it said comes back; without the token, the server's refusal does.
+    #[test]
+    fn a_tool_is_called_by_hand_through_the_server() {
+        let mut app = game();
+        let address = app.serve_mcp_with_token("127.0.0.1:0", "s3cret").unwrap();
+        assert!(app.mcp_guarded());
+        let calling = std::thread::spawn(move || {
+            let arguments = json::parse(r#"{"name":"door.open","value":false}"#).unwrap();
+            let done = call_tool(address, Some("s3cret"), "the console", "mira_signal_set", arguments);
+            let refused = call_tool(address, None, "the console", "mira_status", Value::Map(Vec::new()));
+            let missing = call_tool(address, Some("s3cret"), "the console", "mira_nothing", Value::Map(Vec::new()));
+            (done, refused, missing)
+        });
+        while !calling.is_finished() {
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (done, refused, missing) = calling.join().unwrap();
+        assert!(!done.as_ref().unwrap().failed, "{done:?}");
+        app.update();
+        assert!(!app.world.resource::<Signals>().is_true("door.open"));
+        assert!(refused.as_ref().is_err_and(|why| why.contains("401")), "{refused:?}");
+        let missing = missing.unwrap();
+        assert!(missing.failed && missing.text.contains("no tool"), "{missing:?}");
+        let calls = app.mcp_calls(None);
+        assert_eq!(calls.iter().map(|call| call.client.as_str()).collect::<Vec<_>>(), ["the console", "the console"]);
+        assert!(call_tool("10.0.0.1:80".parse().unwrap(), None, "x", "mira_status", Value::Null).is_err());
     }
 
     /// A client opens a stream with a GET and is told what happens in the game, as it
