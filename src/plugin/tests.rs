@@ -570,6 +570,112 @@ MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
 }
 "#;
 
+/// Hooks: `tagger` tags every entity with a transform and no tag; the hook on a tag's
+/// arrival sets the entity's transform Y to `MARK`; the hook on its leaving adds `MARK` to the
+/// signal `hooks.gone`. Built again with another `MARK`, only the new version's hooks are
+/// called.
+const HOOKED: &str = r#"
+typedef struct { int32_t n; } Tag;
+static MiraComponent transform_c, tag_c;
+
+static void tagger(MiraSystem *s, void *user) {
+    MiraEntity e;
+    void *found[1];
+    while (api->query_next(s, &e, found)) {
+        Tag tag = {1};
+        api->insert(s, e, tag_c, &tag);
+    }
+}
+
+static void arrived(MiraSystem *s, MiraEntity e, void *user) {
+    MiraTransform t = {{0, MARK, 0}, 0, {0, 0, 0, 1}, {1, 1, 1}, 0};
+    api->insert(s, e, transform_c, &t);
+}
+
+static void leaving(MiraSystem *s, MiraEntity e, void *user) {
+    double gone = 0;
+    api->signal_get(s, MIRA_STR("hooks.gone"), &gone);
+    api->signal_set(s, MIRA_STR("hooks.gone"), gone + MARK, 1);
+}
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    transform_c = api->component_lookup(app, MIRA_STR("mira.Transform"), NULL, NULL);
+    tag_c = api->component_register(app, MIRA_STR("test.Hooked"), sizeof(Tag), _Alignof(Tag), NULL);
+    MiraTerm terms[] = {{transform_c, MIRA_WITH}, {tag_c, MIRA_WITHOUT}};
+    MiraSystemDesc tag_them = {MIRA_STR("tagger"), MIRA_STAGE_UPDATE, 0, tagger, NULL, terms, 2};
+    if (api->system_add(app, &tag_them) != 0) return -2;
+    if (api->hook_add(app, tag_c, MIRA_HOOK_ADDED, arrived, NULL) != 0) return -3;
+    if (api->hook_add(app, tag_c, MIRA_HOOK_REMOVED, leaving, NULL) != 0) return -4;
+    /* Refused: a moment that isn't one, a component that isn't one, no function. */
+    if (api->hook_add(app, tag_c, 2, arrived, NULL) == 0) return -5;
+    if (api->hook_add(app, 999999, MIRA_HOOK_ADDED, arrived, NULL) == 0) return -6;
+    if (api->hook_add(app, tag_c, MIRA_HOOK_ADDED, NULL, NULL) == 0) return -7;
+    return 0;
+}
+"#;
+
+/// Hooks at their edges. Loaded after the game has begun, its startup puts a transform on a
+/// new entity (heard: `edge.seen`); later a system sets a transform by name, with X 42, which
+/// the hook reads back by name (`edge.read`). Built with `RUNAWAY`, a hook on `test.Edge`
+/// puts a `test.Edge` on a new entity each time it hears of one.
+const EDGES: &str = r#"
+#include <string.h>
+typedef struct { int32_t n; } Edge;
+static MiraComponent transform_c, edge_c;
+static int32_t *placed;
+
+static void boot(MiraSystem *s, void *user) {
+    MiraEntity e = api->spawn(s);
+    MiraTransform t = {{0, 0, 0}, 0, {0, 0, 0, 1}, {1, 1, 1}, 0};
+    api->insert(s, e, transform_c, &t);
+    Edge g = {1};
+    api->insert(s, api->spawn(s), edge_c, &g);
+}
+
+static void place(MiraSystem *s, void *user) {
+    if (*placed) return;
+    *placed = 1;
+    const char *json = "{\"translation\": [42.0, 0.0, 0.0], \"rotation\": [0.0, 0.0, 0.0, 1.0], \"scale\": [1.0, 1.0, 1.0]}";
+    api->component_set_value(s, api->spawn(s), MIRA_STR("mira.Transform"), json, strlen(json));
+}
+
+static void heard(MiraSystem *s, MiraEntity e, void *user) {
+    api->signal_set(s, MIRA_STR("edge.seen"), 1, 0);
+    char buf[512];
+    int64_t got = api->component_get_value(s, e, MIRA_STR("mira.Transform"), buf, sizeof buf - 1);
+    if (got >= 0 && got < (int64_t)sizeof buf) {
+        buf[got] = 0;
+        if (strstr(buf, "42")) api->signal_set(s, MIRA_STR("edge.read"), 1, 0);
+    }
+}
+
+#ifdef RUNAWAY
+static void again(MiraSystem *s, MiraEntity e, void *user) {
+    Edge g = {2};
+    api->insert(s, api->spawn(s), edge_c, &g);
+}
+#endif
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    transform_c = api->component_lookup(app, MIRA_STR("mira.Transform"), NULL, NULL);
+    edge_c = api->component_register(app, MIRA_STR("test.Edge"), sizeof(Edge), _Alignof(Edge), NULL);
+    placed = api->state(app, MIRA_STR("edges.placed"), sizeof(int32_t), _Alignof(int32_t));
+    MiraSystemDesc systems[] = {
+        {MIRA_STR("boot"), MIRA_STAGE_STARTUP, 0, boot, NULL, NULL, 0},
+        {MIRA_STR("place"), MIRA_STAGE_UPDATE, 0, place, NULL, NULL, 0},
+    };
+    for (int i = 0; i < 2; i++)
+        if (api->system_add(app, &systems[i]) != 0) return -2;
+    if (api->hook_add(app, transform_c, MIRA_HOOK_ADDED, heard, NULL) != 0) return -3;
+#ifdef RUNAWAY
+    if (api->hook_add(app, edge_c, MIRA_HOOK_ADDED, again, NULL) != 0) return -4;
+#endif
+    return 0;
+}
+"#;
+
 struct Workspace {
     dir: PathBuf,
 }
@@ -3439,6 +3545,7 @@ fn a_state_block_is_never_freed_under_its_owner() {
             components: Vec::new(),
             orders: Vec::new(),
             required: Vec::new(),
+            hooks: Vec::new(),
         };
         let at: *mut std::ffi::c_void = (&raw mut registrar).cast();
         super::api::while_loading(at, || unsafe { (API.state)(at.cast(), "score".as_ptr(), 5, size, 4).cast() })
@@ -4080,3 +4187,264 @@ fn a_haskell_plugin_queries_what_may_be_there_and_what_is_new() {
     assert_eq!((tagged.z, bare.z), (1.0, 0.0), "added once, and never");
 }
 
+/// A plugin's hooks are called the moment its component arrives on an entity and is about to
+/// leave one (despawned); built again, only the new version's are called, and never the old
+/// one's once it is gone.
+#[test]
+fn a_plugin_hears_its_component_arrive_and_leave_and_a_reload_replaces_its_hooks() {
+    use crate::signal::{Signal, Signals};
+    let workspace = Workspace::new("hooked");
+    let library = workspace.compile("hooked", HOOKED, &["ABI=MIRA_ABI_VERSION", "MARK=5"]);
+    let mut app = app();
+    let first = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    app.load_native_plugin(&library).unwrap();
+    app.update();
+    app.update();
+    assert_eq!(position(&app, first).y, 5.0, "told of its tag's arrival");
+    app.world.despawn(first);
+    app.update();
+    assert_eq!(app.world.resource::<Signals>().get("hooks.gone"), Some(Signal::Number(5.0)), "told of its leaving");
+    // Built again: the old version's hooks go with it.
+    workspace.compile("hooked", HOOKED, &["ABI=MIRA_ABI_VERSION", "MARK=7"]);
+    assert_eq!(app.reload_native_plugins(), 1);
+    let second = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+    app.update();
+    app.update();
+    assert_eq!(position(&app, second).y, 7.0, "the new version's hook");
+    app.world.despawn(second);
+    app.update();
+    assert_eq!(app.world.resource::<Signals>().get("hooks.gone"), Some(Signal::Number(12.0)), "told once, by the new version");
+}
+
+/// A plugin loaded after the game has begun hears what its own startup adds; a component set
+/// by name (the registry of types lent out as it is) is heard once the registry is back, and
+/// can be read by name then; and a hook that adds what it hears of, over and over, is stopped
+/// some way down rather than taking the program with it.
+#[test]
+fn hooks_hear_a_late_startup_and_what_is_set_by_name_and_go_only_so_deep() {
+    use crate::signal::Signals;
+    let workspace = Workspace::new("edges");
+    let library = workspace.compile("edges", EDGES, &["ABI=MIRA_ABI_VERSION"]);
+    let mut app = app();
+    app.update();
+    app.load_native_plugin(&library).unwrap();
+    app.update();
+    assert!(app.world.resource::<Signals>().is_true("edge.seen"), "its late startup's transform was heard");
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(app.world.resource::<Signals>().is_true("edge.read"), "the transform set by name was heard, and read by name");
+
+    let runaway = workspace.compile("runaway", EDGES, &["ABI=MIRA_ABI_VERSION", "RUNAWAY"]);
+    let mut wild = self::app();
+    wild.load_native_plugin(&runaway).unwrap();
+    wild.update();
+    wild.update();
+    let id = wild.world.named_component_id("test.Edge").unwrap();
+    let edges = wild.world.erased_storage(wild.world.named_component(id).unwrap().key).map_or(0, |storage| storage.entities().len());
+    assert!((2..=70).contains(&edges), "{edges} edges: stopped some way down");
+}
+
+
+/// A plugin written with the Rust bindings: hooks on its tag (`on_add`, `on_remove`), and one
+/// on its mark that panics after asking for the entity to be despawned.
+mod rust_hooks {
+    use std::sync::OnceLock;
+
+    use mira_plugin::{sys, App, Component, Entity, Error, Stage, System, Transform};
+
+    static TAG: OnceLock<Component<i32>> = OnceLock::new();
+    static MARK: OnceLock<Component<i32>> = OnceLock::new();
+
+    fn setup(app: &mut App) -> Result<(), Error> {
+        let transform = app.lookup::<Transform>("mira.Transform")?;
+        let tag = app.register::<i32>("rshook.Tag")?;
+        let mark = app.register::<i32>("rshook.Mark")?;
+        let _ = TAG.set(tag);
+        let _ = MARK.set(mark);
+        app.on_add(tag, arrived)?;
+        app.on_remove(tag, leaving)?;
+        app.on_add(mark, panics)?;
+        app.add_system("tagger", Stage::Update, &[transform.read(), tag.without()], tagger)
+    }
+
+    fn tagger(system: &mut System) {
+        let tag = *TAG.get().expect("set in load");
+        while let Some((entity, _)) = system.next::<1>() {
+            system.insert(entity, tag, &7);
+        }
+    }
+
+    fn bump(system: &mut System, name: &str) {
+        let was = system.signal(name).unwrap_or(0.0);
+        system.set_signal_number(name, was + 1.0);
+    }
+
+    fn arrived(system: &mut System, entity: Entity) {
+        // The entity is there to be read by name.
+        if system.value(entity, "mira.Transform").is_some() {
+            bump(system, "rshook.arrived");
+        }
+        system.insert(entity, *MARK.get().expect("set in load"), &1);
+    }
+
+    fn leaving(system: &mut System, _: Entity) {
+        bump(system, "rshook.left");
+    }
+
+    fn panics(system: &mut System, entity: Entity) {
+        system.despawn(entity);
+        panic!("a hook went wrong");
+    }
+
+    pub unsafe extern "C" fn load(api: *const sys::MiraApi, app: *mut sys::MiraApp) -> i32 {
+        mira_plugin::__load(api, app, setup)
+    }
+}
+
+/// The Rust bindings' hooks are called as the engine's are, and one that panics is caught
+/// (not unwound into the engine) and its work undone.
+#[test]
+fn the_rust_bindings_hear_a_component_arrive_and_leave() {
+    use crate::{
+        plugin::LinkedPlugin,
+        signal::{Signal, Signals},
+    };
+    let mut app = app();
+    let entity = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    app.load_linked_plugin("rshook", LinkedPlugin { abi_version: linked::abi_version, load: rust_hooks::load, flags: None }).unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world.resource::<Signals>().get("rshook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
+    let mark = app.world.named_component_id("rshook.Mark").unwrap();
+    let key = app.world.named_component(mark).unwrap().key;
+    assert!(app.world.erased_storage(key).unwrap().contains(entity), "the first hook's work is done");
+    assert!(app.world.contains_entity(entity), "the hook that panicked has its work undone");
+    app.world.despawn(entity);
+    app.update();
+    assert_eq!(app.world.resource::<Signals>().get("rshook.left"), Some(Signal::Number(1.0)), "told of its leaving");
+}
+
+/// A Haskell plugin with hooks on its tag (`onAdd`, `onRemove`), counting in signals.
+const HASKELL_HOOKS: &str = r#"
+{-# LANGUAGE ForeignFunctionInterface #-}
+module Hooks where
+
+import Data.Int (Int32)
+import Foreign (Ptr)
+import Foreign.C.Types (CInt (..))
+import Mira
+
+foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
+
+pluginMain :: Ptr () -> IO CInt
+pluginMain = plugin $ \app -> do
+  transform <- lookupComponent app "mira.Transform" :: IO (Component Transform)
+  tags <- registerComponent app "hshook.Tag" :: IO (Component Int32)
+  onAdd app tags $ \sys _ -> bump sys "hshook.arrived"
+  onRemove app tags $ \sys _ -> bump sys "hshook.left"
+  addSystem app "tagger" Update (readC transform <* without tags) $ \sys entity _ ->
+    insert sys entity tags 7
+  where
+    bump sys name = signal sys name >>= setSignalNumber sys name . maybe 1 (+ 1)
+"#;
+
+/// The Haskell bindings' hooks are called the moment the tag arrives and leaves; built again
+/// and reloaded, only the new version's are (the old one's let go before their stable
+/// pointers are freed).
+#[test]
+fn a_haskell_plugin_hears_its_component_arrive_and_leave() {
+    use crate::signal::{Signal, Signals};
+    if !have_ghc() {
+        return;
+    }
+    let workspace = Workspace::new("hs-hooks");
+    let source = workspace.dir.join("Hooks.hs");
+    let build = |text: &str| {
+        std::fs::write(&source, text).unwrap();
+        let output = haskell_build("hooks", &source, &workspace.dir);
+        assert!(output.status.success(), "building the Haskell plugin failed:\n{}", String::from_utf8_lossy(&output.stderr));
+    };
+    build(HASKELL_HOOKS);
+    let mut app = app();
+    let first = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    app.load_native_plugin(workspace.library("hooks")).unwrap();
+    for _ in 0..3 {
+        app.update();
+    }
+    let signal = |app: &App, name: &str| app.world.resource::<Signals>().get(name);
+    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
+    // Another, frames later (a signal read in a frame is as it was when the frame began, so
+    // two hooks counting in one frame would both count from the same number).
+    let second = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(2.0)), "and of the next one's");
+    app.world.despawn(first);
+    app.update();
+    assert_eq!(signal(&app, "hshook.left"), Some(Signal::Number(1.0)), "told of its leaving");
+    // Built again, saying so in another signal: the old version's hook is never called.
+    build(&HASKELL_HOOKS.replace("\"hshook.left\"", "\"hshook.later\""));
+    assert_eq!(app.reload_native_plugins(), 1);
+    app.update();
+    app.world.despawn(second);
+    app.update();
+    assert_eq!(signal(&app, "hshook.later"), Some(Signal::Number(1.0)), "the new version's hook");
+    assert_eq!(signal(&app, "hshook.left"), Some(Signal::Number(1.0)), "and not the old one's");
+}
+
+/// The Meadow bindings' hooks (`onAdd`, `onRemove`) are called the moment the tag arrives and
+/// leaves; one naming a function the script doesn't export is refused.
+#[test]
+fn a_meadow_script_hears_its_component_arrive_and_leave() {
+    use crate::signal::{Signal, Signals};
+    if !have_meadowboot() {
+        return;
+    }
+    let workspace = Workspace::new("meadow-hooks");
+    std::fs::write(
+        workspace.dir.join("Hooks.mw"),
+        r#"
+use Mira as M
+
+@export
+fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform" in
+    let tag = M.registerComponent p "mwhook.Tag" 4 4 in
+    let u = M.keep p [tag] in
+    let added = M.onAdd p tag "arrived" in
+    let removed = M.onRemove p tag "leaving" in
+    let missing = M.onAdd p tag "no_such_function" in
+    if added != 0 or removed != 0 or missing == 0 then 1
+    else M.addSystem p "tagger" M.update "tagger" [M.reads transform, M.lacking tag])
+
+@export
+fun tagger (s : Int) (user : Int) : () ! Process =
+  let sys = M.system s user in
+  M.forEach sys 1 (\entity parts -> M.insertInt32 sys entity (M.kept sys 0) 7)
+
+fun bump (sys : M.System) (name : String) : () ! Process = M.setSignalNumber sys name (M.signal sys name + 1.0)
+
+@export
+fun arrived (s : Int) (entity : Int) (user : Int) : () ! Process = bump (M.system s user) "mwhook.arrived"
+
+@export
+fun leaving (s : Int) (entity : Int) (user : Int) : () ! Process = bump (M.system s user) "mwhook.left"
+"#,
+    )
+    .unwrap();
+    let mut app = app();
+    let entity = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world.resource::<Signals>().get("mwhook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
+    app.world.despawn(entity);
+    app.update();
+    assert_eq!(app.world.resource::<Signals>().get("mwhook.left"), Some(Signal::Number(1.0)), "told of its leaving");
+}

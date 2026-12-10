@@ -78,6 +78,38 @@ first run finds everything new, and a value is changed when anything reaches it 
 through the matching entities. `spawn`,
 `despawn`, `insert` and `remove` queue changes that apply when the system returns.
 
+A plugin can also be told the moment one of a component arrives on an entity, or is about to
+leave one (removed, or the entity despawned), whoever did it: `hook_add(app, component,
+MIRA_HOOK_ADDED or MIRA_HOOK_REMOVED, run, user)` during load. A hook is called as a system
+with no query is: it may queue work, which is applied when it returns, set signals, read and
+set components by name, and fail. A plugin built again gives its hooks again, and the old
+version's are never called once it is gone. A component that arrives while the engine is
+spawning a scene or a prefab, or setting a component by name, is heard once that is done (at
+the latest when the next frame begins), so the hook can read it by name; and hooks that call
+hooks (one adding what it hears of) go no deeper than 64.
+
+In the bindings, a hook is a function given the system and the entity:
+
+```rust
+app.on_add(tag, |system, entity| { /* ... */ })?;     // Rust: fn(&mut System, Entity)
+app.on_remove(tag, |system, entity| { /* ... */ })?;
+```
+
+```haskell
+onAdd app tags $ \sys entity -> ...                  -- Haskell
+onRemove app tags $ \sys entity -> ...
+```
+
+```text
+M.onAdd p tag "arrived"                              -- Meadow: an exported function's name,
+M.onRemove p tag "leaving"                           -- (s : Int) (entity : Int) (user : Int)
+```
+
+In Meadow, `M.system s user` inside the hook gives what the calls take, as in a system.
+`onAdd` answers 0, or -1 for a function the plugin doesn't export (or a component that
+doesn't exist). A hook that panics (Rust) or throws (Haskell), or a Meadow hook that fails,
+is told of as a failing system is, and the work it queued is undone.
+
 A system can have more queries (`system_add_query`), for rules that relate two kinds of
 entity: the player and the things it can collect, say. Two queries of one system may reach the
 same component only if neither writes it, or if `WITH`/`WITHOUT` terms guarantee they never
@@ -310,7 +342,7 @@ its entities, as the sacred sites' facts are.
 
 To build Meadow scripts the engine needs MeadowBoot: `MIRA_MEADOWBOOT` saying where it is
 (or `meadowboot` on the path), and clang on the path. It comes with Meadow's release
-([meadowboot-v0.1.0-pre.7](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.7), the `meadow-` archives:
+([meadowboot-v0.1.0-pre.9](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.9), the `meadow-` archives:
 Windows on x86-64, Linux and macOS on x86-64 and ARM), unpacked anywhere: it finds the
 `meadow` and `lib/Std` beside it. CI tests the Meadow scripts on Linux, macOS and Windows
 with it, and fails if it cannot run them. The editor's tests, the hosted game and the signal

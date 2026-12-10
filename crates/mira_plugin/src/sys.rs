@@ -245,6 +245,13 @@ pub struct MiraTerm {
 }
 
 pub type MiraSystemFn = unsafe extern "C" fn(system: *mut MiraSystem, user: *mut c_void);
+/// A plugin's function called at a moment of a component's, on the entity it is about.
+pub type MiraHookFn = unsafe extern "C" fn(system: *mut MiraSystem, entity: MiraEntity, user: *mut c_void);
+
+/// A hook's moment: a component arriving on an entity that hadn't one.
+pub const MIRA_HOOK_ADDED: u32 = 0;
+/// A hook's moment: a component about to leave an entity (removed, or the entity despawned).
+pub const MIRA_HOOK_REMOVED: u32 = 1;
 pub type MiraDropFn = unsafe extern "C" fn(value: *mut c_void);
 
 #[repr(C)]
@@ -595,6 +602,13 @@ pub struct MiraApi {
         out: *mut u8,
         capacity: usize,
     ) -> i64,
+    pub hook_add: unsafe extern "C" fn(
+        app: *mut MiraApp,
+        component: MiraComponent,
+        when: u32,
+        run: Option<MiraHookFn>,
+        user: *mut c_void,
+    ) -> i32,
 }
 
 /// `mira.Transform`: 48 bytes, 16-byte aligned.
