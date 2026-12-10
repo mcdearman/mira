@@ -111,6 +111,16 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 A command the game refuses comes back as a tool result marked as an error, with the reason in
 words, so the agent can read it and try something else.
 
+## Watching what agents do
+
+The server keeps each tool called through it, and each client that began, with who it was
+(the name it gave in `initialize`, else its `User-Agent`), what it was given, what came back
+(a picture said as one), how long it took and whether it failed: the last 300, as
+`App::mcp_calls`. The engine app's **MCP** panel shows them as they are made
+([EDITOR.md](EDITOR.md)). `mira::mcp_http::call_tool` calls a tool of a server on this
+machine as an agent would, with its token; the app's Log calls tools that way from its MCP
+line, so a person can try what an agent would, and the call shows with the agents'.
+
 ## Owning a game
 
 An agent doesn't need a person to start the game for it. Through `mira-mcp`, `mira_launch` runs a command line in

@@ -19,6 +19,7 @@
 //! `.mira/editor.layout` in the folder the app is run from. See `docs/EDITOR.md`.
 
 pub mod agent;
+mod output;
 mod panels;
 pub mod scene;
 
@@ -140,11 +141,8 @@ pub enum Message {
     Drawer(&'static str),
     /// A panel is opened, or shut if it is open.
     Panel(String),
-    /// What is typed in the console, and the console's command being run.
-    Command(String),
-    Run,
-    /// Only log lines with this in them are shown.
-    LogFilter(String),
+    /// Something done in the Output Log or the MCP panel.
+    Output(output::Said),
     /// The changes are taken back, or made again, until this many stand.
     Jump(usize),
     /// Moments of the game are kept to go back to, or no longer.
@@ -297,7 +295,7 @@ const SIGNALS: &str = "Signals";
 const INSPECTOR: &str = "Inspector";
 const AGENT: &str = "Agent";
 const LOG: &str = "Log";
-const CONSOLE: &str = "Console";
+const MCP: &str = "MCP";
 const PROFILER: &str = "Profiler";
 const SYSTEMS: &str = "Systems";
 const WORLD: &str = "World";
@@ -319,17 +317,20 @@ const PLAYER: &str = "Player view";
 
 /// Every panel there is, in the order the Window menu lists them.
 const PANELS: [&str; 25] = [
-    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, SCRIPT, AGENT, LOG, CONSOLE, PROFILER,
+    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, SCRIPT, AGENT, LOG, MCP, PROFILER,
     SYSTEMS, PHYSICS, HISTORY, TIME, FAILURES, PLUGINS, STATISTICS, REFERENCES, CHANGES, TESTS,
     BUILD,
 ];
+
+/// A panel there was once, kept in arrangements from then: the Log's command line now.
+const OLD_CONSOLE: &str = "Console";
 
 /// Where the arrangement of the panels is kept, in the folder the app is run from.
 const LAYOUT_FILE: &str = ".mira/editor.layout";
 
 /// The panels that are drawers: shut down to a button on the strip along the bottom of the
 /// window, and opened from there over the strip, one at a time.
-const DRAWERS: [&str; 4] = [ASSETS, AGENT, LOG, CONSOLE];
+const DRAWERS: [&str; 4] = [ASSETS, AGENT, LOG, MCP];
 
 /// How tall an open drawer is, in points.
 const DRAWER_HEIGHT: f32 = 270.0;
@@ -353,7 +354,11 @@ fn first_layout() -> Dock {
 /// The arrangement kept from last time, if every panel in it is one there still is and the
 /// game is among them. Panels may be missing from it: those are shut.
 fn kept_layout(kept: &str) -> Option<Dock> {
-    let layout = Dock::parse(kept.trim())?;
+    let mut layout = Dock::parse(kept.trim())?;
+    // The Console was a panel of its own before it was the Log's command line.
+    if layout.contains(OLD_CONSOLE) {
+        layout = layout.without(OLD_CONSOLE)?;
+    }
     let known = layout.panels().iter().all(|panel| PANELS.contains(panel));
     if !known || !layout.contains(GAME) {
         return None;
@@ -516,11 +521,12 @@ pub struct Editor {
     /// listed.
     files: Option<Vec<panels::AssetFile>>,
     asset_filter: String,
-    /// What is typed in the console, and what was asked there with what came back.
-    command: String,
-    asked: Vec<(String, String)>,
-    /// Only log lines with this in them are shown.
-    log_filter: String,
+    /// The Output Log's command line and what was run there, and what the Log and the MCP
+    /// panel show.
+    output: output::Output,
+    /// The last log line and MCP call seen, so that an open Log or MCP panel is drawn again
+    /// when there are more, even with the game paused.
+    heard_up_to: (Option<u64>, Option<u64>),
     /// How the app looks: Neo's appearance as the person has set it for their desktop, and
     /// this app's own say in whether its window is glass.
     desktop: Desktop,
@@ -611,9 +617,8 @@ impl Editor {
             said_by_runs: channel(),
             files: None,
             asset_filter: String::new(),
-            command: String::new(),
-            asked: Vec::new(),
-            log_filter: String::new(),
+            output: output::Output::default(),
+            heard_up_to: (None, None),
             // By the app's name, not the program's, so that an example of it is the same app.
             desktop: Desktop::with_prefs_file(AppPrefs::path_for("mira")),
             agent: Box::new(NoAgent),
@@ -1929,7 +1934,7 @@ impl Editor {
             BUILD => self.run_panel(BUILD),
             REFERENCES => self.references_panel(),
             LOG => self.log_panel(),
-            CONSOLE => self.console_panel(),
+            MCP => self.mcp_panel(),
             PROFILER => self.profiler_panel(),
             SYSTEMS => self.systems_panel(),
             WORLD => self.world_panel(),
@@ -2522,6 +2527,15 @@ impl App for Editor {
         self.game.update();
         let mut changed = self.listen();
         changed |= self.hear_runs();
+        changed |= self.hear_output();
+        // An open Log or MCP panel shows what is new, even when nothing else has changed.
+        if self.drawer == Some(LOG) || self.drawer == Some(MCP) || self.layout.shown().iter().any(|shown| *shown == LOG || *shown == MCP) {
+            let up_to = (
+                mira::logging::lines(self.heard_up_to.0).last().map(|line| line.number).or(self.heard_up_to.0),
+                self.game.mcp_calls(self.heard_up_to.1).last().map(|call| call.number).or(self.heard_up_to.1),
+            );
+            changed |= std::mem::replace(&mut self.heard_up_to, up_to) != up_to;
+        }
         if let Some((camera, shown)) = &mut self.player {
             let frame = view_texture(&self.game.world, *camera);
             if frame.as_ref() != shown.as_ref().map(|(texture, _)| texture) {
@@ -2693,9 +2707,7 @@ impl App for Editor {
                 self.drawer = (self.drawer != Some(drawer)).then_some(drawer);
             }
             Message::Panel(panel) => self.toggle_panel(&panel),
-            Message::Command(typed) => self.command = typed,
-            Message::Run => self.run_command(),
-            Message::LogFilter(filter) => self.log_filter = filter,
+            Message::Output(said) => self.said_in_output(said),
             Message::Jump(standing) => {
                 while self.done.len() > standing && !self.done.is_empty() {
                     self.update(Message::Undo);
@@ -3053,7 +3065,9 @@ pub fn app(mut game: mira::app::App) -> Editor {
     // (`MIRA_MCP`) is replaced: the agent's must be the one that asks for its token.
     let token = mira::mcp_http::new_token();
     let serving = game.serve_mcp_with_token("127.0.0.1:0", &token);
-    let editor = Editor::new(game);
+    let mut editor = Editor::new(game);
+    // The Output Log's MCP line calls the same server, and the MCP panel says how to reach it.
+    editor.output.token = Some(token.clone());
     match serving {
         Ok(address) => {
             editor.with_agent(agent::ClaudeCode::new(format!("http://{address}/mcp"), token))
@@ -3313,14 +3327,16 @@ fun main () : Float = twice (area 2.0)
         // being asked for again; it is never a panel of the dock.
         editor.toggle_panel(LOG);
         assert_eq!(editor.drawer, Some(LOG));
-        editor.update(Message::Drawer(CONSOLE));
-        assert_eq!(editor.drawer, Some(CONSOLE));
-        editor.update(Message::Drawer(CONSOLE));
+        editor.update(Message::Drawer(MCP));
+        assert_eq!(editor.drawer, Some(MCP));
+        editor.update(Message::Drawer(MCP));
         assert!(editor.drawer.is_none() && !editor.layout.contains(LOG));
-        // An arrangement kept from when they were panels has them taken out.
+        // An arrangement kept from when they were panels has them taken out; and the Console,
+        // which is the Log's command line now, with them.
         let old = first_layout()
             .with(LOG, GAME, Side::Bottom)
-            .with(AGENT, LOG, Side::Middle);
+            .with(AGENT, LOG, Side::Middle)
+            .with(OLD_CONSOLE, AGENT, Side::Middle);
         assert_eq!(kept_layout(&old.encode()), Some(first_layout()));
     }
 
@@ -3360,15 +3376,16 @@ fun main () : Float = twice (area 2.0)
         game.add_plugins(mira::time::TimePlugin);
         let mut editor = Editor::new(game);
         for typed in ["pause", "status", "fly away", "explode"] {
-            editor.update(Message::Command(typed.into()));
-            editor.update(Message::Run);
+            editor.update(Message::Output(output::Said::Typed(typed.into())));
+            editor.update(Message::Output(output::Said::Submit));
         }
-        assert!(editor.command.is_empty());
+        assert!(editor.output.typed.is_empty());
         assert!(editor.game().world.resource::<Live>().is_paused());
         let answers: Vec<&str> = editor
+            .output
             .asked
             .iter()
-            .map(|(_, answer)| answer.as_str())
+            .map(|asked| asked.answer.as_deref().unwrap_or_default())
             .collect();
         assert!(answers[1].contains("\"paused\": true"), "{}", answers[1]);
         assert!(answers[2].starts_with("A command is a word"));
@@ -3377,9 +3394,106 @@ fun main () : Float = twice (area 2.0)
             "{}",
             answers[3]
         );
+        let failed: Vec<bool> = editor.output.asked.iter().map(|asked| asked.failed).collect();
+        assert_eq!(failed, [false, false, true, true]);
         // Nothing typed, nothing run.
-        editor.update(Message::Run);
-        assert_eq!(editor.asked.len(), 4);
+        editor.update(Message::Output(output::Said::Submit));
+        assert_eq!(editor.output.asked.len(), 4);
+    }
+
+    /// The command line goes back through what was run with Up and forward with Down, as a
+    /// shell does, and offers the names that fit what is typed, each way it speaks.
+    #[test]
+    fn the_command_line_remembers_and_offers() {
+        use output::{offered, Said, Speaks};
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin);
+        let mut editor = Editor::new(game);
+        let say = |editor: &mut Editor, said: Said| editor.update(Message::Output(said));
+        for typed in ["status", "pause", "pause", "resume"] {
+            say(&mut editor, Said::Typed(typed.into()));
+            say(&mut editor, Said::Submit);
+        }
+        // The same line twice running is remembered once.
+        let back = |editor: &mut Editor, way| {
+            say(editor, Said::Arrow(way));
+            editor.output.typed.clone()
+        };
+        assert_eq!(back(&mut editor, -1), "resume");
+        assert_eq!(back(&mut editor, -1), "pause");
+        assert_eq!(back(&mut editor, -1), "status");
+        assert_eq!(back(&mut editor, -1), "status", "the first stays the first");
+        assert_eq!(back(&mut editor, 1), "pause");
+        assert_eq!(back(&mut editor, 1), "resume");
+        assert_eq!(back(&mut editor, 1), "", "past the last, an empty line");
+        // Typing starts again from the newest.
+        say(&mut editor, Said::Typed("x".into()));
+        assert_eq!(back(&mut editor, -1), "resume");
+
+        assert!(offered("sig", Speaks::Cmd).iter().all(|name| name.starts_with("sig")));
+        assert!(offered("sig", Speaks::Cmd).contains(&"signal_set".to_owned()));
+        assert!(offered("screen", Speaks::Mcp).contains(&"mira_screenshot".to_owned()));
+        assert!(offered("mira_scr", Speaks::Mcp).contains(&"mira_screenshot".to_owned()));
+        assert!(offered("", Speaks::Cmd).is_empty() && offered("pause now", Speaks::Cmd).is_empty());
+        assert!(!offered("pause", Speaks::Cmd).contains(&"pause".to_owned()), "what is all typed is not offered");
+        say(&mut editor, Said::Take("signal_set".into()));
+        assert_eq!(editor.output.typed, "signal_set ");
+
+        // Clear puts away what was said, and what is said after shows.
+        say(&mut editor, Said::Clear);
+        assert!(editor.output.asked.is_empty());
+        say(&mut editor, Said::Typed("status".into()));
+        say(&mut editor, Said::Submit);
+        assert_eq!(editor.output.asked.len(), 1);
+    }
+
+    /// A tool called from the MCP line goes through the game's own server, as an agent's
+    /// does: its answer comes back to the line once the game has given it, and the call is
+    /// in the MCP panel's list with the agents'.
+    #[test]
+    fn the_mcp_line_calls_the_games_own_server() {
+        use output::{Said, Speaks};
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin);
+        game.world.resource_mut::<Signals>().set("door.open", true);
+        let token = mira::mcp_http::new_token();
+        game.serve_mcp_with_token("127.0.0.1:0", &token).unwrap();
+        let mut editor = Editor::new(game);
+        editor.output.token = Some(token);
+        let say = |editor: &mut Editor, said: Said| editor.update(Message::Output(said));
+        say(&mut editor, Said::Speak(Speaks::Mcp));
+        for typed in ["signal_set name=door.open value=false", "mira_nothing"] {
+            say(&mut editor, Said::Typed(typed.into()));
+            say(&mut editor, Said::Submit);
+        }
+        let began = Instant::now();
+        while editor.output.asked.iter().any(|asked| asked.answer.is_none()) {
+            assert!(began.elapsed() < Duration::from_secs(30), "no answer came");
+            editor.game.update();
+            editor.hear_output();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let asked = &editor.output.asked;
+        assert!(!asked[0].failed, "{:?}", asked[0].answer);
+        assert!(asked[1].failed && asked[1].answer.as_deref().unwrap_or_default().contains("no tool"), "{:?}", asked[1].answer);
+        editor.game.update();
+        assert!(!editor.game.world.resource::<Signals>().is_true("door.open"));
+        let calls = editor.game.mcp_calls(None);
+        // The two were made at once, on threads of their own: either may be kept first.
+        let mut tools: Vec<&str> = calls.iter().map(|call| call.tool.as_str()).collect();
+        tools.sort_unstable();
+        assert_eq!(tools, ["mira_nothing", "mira_signal_set"]);
+        assert!(calls.iter().all(|call| call.client == "the app's command line" && call.own));
+        // The command to reach the server carries its token when it wants one.
+        assert!(output::connect_command("http://127.0.0.1:1/mcp", Some("t0k")).ends_with("--header \"Authorization: Bearer t0k\""));
+        assert_eq!(output::connect_command("http://127.0.0.1:1/mcp", None), "claude mcp add --transport http mira http://127.0.0.1:1/mcp");
+
+        // With no server, the line says so and waits for nothing.
+        let mut editor = Editor::new(mira::app::App::new());
+        say(&mut editor, Said::Speak(Speaks::Mcp));
+        say(&mut editor, Said::Typed("status".into()));
+        say(&mut editor, Said::Submit);
+        assert!(editor.output.asked[0].failed && editor.output.asked[0].answer.as_deref().unwrap_or_default().contains("serves no MCP"));
     }
 
     #[test]

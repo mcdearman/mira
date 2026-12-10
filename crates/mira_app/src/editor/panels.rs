@@ -19,9 +19,6 @@ use mira::{
     time::Time,
 };
 
-/// How many of the log's last lines the Log panel shows.
-const LOG_SHOWN: usize = 400;
-
 fn milliseconds(time: Duration) -> f32 {
     time.as_secs_f32() * 1000.0
 }
@@ -41,7 +38,7 @@ fn page(rows: Column<Message>) -> Element<Message> {
 }
 
 /// What a panel says when it has nothing to show.
-fn nothing(glyph: neo::theme::Icon, said: &str) -> Element<Message> {
+pub(super) fn nothing(glyph: neo::theme::Icon, said: &str) -> Element<Message> {
     container(
         column()
             .spacing(6.0)
@@ -286,34 +283,6 @@ impl Editor {
         if let Some(next) = next {
             self.update(Message::Arranged(next));
         }
-    }
-
-    /// Runs what is typed in the console against the game, and keeps the answer.
-    pub(super) fn run_command(&mut self) {
-        let typed = std::mem::take(&mut self.command);
-        let typed = typed.trim();
-        if typed.is_empty() {
-            return;
-        }
-        let answer = match request(typed) {
-            Some(request) => {
-                let line = mira::remote::respond(&mut self.game, &json::to_line(&request));
-                match json::parse(&line) {
-                    Ok(answer) => match (answer.field("ok"), answer.field("error")) {
-                        (Some(ok), _) => json::to_string(ok),
-                        (_, Some(Value::Text(why))) => format!("refused: {why}"),
-                        _ => line,
-                    },
-                    Err(_) => line,
-                }
-            }
-            None => "A command is a word, then name=value for each thing it takes.".to_owned(),
-        };
-        self.asked.push((typed.to_owned(), answer));
-        // Enough to look back over; not the whole session.
-        let over = self.asked.len().saturating_sub(50);
-        self.asked.drain(..over);
-        self.lists = super::Lists::of(&self.game, self.chosen);
     }
 
     /// Things to put in the scene, and what can be done with the chosen one.
@@ -845,110 +814,6 @@ impl Editor {
             .into()
     }
 
-    /// What the game and the engine have logged.
-    pub(super) fn log_panel(&self) -> Element<Message> {
-        let wanted = self.log_filter.to_lowercase();
-        let lines = logging::lines(None);
-        let from = lines.len().saturating_sub(LOG_SHOWN);
-        let mut rows = column().spacing(1.0).width(Length::Fill);
-        let mut shown = 0;
-        for line in &lines[from..] {
-            if !wanted.is_empty()
-                && !line.text.to_lowercase().contains(&wanted)
-                && !line.from.to_lowercase().contains(&wanted)
-            {
-                continue;
-            }
-            shown += 1;
-            let tone = match line.level {
-                log::Level::Error => Tone::Bad,
-                log::Level::Warn => Tone::Warn,
-                log::Level::Info => Tone::Inherit,
-                _ => Tone::Muted,
-            };
-            rows = rows.push(
-                row()
-                    .spacing(8.0)
-                    .push(
-                        text(format!("{:<5}", line.level.as_str().to_lowercase()))
-                            .mono()
-                            .size(12.0)
-                            .tone(tone),
-                    )
-                    .push(text(line.text.clone()).mono().size(12.0).tone(tone))
-                    .push(Space::fill_x())
-                    .push(
-                        text(short_module(&line.from))
-                            .mono()
-                            .size(11.0)
-                            .tone(Tone::Faint),
-                    ),
-            );
-        }
-        let said: Element<Message> = if shown == 0 {
-            nothing(
-                icons::LIST_TREE,
-                "Nothing logged, or nothing with that in it.",
-            )
-        } else {
-            scrollable(container(rows).padding(8.0))
-                .follow_end(true)
-                .into()
-        };
-        column()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .push(container(said).height(Length::Fill))
-            .push(
-                container(
-                    text_input("Show only lines with…", self.log_filter.clone())
-                        .on_input(Message::LogFilter)
-                        .width(Length::Fill),
-                )
-                .padding([8.0, 6.0]),
-            )
-            .into()
-    }
-
-    /// A line to tell the game anything the debug connection understands.
-    pub(super) fn console_panel(&self) -> Element<Message> {
-        let mut rows = column().spacing(8.0).width(Length::Fill);
-        for (asked, answer) in &self.asked {
-            rows = rows
-                .push(
-                    text(format!("› {asked}"))
-                        .mono()
-                        .size(12.5)
-                        .tone(Tone::Accent),
-                )
-                .push(text(answer.clone()).mono().size(12.0).tone(Tone::Muted));
-        }
-        let said: Element<Message> = if self.asked.is_empty() {
-            nothing(
-                icons::TYPE,
-                "pause  ·  entities with=mira.Camera  ·  signal_set name=open value=true  ·  describe",
-            )
-        } else {
-            scrollable(container(rows).padding(8.0))
-                .follow_end(true)
-                .into()
-        };
-        column()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .push(container(said).height(Length::Fill))
-            .push(
-                container(
-                    text_input("A command, then name=value…", self.command.clone())
-                        .on_input(Message::Command)
-                        .on_submit(Message::Run)
-                        .width(Length::Fill),
-                )
-                .padding([8.0, 6.0]),
-            )
-            .into()
-    }
-
     /// Where the time of a frame goes.
     pub(super) fn profiler_panel(&self) -> Element<Message> {
         let Some(stats) = self.game.world.get_resource::<FrameStats>() else {
@@ -1363,7 +1228,7 @@ pub(super) fn assets_in(value: &Value, named: &mut Vec<String>) {
 
 /// A module's name without the crate it is in: `mira::render::environment` is
 /// `render::environment`.
-fn short_module(module: &str) -> String {
+pub(super) fn short_module(module: &str) -> String {
     module
         .split_once("::")
         .map_or(module, |(_, rest)| rest)
