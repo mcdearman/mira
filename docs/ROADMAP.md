@@ -225,6 +225,10 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] The first edit made in the boxes: a definition renamed where it is meant, checked by
       MeadowBoot to change nothing else (`plugin::edit`; the Script panel, and agents'
       `script_rename` with `script_renamed` events)
+- [x] A record's field renamed wherever it is named (read, given, updated, matched), one
+      named and bound at once (`Point { x }`) written out (`Point { z = x }`) so the variable
+      keeps its name (MeadowBoot pre.8); and a record's type renamed where a record of it is
+      built or matched too (pre.9)
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
       either changes the other at once. Still to come: more edits made in the boxes (a call
       added, an argument changed), and a box's inputs and outputs from its calls' arguments
@@ -243,7 +247,8 @@ game's state, change it, and control time and code. The means is the Model Conte
       it down
 - [x] Running with the window hidden (`MIRA_HIDDEN=1`), rendering off screen; a game an
       agent launches is hidden by default
-- [ ] Rendering on a machine with no display; seeding; gamepad and text input
+- [x] Gamepad and text input from the agent (`mira_input`: `pad_button`, `pad_axis`, `text`)
+- [ ] Rendering on a machine with no display; seeding
 - [x] Editing through the same door: scripts read and written (and built while the game
       runs), prefabs saved from what is in the world and placed, scenes saved and loaded,
       signals defined, plugins reloaded, without leaving the conversation
@@ -501,7 +506,10 @@ dying in any order; the timer is right in every case because no code ever sets i
 - [ ] Navigation: more than one height to a cell (a true navmesh); behaviour trees
 - [x] Save games, built on Phase 1: the world saved under a name and loaded in any run (see
       [SAVES.md](SAVES.md))
-- [ ] Voxels: save edited chunks to region files; player collision against blocks
+- [x] Voxels: characters walk on the blocks and are stopped by them (`CharacterController`,
+      `PhysicsWorld::slide_among`), waiting where the ground isn't loaded yet
+- [ ] Voxels: save edited chunks to region files, written as they unload; rigid bodies
+      against blocks
 
 **Exit test:** ship a small complete game (menu, saves, sound, enemies that find their way)
 using only the engine.
@@ -650,7 +658,7 @@ depends on resolution rather than scene size.
       are Meadow scripts (`examples/sound`, `sacred_sites`, `voxel_world`), each also in
       Haskell (`examples/haskell`); the editor's tests, the hosted game and the signal graph
       example play the Meadow sacred sites; CI runs the Meadow scripts on Linux, macOS and
-      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.7)
+      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.9)
 - [x] Scripts built by the engine itself, so that no shell is needed on any system: a game
       is a folder of scripts, built, loaded, and built again when one is saved
       (`mira-play <folder>`; see [PLUGINS.md](PLUGINS.md))
