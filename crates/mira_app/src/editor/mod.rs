@@ -3479,9 +3479,11 @@ fun main () : Float = twice (area 2.0)
         editor.game.update();
         assert!(!editor.game.world.resource::<Signals>().is_true("door.open"));
         let calls = editor.game.mcp_calls(None);
-        let tools: Vec<&str> = calls.iter().map(|call| call.tool.as_str()).collect();
-        assert_eq!(tools, ["mira_signal_set", "mira_nothing"]);
-        assert!(calls.iter().all(|call| call.client == "the app's command line"));
+        // The two were made at once, on threads of their own: either may be kept first.
+        let mut tools: Vec<&str> = calls.iter().map(|call| call.tool.as_str()).collect();
+        tools.sort_unstable();
+        assert_eq!(tools, ["mira_nothing", "mira_signal_set"]);
+        assert!(calls.iter().all(|call| call.client == "the app's command line" && call.own));
         // The command to reach the server carries its token when it wants one.
         assert!(output::connect_command("http://127.0.0.1:1/mcp", Some("t0k")).ends_with("--header \"Authorization: Bearer t0k\""));
         assert_eq!(output::connect_command("http://127.0.0.1:1/mcp", None), "claude mcp add --transport http mira http://127.0.0.1:1/mcp");

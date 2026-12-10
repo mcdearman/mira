@@ -1879,7 +1879,7 @@ impl Approvals {
 /// The commands the protocol understands, by name: for offering them as one is typed (the
 /// engine app's command line).
 pub const COMMANDS: &[&str] = &[
-    "press", "release", "tap", "status", "quit", "pause", "resume", "step", "run_until",
+    "status", "quit", "pause", "resume", "step", "run_until",
     "input", "window", "time_scale", "record", "history", "rewind", "failures", "systems",
     "passes", "assets", "types", "schema", "profile", "unregistered", "describe", "screenshot",
     "screenshot_from", "changes", "entities", "get", "set", "remove", "spawn", "despawn",
@@ -2007,22 +2007,27 @@ mod tests {
         app
     }
 
-    /// Sends a request written with single quotes for double, and returns what `ok` holds.
-    /// Each command offered by name is one the protocol answers: an arm of its own in the
-    /// match that runs commands (read from this file, so that none has to be run to see it).
+    /// The commands offered by name are exactly those the protocol answers: the arms of the
+    /// match in `handle` (read from this file, so that none has to be run to see it), each
+    /// offered once.
     #[test]
-    fn the_commands_offered_are_ones_there_are() {
+    fn the_commands_offered_are_the_ones_there_are() {
         let source = include_str!("remote.rs");
-        for name in COMMANDS {
-            let arm = [format!("\"{name}\" =>"), format!("\"{name}\" |")];
-            assert!(arm.iter().any(|arm| source.contains(arm.as_str())), "`{name}` is offered and not a command");
-        }
-        let mut sorted = COMMANDS.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), COMMANDS.len(), "a command is offered twice");
+        let start = source.find("fn handle(app: &mut App, request: &Value) -> Answer {").expect("the function that runs commands");
+        let end = start + source[start..].find("other => Err(format!(\"there is no command").expect("its last arm");
+        let mut arms: Vec<&str> = source[start..end]
+            .lines()
+            .filter(|line| line.starts_with("        \"") && line.contains("=>"))
+            .flat_map(|line| line.split("=>").next().unwrap_or_default().split('|'))
+            .map(|name| name.trim().trim_matches('"'))
+            .collect();
+        arms.sort_unstable();
+        let mut offered = COMMANDS.to_vec();
+        offered.sort_unstable();
+        assert_eq!(offered, arms, "what is offered and what is answered differ");
     }
 
+    /// Sends a request written with single quotes for double, and returns what `ok` holds.
     fn ask(app: &mut App, request: &str) -> Value {
         let answer = json::parse(&respond(app, &request.replace('\'', "\""))).unwrap();
         match answer.field("ok") {

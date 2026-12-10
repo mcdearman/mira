@@ -79,13 +79,30 @@ pub struct Asked {
 /// What a call through the server sent back, for the command it was made for.
 type Came = (usize, Result<(ToolAnswer, Vec<(u32, u32, Vec<u8>)>), String>);
 
+/// Tells a command made through the server how it ended, when the thread making it ends
+/// without having said.
+struct Tell {
+    place: usize,
+    tell: Option<Sender<Came>>,
+}
+
+impl Drop for Tell {
+    fn drop(&mut self) {
+        if let Some(tell) = self.tell.take() {
+            let _ = tell.send((self.place, Err("the call ended without an answer".to_owned())));
+        }
+    }
+}
+
 /// The Output Log's and the MCP panel's own state.
 pub struct Output {
     pub typed: String,
     pub speaks: Speaks,
     history: Vec<String>,
-    /// Where in the history Up has gone back to.
+    /// Where in the history Up has gone back to, and what was being typed before it did, to
+    /// have back when Down comes past the newest.
     back: Option<usize>,
+    draft: String,
     pub asked: Vec<Asked>,
     /// How many commands were let go from the front of `asked`, so that an answer still on
     /// its way finds its own.
@@ -110,6 +127,7 @@ impl Default for Output {
             speaks: Speaks::Cmd,
             history: Vec::new(),
             back: None,
+            draft: String::new(),
             asked: Vec::new(),
             let_go: 0,
             levels: [true, true, true, false],
@@ -186,13 +204,20 @@ impl Editor {
                     return;
                 }
                 let at = match (output.back, way < 0) {
-                    (None, true) => Some(history.len() - 1),
-                    (None, false) => None,
+                    (None, true) => {
+                        output.draft = output.typed.clone();
+                        Some(history.len() - 1)
+                    }
+                    // Down with nothing gone back to leaves the line as it is.
+                    (None, false) => return,
                     (Some(at), true) => Some(at.saturating_sub(1)),
                     (Some(at), false) => (at + 1 < history.len()).then_some(at + 1),
                 };
                 output.back = at;
-                output.typed = at.map(|at| history[at].clone()).unwrap_or_default();
+                output.typed = match at {
+                    Some(at) => history[at].clone(),
+                    None => std::mem::take(&mut output.draft),
+                };
             }
             Said::Speak(speaks) => output.speaks = speaks,
             Said::Take(name) => output.typed = format!("{name} "),
@@ -269,6 +294,9 @@ impl Editor {
                     let place = self.output.let_go + self.output.asked.len();
                     // Off the app's thread: the game has to go on running frames to answer.
                     std::thread::spawn(move || {
+                        // Whatever happens on this thread, the command is told how it ended:
+                        // if it stops short (a panic), with that, rather than left waiting.
+                        let mut tell = Tell { place, tell: Some(tell) };
                         let answer = call_tool(address, token.as_deref(), "the app's command line", &tool, Value::Map(fields)).map(|answer| {
                             let pictures = answer
                                 .pictures
@@ -282,7 +310,9 @@ impl Editor {
                                 .collect();
                             (answer, pictures)
                         });
-                        let _ = tell.send((place, answer));
+                        if let Some(sender) = tell.tell.take() {
+                            let _ = sender.send((place, answer));
+                        }
                     });
                 }
             },
@@ -325,19 +355,21 @@ impl Editor {
         for line in &lines {
             counts[kind(line.level)] += 1;
         }
-        let from = lines.len().saturating_sub(SHOWN);
-        let shows = |text: &str, from: &str| wanted.is_empty() || text.to_lowercase().contains(&wanted) || from.to_lowercase().contains(&wanted);
+        let shows = |line: &logging::Line| {
+            output.levels[kind(line.level)]
+                && (wanted.is_empty() || line.text.to_lowercase().contains(&wanted) || line.from.to_lowercase().contains(&wanted))
+        };
+        // The last of those that are shown: a line looked for is found however far back.
+        let shown_lines: Vec<&logging::Line> = lines.iter().filter(|line| shows(line)).collect();
+        let from = shown_lines.len().saturating_sub(SHOWN);
         let mut rows = column().spacing(1.0).width(Length::Fill);
         let mut shown = 0;
         // The commands, each after the log line that was last when it was run.
         let mut asked = output.asked.iter().peekable();
-        for line in &lines[from..] {
+        for line in &shown_lines[from..] {
             while let Some(next) = asked.next_if(|next| next.after.is_none_or(|after| after < line.number)) {
                 rows = rows.push(asked_row(next));
                 shown += 1;
-            }
-            if !output.levels[kind(line.level)] || !shows(&line.text, &line.from) {
-                continue;
             }
             shown += 1;
             rows = rows.push(line_row(line));
@@ -420,10 +452,11 @@ impl Editor {
         let guarded = self.game.mcp_guarded();
         let calls = self.game.mcp_calls(None);
         let mut clients: Vec<(String, usize)> = Vec::new();
-        for call in calls.iter().filter(|call| !call.tool.is_empty()) {
-            match clients.iter_mut().find(|(client, _)| *client == call.client) {
+        for call in calls.iter().filter(|call| !call.began) {
+            let who = if call.own { "you".to_owned() } else { call.client.clone() };
+            match clients.iter_mut().find(|(client, _)| *client == who) {
                 Some((_, count)) => *count += 1,
-                None => clients.push((call.client.clone(), 1)),
+                None => clients.push((who, 1)),
             }
         }
         let mut head = column().spacing(6.0).width(Length::Fill).push(
@@ -432,7 +465,7 @@ impl Editor {
                 .align(Align::Center)
                 .push(icon(icons::SERVER).size(14.0).tone(Tone::Good))
                 .push(text(format!("Serving MCP at {url}")).mono().size(12.5))
-                .push(text(if guarded { "· a token is wanted" } else { "· open to this machine" }).size(12.0).tone(Tone::Muted))
+                .push(text(if guarded { "· a token is wanted  · times in UTC" } else { "· open to this machine  · times in UTC" }).size(12.0).tone(Tone::Muted))
                 .push(Space::fill_x())
                 .push(Button::new(text(if output.connect_shown { "Hide the command" } else { "Connect an agent…" }).size(12.0)).kind(ButtonKind::Ghost).on_press(Message::Output(Said::ShowConnect))),
         );
@@ -474,23 +507,28 @@ impl Editor {
         let open = self.output.open.contains(&call.number);
         let number = call.number;
         let when = clock(call.at);
-        if call.tool.is_empty() {
+        if call.began {
+            let said = if call.failed { format!("{} could not begin: {}", call.client, call.answer) } else { format!("{} began", call.client) };
             return row()
                 .spacing(8.0)
                 .push(text(when).mono().size(11.5).tone(Tone::Faint))
-                .push(text(format!("{} began", call.client)).size(12.0).tone(Tone::Muted))
+                .push(text(said).size(12.0).tone(if call.failed { Tone::Bad } else { Tone::Muted }))
                 .into();
         }
+        // The program's own calls are told by the secret they carried, not by a name anyone
+        // could give.
+        let who = if call.own { "you, from the Log".to_owned() } else { call.client.clone() };
+        let tool = if call.tool.is_empty() { "(no tool named)".to_owned() } else { call.tool.clone() };
         let (mark, tone) = if call.failed { (icons::CIRCLE_X, Tone::Bad) } else { (icons::CIRCLE_CHECK, Tone::Good) };
         let summary = row()
             .spacing(8.0)
             .align(Align::Center)
             .push(text(when).mono().size(11.5).tone(Tone::Faint))
             .push(icon(mark).size(12.0).tone(tone))
-            .push(text(call.tool.clone()).mono().size(12.5).tone(Tone::Accent).no_wrap())
+            .push(text(tool).mono().size(12.5).tone(Tone::Accent).no_wrap())
             .push(text(if open { String::new() } else { call.arguments.chars().take(80).collect() }).mono().size(12.0).tone(Tone::Muted).no_wrap())
             .push(Space::fill_x())
-            .push(text(call.client.clone()).size(11.5).tone(Tone::Faint).no_wrap())
+            .push(text(who).size(11.5).tone(if call.own { Tone::Accent } else { Tone::Faint }).no_wrap())
             .push(text(format!("{} ms", call.took.as_millis())).mono().size(11.5).tone(Tone::Faint));
         let mut whole = column().spacing(3.0).width(Length::Fill).push(mouse_area(summary).on_press(move || Message::Output(Said::Open(number))));
         if open {
@@ -550,9 +588,83 @@ fn asked_row(asked: &Asked) -> Element<Message> {
     }
     for picture in &asked.pictures {
         // As wide as it is, up to a size that leaves the log readable.
-        let (width, height) = (picture.width() as f32, picture.height() as f32);
+        let (width, height) = (picture.width().max(1) as f32, picture.height().max(1) as f32);
         let scale = (320.0 / width).min(200.0 / height).min(1.0);
         rows = rows.push(container(viewport(Some(picture))).width(width * scale).height(height * scale));
     }
     container(rows).padding([4.0, 0.0]).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin);
+        Editor::new(game)
+    }
+
+    /// What is being typed is not lost to the history: Down with nothing gone back to leaves
+    /// it, and Down past the newest has it back.
+    #[test]
+    fn a_line_being_typed_outlives_the_history() {
+        let mut editor = editor();
+        editor.said_in_output(Said::Typed("status".into()));
+        editor.said_in_output(Said::Submit);
+        editor.said_in_output(Said::Typed("signal_set name=a value=tr".into()));
+        editor.said_in_output(Said::Arrow(1));
+        assert_eq!(editor.output.typed, "signal_set name=a value=tr");
+        editor.said_in_output(Said::Arrow(-1));
+        assert_eq!(editor.output.typed, "status");
+        editor.said_in_output(Said::Arrow(1));
+        assert_eq!(editor.output.typed, "signal_set name=a value=tr");
+    }
+
+    /// An answer that comes for a command put away (by Clear, or for there being too many)
+    /// lands on nothing, not on a command that came after it.
+    #[test]
+    fn a_late_answer_finds_its_own_command_or_none() {
+        let mut editor = editor();
+        let answer = |text: &str| Ok((ToolAnswer { text: text.to_owned(), ..ToolAnswer::default() }, Vec::new()));
+        editor.output.asked.push(Asked { typed: "waits".into(), speaks: Speaks::Mcp, after: None, answer: None, failed: false, pictures: Vec::new() });
+        editor.said_in_output(Said::Clear);
+        editor.said_in_output(Said::Typed("status".into()));
+        editor.said_in_output(Said::Submit);
+        // The answer for the one put away comes now, at its old place.
+        editor.output.came.0.send((0, answer("late"))).unwrap();
+        assert!(editor.hear_output());
+        assert_eq!(editor.output.asked.len(), 1);
+        assert_ne!(editor.output.asked[0].answer.as_deref(), Some("late"));
+
+        // More than are kept: the first are let go, and an answer for one of them too.
+        let mut editor = super::tests::editor();
+        for _ in 0..ASKED_KEPT + 3 {
+            editor.output.asked.push(Asked { typed: "waits".into(), speaks: Speaks::Mcp, after: None, answer: None, failed: false, pictures: Vec::new() });
+        }
+        let over = editor.output.asked.len() - ASKED_KEPT;
+        editor.output.asked.drain(..over);
+        editor.output.let_go += over;
+        editor.output.came.0.send((1, answer("gone"))).unwrap();
+        editor.output.came.0.send((over + 2, answer("mine"))).unwrap();
+        editor.hear_output();
+        let answers: Vec<Option<&str>> = editor.output.asked.iter().map(|asked| asked.answer.as_deref()).collect();
+        assert!(!answers.contains(&Some("gone")));
+        assert_eq!(answers[2], Some("mine"));
+    }
+
+    /// A thread that ends without saying (it panicked) still tells its command so.
+    #[test]
+    fn a_call_that_ends_short_is_told_so() {
+        let (send, heard) = channel();
+        std::thread::spawn(move || {
+            let _tell = Tell { place: 4, tell: Some(send) };
+            panic!("as a picture that wouldn't decode might");
+        })
+        .join()
+        .unwrap_err();
+        let (place, came) = heard.recv().unwrap();
+        assert_eq!(place, 4);
+        assert!(came.is_err());
+    }
 }
