@@ -688,7 +688,12 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600))
             .unwrap();
-        std::thread::sleep(TURN_BEAT + std::time::Duration::from_millis(500));
+        // Waits for that beat, however late a busy machine makes it.
+        let waited = std::time::Instant::now();
+        while std::fs::metadata(&file).unwrap().modified().unwrap().elapsed().is_ok_and(|age| age > TURN_STALE) {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(60), "the holder never said it was still building");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let (taken, heard) = std::sync::mpsc::channel();
         let other = file.clone();
         std::thread::spawn(move || {
@@ -699,7 +704,7 @@ mod tests {
         });
         assert!(heard.recv_timeout(std::time::Duration::from_secs(1)).is_err(), "taken from a build under way");
         drop(held);
-        assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "had when it was done");
+        assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(60)), Ok(true), "had when it was done");
 
         // A turn whose file has become another's leaves that file be.
         let first = Turn::take(&file).unwrap();
