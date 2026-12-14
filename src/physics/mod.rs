@@ -79,6 +79,9 @@ pub struct RigidBody {
     idle: f32,
     #[reflect(skip)]
     sleeping: bool,
+    /// Where it was when it went to sleep: moved from there by the game, it wakes.
+    #[reflect(skip)]
+    slept_at: Option<(Vec3, Quat)>,
 }
 
 impl Component for RigidBody {}
@@ -108,6 +111,7 @@ impl RigidBody {
             impulse: Vec3::ZERO,
             idle: 0.0,
             sleeping: false,
+            slept_at: None,
         }
     }
 
@@ -155,6 +159,7 @@ impl RigidBody {
     pub fn wake(&mut self) {
         self.sleeping = false;
         self.idle = 0.0;
+        self.slept_at = None;
     }
 
     pub fn is_sleeping(&self) -> bool {
@@ -301,27 +306,75 @@ pub struct ContactReport {
     pub impulse: f32,
 }
 
+/// How the physics steps: gravity and the solver's passes. The one place they are kept, read
+/// and set by name (`mira.PhysicsSettings`) by an agent, a script, a scene, the engine app's
+/// world settings, and the game's own code alike. Values past reason are taken as far as
+/// reason goes when a step reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.PhysicsSettings", default)]
+pub struct PhysicsSettings {
+    /// Metres a second, each second. At most 10,000 is taken; what is no number is not.
+    pub gravity: Vec3,
+    /// Solver passes each step, 1 to 64; more make stacks stiffer.
+    pub iterations: usize,
+}
+
+impl Default for PhysicsSettings {
+    fn default() -> Self {
+        Self { gravity: Vec3::new(0.0, -9.81, 0.0), iterations: 12 }
+    }
+}
+
+/// The most solver passes a step makes.
+pub const MOST_ITERATIONS: usize = 64;
+/// The strongest gravity taken, in metres a second each second: past it, steps can't hold
+/// bodies together, and what is worked out comes to no number.
+pub const MOST_GRAVITY: f32 = 10_000.0;
+
+impl PhysicsSettings {
+    /// As a step takes them: gravity a number and at most [`MOST_GRAVITY`] (the default's,
+    /// if no number), passes 1 to [`MOST_ITERATIONS`].
+    pub fn within_reason(&self) -> Self {
+        // Scaled by its biggest part before it is measured: the length of a vector of 1e30 is
+        // a number, but not its square.
+        let longest = self.gravity.abs().max_element();
+        let gravity = match self.gravity.is_finite() {
+            true if longest > MOST_GRAVITY => (self.gravity / longest).normalize() * MOST_GRAVITY,
+            true => self.gravity.clamp_length_max(MOST_GRAVITY),
+            false => Self::default().gravity,
+        };
+        Self { gravity, iterations: self.iterations.clamp(1, MOST_ITERATIONS) }
+    }
+
+    /// The settings a world has, or the defaults where it has none.
+    pub(crate) fn of(settings: Option<&PhysicsSettings>) -> Self {
+        settings.copied().unwrap_or_default().within_reason()
+    }
+}
+
 /// Settings, and what the last step found: contacts, sensor overlaps, and every collider, for
 /// queries.
 pub struct PhysicsWorld {
-    pub gravity: Vec3,
-    /// Solver passes each step; more make stacks stiffer.
-    pub iterations: usize,
     pub contacts: Vec<ContactReport>,
     pub sensor_overlaps: Vec<(Entity, Entity)>,
     pub(crate) colliders: Vec<ColliderRecord>,
     cache: HashMap<(Entity, Entity, u32), Vec<CachedPoint>>,
+    /// Each weld's relative orientation when it was first seen, which it keeps.
+    weld_rest: HashMap<Entity, Quat>,
+    /// What last step had to rest on: when it changes (a floor despawned, gravity turned),
+    /// what sleeps wakes to find out whether it still rests.
+    last_world: (usize, Vec3),
 }
 
 impl Default for PhysicsWorld {
     fn default() -> Self {
         Self {
-            gravity: Vec3::new(0.0, -9.81, 0.0),
-            iterations: 12,
             contacts: Vec::new(),
             sensor_overlaps: Vec::new(),
             colliders: Vec::new(),
             cache: HashMap::new(),
+            weld_rest: HashMap::new(),
+            last_world: (0, Vec3::ZERO),
         }
     }
 }
@@ -409,7 +462,9 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Joint>()
             .register_type::<CharacterController>();
         app.init_resource::<PhysicsDebug>()
-            .register_resource_type::<PhysicsDebug>();
+            .register_resource_type::<PhysicsDebug>()
+            .init_resource::<PhysicsSettings>()
+            .register_resource_type::<PhysicsSettings>();
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
@@ -446,19 +501,40 @@ struct ContactConstraint {
 #[allow(clippy::type_complexity)]
 fn step(
     fixed: Res<FixedTime>,
+    settings: Option<Res<PhysicsSettings>>,
     mut world: ResMut<PhysicsWorld>,
     mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
-    joints: Query<&Joint>,
+    joints: Query<(Entity, &Joint)>,
 ) {
     let dt = fixed.timestep_secs();
-    let gravity = world.gravity;
+    let settings = PhysicsSettings::of(settings.as_deref());
+    let gravity = settings.gravity;
+    // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
+    let statics_now = statics.iter().count();
+    let changed_under = statics_now < world.last_world.0 || gravity != world.last_world.1;
+    world.last_world = (statics_now, gravity);
 
     // ---- Gather.
     let mut list: Vec<Body> = Vec::new();
     let mut index: HashMap<Entity, usize> = HashMap::new();
     let mut records: Vec<ColliderRecord> = Vec::new();
-    for (entity, transform, mut body, collider) in &mut bodies {
+    for (entity, mut transform, mut body, collider) in &mut bodies {
+        // A rotation that is not one (all zeros, or scaled) is made one.
+        let length = transform.rotation.length();
+        if !(length.is_finite() && (length - 1.0).abs() < 1e-3) {
+            transform.rotation = if length.is_finite() && length > 1e-6 { transform.rotation / length } else { Quat::IDENTITY };
+        }
+        // Asleep, and given a velocity or moved by the game, or with the world changed under
+        // it: awake.
+        if body.sleeping {
+            let moved = body.slept_at.is_some_and(|(at, facing)| {
+                at.distance_squared(transform.translation) > 1e-8 || facing.angle_between(transform.rotation) > 1e-4
+            });
+            if changed_under || moved || body.linear_velocity != Vec3::ZERO || body.angular_velocity != Vec3::ZERO {
+                body.wake();
+            }
+        }
         let (mass, inertia) = if body.mass > 0.0 {
             let (m0, i0) = collider.mass_properties(1.0);
             let scale = if m0 > 0.0 { body.mass / m0 } else { 0.0 };
@@ -657,7 +733,12 @@ fn step(
     }
 
     // ---- Joints.
-    let mut joint_rows: Vec<JointRow> = joints.iter().filter_map(|j| JointRow::new(j, &index, &list, dt)).collect();
+    let rests = &mut world.weld_rest;
+    rests.retain(|joint, _| joints.get(*joint).is_some());
+    let mut joint_rows: Vec<JointRow> = joints
+        .iter()
+        .filter_map(|(entity, j)| JointRow::new(j, entity, rests, &index, &list, dt))
+        .collect();
     for row in &mut joint_rows {
         if let Some(a) = row.a {
             list[a].sleeping = false;
@@ -668,7 +749,7 @@ fn step(
     }
 
     // ---- Solve.
-    for _ in 0..world.iterations {
+    for _ in 0..settings.iterations {
         for row in &mut joint_rows {
             row.solve(&mut list);
         }
@@ -755,6 +836,7 @@ fn step(
                     body.sleeping = true;
                     body.linear_velocity = Vec3::ZERO;
                     body.angular_velocity = Vec3::ZERO;
+                    body.slept_at = Some((transform.translation, transform.rotation));
                 }
             } else {
                 body.idle = 0.0;
@@ -833,7 +915,7 @@ struct JointRow {
 }
 
 impl JointRow {
-    fn new(j: &Joint, index: &HashMap<Entity, usize>, list: &[Body], dt: f32) -> Option<Self> {
+    fn new(j: &Joint, entity: Entity, rests: &mut HashMap<Entity, Quat>, index: &HashMap<Entity, usize>, list: &[Body], dt: f32) -> Option<Self> {
         let a = Some(*index.get(&j.a)?);
         let b = match j.b {
             Some(e) => Some(*index.get(&e)?),
@@ -869,23 +951,33 @@ impl JointRow {
         };
         match j.kind {
             JointKind::Hinge { axis_a, axis_b, limits } => {
-                let (wa, wb) = ((qa * axis_a).normalize(), (qb * axis_b).normalize());
+                // An axis that is no direction (zero, or not a number) makes no hinge.
+                let (Some(wa), Some(wb)) = ((qa * axis_a).try_normalize(), (qb * axis_b).try_normalize()) else {
+                    log::error!("a hinge has an axis that is no direction ({axis_a}, {axis_b}); it holds nothing");
+                    return None;
+                };
                 row.hinge_axis = wa;
                 // Turn the axes back into line.
                 row.angular_bias = wa.cross(wb) * (0.2 / dt);
                 if let Some((lo, hi)) = limits {
-                    // The angle about the axis between reference directions perpendicular to it.
-                    let refa = qa * axis_a.any_orthonormal_vector();
-                    let refb = qb * axis_a.any_orthonormal_vector();
+                    // The angle about the axis between a direction across it on each body: on
+                    // b, the one a's is when b's axis is turned onto a's, so that the two are
+                    // across the hinge, and the same, when it is at nought, whatever ways the
+                    // axes were given.
+                    let across = axis_a.any_orthonormal_vector();
+                    let refa = qa * across;
+                    let refb = qb * (Quat::from_rotation_arc(axis_a.normalize(), axis_b.normalize()) * across);
                     let angle = wa.dot(refa.cross(refb)).atan2(refa.dot(refb));
                     row.limit = Some((lo, hi, angle));
                 }
             }
             JointKind::Fixed => {
-                let rel = qb * qa.inverse();
-                let (axis, angle) = rel.to_axis_angle();
+                // Kept as it was when the weld was first seen.
+                let now = qb * qa.inverse();
+                let rest = *rests.entry(entity).or_insert(now);
+                let (axis, angle) = (now * rest.inverse()).to_axis_angle();
                 let angle = if angle > std::f32::consts::PI { angle - std::f32::consts::TAU } else { angle };
-                row.angular_bias = -axis * angle * (0.2 / dt);
+                row.angular_bias = axis * angle * (0.2 / dt);
             }
             JointKind::Distance { min, max } => {
                 let d = error.length();

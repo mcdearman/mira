@@ -68,12 +68,21 @@ impl Transform {
         self
     }
 
-    /// Rotates so that `forward()` points at `target`.
+    /// Rotates so that `forward()` points at `target`, with `up` as near up as it can be. Looking
+    /// straight along `up` (a camera looking straight down) turns the shortest way instead;
+    /// looking at the very point it is at leaves it as it was.
     pub fn looking_at(mut self, target: Vec3, up: Vec3) -> Self {
-        let forward = (target - self.translation).normalize();
-        let right = forward.cross(up).normalize();
-        let up = right.cross(forward);
-        self.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, -forward));
+        let forward = (target - self.translation).normalize_or_zero();
+        if forward == Vec3::ZERO || !forward.is_finite() {
+            return self;
+        }
+        let right = forward.cross(up).normalize_or_zero();
+        self.rotation = if right == Vec3::ZERO || !right.is_finite() {
+            Quat::from_rotation_arc(Vec3::NEG_Z, forward)
+        } else {
+            let up = right.cross(forward);
+            Quat::from_mat3(&Mat3::from_cols(right, up, -forward))
+        };
         self
     }
 
@@ -108,6 +117,31 @@ impl Default for GlobalTransform {
     }
 }
 
+/// Read by name as the `Transform` it comes to in the world (where the entity is, however it
+/// is parented). It is not set by name: it is worked out from `Transform`, which is what to
+/// set. A turn that a matrix scaled to nothing has none of reads as no turn.
+impl Reflect for GlobalTransform {
+    fn type_name() -> &'static str {
+        "mira.GlobalTransform"
+    }
+
+    fn to_value(&self) -> crate::reflect::Value {
+        let (scale, rotation, translation) = self.0.to_scale_rotation_translation();
+        let rotation = if rotation.is_finite() { rotation } else { Quat::IDENTITY };
+        Transform { translation, rotation, scale }.to_value()
+    }
+
+    fn from_value(_: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
+        Err(crate::reflect::ReflectError::new(
+            "mira.GlobalTransform is worked out each frame from mira.Transform (and the parents'): set that instead".to_owned(),
+        ))
+    }
+
+    fn schema() -> crate::reflect::Schema {
+        Transform::schema()
+    }
+}
+
 impl GlobalTransform {
     pub fn translation(&self) -> Vec3 {
         self.0.w_axis.truncate()
@@ -115,6 +149,23 @@ impl GlobalTransform {
 
     pub fn forward(&self) -> Vec3 {
         self.0.transform_vector3(Vec3::NEG_Z).normalize()
+    }
+}
+
+#[cfg(test)]
+mod global_tests {
+    use super::*;
+
+    /// Where an entity is in the world is read by name, never set: it is worked out from
+    /// `Transform`. One scaled to nothing reads as no turn, not as no number.
+    #[test]
+    fn world_positions_are_read_and_never_set_by_name() {
+        let placed = GlobalTransform(Mat4::from_scale_rotation_translation(Vec3::ZERO, Quat::from_rotation_y(1.0), Vec3::X));
+        let read = Transform::from_value(&placed.to_value()).unwrap();
+        assert_eq!(read.rotation, Quat::IDENTITY);
+        assert_eq!(read.translation, Vec3::X);
+        let err = GlobalTransform::from_value(&Transform::IDENTITY.to_value()).unwrap_err();
+        assert!(format!("{err}").contains("mira.Transform"), "{err}");
     }
 }
 
@@ -162,6 +213,24 @@ pub struct Interpolate {
 impl Component for Interpolate {}
 
 impl Interpolate {
+    /// Moves the recorded steps by `by`, for something that moves the entity outside its
+    /// fixed steps (root motion) and would otherwise be put back.
+    pub fn shift(&mut self, by: Vec3) {
+        if let Some((previous, current)) = &mut self.steps {
+            previous.translation += by;
+            current.translation += by;
+        }
+    }
+
+    /// Turns the recorded steps by `by`, as the entity is turned in its own space, for the
+    /// same reason.
+    pub fn turn(&mut self, by: Quat) {
+        if let Some((previous, current)) = &mut self.steps {
+            previous.rotation = (previous.rotation * by).normalize();
+            current.rotation = (current.rotation * by).normalize();
+        }
+    }
+
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
     pub fn reset(&mut self) {
         self.steps = None;
@@ -321,7 +390,8 @@ impl Plugin for TransformPlugin {
         app.register_type::<Transform>()
             .register_type::<Parent>()
             .register_type::<Name>()
-            .register_type::<Interpolate>();
+            .register_type::<Interpolate>()
+            .register_unsaved_type::<GlobalTransform>();
         if TRANSFORM_MATCHES_HEADER {
             app.world.export_component::<Transform>("mira.Transform");
         } else {
@@ -347,6 +417,21 @@ impl Plugin for TransformPlugin {
 mod tests {
     use super::*;
     use crate::app::App;
+
+    /// Looking straight down (along `up`), or at the point it is at, is a rotation, never NaN.
+    #[test]
+    fn looking_straight_down_or_at_itself_is_not_nan() {
+        let down = Transform::from_xyz(0.0, 10.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
+        assert!(down.rotation.is_finite());
+        assert!(down.forward().abs_diff_eq(Vec3::NEG_Y, 1e-4), "{:?}", down.forward());
+        let up = Transform::from_xyz(0.0, -10.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y);
+        assert!(up.forward().abs_diff_eq(Vec3::Y, 1e-4));
+        assert_eq!(Transform::IDENTITY.looking_at(Vec3::ZERO, Vec3::Y).rotation, Quat::IDENTITY);
+        // The ordinary case is as it was.
+        let ahead = Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y);
+        assert!(ahead.forward().abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert!(ahead.up().abs_diff_eq(Vec3::Y, 1e-5));
+    }
 
     fn app() -> App {
         let mut app = App::new();

@@ -100,7 +100,24 @@ In C these are `require`, `voxel_block`, `voxel_get`, `voxel_set`, `voxel_solid`
 `App::require` and methods of `System`. Asked for in a game with no window, the world is
 made and streamed as it would be, and not drawn.
 
+## Walking on blocks
+
+A `CharacterController` meets the world's solid blocks as it meets colliders: it stands on
+them, slides along them and is stopped by them, each block a one-metre box (pushed out only
+through faces with no block beyond, so the seams between blocks are smooth). A character near
+space the world is bringing around its `ChunkViewer` but hasn't loaded yet waits there,
+neither falling nor walking, until it comes: so a player put down before the ground around
+them is made doesn't fall through it. Space nothing brings (above and below the world's
+chunks, `VoxelSettings::min_chunk_y` and `max_chunk_y`, or beyond the viewer's reach) holds no
+blocks, and a character there walks on colliders as in any game. One the ground came in
+around climbs straight out, a block a step. In code, `PhysicsWorld::slide_among` moves any
+shape so, given which cells are solid.
+
 ## What isn't here yet
+
+- Rigid bodies (balls, crates) don't meet the blocks yet; only characters do. A script moves
+  its own things against them with `voxelSolid`, as the voxel example's balls do.
+- A step up onto a block is a metre, more than a character's `step_height`: it jumps.
 
 - Blocks are saved as their numeric ids, not their names. A game has to register its blocks
   in the same order every run, or a saved file means something else.

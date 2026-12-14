@@ -61,7 +61,7 @@ the script is built ahead of time, on a desktop or a runner, into a library the 
 carries, and the app loads it where it is.
 
 ```sh
-# MeadowBoot from Meadow's release (v0.4.0 on): its archive carries the phones' runtimes.
+# MeadowBoot from Meadow's release (v0.4.0 on; mira uses meadowboot-v0.1.0-pre.9): its archive carries the phones' runtimes.
 ANDROID_NDK_HOME=... MIRA_MEADOWBOOT=.../MeadowBoot \
     sh scripts/meadow-for.sh examples/retro_dunk/Dunk.mw aarch64-linux-android android/retro_dunk/libs/arm64-v8a
 CARGO_PROFILE_DEV_OPT_LEVEL=3 cargo apk build -p retro_dunk_android
@@ -71,7 +71,9 @@ CARGO_PROFILE_DEV_OPT_LEVEL=3 cargo apk build -p retro_dunk_android
 beside it) and builds it for the target. `android/retro_dunk` is the app: the engine, with
 `app.load_bundled_plugin("libDunk.so")`, and cargo-apk's `runtime_libs` carries the
 library for each processor. The Android workflow builds RetroDunk this way, and keeps the
-package (`retro-dunk-apk`).
+package (`retro-dunk-apk`). Nine Greens (`android/nine_greens`, `libGreens.so`) is built the
+same way, into `nine-greens-apk`: a putt is a finger held on the ball, dragged back and let go,
+and a drag anywhere else turns the view.
 
 ## What is not as on a desktop
 
@@ -96,6 +98,23 @@ mira-debug window to=back
 ```
 
 Away, frames are drawn off screen (a screenshot still works); back, they are shown again.
+
+A phone may end an app that is away without another word, so a game is told as it goes,
+in time to save what it must: one more frame is run as the app is put away, in which the
+event `Lifecycle::PutAway` is heard and the signal `app.away` comes true (for rules, and
+for scripts, which read it as any signal). That frame steps the fixed stages once, so a
+game that saves there hears it too, and runs even a game that is paused (by a debugger or
+an agent), which is paused again after. `Lifecycle::BroughtBack` is heard, and `app.away`
+is false again, when it is back. `app.away` is a fact the engine tells, never one of the
+game's rules, and a game that names a signal `app.away` itself keeps its own.
+
+```rust
+fn save_when_put_away(mut told: EventReader<Lifecycle>, saves: Res<SaveGames>, ...) {
+    if told.read().any(|what| *what == Lifecycle::PutAway) {
+        // write the save now: there may be no later
+    }
+}
+```
 Tried so on Windows, with Vulkan. Sound is held where it is while the app is away, and goes on when it is back.
 
 ## What there is not yet

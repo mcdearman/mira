@@ -162,6 +162,7 @@ pub fn blob_component_type(
     let (read_fields, write_fields) = (fields.clone(), fields);
 
     Ok(ComponentType {
+        saved: true,
         name: type_name,
         schema: Box::new(move || schema.clone()),
         get: Box::new(move |world, entity| {

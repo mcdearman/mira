@@ -382,6 +382,11 @@ impl MeshRenderer {
             let Some(mesh) = meshes.get_by_id(id) else {
                 continue;
             };
+            // A mesh changed in place (water's, made anew each frame, say) may have grown: what
+            // is drawn with it is sized again, or it would be culled by its old size.
+            if self.meshes.contains_key(&id) {
+                self.scene.remeshed(id);
+            }
             if mesh.indices.is_empty() {
                 self.meshes.remove(&id);
                 continue;
@@ -438,7 +443,23 @@ impl MeshRenderer {
             self.pixelated.remove(id);
         }
         // Mip chains take a while for big textures; make them on every core at once.
-        let arrived: Vec<(u32, &Image)> = modified.iter().filter_map(|id| images.get_by_id(*id).map(|image| (*id, image))).collect();
+        let largest = gpu.device.limits().max_texture_dimension_2d;
+        let arrived: Vec<(u32, &Image)> = modified
+            .iter()
+            .filter_map(|id| images.get_by_id(*id).map(|image| (*id, image)))
+            .filter(|(id, image)| {
+                // A picture larger than this card takes would stop the program at upload;
+                // it is left out, and what uses it is drawn as if it had none.
+                let fits = image.width <= largest && image.height <= largest;
+                if !fits {
+                    log::error!(
+                        "picture {id} is {}x{}, larger than this graphics card takes ({largest}); it is left out",
+                        image.width, image.height
+                    );
+                }
+                fits
+            })
+            .collect();
         for (id, image) in &arrived {
             if image.pixelated {
                 self.pixelated.insert(*id);

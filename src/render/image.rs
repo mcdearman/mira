@@ -267,6 +267,30 @@ impl Image {
 
 impl Processed {
     /// Whether this device can hold pictures processed this way.
+    /// Whether this is a whole picture as [`Image::process`] makes one: sides that are
+    /// multiples of four, one to as many levels as its size has, each the size it should be
+    /// with the blocks that size takes. What is read back from a file is checked with this
+    /// before anything is made of it.
+    pub fn is_whole(&self) -> bool {
+        const LARGEST: u32 = 1 << 15;
+        let (width, height) = (self.width, self.height);
+        if width == 0 || height == 0 || width > LARGEST || height > LARGEST {
+            return false;
+        }
+        if !width.is_multiple_of(4) || !height.is_multiple_of(4) {
+            return false;
+        }
+        let most = 32 - width.max(height).leading_zeros();
+        if self.levels.is_empty() || self.levels.len() > most as usize {
+            return false;
+        }
+        self.levels.iter().enumerate().all(|(level, (wide, tall, blocks))| {
+            let expected = |side: u32| (side >> level).max(1).next_multiple_of(4);
+            (*wide, *tall) == (expected(width), expected(height))
+                && blocks.len() == (wide / 4 * (tall / 4)) as usize * 16
+        })
+    }
+
     pub fn supported(device: &wgpu::Device) -> bool {
         device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
     }
@@ -318,6 +342,9 @@ mod tests {
         let sizes: Vec<(u32, u32, usize)> =
             processed.levels.iter().map(|(w, h, blocks)| (*w, *h, blocks.len())).collect();
         assert_eq!(sizes, [(16, 8, 128), (8, 4, 32), (4, 4, 16), (4, 4, 16), (4, 4, 16)]);
+        assert!(processed.is_whole(), "what is made passes the check made of what is read");
+        let tall = Image::from_rgba(4, 12, vec![7; 4 * 12 * 4], false).process().unwrap();
+        assert!(tall.is_whole());
         // A picture kept only as processed still knows its size and its colour.
         let kept = Image::from_processed(processed);
         assert!(!kept.has_pixels() && kept.srgb);

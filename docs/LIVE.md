@@ -150,7 +150,8 @@ answered at the start of a frame, whether or not the game is paused.
 | `types` | | the names of registered components and resources |
 | `schema` | `name` | the shape of a registered type |
 | `unregistered` | | components and resources the world holds that are not registered, and so can't be reached by name |
-| `describe` | `limit` (40) | the scene in words: the camera, then each placed entity with where it is and where on screen it shows |
+| `changes` | `since`, `limit` (200), `values` (true) | with no `since`, a `mark` for how every reflected component and resource is now; with a mark, what changed since it (`spawned`, `despawned`, `added`, `removed`, `changed`, `resources`, a resource taken away with `removed: true`, `more` past the limit) and a new `mark` in place of the one asked from. An entity that only loses or gains what can be told of it is not despawned or spawned. The last 8 marks given are kept, and each asker holds one, so several can each follow from their own |
+| `describe` | `limit` (40) | the scene in words: the camera, then each placed entity with where it is and where on screen it shows; one drawn with its size (the box it fills in the world), and one on screen as hidden behind another drawn thing whose box is in front of all of its own (its middle and its corners), told after those seen and before the rest. A box the camera is inside hides nothing, and two that only overlap don't hide each other |
 | `entities` | `with` (a component), `limit` (200) | entities and what each has |
 | `get` | `entity`, `component` (all) | the component's value, or every component's |
 | `set` | `entity`, `component`, `value`, `path` (the whole component) | an asset is given by name (`{"$asset": "image", "name": "textures/bricks.png"}`) and loaded |
@@ -171,8 +172,17 @@ answered at the start of a frame, whether or not the game is paused.
 
 A client can also ask to be told what happens instead of asking over and over. After
 `{"cmd": "watch"}` the game sends that connection a line whenever a system fails (with its
-stack), a signal changes value, or the game pauses or resumes; requests on the same connection
-are still answered, in among the news. `{"cmd": "watch", "on": false}` stops it.
+stack), a signal changes value, or the game pauses or resumes; whenever a warning or an
+error is logged (`log`, with `level`, `from`, `text`, the text cut short past 16 KiB; more
+than 64 at once are told as `log_skipped` with how many more, and with how many lines of any
+level were let go from the log, which keeps the last 2000, before they could be read); whenever a plugin is loaded, reloaded or let go
+(`plugin_loaded`, `plugin_reloaded` with how many times, `plugin_unloaded`); and whenever a
+script stops building or loading (`script_problem`, with what the compiler said) or does
+again (`script_fixed`); and whenever a rename in a script asked for with `script_rename`
+finishes (`script_renamed`, or `script_rename_refused` with why, both with `script`, `id` and
+`to`; the game keeps the last 32, and a client that fell further behind is told how many it
+missed, `script_renames_skipped`). Requests on the same connection are still answered, in among the
+news. `{"cmd": "watch", "on": false}` stops it.
 `mira-debug events` prints them as they come:
 
 ```text

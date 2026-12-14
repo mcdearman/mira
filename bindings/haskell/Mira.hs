@@ -42,6 +42,10 @@ module Mira
   , write
   , with
   , without
+  , maybeRead
+  , maybeWrite
+  , changed
+  , added
   , Ref
   , readRef
   , writeRef
@@ -52,6 +56,8 @@ module Mira
   , Entity
   , addSystem
   , addSystem_
+  , onAdd
+  , onRemove
   , runBefore
   , runAfter
   , Each
@@ -131,6 +137,9 @@ module Mira
   , actionState
   , actionValue
   , pointerOnGround
+    -- * Any registered component, as data
+  , setComponentValue
+  , componentValue
     -- * Pictures and sounds made from code
   , createImage
   , pixelated
@@ -226,6 +235,8 @@ import Foreign
   )
 import qualified Foreign
 import Foreign.C.String (withCStringLen)
+import qualified GHC.Foreign
+import GHC.IO.Encoding (utf8)
 import Foreign.C.Types (CChar, CDouble (..), CFloat (..), CInt (..), CSize (..))
 import Foreign.StablePtr (StablePtr, castPtrToStablePtr, castStablePtrToPtr, deRefStablePtr, freeStablePtr, newStablePtr)
 import System.IO.Unsafe (unsafePerformIO)
@@ -245,6 +256,8 @@ foreign import ccall unsafe "mira_hs_elapsed_seconds" c_elapsed_seconds :: Ptr (
 foreign import ccall unsafe "mira_hs_system_add_queries"
   c_system_add_queries ::
     Ptr () -> Ptr CChar -> CSize -> Word32 -> Ptr () -> Ptr Word32 -> Ptr CSize -> CSize -> IO CInt
+foreign import ccall unsafe "mira_hs_hook_add"
+  c_hook_add :: Ptr () -> Word32 -> Word32 -> Ptr () -> IO CInt
 foreign import ccall unsafe "mira_hs_query_next_in"
   c_query_next_in :: Ptr () -> Word32 -> Ptr Word64 -> Ptr (Ptr ()) -> IO Word8
 foreign import ccall unsafe "mira_hs_query_get_in"
@@ -483,6 +496,29 @@ with (Component handle) = Query [(handle, 2)] 0 (\_ _ -> pure ())
 without :: Component a -> Query ()
 without (Component handle) = Query [(handle, 3)] 0 (\_ _ -> pure ())
 
+-- | The component's value where the entity has it, keeping no entity out.
+maybeRead :: Storable a => Component a -> Query (Maybe a)
+maybeRead (Component handle) =
+  Query [(handle, 4)] 1 $ \found at -> do
+    ptr <- peekElemOff found at
+    if ptr == Foreign.nullPtr then pure Nothing else Just <$> peek (castPtr ptr)
+
+-- | A reference to change the component through where the entity has it, keeping no entity
+-- out.
+maybeWrite :: Component a -> Query (Maybe (Ref a))
+maybeWrite (Component handle) =
+  Query [(handle, 5)] 1 $ \found at -> do
+    ptr <- peekElemOff found at
+    pure (if ptr == Foreign.nullPtr then Nothing else Just (Ref (castPtr ptr)))
+
+-- | Only visit entities whose component was added or changed since the system last ran.
+changed :: Component a -> Query ()
+changed (Component handle) = Query [(handle, 6)] 0 (\_ _ -> pure ())
+
+-- | Only visit entities whose component was added since the system last ran.
+added :: Component a -> Query ()
+added (Component handle) = Query [(handle, 7)] 0 (\_ _ -> pure ())
+
 readRef :: Storable a => Ref a -> IO a
 readRef (Ref ptr) = peek ptr
 
@@ -497,6 +533,11 @@ modifyRef ref f = readRef ref >>= writeRef ref . f
 {-# NOINLINE systems #-}
 systems :: IORef [StablePtr (Ptr () -> IO ())]
 systems = unsafePerformIO (newIORef [])
+
+-- The plugin's hooks, likewise.
+{-# NOINLINE hooks #-}
+hooks :: IORef [StablePtr (Ptr () -> Word64 -> IO ())]
+hooks = unsafePerformIO (newIORef [])
 
 -- | One of a system's queries, ready to be walked while the system runs.
 data Each a = Each (Ptr ()) Word32 (Query a)
@@ -566,6 +607,29 @@ order relation (App app) name other =
 -- | Adds a system that runs once each time its stage comes round, visiting nothing.
 addSystem_ :: App -> String -> Stage -> (System -> IO ()) -> IO ()
 addSystem_ app name stage body = register app name stage [[]] (body . System)
+
+-- | Has the function called the moment a component arrives on an entity that hadn't one (not
+-- one replaced), by anything: a system of this plugin's or another's, the engine, a scene.
+-- The 'System' it is given has no query: it may queue work (done when the function
+-- returns), set signals, read and set components by name, and fail. A plugin reloaded gives
+-- its hooks again; the old version's are never called once it is gone.
+onAdd :: App -> Component a -> (System -> Entity -> IO ()) -> IO ()
+onAdd = addHook 0
+
+-- | Has the function called the moment a component is about to leave an entity: removed, or
+-- the entity despawned (it is still there to be read). See 'onAdd'.
+onRemove :: App -> Component a -> (System -> Entity -> IO ()) -> IO ()
+onRemove = addHook 1
+
+addHook :: Word32 -> App -> Component a -> (System -> Entity -> IO ()) -> IO ()
+addHook moment (App app) (Component handle) body = do
+  closure <- newStablePtr (\sys entity -> body (System sys) (Entity entity))
+  status <- c_hook_add app handle moment (castStablePtrToPtr closure)
+  if status == 0
+    then atomicModifyIORef' hooks (\held -> (closure : held, ()))
+    else do
+      freeStablePtr closure
+      ioError (userError "could not add a hook: an unknown component, or more than 1024 hooks")
 
 -- | Adds a system that runs once each time its stage comes round, with a query to walk
 -- ('forEach') or look entities up in ('fetch') as it chooses.
@@ -1207,10 +1271,25 @@ dispatch system user = do
       withCStringLen (displayException err) $ \(chars, len) ->
         c_system_fail system chars (fromIntegral len)
 
+-- What the engine calls for every Haskell hook: `user` is the stable pointer to its function.
+foreign export ccall "mira_hs_hook" dispatchHook :: Ptr () -> Word64 -> Ptr () -> IO ()
+
+dispatchHook :: Ptr () -> Word64 -> Ptr () -> IO ()
+dispatchHook system entity user = do
+  run <- deRefStablePtr (castPtrToStablePtr user)
+  result <- try (run system entity)
+  case result of
+    Right () -> pure ()
+    Left (err :: SomeException) ->
+      withCStringLen (displayException err) $ \(chars, len) ->
+        c_system_fail system chars (fromIntegral len)
+
 foreign export ccall "mira_hs_unload" unload :: IO ()
 
 unload :: IO ()
-unload = atomicModifyIORef' systems ([],) >>= mapM_ freeStablePtr
+unload = do
+  atomicModifyIORef' systems ([],) >>= mapM_ freeStablePtr
+  atomicModifyIORef' hooks ([],) >>= mapM_ freeStablePtr
 
 -- | A vector of three floats.
 data V3 = V3 !Float !Float !Float
@@ -1540,6 +1619,32 @@ pointerOnGround (System system) height = allocaArray 3 $ \out -> do
       pure (Just (V3 x y z))
 
 foreign import ccall unsafe "mira_hs_pointer_on_ground" c_pointer_on_ground :: Ptr () -> CFloat -> Ptr CFloat -> IO Word8
+
+-- | Sets a component the engine registered, by its name (@mira.AnimationGraph@,
+-- @mira.Playing@), to JSON: the component as a scene file writes it. Takes effect when the
+-- system's work is applied. 'False' if no such component is registered or it is not JSON.
+setComponentValue :: System -> Entity -> String -> String -> IO Bool
+setComponentValue (System system) (Entity entity) component json =
+  GHC.Foreign.withCStringLen utf8 component $ \(c, clen) -> GHC.Foreign.withCStringLen utf8 json $ \(j, jlen) ->
+    (== 0) <$> c_component_set_value system entity c (fromIntegral clen) j (fromIntegral jlen)
+
+-- | An entity's component, by its name, as JSON, if it has it.
+componentValue :: System -> Entity -> String -> IO (Maybe String)
+componentValue (System system) (Entity entity) component =
+  GHC.Foreign.withCStringLen utf8 component $ \(c, clen) -> do
+    size <- c_component_get_value system entity c (fromIntegral clen) Foreign.nullPtr 0
+    if size < 0
+      then pure Nothing
+      else allocaArray (max 1 (fromIntegral size)) $ \out -> do
+        got <- c_component_get_value system entity c (fromIntegral clen) out (fromIntegral size)
+        if got < 0
+          then pure Nothing
+          else Just <$> GHC.Foreign.peekCStringLen utf8 (out, fromIntegral (min size got))
+
+foreign import ccall unsafe "mira_hs_component_set_value"
+  c_component_set_value :: Ptr () -> Word64 -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO CInt
+foreign import ccall unsafe "mira_hs_component_get_value"
+  c_component_get_value :: Ptr () -> Word64 -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO Int64
 
 -- | Where an axis is, from -1 to 1.
 actionValue :: System -> String -> IO Float

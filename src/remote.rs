@@ -30,22 +30,49 @@ use crate::{
     transform::despawn_recursive,
 };
 
+/// The longest request line taken; a client that sends more without a newline is dropped.
+const MAX_LINE: usize = 4 * 1024 * 1024;
+/// The most answers kept for a client that isn't reading them; past this it is dropped.
+const MAX_OUTGOING: usize = 64 * 1024 * 1024;
+/// The most frames one `input` command may play over.
+const MAX_INPUT_FRAMES: u32 = 36_000;
+
 struct Client {
     stream: TcpStream,
     unread: Vec<u8>,
+    /// Answers not yet taken by the client, sent as it reads without holding up the game.
+    outgoing: Vec<u8>,
+    /// Hung up, broke the protocol, or fell too far behind: dropped once what it is owed is
+    /// sent, if it is still reading.
+    gone: bool,
+    /// Frames since it went, so one that never reads what it is owed is let go in the end.
+    gone_for: u32,
     /// What this client last knew, if it asked to be told of changes.
     watching: Option<Known>,
 }
 
 /// The state a watching client has been told of, to tell it only what is new.
-struct Known {
+pub(crate) struct Known {
     failures: usize,
     paused: bool,
     signals: Vec<(String, Signal)>,
+    /// The number of the last log line looked at.
+    logged: Option<u64>,
+    /// Each plugin loaded, and how many times.
+    plugins: Vec<(String, u32)>,
+    /// Each script that has a problem, and what.
+    problems: Vec<(String, String)>,
+    /// The number of the last rename in a script that has finished.
+    renamed: u64,
 }
 
+/// The most log lines told in one go: past that, how many more there were.
+const MOST_LINES_TOLD: usize = 64;
+/// The most of a log line's text told, in bytes.
+const MOST_LINE_TOLD: usize = 16 * 1024;
+
 impl Known {
-    fn of(app: &App) -> Self {
+    pub(crate) fn of(app: &App) -> Self {
         let live = app.world.resource::<Live>();
         Self {
             failures: live.failures().len(),
@@ -60,11 +87,15 @@ impl Known {
                         .map(|node| (node.name, node.value))
                         .collect()
                 }),
+            logged: crate::logging::last_number(),
+            plugins: app.plugins_loaded().map(|(name, times)| (name.to_owned(), times)).collect(),
+            problems: app.script_problems().map(|(script, problem)| (script.display().to_string(), problem.to_owned())).collect(),
+            renamed: app.script_renames().last().map_or(0, |renamed| renamed.number),
         }
     }
 
     /// What has happened since this was last brought up to date, oldest first.
-    fn news(&mut self, app: &App) -> Vec<Value> {
+    pub(crate) fn news(&mut self, app: &App) -> Vec<Value> {
         let now = Self::of(app);
         let mut news = Vec::new();
         let event = |kind: &str, mut fields: Vec<(&'static str, Value)>| {
@@ -81,7 +112,13 @@ impl Known {
                 .iter()
                 .find(|(known, _)| known == name)
                 .map(|(_, v)| *v);
-            if before != Some(*value) {
+            // The same, whatever it is: a number that is no number (NaN) is not news again
+            // every frame.
+            let same = |a: Signal, b: Signal| match (a, b) {
+                (Signal::Number(a), Signal::Number(b)) => a == b || (a.is_nan() && b.is_nan()),
+                (a, b) => a == b,
+            };
+            if !before.is_some_and(|before| same(before, *value)) {
                 let value = match value {
                     Signal::Bool(b) => Value::Bool(*b),
                     Signal::Number(n) => Value::Float(*n),
@@ -90,6 +127,83 @@ impl Known {
                     "signal",
                     vec![("name", Value::Text(name.clone())), ("value", value)],
                 ));
+            }
+        }
+        // Warnings and errors logged since, as many as is reasonable at once.
+        let since = crate::logging::since(self.logged, now.logged, log::Level::Warn, MOST_LINES_TOLD);
+        for line in &since.lines {
+            // A line of any length is told up to a point.
+            let mut text = line.text.clone();
+            if text.len() > MOST_LINE_TOLD {
+                let mut end = MOST_LINE_TOLD;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text.push_str(" [cut short]");
+            }
+            news.push(event(
+                "log",
+                vec![
+                    ("level", Value::Text(line.level.as_str().to_ascii_lowercase())),
+                    ("from", Value::Text(line.from.clone())),
+                    ("text", Value::Text(text)),
+                    ("number", Value::Int(line.number as i64)),
+                ],
+            ));
+        }
+        // Those past the most told at once, and those (of any level) let go from the log
+        // before they could be read.
+        if since.more > 0 || since.lost > 0 {
+            news.push(event(
+                "log_skipped",
+                vec![("lines", Value::Int(since.more as i64)), ("lost", Value::Int(since.lost.min(i64::MAX as u64) as i64))],
+            ));
+        }
+        // Plugins loaded, loaded again (a script built anew, a library replaced) or let go.
+        for (name, times) in &now.plugins {
+            match self.plugins.iter().find(|(known, _)| known == name) {
+                None => news.push(event("plugin_loaded", vec![("name", Value::Text(name.clone()))])),
+                Some((_, before)) if before != times => news.push(event(
+                    "plugin_reloaded",
+                    vec![("name", Value::Text(name.clone())), ("times", Value::Int(i64::from(*times)))],
+                )),
+                Some(_) => {}
+            }
+        }
+        for (name, _) in self.plugins.iter().filter(|(known, _)| !now.plugins.iter().any(|(name, _)| name == known)) {
+            news.push(event("plugin_unloaded", vec![("name", Value::Text(name.clone()))]));
+        }
+        // Scripts that won't build or load, and those that do again.
+        for (script, problem) in &now.problems {
+            if !self.problems.iter().any(|known| known.0 == *script && known.1 == *problem) {
+                news.push(event(
+                    "script_problem",
+                    vec![("script", Value::Text(script.clone())), ("problem", Value::Text(problem.clone()))],
+                ));
+            }
+        }
+        for (script, _) in self.problems.iter().filter(|(known, _)| !now.problems.iter().any(|(script, _)| script == known)) {
+            news.push(event("script_fixed", vec![("script", Value::Text(script.clone()))]));
+        }
+        // Renames in scripts finished since: made, or why not; and how many were let go
+        // before they could be told (the game keeps the last few).
+        let oldest = app.script_renames().next().map_or(0, |renamed| renamed.number);
+        if oldest > self.renamed + 1 {
+            news.push(event("script_renames_skipped", vec![("renames", Value::Int((oldest - self.renamed - 1).min(i64::MAX as u64) as i64))]));
+        }
+        for renamed in app.script_renames().filter(|renamed| renamed.number > self.renamed) {
+            let mut fields = vec![
+                ("script", Value::Text(renamed.script.display().to_string())),
+                ("id", Value::Text(renamed.id.clone())),
+                ("to", Value::Text(renamed.to.clone())),
+            ];
+            match &renamed.problem {
+                None => news.push(event("script_renamed", fields)),
+                Some(problem) => {
+                    fields.push(("problem", Value::Text(problem.clone())));
+                    news.push(event("script_rename_refused", fields));
+                }
             }
         }
         if now.paused != self.paused {
@@ -130,6 +244,13 @@ pub struct DebugServer {
 impl DebugServer {
     fn bind(address: &str) -> std::io::Result<Self> {
         let listener = TcpListener::bind(address)?;
+        let bound = listener.local_addr()?;
+        if !bound.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("debuggers are answered on this machine only (a loopback address), not on {bound}"),
+            ));
+        }
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
@@ -146,25 +267,36 @@ impl DebugServer {
                 self.clients.push(Client {
                     stream,
                     unread: Vec::new(),
+                    outgoing: Vec::new(),
+                    gone: false,
+                    gone_for: 0,
                     watching: None,
                 });
             }
         }
         let mut requests = Vec::new();
-        let mut gone = Vec::new();
         for (index, client) in self.clients.iter_mut().enumerate() {
+            if client.gone {
+                continue;
+            }
             let mut chunk = [0u8; 4096];
             loop {
                 match client.stream.read(&mut chunk) {
                     Ok(0) => {
-                        gone.push(index);
+                        client.gone = true;
                         break;
                     }
-                    Ok(count) => client.unread.extend_from_slice(&chunk[..count]),
+                    Ok(count) => {
+                        client.unread.extend_from_slice(&chunk[..count]);
+                        if client.unread.len() > MAX_LINE + 4096 {
+                            break;
+                        }
+                    }
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                     Err(err) if err.kind() == ErrorKind::Interrupted => {}
                     Err(_) => {
-                        gone.push(index);
+                        client.gone = true;
+                        client.outgoing.clear();
                         break;
                     }
                 }
@@ -172,17 +304,25 @@ impl DebugServer {
             while let Some(end) = client.unread.iter().position(|&byte| byte == b'\n') {
                 let line: Vec<u8> = client.unread.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line).trim().to_owned();
-                if !line.is_empty() {
-                    requests.push((index, line));
+                if line.is_empty() {
+                    continue;
                 }
+                // Every request is a JSON object. Anything else (an HTTP request a web page
+                // has been made to send here, say) ends the connection before any line after
+                // it, such as a request's body, is carried out.
+                if !line.starts_with('{') {
+                    client.outgoing.extend_from_slice(b"{\"error\": \"a request is a JSON object on one line\"}\n");
+                    client.gone = true;
+                    break;
+                }
+                requests.push((index, line));
             }
-        }
-        // A client that has hung up is dropped once its last requests are answered.
-        for index in gone {
-            self.clients[index].unread.clear();
-            let _ = self.clients[index]
-                .stream
-                .shutdown(std::net::Shutdown::Read);
+            if client.gone {
+                client.unread.clear();
+            } else if client.unread.len() > MAX_LINE {
+                client.gone = true;
+                client.unread.clear();
+            }
         }
         requests
     }
@@ -191,26 +331,46 @@ impl DebugServer {
         let Some(client) = self.clients.get_mut(client) else {
             return;
         };
-        let mut bytes = line.as_bytes().to_vec();
-        bytes.push(b'\n');
-        let mut sent = 0;
-        let mut waited = 0;
-        while sent < bytes.len() {
-            match client.stream.write(&bytes[sent..]) {
-                Ok(count) => sent += count,
-                // The other end is slow to read: give it a moment, not the whole game.
-                Err(err) if err.kind() == ErrorKind::WouldBlock && waited < 200 => {
-                    waited += 1;
-                    std::thread::sleep(Duration::from_millis(1));
+        client.outgoing.extend_from_slice(line.as_bytes());
+        client.outgoing.push(b'\n');
+        if client.outgoing.len() > MAX_OUTGOING {
+            // It isn't reading what it asked for; the game won't keep it all.
+            client.outgoing.clear();
+            client.gone = true;
+        }
+    }
+
+    /// Sends each client what it can take now, never waiting for one that is slow to read.
+    fn flush(&mut self) {
+        for client in &mut self.clients {
+            while !client.outgoing.is_empty() {
+                match client.stream.write(&client.outgoing) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        client.outgoing.drain(..count);
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        client.outgoing.clear();
+                        client.gone = true;
+                    }
                 }
-                Err(err) if err.kind() == ErrorKind::Interrupted => {}
-                Err(_) => break,
             }
         }
     }
 
     fn drop_closed(&mut self) {
-        self.clients.retain(|client| {
+        self.flush();
+        self.clients.retain_mut(|client| {
+            if client.gone {
+                client.gone_for += 1;
+                if client.outgoing.is_empty() || client.gone_for > 600 {
+                    let _ = client.stream.shutdown(std::net::Shutdown::Both);
+                }
+                // What it is owed goes first, if it is still taking it.
+                return !client.outgoing.is_empty() && client.gone_for <= 600;
+            }
             let mut probe = [0u8; 1];
             !matches!(client.stream.peek(&mut probe), Ok(0))
         });
@@ -374,8 +534,8 @@ pub fn schema_value(schema: &Schema) -> Value {
 }
 
 /// The scene in words: where the camera is, and what there is, nearest first, with where on
-/// the screen each thing appears. For when a picture is more than is needed, or there is no
-/// window to take one of.
+/// the screen each thing appears, how big each thing drawn is, and what hides it. For when a
+/// picture is more than is needed, or there is no window to take one of.
 fn describe(app: &mut App, limit: usize) -> String {
     use crate::{
         render::{Camera, Mesh, Mesh3d},
@@ -429,17 +589,72 @@ fn describe(app: &mut App, limit: usize) -> String {
         }
     };
 
-    // Each placed entity: where it is, where it shows, and what it is made of.
-    let placed: Vec<(Entity, glam::Vec3)> = app
-        .world
-        .query::<(Entity, &GlobalTransform)>()
+    // Each placed entity: where it is, and, for one drawn, the box it fills in the world.
+    let placed: Vec<(Entity, glam::Vec3, Option<Box3>)> = {
+        let found: Vec<(Entity, glam::Mat4, Option<crate::assets::Handle<Mesh>>)> =
+            app.world.query::<(Entity, &GlobalTransform, Option<&Mesh3d>)>().iter().map(|(entity, at, mesh)| (entity, at.0, mesh.map(|mesh| mesh.0))).collect();
+        let meshes = app.world.get_resource::<crate::assets::Assets<Mesh>>();
+        let mut bounds: std::collections::HashMap<crate::assets::Handle<Mesh>, Option<Box3>> = Default::default();
+        found
+            .into_iter()
+            .map(|(entity, at, mesh)| {
+                let local = mesh.and_then(|mesh| *bounds.entry(mesh).or_insert_with(|| meshes.and_then(|meshes| meshes.get(mesh)).and_then(mesh_bounds)));
+                (entity, at.w_axis.truncate(), local.and_then(|local| world_box(local, &at)))
+            })
+            .collect()
+    };
+    // What hides what: a drawn thing on screen is hidden behind another drawn thing whose box
+    // the lines from the camera to its middle and to (near) each of its corners all go into
+    // before they come to its own box: in front of all of it, not of its middle only (a cup on
+    // a table hides none of the table), and not one that only overlaps it. Of those, the
+    // nearest. A box the camera is in (a room, a sky) hides nothing. Worked out only so far:
+    // past a bound of work, the rest are not looked at, and that is said.
+    let boxes: Vec<(Entity, glam::Vec3, glam::Vec3)> = placed
         .iter()
-        .map(|(entity, at)| (entity, at.translation()))
+        .filter_map(|(entity, _, bounds)| bounds.map(|(low, high)| (*entity, low, high)))
+        .filter(|(_, low, high)| eye.is_none_or(|eye| !(eye.cmpge(*low).all() && eye.cmple(*high).all())))
         .collect();
-    let mut lines: Vec<(bool, f32, String)> = Vec::new();
+    let mut work_left = MOST_HIDING_WORK;
+    let mut hidden_by = |entity: Entity, (low, high): Box3| -> Option<Entity> {
+        let eye = eye?;
+        let middle = (low + high) / 2.0;
+        // Its middle, and its corners drawn a little in (so that a line grazing an edge
+        // isn't taken for one into it).
+        let corners = (0..8).map(|i| glam::Vec3::new(if i & 1 == 0 { low.x } else { high.x }, if i & 2 == 0 { low.y } else { high.y }, if i & 4 == 0 { low.z } else { high.z }));
+        let points: Vec<glam::Vec3> = std::iter::once(middle).chain(corners.map(|corner| middle.lerp(corner, 0.9))).collect();
+        let rays: Vec<(glam::Vec3, f32)> = points
+            .iter()
+            .map(|point| (*point - eye).normalize_or_zero())
+            .filter(|toward| *toward != glam::Vec3::ZERO)
+            .map(|toward| (toward, ray_into_box(eye, toward, low, high).unwrap_or(0.0)))
+            .collect();
+        if rays.is_empty() {
+            return None;
+        }
+        let mut nearest: Option<(Entity, f32)> = None;
+        for (other, other_low, other_high) in boxes.iter().filter(|(other, ..)| *other != entity) {
+            if work_left == 0 {
+                return None;
+            }
+            work_left -= 1;
+            // Into it before its own box, on every line.
+            let entered: Option<f32> = rays.iter().try_fold(f32::INFINITY, |first, (toward, own)| {
+                let at = ray_into_box(eye, *toward, *other_low, *other_high).filter(|at| *at < *own - 1e-4)?;
+                Some(first.min(at))
+            });
+            if let Some(at) = entered {
+                if nearest.is_none_or(|(_, was)| at < was) {
+                    nearest = Some((*other, at));
+                }
+            }
+        }
+        nearest.map(|(other, _)| other)
+    };
+    let mut lines: Vec<(u8, f32, String)> = Vec::new();
+    let mut hidden_count = 0;
     let registry = app.world.resource::<TypeRegistry>();
     let server = app.world.get_resource::<crate::asset_server::AssetServer>();
-    for (entity, position) in placed {
+    for (entity, position, bounds) in placed {
         if camera
             .as_ref()
             .is_some_and(|(camera, ..)| *camera == entity)
@@ -484,8 +699,26 @@ fn describe(app: &mut App, limit: usize) -> String {
             }
             None => (false, "not drawn".to_owned()),
         };
+        // Drawn and on screen, but behind something else drawn: said so, and told after those
+        // that can be seen.
+        let hidden = match (seen, bounds) {
+            (true, Some(bounds)) => hidden_by(entity, bounds),
+            _ => None,
+        };
+        let place = match hidden {
+            Some(other) => {
+                hidden_count += 1;
+                format!("{place}, hidden behind #{}", other.to_bits())
+            }
+            None => place,
+        };
+        let size = bounds.map_or(String::new(), |(low, high)| {
+            let size = high - low;
+            format!(", size {:.1}×{:.1}×{:.1}", size.x, size.y, size.z)
+        });
+        // What it is made of: what is worked out from that (where it is in the world) is not.
         let mut made_of: Vec<String> = registry
-            .iter()
+            .saved()
             .filter(|component| (component.get)(&app.world, entity).is_some())
             .map(|component| component.name.trim_start_matches("mira.").to_owned())
             .filter(|name| name != "Transform")
@@ -498,11 +731,17 @@ fn describe(app: &mut App, limit: usize) -> String {
         {
             *slot = format!("Mesh3d {mesh}");
         }
+        // Seen first, then hidden on screen, then the rest.
+        let rank = match (seen, hidden) {
+            (true, None) => 0,
+            (true, Some(_)) => 1,
+            (false, _) => 2,
+        };
         lines.push((
-            seen,
+            rank,
             distance,
             format!(
-                "#{} at ({:.1}, {:.1}, {:.1}), {distance:.1} away, {place}: {}",
+                "#{} at ({:.1}, {:.1}, {:.1}){size}, {distance:.1} away, {place}: {}",
                 entity.to_bits(),
                 position.x,
                 position.y,
@@ -515,10 +754,21 @@ fn describe(app: &mut App, limit: usize) -> String {
             ),
         ));
     }
-    // What can be seen first, then nearest first.
-    lines.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
-    let (total, on_screen) = (lines.len(), lines.iter().filter(|line| line.0).count());
-    let _ = writeln!(out, "{total} placed entities, {on_screen} on screen");
+    // What can be seen first, then what is hidden on screen, then the rest; nearest first.
+    let on_screen = lines.iter().filter(|line| line.0 < 2).count();
+    lines.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let total = lines.len();
+    match hidden_count {
+        0 => {
+            let _ = writeln!(out, "{total} placed entities, {on_screen} on screen");
+        }
+        hidden => {
+            let _ = writeln!(out, "{total} placed entities, {on_screen} on screen, {hidden} of them hidden behind others");
+        }
+    }
+    if work_left == 0 {
+        let _ = writeln!(out, "(what hides what was worked out only so far: there are too many things drawn)");
+    }
     for (_, _, line) in lines.iter().take(limit) {
         let _ = writeln!(out, "{line}");
     }
@@ -530,6 +780,51 @@ fn describe(app: &mut App, limit: usize) -> String {
         );
     }
     out
+}
+
+/// The most boxes looked at, all told, in working out what hides what in one `describe`.
+const MOST_HIDING_WORK: usize = 200_000;
+
+/// A box lined up with the axes: its lowest corner and its highest.
+type Box3 = (glam::Vec3, glam::Vec3);
+
+/// The box a mesh fills in its own space, if it has any points that are numbers.
+fn mesh_bounds(mesh: &crate::render::Mesh) -> Option<Box3> {
+    let mut points = mesh.vertices.iter().map(|vertex| glam::Vec3::from(vertex.position)).filter(|point| point.is_finite());
+    let first = points.next()?;
+    Some(points.fold((first, first), |(low, high), point| (low.min(point), high.max(point))))
+}
+
+/// The box (lined up with the world) that a box in an entity's own space fills, placed by
+/// `at`; none where that is no number.
+fn world_box((low, high): Box3, at: &glam::Mat4) -> Option<Box3> {
+    let corners = (0..8).map(|i| glam::Vec3::new(if i & 1 == 0 { low.x } else { high.x }, if i & 2 == 0 { low.y } else { high.y }, if i & 4 == 0 { low.z } else { high.z }));
+    let mut placed = corners.map(|corner| at.transform_point3(corner));
+    let first = placed.next()?;
+    let (low, high) = placed.fold((first, first), |(low, high), point| (low.min(point), high.max(point)));
+    (low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
+/// How far along a ray from `from` going `toward` (of length one) it first enters a box, if
+/// it does ahead of `from`.
+fn ray_into_box(from: glam::Vec3, toward: glam::Vec3, low: glam::Vec3, high: glam::Vec3) -> Option<f32> {
+    let (mut near, mut far) = (0.0_f32, f32::INFINITY);
+    for axis in 0..3 {
+        let (start, way) = (from[axis], toward[axis]);
+        if way.abs() < 1e-9 {
+            if start < low[axis] || start > high[axis] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((low[axis] - start) / way, (high[axis] - start) / way);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+        if near > far {
+            return None;
+        }
+    }
+    Some(near)
 }
 
 /// Plays a key or button going down, coming up, or both a few frames apart.
@@ -644,7 +939,7 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 .field("frames")
                 .and_then(Value::as_f64)
                 .unwrap_or(1.0)
-                .max(1.0) as u32;
+                .clamp(1.0, f64::from(MAX_INPUT_FRAMES)) as u32;
             let action = match request.field("action") {
                 Some(Value::Text(action)) => action.as_str(),
                 None => "tap",
@@ -722,9 +1017,15 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 injected.swipe(from, to, frames);
                 played += 1;
             }
+            // A second finger beside it, over the same frames: the two pinch and twist.
+            if let Some(from) = pair("touch2")? {
+                let to = pair("touch2_to")?.unwrap_or(from);
+                injected.swipe_finger(1, from, to, frames);
+                played += 1;
+            }
             if played == 0 {
                 return Err(
-                    "give a `key`, a `mouse_button`, `mouse_motion`, `mouse_position`, `mouse_scroll`, `text`, `touch`, a `pad_button` or a `pad_axis`"
+                    "give a `key`, a `mouse_button`, `mouse_motion`, `mouse_position`, `mouse_scroll`, `text`, `touch` (and `touch2`), a `pad_button` or a `pad_axis`"
                         .to_owned(),
                 );
             }
@@ -742,6 +1043,9 @@ fn handle(app: &mut App, request: &Value) -> Answer {
         }
         "time_scale" => {
             let scale = number(request, "scale")? as f32;
+            if !scale.is_finite() {
+                return Err("`scale` must be a finite number".to_owned());
+            }
             app.world
                 .get_resource_mut::<Time>()
                 .ok_or("this app keeps no time")?
@@ -1034,6 +1338,36 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             // The frame after this request is the one saved.
             Ok(map([("path", Value::Text(path.to_owned()))]))
         }
+        "screenshot_from" => {
+            // A picture from anywhere, with a camera of its own: the window's view stays.
+            let path = text(request, "path")?.to_owned();
+            let point = |key: &str| -> Result<glam::Vec3, String> {
+                match request.field(key) {
+                    Some(Value::List(xyz)) if xyz.len() == 3 => {
+                        let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or(format!("`{key}` is three numbers"));
+                        Ok(glam::Vec3::new(n(0)?, n(1)?, n(2)?))
+                    }
+                    _ => Err(format!("this command needs `{key}`, three numbers")),
+                }
+            };
+            let (from, at) = (point("from")?, point("at")?);
+            let size = |key: &str, default: u32| request.field(key).and_then(Value::as_f64).map_or(default, |n| n.clamp(16.0, 8192.0) as u32);
+            app.shoot_from(path.clone(), from, at, (size("width", 1280), size("height", 720)))?;
+            Ok(map([("path", Value::Text(path))]))
+        }
+        "changes" => {
+            // What changed since a mark (or, with none, a mark for how things are now).
+            let since = match request.field("since") {
+                None | Some(Value::Null) => None,
+                Some(mark) => Some(mark.as_f64().filter(|mark| *mark >= 0.0 && mark.fract() == 0.0).ok_or("`since` is a mark, as a `changes` answer gave")? as u64),
+            };
+            let limit = match request.field("limit") {
+                None | Some(Value::Null) => None,
+                Some(limit) => Some(limit.as_f64().filter(|limit| *limit >= 0.0).ok_or("`limit` is how many changes, at most")? as usize),
+            };
+            let values = !matches!(request.field("values"), Some(Value::Bool(false)));
+            crate::changes::changes(app, since, limit, values)
+        }
         "entities" => {
             // Entities by what they have, optionally only those with one component.
             let with = match request.field("with") {
@@ -1167,14 +1501,108 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                         .ok_or_else(|| format!("there is no resource `{name}`"))?;
                     (resource.get)(&app.world).ok_or_else(|| format!("the world has no `{name}`"))
                 }
-                Some(value) => with_registry(app, |world, registry| {
-                    let resource = registry
-                        .resource(name)
-                        .ok_or_else(|| format!("there is no resource `{name}`"))?;
-                    (resource.insert)(world, value).map_err(|err| err.to_string())?;
-                    Ok(Value::Bool(true))
-                }),
+                Some(new) => {
+                    // With `path`, only that part of it (`gravity`, `color.0`), the rest as it is.
+                    let path = request.field("path").and_then(|path| match path {
+                        Value::Text(path) => Some(path.as_str()),
+                        _ => None,
+                    });
+                    with_registry(app, |world, registry| {
+                        let resource = registry
+                            .resource(name)
+                            .ok_or_else(|| format!("there is no resource `{name}`"))?;
+                        let value = match path {
+                            None | Some("") => new.clone(),
+                            Some(path) => {
+                                let mut value = (resource.get)(world).ok_or_else(|| format!("the world has no `{name}`"))?;
+                                if !value.set_path(path, new.clone()) {
+                                    return Err(format!("`{name}` has no `{path}`"));
+                                }
+                                value
+                            }
+                        };
+                        (resource.insert)(world, &value).map_err(|err| err.to_string())?;
+                        Ok(Value::Bool(true))
+                    })
+                }
             }
+        }
+        "scripts" => {
+            // The game's scripts, as the engine keeps them built, and the plugins loaded.
+            let scripts = app
+                .scripts()
+                .map(|(source, problem, building)| {
+                    map([
+                        ("script", Value::Text(source.display().to_string())),
+                        ("builds", Value::Bool(problem.is_none())),
+                        ("building", Value::Bool(building)),
+                        ("problem", problem.map_or(Value::Null, |said| Value::Text(said.to_owned()))),
+                    ])
+                })
+                .collect();
+            let plugins = app
+                .native_plugins()
+                .loaded()
+                .map(|(name, generation)| map([("plugin", Value::Text(name.to_owned())), ("loads", Value::Int(i64::from(generation)))]))
+                .collect();
+            Ok(map([("scripts", Value::List(scripts)), ("plugins", Value::List(plugins))]))
+        }
+        "script_read" => {
+            // A script's text, by its file's name or its plugin's.
+            let (source, text) = app.script_text(text(request, "script")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("text", Value::Text(text))]))
+        }
+        "script_write" => {
+            // A script written, or a new one made, and built again on the next frame.
+            let name = text(request, "script")?.to_owned();
+            let (source, new) = app.write_script(&name, text(request, "text")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("new", Value::Bool(new))]))
+        }
+        "script_rename" => {
+            // A definition renamed in a Meadow script where it is meant, beside the game: told
+            // of as `script_renamed` (or `script_rename_refused`) when it is done.
+            let name = text(request, "script")?.to_owned();
+            let source = app.rename_in_script(&name, text(request, "id")?, text(request, "to")?)?;
+            Ok(map([("script", Value::Text(source.display().to_string())), ("renaming", Value::Bool(true))]))
+        }
+        "spawn_prefab" => {
+            // An instance of a prefab, at a place: built from the prefab's file the next frame.
+            let name = text(request, "prefab")?.to_owned();
+            let at = match request.field("at") {
+                Some(Value::List(xyz)) if xyz.len() == 3 => {
+                    let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or("`at` is three numbers");
+                    glam::Vec3::new(n(0)?, n(1)?, n(2)?)
+                }
+                None => glam::Vec3::ZERO,
+                Some(_) => return Err("`at` is three numbers".to_owned()),
+            };
+            if !app.world.contains_resource::<crate::prefab::Prefabs>() {
+                return Err("this game has no prefabs (no PrefabPlugin)".to_owned());
+            }
+            let entity = app
+                .world
+                .spawn((crate::transform::Transform::from_translation(at), crate::prefab::PrefabInstance::new(name)));
+            Ok(Value::Int(entity.to_bits() as i64))
+        }
+        "save_prefab" => {
+            // An entity and what is under it, saved as a prefab to place again.
+            let root = entity(app, request)?;
+            let name = text(request, "name")?.to_owned();
+            let replace = matches!(request.field("replace"), Some(Value::Bool(true)));
+            let (prefab, entities) = crate::prefab::save_prefab(&mut app.world, root, &name, replace)?;
+            Ok(map([("prefab", Value::Text(prefab)), ("entities", Value::Int(entities as i64))]))
+        }
+        "load_scene" => {
+            // A scene file's entities put into the world, beside what is there.
+            let path = text(request, "path")?;
+            let scene = Scene::load(path).map_err(|err| format!("{err:#}"))?;
+            with_registry(app, |world, registry| {
+                let spawned = scene.spawn(world, registry);
+                Ok(map([
+                    ("entities", Value::List(spawned.entities.iter().map(|entity| Value::Int(entity.to_bits() as i64)).collect())),
+                    ("left_out", Value::List(spawned.skipped.into_iter().map(Value::Text).collect())),
+                ]))
+            })
         }
         "save_scene" => {
             let path = text(request, "path")?;
@@ -1448,6 +1876,19 @@ impl Approvals {
     }
 }
 
+/// The commands the protocol understands, by name: for offering them as one is typed (the
+/// engine app's command line).
+pub const COMMANDS: &[&str] = &[
+    "status", "quit", "pause", "resume", "step", "run_until",
+    "input", "window", "time_scale", "record", "history", "rewind", "failures", "systems",
+    "passes", "assets", "types", "schema", "profile", "unregistered", "describe", "screenshot",
+    "screenshot_from", "changes", "entities", "get", "set", "remove", "spawn", "despawn",
+    "resource", "scripts", "script_read", "script_write", "script_rename", "spawn_prefab",
+    "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
+    "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
+    "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
+];
+
 /// Answers one line of the protocol with one line.
 pub fn respond(app: &mut App, line: &str) -> String {
     let (id, answer) = match json::parse(line) {
@@ -1564,6 +2005,26 @@ mod tests {
         app.add_signal("warm", |frames: Res<Frames>| frames.0 >= 2)
             .add_systems(Stage::Update, |mut frames: ResMut<Frames>| frames.0 += 1);
         app
+    }
+
+    /// The commands offered by name are exactly those the protocol answers: the arms of the
+    /// match in `handle` (read from this file, so that none has to be run to see it), each
+    /// offered once.
+    #[test]
+    fn the_commands_offered_are_the_ones_there_are() {
+        let source = include_str!("remote.rs");
+        let start = source.find("fn handle(app: &mut App, request: &Value) -> Answer {").expect("the function that runs commands");
+        let end = start + source[start..].find("other => Err(format!(\"there is no command").expect("its last arm");
+        let mut arms: Vec<&str> = source[start..end]
+            .lines()
+            .filter(|line| line.starts_with("        \"") && line.contains("=>"))
+            .flat_map(|line| line.split("=>").next().unwrap_or_default().split('|'))
+            .map(|name| name.trim().trim_matches('"'))
+            .collect();
+        arms.sort_unstable();
+        let mut offered = COMMANDS.to_vec();
+        offered.sort_unstable();
+        assert_eq!(offered, arms, "what is offered and what is answered differ");
     }
 
     /// Sends a request written with single quotes for double, and returns what `ok` holds.
@@ -1690,6 +2151,131 @@ mod tests {
         );
         let answer = json::parse(&respond(&mut app, r#"{"id": 12, "cmd": "status"}"#)).unwrap();
         assert_eq!(answer.field("id"), Some(&Value::Int(12)));
+    }
+
+    /// What changed since a mark: entities spawned and despawned, components added, removed
+    /// and changed (with what each is now), resources changed; each told once, from the mark
+    /// asked about, with only so many at a time and a mark too old to be kept refused.
+    #[test]
+    fn what_changed_since_a_mark_is_told() {
+        let mut app = app();
+        let still = app.world.spawn(Transform::from_xyz(0.0, 0.0, 0.0));
+        let moved = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+        let gone = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
+        app.world.insert_resource(crate::render::Fog::default());
+        app.update();
+        let first = ask(&mut app, "{'cmd': 'changes'}");
+        let mark = first.field("mark").and_then(Value::as_f64).unwrap();
+        assert!(first.field("entities").and_then(Value::as_f64).unwrap() >= 3.0);
+        // Nothing done: nothing told.
+        let quiet = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}"));
+        for list in ["spawned", "despawned", "added", "removed", "changed"] {
+            assert_eq!(quiet.field(list), Some(&Value::List(Vec::new())), "{list}: {quiet:?}");
+        }
+        // Followed on from the mark that answer gave (the one asked from gave way to it).
+        let mark = quiet.field("mark").and_then(Value::as_f64).unwrap();
+        app.world.get_mut::<Transform>(moved).unwrap().translation.y = 5.0;
+        app.world.despawn(gone);
+        let new = app.world.spawn(Transform::from_xyz(9.0, 0.0, 0.0));
+        app.world.insert(still, RigidBody::kinematic());
+        let density = app.world.resource::<crate::render::Fog>().density;
+        app.world.resource_mut::<crate::render::Fog>().density = density + 0.125;
+        let told = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}"));
+        let has = |list: &str, entity: Entity, component: Option<&str>| match told.field(list) {
+            Some(Value::List(items)) => items.iter().any(|item| {
+                item.field("entity") == Some(&Value::Int(entity.to_bits() as i64)) && component.is_none_or(|name| item.field("component") == Some(&Value::Text(name.to_owned())))
+            }),
+            _ => false,
+        };
+        assert!(has("changed", moved, Some("mira.Transform")), "{told:?}");
+        let value = match told.field("changed") {
+            Some(Value::List(items)) => items.iter().find(|item| item.field("entity") == Some(&Value::Int(moved.to_bits() as i64))).and_then(|item| item.get_path("value.translation.1")).and_then(Value::as_f64),
+            _ => None,
+        };
+        assert_eq!(value, Some(5.0), "with what it is now");
+        assert!(has("spawned", new, None));
+        assert!(has("added", still, Some("mira.RigidBody")));
+        assert!(!has("changed", still, Some("mira.Transform")), "what didn't change isn't told");
+        assert!(matches!(told.field("despawned"), Some(Value::List(gone_list)) if gone_list.contains(&Value::Int(gone.to_bits() as i64))));
+        assert!(matches!(told.field("resources"), Some(Value::List(resources)) if resources.iter().any(|resource| resource.field("name") == Some(&Value::Text("mira.Fog".into())))));
+        // From the new mark, none of that again; the mark asked from gave way to it.
+        let next = told.field("mark").and_then(Value::as_f64).unwrap();
+        assert!(refused(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}")).contains("no mark"));
+        let after = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {next}, 'values': false, 'limit': null}}"));
+        assert_eq!(after.field("changed"), Some(&Value::List(Vec::new())));
+        // Only so many told at once, with how many more.
+        let base = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        for at in 0..4 {
+            app.world.spawn(Transform::from_xyz(at as f32, 1.0, 0.0));
+        }
+        let some = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {base}, 'limit': 1}}"));
+        assert_eq!(some.field("more"), Some(&Value::Int(3)), "{some:?}");
+        // One asker following the game, however often, holds one mark: another's stays.
+        let theirs = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        let mut mine = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        for _ in 0..3 * crate::changes::MOST_MARKS {
+            mine = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mine}}}")).field("mark").and_then(Value::as_f64).unwrap();
+        }
+        ask(&mut app, &format!("{{'cmd': 'changes', 'since': {theirs}}}"));
+        // Marks past the last kept are gone.
+        for _ in 0..crate::changes::MOST_MARKS {
+            ask(&mut app, "{'cmd': 'changes'}");
+        }
+        assert!(refused(&mut app, &format!("{{'cmd': 'changes', 'since': {mine}}}")).contains("no mark"));
+        assert!(refused(&mut app, "{'cmd': 'changes', 'since': -1}").contains("mark"));
+        assert!(refused(&mut app, "{'cmd': 'changes', 'limit': 'many'}").contains("limit"));
+    }
+
+    /// An entity that only loses (or gains) what can be told of it is not despawned (or
+    /// spawned); a resource taken away is told of.
+    #[test]
+    fn what_is_told_of_an_entity_alive_throughout_and_a_resource_taken_away() {
+        let mut app = app();
+        let bare = app.world.spawn(RigidBody::kinematic());
+        let empty = app.world.spawn_empty();
+        app.world.insert_resource(crate::render::Fog::default());
+        let mark = ask(&mut app, "{'cmd': 'changes'}").field("mark").and_then(Value::as_f64).unwrap();
+        app.world.remove::<RigidBody>(bare);
+        app.world.insert(empty, RigidBody::kinematic());
+        app.world.remove_resource::<crate::render::Fog>();
+        let told = ask(&mut app, &format!("{{'cmd': 'changes', 'since': {mark}}}"));
+        let id = |e: Entity| Value::Int(e.to_bits() as i64);
+        let list = |name: &str| match told.field(name) {
+            Some(Value::List(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        assert!(!list("despawned").contains(&id(bare)), "still alive: {told:?}");
+        assert!(list("removed").iter().any(|item| item.field("entity") == Some(&id(bare))), "{told:?}");
+        assert!(!list("spawned").iter().any(|item| item.field("entity") == Some(&id(empty))), "it was there before: {told:?}");
+        assert!(list("added").iter().any(|item| item.field("entity") == Some(&id(empty))), "{told:?}");
+        assert!(list("resources").iter().any(|item| item.field("name") == Some(&Value::Text("mira.Fog".into())) && item.field("removed") == Some(&Value::Bool(true))), "{told:?}");
+    }
+
+    /// Two fingers played in at once pinch, and are bound as any finger is.
+    #[test]
+    fn two_fingers_are_played_in_from_outside_and_pinch() {
+        use crate::actions::{Actions, Binding};
+        let mut app = app();
+        app.add_plugins(crate::input::InputPlugin);
+        app.world.resource_mut::<Actions>().bind_axis("zoom", Binding::named("PinchIn").unwrap(), Binding::named("PinchOut").unwrap());
+        ask(&mut app, "{'cmd': 'input', 'touch': [300, 500], 'touch_to': [200, 500], 'touch2': [400, 500], 'touch2_to': [500, 500], 'frames': 4}");
+        let mut zoom = Vec::new();
+        for _ in 0..6 {
+            app.update();
+            zoom.push(app.world.resource::<Actions>().value("zoom"));
+        }
+        assert!(zoom.contains(&1.0) && !zoom.contains(&-1.0), "{zoom:?}");
+        assert_eq!(*zoom.last().unwrap(), 0.0, "lifted: still");
+        assert!(refused(&mut app, "{'cmd': 'input', 'touch2': [1]}").contains("two numbers"));
+        // Over a single frame, as `frames` is unless it is said: the pinch is seen, not lost
+        // with the fingers' lifting.
+        ask(&mut app, "{'cmd': 'input', 'touch': [300, 500], 'touch_to': [200, 500], 'touch2': [400, 500], 'touch2_to': [500, 500]}");
+        let mut zoom = Vec::new();
+        for _ in 0..4 {
+            app.update();
+            zoom.push(app.world.resource::<Actions>().value("zoom"));
+        }
+        assert!(zoom.contains(&1.0), "{zoom:?}");
     }
 
     #[test]
@@ -1934,6 +2520,348 @@ mod tests {
         assert_eq!(signals_text(&Value::Null), "");
     }
 
+    /// A picture from a viewpoint is refused, saying why, by a game that draws nothing, or
+    /// asked for from nowhere in particular.
+    #[test]
+    fn a_picture_from_a_viewpoint_says_why_it_cant_be() {
+        let mut app = app();
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5, 5], 'at': [0, 0, 0]}").contains("draws nothing"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'from': [0, 5], 'at': [0, 0, 0]}").contains("three numbers"));
+        assert!(refused(&mut app, "{'cmd': 'screenshot_from', 'path': 'x.png', 'at': [0, 0, 0]}").contains("`from`"));
+    }
+
+    /// A signal that is no number (NaN) is told of once, not again every frame.
+    #[test]
+    fn a_signal_that_is_no_number_is_news_once() {
+        let mut app = app();
+        app.world.resource_mut::<Signals>().set("speed", f64::NAN);
+        app.update();
+        let mut known = Known::of(&app);
+        // News of the speed only: the test's game has signals of its own.
+        let mut news = move |app: &App| known.news(app).into_iter().filter(|event| event.field("name") == Some(&Value::Text("speed".to_owned()))).count();
+        app.world.resource_mut::<Signals>().set("speed", 1.0);
+        app.update();
+        assert_eq!(news(&app), 1, "a change is news");
+        app.world.resource_mut::<Signals>().set("speed", f64::NAN);
+        app.update();
+        assert_eq!(news(&app), 1, "and back");
+        app.update();
+        assert_eq!(news(&app), 0, "the same NaN is no news");
+        app.update();
+        assert_eq!(news(&app), 0);
+    }
+
+    /// An agent reads and writes the game's scripts by name, and only those: a new one is
+    /// made in the scripts' folder, and a name reaching elsewhere is refused.
+    #[test]
+    fn scripts_are_read_and_written_by_name() {
+        let mut app = app();
+        let folder = std::env::temp_dir().join(format!("mira-remote-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_scripts(&folder).unwrap();
+        let written = ask(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw', 'text': 'use Mira as M'}");
+        assert_eq!(written.field("new"), Some(&Value::Bool(true)));
+        let read = ask(&mut app, "{'cmd': 'script_read', 'script': 'chase'}");
+        assert_eq!(read.field("text"), Some(&Value::Text("use Mira as M".to_owned())));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': '../Chase.mw', 'text': 'x'}").contains(".mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw'}").contains("`text`"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A watcher that falls behind the renames the game keeps is told how many it missed,
+    /// then those still kept, each once.
+    #[test]
+    fn renames_let_go_before_they_are_told_are_counted() {
+        let mut app = app();
+        let mut known = Known::of(&app);
+        let script = std::path::Path::new("Shapes.mw");
+        for at in 0..40 {
+            app.tell_renamed(script, "value:area", &format!("a{at}"), None);
+        }
+        let news = known.news(&app);
+        let kinds: Vec<&Value> = news.iter().filter_map(|event| event.field("event")).collect();
+        assert_eq!(kinds[0], &Value::Text("script_renames_skipped".into()), "{news:?}");
+        assert_eq!(news[0].field("renames"), Some(&Value::Int(8)));
+        assert_eq!(kinds.iter().filter(|kind| **kind == &Value::Text("script_renamed".into())).count(), 32);
+        assert!(known.news(&app).is_empty(), "each once");
+        app.tell_renamed(script, "value:a39", "b", Some("no".into()));
+        let news = known.news(&app);
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_rename_refused".into())));
+    }
+
+    /// An agent renames a definition in a Meadow script: begun at once, done beside the game,
+    /// told of when it is (made, or refused and why), and the script written only when made.
+    #[test]
+    fn an_agent_renames_in_a_script_and_is_told_how_it_went() {
+        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
+        if std::process::Command::new(boot).arg("--version").output().is_err() {
+            eprintln!("skipped: no MeadowBoot here");
+            return;
+        }
+        let mut app = app();
+        let folder = std::env::temp_dir().join(format!("mira-remote-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        app.load_scripts(&folder).unwrap();
+        // Not built while it is renamed in: this is about the rename.
+        app.native_plugins().hot_reload = false;
+        let text = "fun area (r : Float) : Float = r * r\n\nfun twice (x : Float) : Float = area x + area x\n\nfun main () : Float = twice 2.0\n";
+        ask(&mut app, &format!("{{'cmd': 'script_write', 'script': 'Shapes.mw', 'text': '{}'}}", text.replace('\n', "\\n")));
+        let mut known = Known::of(&app);
+        let mut told = |app: &mut App| {
+            let began = std::time::Instant::now();
+            loop {
+                app.update();
+                let news: Vec<Value> = known.news(app).into_iter().filter(|event| matches!(event.field("event"), Some(Value::Text(kind)) if kind.starts_with("script_rename"))).collect();
+                if !news.is_empty() {
+                    return news;
+                }
+                assert!(began.elapsed() < Duration::from_secs(120), "never told");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let begun = ask(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:area', 'to': 'square'}");
+        assert_eq!(begun.field("renaming"), Some(&Value::Bool(true)));
+        // One at a time in a script.
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:twice', 'to': 'double'}").contains("already"));
+        let news = told(&mut app);
+        assert_eq!(news.len(), 1, "{news:?}");
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_renamed".into())));
+        assert_eq!(news[0].field("id"), Some(&Value::Text("value:area".into())));
+        let written = std::fs::read_to_string(folder.join("Shapes.mw")).unwrap();
+        assert_eq!(written, text.replace("area", "square"));
+        // A name a parameter would take over (`twice`'s `x`): refused, saying why, and
+        // nothing written.
+        ask(&mut app, "{'cmd': 'script_rename', 'script': 'shapes', 'id': 'value:square', 'to': 'x'}");
+        let news = told(&mut app);
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_rename_refused".into())), "{news:?}");
+        assert!(matches!(news[0].field("problem"), Some(Value::Text(why)) if !why.is_empty()));
+        assert_eq!(std::fs::read_to_string(folder.join("Shapes.mw")).unwrap(), written);
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'nothing', 'id': 'value:a', 'to': 'b'}").contains("Shapes.mw"));
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:a'}").contains("`to`"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// An agent saves what is in the world as a prefab and places it again; a name that
+    /// would reach out of the prefabs' folder is refused, and one there already is saved
+    /// over only when asked.
+    #[test]
+    fn what_is_in_the_world_is_saved_as_a_prefab() {
+        use crate::prefab::{PrefabInstance, PrefabPlugin, Prefabs};
+        let mut app = app();
+        let root = std::env::temp_dir().join(format!("mira-save-prefab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        app.world.insert_resource(crate::asset_server::AssetServer::new(&root));
+        app.register_type::<crate::transform::Name>().register_type::<crate::transform::Parent>();
+        let cart = app.world.spawn((Transform::from_xyz(1.0, 0.0, 0.0), crate::transform::Name::new("Cart")));
+        app.world.spawn((Transform::from_xyz(0.0, 1.0, 0.0), crate::transform::Name::new("Wheel"), crate::transform::Parent(cart)));
+        app.update();
+        let bits = cart.to_bits();
+        for bad in ["../away", "a/b", "a.json", "", "CON", " x"] {
+            let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': '{bad}'}}"));
+            assert!(why.contains("plain name"), "{bad}: {why}");
+        }
+        assert!(!root.parent().unwrap().join("away.json").exists());
+        let saved = ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart'}}"));
+        assert_eq!(saved.field("prefab"), Some(&Value::Text("prefabs/cart.json".to_owned())));
+        assert_eq!(saved.field("entities"), Some(&Value::Int(2)));
+        assert!(root.join("prefabs").join("cart.json").exists());
+        let again = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart'}}"));
+        assert!(again.contains("replace"), "{again}");
+        ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart', 'replace': true}}"));
+        let saved = std::fs::read_to_string(root.join("prefabs").join("cart.json")).unwrap();
+        // Nothing that would leave it empty, or holding only itself, is saved over it.
+        let ghost = app.world.spawn((Transform::IDENTITY, crate::reflect::NotSaved));
+        let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {}, 'name': 'cart', 'replace': true}}", ghost.to_bits()));
+        assert!(why.contains("not one that is saved"), "{why}");
+        let bare = app.world.spawn_empty();
+        let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {}, 'name': 'cart', 'replace': true}}", bare.to_bits()));
+        assert!(why.contains("nothing registered"), "{why}");
+        app.register_type::<PrefabInstance>();
+        let placed_here = app.world.spawn((Transform::IDENTITY, PrefabInstance::new("prefabs/cart.json")));
+        let why = refused(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {}, 'name': 'cart', 'replace': true}}", placed_here.to_bits()));
+        assert!(why.contains("itself"), "{why}");
+        app.world.despawn(placed_here);
+        assert_eq!(std::fs::read_to_string(root.join("prefabs").join("cart.json")).unwrap(), saved, "the prefab is as it was");
+
+        // Placed again, it is built from the file: the cart and its wheel.
+        app.add_plugins(PrefabPlugin);
+        assert!(app.world.contains_resource::<Prefabs>());
+        let placed = ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/cart.json', 'at': [5, 0, 0]}");
+        let instance = Entity::from_bits(placed.as_f64().unwrap() as u64);
+        assert!(app.world.get::<PrefabInstance>(instance).is_some());
+        let names = |app: &mut App| app.world.query::<&crate::transform::Name>().iter().filter(|name| name.0 == "Wheel").count();
+        let before = names(&mut app);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(names(&mut app), before + 1, "the wheel came with it");
+
+        // Saved again with more in it, what is placed from then on has it at once, even with
+        // files not watched.
+        app.world.resource_mut::<Prefabs>().hot_reload = false;
+        app.world.spawn((Transform::IDENTITY, crate::transform::Name::new("Wheel"), crate::transform::Parent(cart)));
+        ask(&mut app, &format!("{{'cmd': 'save_prefab', 'entity': {bits}, 'name': 'cart', 'replace': true}}"));
+        let before = names(&mut app);
+        ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/cart.json', 'at': [9, 0, 0]}");
+        for _ in 0..3 {
+            app.update();
+        }
+        // The new instance has two wheels, and the one placed before is rebuilt with two.
+        assert_eq!(names(&mut app), before + 3, "placed as it was saved last");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An agent puts a scene file into the world, places a prefab, and reads how the game's
+    /// scripts stand.
+    #[test]
+    fn scenes_prefabs_and_scripts_are_reached() {
+        use crate::prefab::{PrefabInstance, Prefabs};
+        let mut app = app();
+        app.register_type::<crate::transform::Name>();
+        let file = std::env::temp_dir().join(format!("mira-load-scene-{}.json", std::process::id()));
+        std::fs::write(
+            &file,
+            r#"{"version": 1, "entities": [{"id": 1, "components": {"mira.Name": "Crate", "mira.Transform": {"translation": [1, 2, 3], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}}}, {"id": 2, "components": {"game.Unknown": 1}}]}"#,
+        )
+        .unwrap();
+        let before = app.world.entity_count();
+        let loaded = ask(&mut app, &format!("{{'cmd': 'load_scene', 'path': '{}'}}", file.display().to_string().replace('\\', "/")));
+        assert_eq!(app.world.entity_count(), before + 2);
+        assert!(matches!(loaded.field("entities"), Some(Value::List(made)) if made.len() == 2));
+        assert!(matches!(loaded.field("left_out"), Some(Value::List(left)) if left.len() == 1), "{loaded:?}");
+        assert!(refused(&mut app, "{'cmd': 'load_scene', 'path': 'no/such/scene.json'}").contains("no/such"));
+        let _ = std::fs::remove_file(&file);
+
+        app.init_resource::<Prefabs>();
+        let placed = ask(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'prefabs/crate.json', 'at': [4, 0, 2]}");
+        let entity = Entity::from_bits(placed.as_f64().unwrap() as u64);
+        assert_eq!(app.world.get::<PrefabInstance>(entity).map(|instance| instance.prefab.as_str()), Some("prefabs/crate.json"));
+        assert_eq!(app.world.get::<Transform>(entity).unwrap().translation, glam::Vec3::new(4.0, 0.0, 2.0));
+        assert!(refused(&mut app, "{'cmd': 'spawn_prefab', 'prefab': 'x', 'at': [1, 2]}").contains("three numbers"));
+
+        let scripts = ask(&mut app, "{'cmd': 'scripts'}");
+        assert_eq!(scripts.field("scripts"), Some(&Value::List(Vec::new())));
+        assert_eq!(scripts.field("plugins"), Some(&Value::List(Vec::new())));
+    }
+
+    #[test]
+    fn a_command_in_an_http_body_is_not_carried_out() {
+        // What a web page's `fetch` to this port would send: the headers fail as JSON, and
+        // the body must not then be run as a command.
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .write_all(b"POST / HTTP/1.1
+Host: 127.0.0.1
+Content-Type: text/plain
+Content-Length: 17
+
+{\"cmd\": \"pause\"}
+")
+            .unwrap();
+        for _ in 0..50 {
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!app.world.resource::<Live>().is_paused());
+        // And the connection was let go.
+        assert!(app.debug.as_ref().unwrap().clients.is_empty());
+    }
+
+    #[test]
+    fn debuggers_are_answered_on_this_machine_only() {
+        let refused = app().listen_for_debugger("0.0.0.0:0").unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_huge_time_scale_does_not_stop_the_game() {
+        let mut app = app();
+        app.world.resource_mut::<Time>().set_fixed_step(None);
+        app.update();
+        assert!(refused(&mut app, "{'cmd': 'time_scale', 'scale': 1e300}").contains("finite"));
+        ask(&mut app, "{'cmd': 'time_scale', 'scale': 1e30}");
+        for _ in 0..3 {
+            app.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let scale = app.world.resource::<Time>().scale();
+        assert!(scale.is_finite() && scale <= Time::MAX_SCALE, "{scale}");
+    }
+
+    #[test]
+    fn a_long_swipe_is_kept_to_a_bound() {
+        let mut app = app();
+        app.add_plugins(crate::input::InputPlugin);
+        app.update();
+        let started = std::time::Instant::now();
+        ask(&mut app, "{'cmd': 'input', 'touch': [0, 0], 'touch_to': [9, 0], 'frames': 1e12}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_line_with_no_end_is_not_kept_forever() {
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            let block = vec![b'x'; 1 << 20];
+            for _ in 0..(MAX_LINE >> 20) + 8 {
+                if stream.write_all(&block).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut most = 0;
+        // Until the writer is done and the client let go, by time and not by a count of
+        // frames: under load the frames can run out first.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
+            app.update();
+            let server = app.debug.as_ref().unwrap();
+            most = most.max(server.clients.iter().map(|client| client.unread.len()).sum::<usize>());
+            if writer.is_finished() && server.clients.is_empty() {
+                break;
+            }
+        }
+        let let_go = app.debug.as_ref().unwrap().clients.is_empty();
+        // The server goes before the writer is waited for: a writer still writing to a
+        // connection nobody reads would otherwise be waited for for ever.
+        drop(app);
+        let _ = writer.join();
+        assert!(most <= MAX_LINE + 4096 + 4096, "{most}");
+        assert!(let_go, "the client was never let go");
+    }
+
+    #[test]
+    fn a_client_that_never_reads_does_not_hold_up_the_game() {
+        let mut app = app();
+        let address = app.listen_for_debugger("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(address).unwrap();
+        // Enough answers to fill the connection's buffers many times over: waiting on each
+        // once they are full, as the server once did, would take minutes.
+        let requests = "{\"cmd\": \"systems\"}
+".repeat(1000);
+        let writer = std::thread::spawn(move || {
+            let _ = stream.write_all(requests.as_bytes());
+            // Kept open, and never read.
+            std::thread::sleep(Duration::from_secs(5));
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        drop(writer);
+    }
+
     #[test]
     fn a_debugger_connects_over_a_socket() {
         let mut app = app();
@@ -1982,8 +2910,40 @@ mod tests {
         }
         assert!(app.debug.as_ref().unwrap().clients.is_empty());
     }
+    /// Warnings and errors logged are news, each once; lines that say less are not; and a
+    /// flood of them is told up to a point, then how many more there were.
+    #[test]
+    fn warnings_and_errors_logged_are_news() {
+        let _writing = crate::logging::writing_to_the_log();
+        let app = app();
+        let mut known = Known::of(&app);
+        let ours = |news: Vec<Value>| -> Vec<Value> {
+            news.into_iter()
+                .filter(|event| matches!(event.field("text"), Some(Value::Text(text)) if text.starts_with("logged-news")))
+                .collect()
+        };
+        crate::logging::keep(log::Level::Info, "game", "logged-news: only said".into());
+        crate::logging::keep(log::Level::Warn, "game", "logged-news: careful".into());
+        crate::logging::keep(log::Level::Error, "game", "logged-news: broken".into());
+        let told = ours(known.news(&app));
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0].field("level"), Some(&Value::Text("warn".into())));
+        assert_eq!(told[0].field("from"), Some(&Value::Text("game".into())));
+        assert_eq!(told[1].field("level"), Some(&Value::Text("error".into())));
+        assert!(ours(known.news(&app)).is_empty(), "each once");
+        for n in 0..100 {
+            crate::logging::keep(log::Level::Warn, "game", format!("logged-news: {n}"));
+        }
+        let told = known.news(&app);
+        let lines = told.iter().filter(|event| event.field("event") == Some(&Value::Text("log".into()))).count();
+        assert!(lines <= MOST_LINES_TOLD, "{lines}");
+        let skipped = told.iter().find(|event| event.field("event") == Some(&Value::Text("log_skipped".into()))).expect("told how many more");
+        assert!(matches!(skipped.field("lines"), Some(Value::Int(n)) if *n >= 100 - MOST_LINES_TOLD as i64));
+    }
+
     #[test]
     fn a_watching_client_is_told_what_happens() {
+        let _writing = crate::logging::writing_to_the_log();
         fn fragile(broken: Option<Res<Broken>>) {
             assert!(broken.is_none(), "it broke");
         }
@@ -1999,12 +2959,17 @@ mod tests {
             .unwrap();
         let mut lines = BufReader::new(stream.try_clone().unwrap());
         // Runs frames until a whole line has arrived, or says what did instead.
+        // Lines other tests log (into the one log of the program) are news too: passed over.
         let mut next = |app: &mut App| {
             let mut line = String::new();
             for _ in 0..300 {
                 app.update();
                 if lines.read_line(&mut line).is_ok() && line.ends_with('\n') {
-                    return json::parse(&line).unwrap();
+                    let told = json::parse(&line).unwrap();
+                    match told.field("event") {
+                        Some(Value::Text(kind)) if kind.starts_with("log") => line.clear(),
+                        _ => return told,
+                    }
                 }
             }
             panic!("nothing arrived; so far {line:?}");
@@ -2055,6 +3020,85 @@ mod tests {
         );
         assert!(refused(&mut app, "{'cmd': 'watch'}").contains("stays open"));
     }
+    /// What is drawn is told with its size, and what is behind something else drawn, from
+    /// where the camera is, is told as hidden behind it (after what can be seen); a box the
+    /// camera is inside hides nothing.
+    #[test]
+    fn the_scene_says_how_big_things_are_and_what_hides_what() {
+        use crate::{
+            assets::Assets,
+            render::{Camera, Mesh, Mesh3d},
+        };
+        let mut app = app();
+        app.register_type::<Camera>().register_type::<Mesh3d>();
+        app.world.init_resource::<Assets<Mesh>>();
+        let cube = app.world.resource_mut::<Assets<Mesh>>().add(Mesh::cube(1.0));
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Camera::default()));
+        let wall = app.world.spawn((Transform::from_xyz(0.0, 0.0, -5.0).with_scale(glam::Vec3::new(4.0, 3.0, 0.5)), Mesh3d(cube)));
+        let behind = app.world.spawn((Transform::from_xyz(0.0, 0.0, -10.0), Mesh3d(cube)));
+        let beside = app.world.spawn((Transform::from_xyz(6.0, 0.0, -10.0), Mesh3d(cube)));
+        // A room about the camera: it hides nothing.
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0).with_scale(glam::Vec3::splat(100.0)), Mesh3d(cube)));
+        app.update();
+        let Value::Text(words) = ask(&mut app, "{'cmd': 'describe'}") else { panic!("text") };
+        let line = |entity: Entity| words.lines().find(|line| line.starts_with(&format!("#{} ", entity.to_bits()))).unwrap_or_else(|| panic!("{entity:?} in {words}"));
+        let size = |entity: Entity| {
+            let line = line(entity);
+            let at = line.find("size ").unwrap_or_else(|| panic!("{line}")) + 5;
+            line[at..].split(',').next().unwrap().to_owned()
+        };
+        assert_eq!(size(wall), format!("{:.1}×{:.1}×{:.1}", 4.0, 3.0, 0.5), "{words}");
+        assert_eq!(size(behind), "1.0×1.0×1.0");
+        assert!(line(behind).contains(&format!("hidden behind #{}", wall.to_bits())), "{words}");
+        assert!(!line(beside).contains("hidden"), "{words}");
+        assert!(!line(wall).contains("hidden"), "the room the camera is in hides nothing: {words}");
+        assert!(words.contains("of them hidden behind others"), "{words}");
+        // What can be seen is told before what is hidden.
+        let order = |entity: Entity| words.lines().position(|text| text == line(entity)).unwrap();
+        assert!(order(wall) < order(behind) && order(beside) < order(behind), "{words}");
+    }
+
+    /// What hides what is in front of all of a thing, not only of its middle; two that
+    /// overlap don't hide each other; and what is hidden is told before what is off screen,
+    /// nearest first.
+    #[test]
+    fn only_what_is_in_front_of_all_of_a_thing_hides_it() {
+        use crate::{
+            assets::Assets,
+            render::{Camera, Mesh, Mesh3d},
+        };
+        let mut app = app();
+        app.register_type::<Camera>().register_type::<Mesh3d>();
+        app.world.init_resource::<Assets<Mesh>>();
+        let (small, big) = {
+            let meshes = app.world.resource_mut::<Assets<Mesh>>();
+            (meshes.add(Mesh::cube(1.0)), meshes.add(Mesh::cube(2.0)))
+        };
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Camera::default()));
+        // Two overlapping: the front one is seen, the back one hidden behind it.
+        let front = app.world.spawn((Transform::from_xyz(0.0, 0.0, -10.0), Mesh3d(big)));
+        let back = app.world.spawn((Transform::from_xyz(0.0, 0.0, -10.5), Mesh3d(big)));
+        // A small thing before a broad wall's middle hides none of it.
+        let wall = app.world.spawn((Transform::from_xyz(3.0, 0.0, -30.0).with_scale(glam::Vec3::new(20.0, 20.0, 1.0)), Mesh3d(small)));
+        app.world.spawn((Transform::from_xyz(3.0, 0.0, -20.0), Mesh3d(small)));
+        // Two behind a broad near screen, and one behind the camera.
+        app.world.spawn((Transform::from_xyz(-6.0, 0.0, -5.0).with_scale(glam::Vec3::new(8.0, 3.0, 0.5)), Mesh3d(small)));
+        let near = app.world.spawn((Transform::from_xyz(-6.0, 0.0, -9.0), Mesh3d(small)));
+        let far = app.world.spawn((Transform::from_xyz(-6.0, 0.0, -12.0), Mesh3d(small)));
+        let behind_camera = app.world.spawn(Transform::from_xyz(0.0, 0.0, 8.0));
+        app.update();
+        let Value::Text(words) = ask(&mut app, "{'cmd': 'describe', 'limit': 100}") else { panic!("text") };
+        let line = |entity: Entity| words.lines().find(|line| line.starts_with(&format!("#{} ", entity.to_bits()))).unwrap_or_else(|| panic!("{entity:?} in {words}"));
+        assert!(!line(front).contains("hidden"), "{words}");
+        assert!(line(back).contains(&format!("hidden behind #{}", front.to_bits())), "{words}");
+        assert!(!line(wall).contains("hidden"), "a small thing before its middle: {words}");
+        assert!(line(near).contains("hidden") && line(far).contains("hidden"), "{words}");
+        let order = |entity: Entity| words.lines().position(|text| text == line(entity)).unwrap();
+        assert!(order(near) < order(behind_camera) && order(far) < order(behind_camera), "hidden before off screen: {words}");
+        assert!(order(near) < order(far), "nearest hidden first: {words}");
+        assert!(!words.contains("worked out only so far"));
+    }
+
     #[test]
     fn the_scene_is_described_in_words() {
         use crate::render::{Camera, Material};
@@ -2192,8 +3236,8 @@ mod tests {
             "registered types are not listed"
         );
         assert!(
-            named("::GlobalTransform").is_some(),
-            "the engine's own gaps show too"
+            named("::GlobalTransform").is_none(),
+            "where things are in the world can be read by name"
         );
         let Some(Value::List(resources)) = report.field("resources") else {
             panic!("resources");

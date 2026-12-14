@@ -58,6 +58,10 @@ pub enum Binding {
     /// A finger held on the left half and drawn that way: held while it is. Four of them, as
     /// an axis's pairs, are a stick.
     Drag(Swipe),
+    /// Two fingers moving apart (`true`) or together: held while they are.
+    Pinch(bool),
+    /// Two fingers turning clockwise (`true`) or the other way: held while they are.
+    Twist(bool),
 }
 
 impl From<PadButton> for Binding {
@@ -103,6 +107,10 @@ impl Binding {
             Self::Touch(None) => "Touch".into(),
             Self::Touch(Some(side)) => format!("Touch{side:?}"),
             Self::Drag(way) => format!("Drag{way:?}"),
+            Self::Pinch(true) => "PinchOut".into(),
+            Self::Pinch(false) => "PinchIn".into(),
+            Self::Twist(true) => "TwistRight".into(),
+            Self::Twist(false) => "TwistLeft".into(),
         }
     }
 
@@ -124,6 +132,10 @@ impl Binding {
             "dragdown" => return Some(Self::Drag(Swipe::Down)),
             "dragleft" => return Some(Self::Drag(Swipe::Left)),
             "dragright" => return Some(Self::Drag(Swipe::Right)),
+            "pinchout" => return Some(Self::Pinch(true)),
+            "pinchin" => return Some(Self::Pinch(false)),
+            "twistright" => return Some(Self::Twist(true)),
+            "twistleft" => return Some(Self::Twist(false)),
             _ => {}
         }
         if let Some(button) = PadButton::named(name) {
@@ -152,6 +164,8 @@ impl Binding {
             Self::TapOn(side) => from.touches.is_some_and(|touches| touches.tapped_on(*side)),
             Self::Touch(side) => from.touches.is_some_and(|touches| touches.held(*side)),
             Self::Drag(way) => from.touches.is_some_and(|touches| touches.dragged(*way)),
+            Self::Pinch(out) => from.touches.is_some_and(|touches| touches.pinching(*out)),
+            Self::Twist(right) => from.touches.is_some_and(|touches| touches.twisting(*right)),
         }
     }
 }
@@ -434,6 +448,38 @@ mod tests {
 
     fn inputs() -> (ButtonInput<KeyCode>, ButtonInput<MouseButton>) {
         (ButtonInput::default(), ButtonInput::default())
+    }
+
+    /// The two-finger bindings are named, read back by their names, and pressed while the
+    /// fingers move so.
+    #[test]
+    fn two_fingers_are_bound_as_pinches_and_twists() {
+        for name in ["PinchOut", "PinchIn", "TwistRight", "TwistLeft"] {
+            let binding = Binding::named(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(binding.name(), name);
+            assert_eq!(Binding::named(&name.to_lowercase()), Some(binding));
+        }
+        let (keys, buttons) = inputs();
+        let mut actions = Actions::default();
+        actions.bind_axis("zoom", Binding::Pinch(false), Binding::Pinch(true)).bind("turn", Binding::Twist(true));
+        let mut touches = Touches::default();
+        touches.began(1, Vec2::new(0.0, 0.0));
+        touches.began(2, Vec2::new(100.0, 0.0));
+        touches.clear();
+        touches.moved(2, Vec2::new(80.0, 0.0));
+        actions.update_from(&Inputs { keys: &keys, buttons: &buttons, touches: Some(&touches), pads: None });
+        assert_eq!(actions.value("zoom"), -1.0);
+        assert!(!actions.pressed("turn"));
+        touches.clear();
+        touches.moved(2, Vec2::new(70.0, 20.0));
+        actions.update_from(&Inputs { keys: &keys, buttons: &buttons, touches: Some(&touches), pads: None });
+        assert!(actions.pressed("turn"));
+        // And written down with the rest.
+        let text = actions.to_text();
+        assert!(text.contains("PinchIn/PinchOut") && text.contains("TwistRight"), "{text}");
+        let mut read = Actions::default();
+        read.read_text(&text).unwrap();
+        assert_eq!(read.axis_bindings("zoom"), [(Binding::Pinch(false), Binding::Pinch(true))]);
     }
 
     #[test]

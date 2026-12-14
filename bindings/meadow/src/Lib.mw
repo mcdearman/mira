@@ -47,10 +47,17 @@ fun mira_plugin_abi_version () : UInt32 = abiVersion ()
 -- else to refuse to load.
 @pub fun load (apiAt : Int) (appAt : Int) (body : Plugin -> Int ! { Process | e }) : Int32 ! { Process | e } =
   let api = Ptr apiAt in
-  let mine = Ffi.alloc (Ffi.sizeOf (StructOf block)) in
-  let u1 = Ffi.writePtr (Ffi.field mine block 0) api in
-  let u2 = Ffi.writePtr (Ffi.field mine block 1) Ffi.null in
-  toInt32 (body (Plugin api appAt mine))
+  -- An engine older than these bindings has a shorter table of functions: calling past its
+  -- end would jump anywhere, so such an engine is refused.
+  if ok (Ffi.readInt (Ffi.offset api 4) U32) < 8 + 8 * (lastSlot () + 1) then toInt32 (0 - 1)
+  else
+    let mine = Ffi.alloc (Ffi.sizeOf (StructOf block)) in
+    let u1 = Ffi.writePtr (Ffi.field mine block 0) api in
+    let u2 = Ffi.writePtr (Ffi.field mine block 1) Ffi.null in
+    toInt32 (body (Plugin api appAt mine))
+
+-- The last place in the engine's table of functions that these bindings call.
+fun lastSlot () = 84
 
 -- The run of a system, from what mira called the system's function with.
 @pub fun system (s : Int) (user : Int) : System ! { Process | e } =
@@ -188,6 +195,16 @@ fun describeField (room : Ptr) (i : Int) (field : (String, Int, Int, Int)) =
 @pub fun having (component : Int) = (component, 2)
 @pub fun lacking (component : Int) = (component, 3)
 
+-- Or reads or writes it where it is there, keeping no entity out: the pointer is null
+-- (`Ffi.null`) on one without it.
+@pub fun mayRead (component : Int) = (component, 4)
+@pub fun mayWrite (component : Int) = (component, 5)
+
+-- Or only the entities whose component is new to the system since it last ran: added or
+-- changed, or added. A system's first run finds every one new.
+@pub fun changedSince (component : Int) = (component, 6)
+@pub fun addedSince (component : Int) = (component, 7)
+
 -- Adds a system: its name, its stage, the name of the exported function that runs it, and
 -- the entities it visits. Answers 0, or why not as another number.
 --
@@ -245,11 +262,54 @@ fun mira_meadow_run (s : Int) (user : Int) : () ! Process =
   let mine = okPtr (Ffi.readPtr (Ffi.field one running 0)) in
   let body = Ffi.functionAt (okPtr (Ffi.readPtr (Ffi.field one running 1))) in
   let r = Ffi.callUnit body [Arg.Int s, Arg.Int (Ffi.address mine)] in
+  told s mine
+
+-- Tells the engine, with `system_fail`, why the call just made failed, if it did.
+fun told (s : Int) (mine : Ptr) =
   match Ffi.failure () with
   | Just why ->
       let api = okPtr (Ffi.readPtr (Ffi.field mine block 0)) in
       Ffi.withText why (\t n -> let f = Ffi.callUnit (slot api 47) [Arg.Int s, Arg.Ptr t, Arg.Int n, Arg.Ptr Ffi.null, Arg.Int 0] in ())
   | None -> ()
+
+-- ---------------------------------------------------------------------------------------
+-- Hooks (while loading)
+
+-- Has the plugin's exported function named `run` called the moment `component` arrives on
+-- an entity that hadn't one (not one replaced), by anything: a system of this plugin's or
+-- another's, the engine, a scene. The function is `(s : Int) (entity : Int) (user : Int) :
+-- () ! Process`; inside it, `M.system s user` gives what the calls here take, a system with
+-- no query: it may queue work (done when the function returns), set signals, read and set
+-- components by name, and fail. A plugin reloaded gives its hooks again; the old version's
+-- are never called once it is gone. Answers 0, or -1: no exported function of that name, a
+-- component that doesn't exist, or more than 1024 hooks.
+@pub fun onAdd (p : Plugin) (component : Int) (run : String) : Int ! { Process | e } = addHook p component 0 run
+
+-- Has the function named `run` called the moment `component` is about to leave an entity:
+-- removed, or the entity despawned (it is still there to be read). See `onAdd`.
+@pub fun onRemove (p : Plugin) (component : Int) (run : String) : Int ! { Process | e } = addHook p component 1 run
+
+fun addHook (p : Plugin) (component : Int) (moment : Int) (run : String) =
+  match p with
+  | Plugin api app mine ->
+      let body = ownFunction run in
+      if Ffi.address body == 0 then 0 - 1
+      else
+        let one = Ffi.alloc (Ffi.sizeOf (StructOf running)) in
+        let v1 = Ffi.writePtr (Ffi.field one running 0) mine in
+        let v2 = Ffi.writePtr (Ffi.field one running 1) body in
+        signed32 (ok (Ffi.callInt (slot api 84) [Arg.Int app, Arg.Int component, Arg.Int moment, Arg.Ptr (ownFunction "mira_meadow_hook"), Arg.Ptr one]))
+
+-- Runs one hook for the engine, as `mira_meadow_run` runs a system: the function that is the
+-- hook, with the entity, and the engine told if it failed. Exported from here, with every
+-- plugin.
+@export
+fun mira_meadow_hook (s : Int) (entity : Int) (user : Int) : () ! Process =
+  let one = Ptr user in
+  let mine = okPtr (Ffi.readPtr (Ffi.field one running 0)) in
+  let body = Ffi.functionAt (okPtr (Ffi.readPtr (Ffi.field one running 1))) in
+  let r = Ffi.callUnit body [Arg.Int s, Arg.Int entity, Arg.Int (Ffi.address mine)] in
+  told s mine
 
 -- ---------------------------------------------------------------------------------------
 -- Inside a system: time, entities and queries
@@ -294,9 +354,14 @@ fun mira_meadow_run (s : Int) (user : Int) : () ! Process =
 @pub fun forEach (sys : System) (count : Int) (body : Int -> [Ptr] -> () ! { Process | e }) : () ! { Process | e } =
   visiting sys count (\entity found -> body entity (map (\i -> pointerAt found i) (range 0 count)))
 
+-- Room for the pointers the engine writes for each entity: never less than for 32, so that
+-- a count smaller than the query has (`foldIn1` on a query that reads one component and
+-- writes another, say) cannot have it write past the end.
+fun pointerRoom (count : Int) : Int = 8 * max 32 count
+
 -- Each entity the system visits, with the buffer the engine wrote its components' pointers to.
 fun visiting sys count body =
-  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (8 * max 1 count) (\found -> visit sys e found body))
+  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (pointerRoom count) (\found -> visit sys e found body))
 
 -- The same, for a system with no component to read or write, one, two or three: each pointer
 -- is handed over by itself.
@@ -353,7 +418,7 @@ fun visit sys e found body =
 -- Query `q` from its start, with the buffer the engine writes each entity's pointers to.
 fun folding sys q count start body =
   let u = callUnit sys 16 [Arg.Int q] in
-  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (8 * max 1 count) (\found -> foldVisit sys q e found start body))
+  Ffi.withBuffer 8 (\e -> Ffi.withBuffer (pointerRoom count) (\found -> foldVisit sys q e found start body))
 
 fun foldVisit sys q e found so body =
   if call sys 14 [Arg.Int q, Arg.Ptr e, Arg.Ptr found] % 256 == 0 then so
@@ -428,26 +493,26 @@ fun withTransform at rotation scale body =
 @pub fun plus (a : (Float, Float, Float)) (b : (Float, Float, Float)) : (Float, Float, Float) =
   let (ax, ay, az) = a in
   let (bx, by, bz) = b in
-  (ax +. bx, ay +. by, az +. bz)
+  (ax + bx, ay + by, az + bz)
 
 @pub fun minus (a : (Float, Float, Float)) (b : (Float, Float, Float)) : (Float, Float, Float) =
   let (ax, ay, az) = a in
   let (bx, by, bz) = b in
-  (ax -. bx, ay -. by, az -. bz)
+  (ax - bx, ay - by, az - bz)
 
 @pub fun scaled (s : Float) (v : (Float, Float, Float)) : (Float, Float, Float) =
   let (x, y, z) = v in
-  (s *. x, s *. y, s *. z)
+  (s * x, s * y, s * z)
 
 @pub fun dot (a : (Float, Float, Float)) (b : (Float, Float, Float)) : Float =
   let (ax, ay, az) = a in
   let (bx, by, bz) = b in
-  ax *. bx +. ay *. by +. az *. bz
+  ax * bx + ay * by + az * bz
 
 @pub fun cross (a : (Float, Float, Float)) (b : (Float, Float, Float)) : (Float, Float, Float) =
   let (ax, ay, az) = a in
   let (bx, by, bz) = b in
-  (ay *. bz -. az *. by, az *. bx -. ax *. bz, ax *. by -. ay *. bx)
+  (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
 
 @pub fun length (v : (Float, Float, Float)) : Float = F.sqrt (dot v v)
 
@@ -456,27 +521,27 @@ fun withTransform at rotation scale body =
 -- The vector of length 1 the same way, or the vector itself if it has no length.
 @pub fun unit (v : (Float, Float, Float)) : (Float, Float, Float) =
   let n = length v in
-  if n == 0.0 then v else scaled (1.0 /. n) v
+  if n == 0.0 then v else scaled (1.0 / n) v
 
 -- Turning `angle` radians about `axis`.
 @pub fun around (axis : (Float, Float, Float)) (angle : Float) : (Float, Float, Float, Float) =
-  let (x, y, z) = scaled (F.sin (angle /. 2.0)) (unit axis) in
-  (x, y, z, F.cos (angle /. 2.0))
+  let (x, y, z) = scaled (F.sin (angle / 2.0)) (unit axis) in
+  (x, y, z, F.cos (angle / 2.0))
 
 -- Turning by `b`, then by `a`.
 @pub fun times (a : (Float, Float, Float, Float)) (b : (Float, Float, Float, Float)) : (Float, Float, Float, Float) =
   let (ax, ay, az, aw) = a in
   let (bx, by, bz, bw) = b in
-  (aw *. bx +. ax *. bw +. ay *. bz -. az *. by,
-   aw *. by -. ax *. bz +. ay *. bw +. az *. bx,
-   aw *. bz +. ax *. by -. ay *. bx +. az *. bw,
-   aw *. bw -. ax *. bx -. ay *. by -. az *. bz)
+  (aw * bx + ax * bw + ay * bz - az * by,
+   aw * by - ax * bz + ay * bw + az * bx,
+   aw * bz + ax * by - ay * bx + az * bw,
+   aw * bw - ax * bx - ay * by - az * bz)
 
 -- A vector turned by a rotation.
 @pub fun rotating (q : (Float, Float, Float, Float)) (v : (Float, Float, Float)) : (Float, Float, Float) =
   let (x, y, z) = v in
   let (qx, qy, qz, qw) = q in
-  let (rx, ry, rz, rw) = times (times q (x, y, z, 0.0)) (0.0 -. qx, 0.0 -. qy, 0.0 -. qz, qw) in
+  let (rx, ry, rz, rw) = times (times q (x, y, z, 0.0)) (0.0 - qx, 0.0 - qy, 0.0 - qz, qw) in
   (rx, ry, rz)
 
 -- The rotation that has something at `eye` look at `target`, upright.
@@ -484,22 +549,22 @@ fun withTransform at rotation scale body =
   let forward = unit (minus target eye) in
   let right = unit (cross forward (0.0, 1.0, 0.0)) in
   let up = cross right forward in
-  ofColumns right up (scaled (0.0 -. 1.0) forward)
+  ofColumns right up (scaled (-1.0) forward)
 
 -- The rotation whose columns are these: where it turns x, y and z.
 fun ofColumns (x : (Float, Float, Float)) (y : (Float, Float, Float)) (z : (Float, Float, Float)) : (Float, Float, Float, Float) =
   let (m00, m10, m20) = x in
   let (m01, m11, m21) = y in
   let (m02, m12, m22) = z in
-  let trace = m00 +. m11 +. m22 in
-  if trace >. 0.0 then
-    (let s = F.sqrt (trace +. 1.0) *. 2.0 in ((m21 -. m12) /. s, (m02 -. m20) /. s, (m10 -. m01) /. s, s /. 4.0))
-  else if m00 >. m11 and m00 >. m22 then
-    (let s = F.sqrt (1.0 +. m00 -. m11 -. m22) *. 2.0 in (s /. 4.0, (m01 +. m10) /. s, (m02 +. m20) /. s, (m21 -. m12) /. s))
-  else if m11 >. m22 then
-    (let s = F.sqrt (1.0 +. m11 -. m00 -. m22) *. 2.0 in ((m01 +. m10) /. s, s /. 4.0, (m12 +. m21) /. s, (m02 -. m20) /. s))
+  let trace = m00 + m11 + m22 in
+  if trace > 0.0 then
+    (let s = F.sqrt (trace + 1.0) * 2.0 in ((m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, s / 4.0))
+  else if m00 > m11 and m00 > m22 then
+    (let s = F.sqrt (1.0 + m00 - m11 - m22) * 2.0 in (s / 4.0, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s))
+  else if m11 > m22 then
+    (let s = F.sqrt (1.0 + m11 - m00 - m22) * 2.0 in ((m01 + m10) / s, s / 4.0, (m12 + m21) / s, (m02 - m20) / s))
   else
-    (let s = F.sqrt (1.0 +. m22 -. m00 -. m11) *. 2.0 in ((m02 +. m20) /. s, (m12 +. m21) /. s, s /. 4.0, (m10 -. m01) /. s))
+    (let s = F.sqrt (1.0 + m22 - m00 - m11) * 2.0 in ((m02 + m20) / s, (m12 + m21) / s, s / 4.0, (m10 - m01) / s))
 
 -- ---------------------------------------------------------------------------------------
 -- Logging and the window
@@ -827,7 +892,7 @@ fun defining sys name op param inputs =
   let (x, y, z) = at in
   call sys 65 [Arg.Int x, Arg.Int y, Arg.Int z] % 4294967296 != 0
 
--- The first solid block along a ray from origin the way of direction, within each.
+-- The first solid block along a ray from origin the way of direction, within `reach`.
 @pub fun voxelRaycast (sys : System) (origin : (Float, Float, Float)) (direction : (Float, Float, Float)) (reach : Float) : Maybe VoxelHit ! { Process | e } =
   let (ox, oy, oz) = origin in
   let (dx, dy, dz) = direction in
@@ -854,7 +919,7 @@ fun known (block : Int) : Maybe Int =
 -- The pointers to an entity's components, as query `q` of the system would give them, if
 -- it matches the query.
 @pub fun getIn (sys : System) (q : Int) (entity : Int) (count : Int) : Maybe [Ptr] ! { Process | e } =
-  Ffi.withBuffer (8 * max 1 count) (\found ->
+  Ffi.withBuffer (pointerRoom count) (\found ->
     if call sys 15 [Arg.Int q, Arg.Int entity, Arg.Ptr found] % 256 == 0 then None
     else Just (map (\i -> pointerAt found i) (range 0 count)))
 
@@ -1102,7 +1167,9 @@ fun actionBits (sys : System) (action : String) : Int ! { Process | e } =
     else
       Ffi.withBuffer (max 1 size) (\out ->
         let got = call sys 80 [Arg.Ptr g, Arg.Int gn, Arg.Ptr f, Arg.Int fn, Arg.Ptr out, Arg.Int size] in
-        Just (Ffi.readText out (if got < size then got else size)))))
+        -- Gone since it was measured: no file, rather than a read of -1 bytes.
+        if got < 0 then None
+        else Just (Ffi.readText out (if got < size then got else size)))))
 
 -- ---------------------------------------------------------------------------------------
 -- The pointer
@@ -1114,3 +1181,23 @@ fun actionBits (sys : System) (action : String) : Int ! { Process | e } =
   Ffi.withBuffer 12 (\out ->
     if call sys 81 [Arg.Float32 height, Arg.Ptr out] % 256 == 0 then None
     else Just (readFloat32 out 0, readFloat32 out 1, readFloat32 out 2))
+
+-- ---------------------------------------------------------------------------------------
+-- Any component the engine registered, as data: what a scene file writes of it.
+
+-- Sets a component, by its name ("mira.AnimationGraph", "mira.Playing"), to JSON. Takes
+-- effect when the system's work is applied. Answers whether the engine took it.
+@pub fun setComponentValue (sys : System) (entity : Int) (component : String) (json : String) : Bool ! { Process | e } =
+  Ffi.withText component (\c cn -> Ffi.withText json (\j jn ->
+    signed32 (call sys 82 [Arg.Int entity, Arg.Ptr c, Arg.Int cn, Arg.Ptr j, Arg.Int jn]) == 0))
+
+-- An entity's component, by its name, as JSON, if it has it.
+@pub fun componentValue (sys : System) (entity : Int) (component : String) : Maybe String ! { Process | e } =
+  Ffi.withText component (\c cn ->
+    let size = call sys 83 [Arg.Int entity, Arg.Ptr c, Arg.Int cn, Arg.Ptr Ffi.null, Arg.Int 0] in
+    if size < 0 then None
+    else
+      Ffi.withBuffer (max 1 size) (\out ->
+        let got = call sys 83 [Arg.Int entity, Arg.Ptr c, Arg.Int cn, Arg.Ptr out, Arg.Int size] in
+        if got < 0 then None
+        else Just (Ffi.readText out (if got < size then got else size))))

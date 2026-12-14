@@ -480,3 +480,346 @@ fn a_level_of_colliders_is_made_into_somewhere_to_walk() {
     assert!(way.iter().any(|point| point.z > 2.0), "{way:?}");
     assert!(way.iter().all(|point| point.y < 0.5), "{way:?}");
 }
+
+/// A weld keeps the orientation it was made with: a tilt neither grows nor is snapped away.
+#[test]
+fn a_welded_body_holds_its_orientation() {
+    let mut sim = Sim::new();
+    let tilted = Quat::from_rotation_z(0.1);
+    let b = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 2.0, 0.0), rotation: tilted, scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::splat(0.25)),
+        RigidBody::dynamic(),
+    ));
+    sim.world.spawn(Joint { a: b, b: None, anchor_a: Vec3::ZERO, anchor_b: Vec3::new(0.0, 2.0, 0.0), kind: JointKind::Fixed });
+    for _ in 0..90 {
+        sim.run(1.0 / 60.0);
+        let turned = sim.world.get::<Transform>(b).unwrap().rotation.angle_between(tilted);
+        assert!(turned <= 0.02, "the weld let it turn by {turned}");
+    }
+}
+
+/// A sleeping body wakes when the game gives it a velocity or moves it, and when what it
+/// rests on goes.
+#[test]
+fn a_sleeping_body_wakes_when_the_game_moves_it_or_its_floor_goes() {
+    let mut sim = Sim::new();
+    let floor = sim.ground();
+    let ball = sim.body(Vec3::new(0.0, 0.5, 0.0), Collider::sphere(0.5), RigidBody::dynamic());
+    sim.run(2.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.get_mut::<RigidBody>(ball).unwrap().linear_velocity = Vec3::Y * 5.0;
+    sim.run(0.2);
+    assert!(sim.at(ball).y > 1.0, "thrown up, at {}", sim.at(ball));
+    sim.run(3.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.get_mut::<Transform>(ball).unwrap().translation.y = 3.0;
+    sim.run(0.5);
+    assert!(sim.at(ball).y < 2.5, "put up high, it should fall, at {}", sim.at(ball));
+    sim.run(3.0);
+    assert!(sim.world.get::<RigidBody>(ball).unwrap().is_sleeping());
+    sim.world.despawn(floor);
+    sim.run(0.5);
+    assert!(sim.at(ball).y < 0.0, "with its floor gone, it should fall, at {}", sim.at(ball));
+}
+
+/// A hinge whose axis is no direction holds nothing, and does no harm.
+#[test]
+fn a_hinge_with_a_zero_axis_does_not_poison_its_body() {
+    let mut sim = Sim::new();
+    let door = sim.body(Vec3::new(0.5, 1.0, 0.0), Collider::cuboid(Vec3::new(0.5, 1.0, 0.05)), RigidBody::dynamic());
+    sim.world.spawn(Joint {
+        a: door,
+        b: None,
+        anchor_a: Vec3::new(-0.5, 0.0, 0.0),
+        anchor_b: Vec3::new(0.0, 1.0, 0.0),
+        kind: JointKind::Hinge { axis_a: Vec3::ZERO, axis_b: Vec3::Y, limits: None },
+    });
+    sim.run(0.5);
+    assert!(sim.at(door).is_finite());
+}
+
+/// A body whose rotation is not one (all zeros, say, from scene data) is given one.
+#[test]
+fn a_body_with_a_rotation_of_zeros_is_not_poisoned() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let ball = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 2.0, 0.0), rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::sphere(0.5),
+        RigidBody::dynamic(),
+    ));
+    sim.world.get_mut::<RigidBody>(ball).unwrap().angular_velocity = Vec3::Y;
+    sim.run(0.5);
+    let at = sim.world.get::<Transform>(ball).unwrap();
+    assert!(at.translation.is_finite() && at.rotation.is_finite());
+    assert!((at.rotation.length() - 1.0).abs() < 1e-3);
+}
+
+/// Water of no width, or of cells of no size, is still water to read.
+#[test]
+fn a_surface_of_no_size_reads_its_level() {
+    assert_eq!(WaterSurface::new(0.0, 4.0, 0.5).height_at(Vec3::ZERO), 0.0);
+    assert_eq!(WaterSurface::new(4.0, 4.0, 0.0).height_at(Vec3::ZERO), 0.0);
+    assert_eq!(WaterSurface::new(f32::INFINITY, -1.0, 0.5).height_at(Vec3::ZERO), 0.0);
+}
+
+/// An emitter with a rate without end fills the fluid and stops, rather than hang the step.
+#[test]
+fn an_endless_emitter_rate_does_not_hang() {
+    for rate in [f32::INFINITY, 1e12, f32::NAN] {
+        let mut fluid = ParticleFluid::new(0.1).with_emitter(Emitter {
+            origin: Vec3::ZERO,
+            velocity: Vec3::Y,
+            rate,
+            spread: 0.0,
+            radius: 0.0,
+            pulse: 0.0,
+        });
+        fluid.max_particles = 10;
+        fluid.step(1.0 / 60.0, Vec3::NEG_Y * 9.81, None, &mut []);
+        assert!(fluid.positions.len() <= 10, "{rate}");
+    }
+}
+
+/// A character that falls a long way lands, rather than going through the ground at the speed
+/// it has reached: falling has a speed it doesn't pass, and the move is cut into pieces small
+/// enough at any speed.
+#[test]
+fn a_character_falling_a_long_way_lands() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let faller = sim.world.spawn((Transform::from_xyz(0.0, 2000.0, 0.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    let far_up = sim.world.spawn((Transform::from_xyz(50.0, 1.0e6, 0.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    sim.run(45.0);
+    let at = sim.at(faller);
+    assert!(at.y > 0.0 && at.y < 1.5, "landed at {at}");
+    let speed = sim.world.get::<CharacterController>(faller).unwrap().vertical_velocity;
+    assert!(speed.abs() < 1.0, "standing, not falling at {speed}");
+    let falling = sim.world.get::<super::CharacterController>(far_up).unwrap().vertical_velocity;
+    assert!((falling + super::query::MAX_FALL_SPEED).abs() < 1e-3, "falls no faster than it can: {falling}");
+}
+
+/// A hinge's limits are about the way it was made, whatever ways its axes were given: a door
+/// hung from a level hinge, its axis given in the door's own terms and the world's, swings no
+/// further than its limits from where it started.
+#[test]
+fn a_hinges_limits_are_from_where_it_was_made() {
+    let mut sim = Sim::new();
+    // The door's own x is the world's z.
+    let turned = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    let door = sim.world.spawn((
+        Transform { translation: Vec3::new(0.0, 1.0, 0.0), rotation: turned, scale: Vec3::ONE },
+        GlobalTransform::default(),
+        Collider::cuboid(Vec3::new(0.05, 0.5, 0.5)),
+        RigidBody::dynamic(),
+    ));
+    sim.world.spawn(Joint {
+        a: door,
+        b: None,
+        anchor_a: Vec3::new(0.0, 0.5, 0.0),
+        anchor_b: Vec3::new(0.0, 1.5, 0.0),
+        kind: JointKind::Hinge { axis_a: Vec3::X, axis_b: Vec3::Z, limits: Some((-0.1, 0.1)) },
+    });
+    // Pushed to swing, it is held within its limits.
+    sim.world.get_mut::<RigidBody>(door).unwrap().angular_velocity = Vec3::Z * 3.0;
+    for _ in 0..60 {
+        sim.run(1.0 / 60.0);
+        let swung = sim.world.get::<Transform>(door).unwrap().rotation.angle_between(turned);
+        assert!(swung < 0.2, "swung {swung} past limits of 0.1");
+    }
+}
+
+/// A ball dropped on a floor, with physics as a game has it.
+fn dropped_ball() -> (crate::app::App, crate::ecs::Entity) {
+    use crate::{app::App, physics::PhysicsPlugin};
+    let mut app = App::new();
+    app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin).add_plugins(PhysicsPlugin);
+    app.world.resource_mut::<crate::time::Time>().set_fixed_step(Some(std::time::Duration::from_millis(16)));
+    app.world.spawn((Transform::IDENTITY, Collider::cuboid(Vec3::new(10.0, 0.5, 10.0))));
+    let ball = app.world.spawn((Transform::from_xyz(0.0, 5.0, 0.0), RigidBody::dynamic(), Collider::sphere(0.5)));
+    (app, ball)
+}
+
+/// Gravity and the solver's passes are the settings' (`mira.PhysicsSettings`), the one place
+/// they are kept: set before the first frame (a scene opened at startup), by an agent, or by
+/// the game's code, the next step falls by them; and a scene captured after holds them as set.
+#[test]
+fn physics_falls_by_the_settings_however_they_are_set() {
+    use crate::{
+        physics::PhysicsSettings,
+        reflect::{Scene, TypeRegistry},
+    };
+    let (mut app, ball) = dropped_ball();
+    // Before the first frame, as a scene opened at startup sets them.
+    app.world.insert_resource(PhysicsSettings { gravity: Vec3::new(0.0, -1.62, 0.0), iterations: 20 });
+    for _ in 0..10 {
+        app.update();
+    }
+    let speed = app.world.get::<RigidBody>(ball).unwrap().linear_velocity.y;
+    assert!(speed > -1.0 && speed < -0.1, "falling as on the moon: {speed}");
+    // The game's code sets them in a frame: captured after that frame, a scene holds them.
+    app.world.resource_mut::<PhysicsSettings>().gravity = Vec3::new(0.0, -3.0, 0.0);
+    app.update();
+    let scene = Scene::capture(&app.world, app.world.resource::<TypeRegistry>());
+    let saved = scene.resources.iter().find(|(name, _)| name == "mira.PhysicsSettings").expect("saved").1.clone();
+    assert_eq!(saved.get_path("gravity.1"), Some(&crate::reflect::Value::Float(-3.0)));
+}
+
+/// Set by name with `path`, only that part changes: passes set leave gravity as it is.
+#[test]
+fn one_setting_is_set_by_its_path() {
+    use crate::physics::PhysicsSettings;
+    let (mut app, _) = dropped_ball();
+    app.world.insert_resource(PhysicsSettings { gravity: Vec3::new(0.0, -1.62, 0.0), iterations: 12 });
+    let answer = crate::remote::respond(&mut app, r#"{"cmd": "resource", "name": "mira.PhysicsSettings", "path": "iterations", "value": 20}"#);
+    assert!(answer.contains("true"), "{answer}");
+    let settings = *app.world.resource::<PhysicsSettings>();
+    assert_eq!((settings.gravity.y, settings.iterations), (-1.62, 20));
+    let answer = crate::remote::respond(&mut app, r#"{"cmd": "resource", "name": "mira.PhysicsSettings", "path": "nothing", "value": 1}"#);
+    assert!(answer.contains("has no"), "{answer}");
+}
+
+/// Gravity past reason, passes past reason, gravity that is no number: taken as far as
+/// reason goes, and nothing comes to no number.
+#[test]
+fn settings_past_reason_are_taken_within_it() {
+    use crate::physics::{PhysicsSettings, MOST_GRAVITY, MOST_ITERATIONS};
+    let taken = PhysicsSettings { gravity: Vec3::new(0.0, -1e30, 0.0), iterations: 100_000 }.within_reason();
+    assert_eq!((taken.gravity.length(), taken.iterations), (MOST_GRAVITY, MOST_ITERATIONS));
+    assert_eq!(PhysicsSettings { gravity: Vec3::NAN, iterations: 0 }.within_reason(), PhysicsSettings { iterations: 1, ..PhysicsSettings::default() });
+    for gravity in [-1e30_f32, -f32::MAX, 1e30] {
+        let (mut app, ball) = dropped_ball();
+        let tumbler = app.world.spawn((Transform::from_xyz(2.0, 3.0, 0.0), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.4))));
+        app.world.insert_resource(PhysicsSettings { gravity: Vec3::new(0.0, gravity, 0.0), iterations: 64 });
+        for _ in 0..5 {
+            app.update();
+        }
+        for body in [ball, tumbler] {
+            let at = app.world.get::<Transform>(body).unwrap();
+            assert!(at.translation.is_finite() && at.rotation.is_finite(), "gravity {gravity}: {at:?}");
+        }
+    }
+}
+
+/// A voxel world's blocks, from `VoxelWorld`: a floor of blocks one high across the chunk at
+/// the origin, and a wall three high at x 8 to 9.
+fn blocky(sim: &mut Sim) {
+    use crate::voxel::{Block, BlockRegistry, ChunkData, VoxelSettings, VoxelWorld};
+    let mut registry = BlockRegistry::default();
+    let stone = registry.register(Block::uniform("stone", 0));
+    let mut chunk = ChunkData::default();
+    for z in 0..32 {
+        for x in 0..32 {
+            chunk.set(glam::IVec3::new(x, 0, z), stone);
+            if x == 8 {
+                for y in 1..=3 {
+                    chunk.set(glam::IVec3::new(x, y, z), stone);
+                }
+            }
+        }
+    }
+    let mut world = VoxelWorld::default();
+    world.insert_chunk(glam::IVec3::ZERO, chunk);
+    sim.world.insert_resource(world);
+    sim.world.insert_resource(registry);
+    // Only the chunks at height 0 exist: above them is air, never loaded.
+    sim.world.insert_resource(VoxelSettings { min_chunk_y: 0, max_chunk_y: 0, ..VoxelSettings::default() });
+}
+
+/// A character stands on a voxel world's blocks and is stopped by them, as by colliders,
+/// without shaking against a wall of them; it falls through the air above the world's chunks,
+/// and waits where the ground its viewer is bringing hasn't come yet.
+#[test]
+fn a_character_walks_on_blocks_and_stops_at_a_wall_of_them() {
+    let mut sim = Sim::new();
+    blocky(&mut sim);
+    // The viewer the world streams around, at the origin: the chunk at x 32 to 64 is coming.
+    sim.world.spawn((GlobalTransform::default(), crate::voxel::ChunkViewer));
+    // Dropped from above the world's chunks (y 32 on is air), onto the floor (its top at 1).
+    let walker = sim.world.spawn((Transform::from_xyz(2.5, 40.0, 5.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    let waiting = sim.world.spawn((Transform::from_xyz(40.5, 10.0, 4.5), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    sim.run(4.0);
+    let p = sim.at(walker);
+    assert!((p.y - 1.9).abs() < 0.05 && (p.x - 2.5).abs() < 1e-3, "standing on the floor of blocks, at {p}");
+    assert!(sim.world.get::<CharacterController>(walker).unwrap().grounded);
+    // Walking along the floor (on the seam between two rows of blocks), to the wall.
+    sim.world.get_mut::<CharacterController>(walker).unwrap().desired_velocity = Vec3::X * 2.0;
+    sim.run(3.0);
+    let p = sim.at(walker);
+    assert!(p.x < 7.72 && p.x > 7.6 && (p.y - 1.9).abs() < 0.05, "the wall of blocks stops it, at {p}");
+    // Held there, not pushed back by each block of the wall it touches and walking in again.
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        sim.run(1.0 / 60.0);
+        seen.push(sim.at(walker).x);
+    }
+    let (least, most) = seen.iter().fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+    assert!(most - least < 0.005, "still against the wall, from {least} to {most}");
+    // Over a chunk being brought: held where it was, not falling through the world.
+    assert!((sim.at(waiting).y - 10.0).abs() < 0.05, "waiting for the ground, at {}", sim.at(waiting));
+}
+
+/// Where no viewer brings any blocks, a character walks on colliders as if there were no voxel
+/// world at all: it isn't held waiting for chunks that will never come.
+#[test]
+fn a_character_far_from_the_blocks_walks_on_colliders() {
+    let mut sim = Sim::new();
+    sim.ground();
+    sim.world.insert_resource(crate::voxel::VoxelWorld::default());
+    sim.world.insert_resource(crate::voxel::BlockRegistry::default());
+    sim.world.insert_resource(crate::voxel::VoxelSettings::default());
+    let walker = sim.world.spawn((Transform::from_xyz(3.0, 5.0, 3.0), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    sim.run(2.0);
+    assert!((sim.at(walker).y - 0.9).abs() < 0.05, "on the ground, at {}", sim.at(walker));
+}
+
+/// A character the ground came in around (buried in blocks) climbs straight out, and stands
+/// on top.
+#[test]
+fn a_character_buried_in_blocks_climbs_out() {
+    use crate::voxel::{Block, BlockRegistry, ChunkData, VoxelSettings, VoxelWorld};
+    let mut sim = Sim::new();
+    let mut registry = BlockRegistry::default();
+    let stone = registry.register(Block::uniform("stone", 0));
+    let mut chunk = ChunkData::default();
+    for z in 0..32 {
+        for y in 0..32 {
+            for x in 0..32 {
+                chunk.set(glam::IVec3::new(x, y, z), stone);
+            }
+        }
+    }
+    let mut world = VoxelWorld::default();
+    world.insert_chunk(glam::IVec3::ZERO, chunk);
+    sim.world.insert_resource(world);
+    sim.world.insert_resource(registry);
+    sim.world.insert_resource(VoxelSettings { min_chunk_y: 0, max_chunk_y: 0, ..VoxelSettings::default() });
+    let buried = sim.world.spawn((Transform::from_xyz(16.5, 10.0, 16.5), GlobalTransform::default(), CharacterController::new(1.8, 0.3)));
+    sim.run(2.0);
+    let p = sim.at(buried);
+    assert!((p.y - 32.9).abs() < 0.05 && (p.x - 16.5).abs() < 1e-3 && (p.z - 16.5).abs() < 1e-3, "on top of the blocks, at {p}");
+}
+
+/// Sliding among solid cells: a shape pushed into a block is pushed back out, onto its face
+/// (and not off the edges between blocks, sideways); one too big to look at every cell it
+/// covers meets none.
+#[test]
+fn a_shape_slides_among_solid_cells() {
+    let world = PhysicsWorld::default();
+    let floor = |cell: glam::IVec3| cell.y < 0;
+    let ball = super::shape::Shape::sphere(0.5);
+    let start = super::shape::Iso::new(Vec3::new(0.3, 2.0, 0.3), glam::Quat::IDENTITY);
+    let (at, ground) = world.slide_among(&ball, start, Vec3::NEG_Y * 3.0, None, |_| false, &floor);
+    assert!((at.y - 0.5).abs() < 0.02 && ground.is_some_and(|up| up.y > 0.99), "resting on the cells' top, at {at}, {ground:?}");
+    assert!((at.x - 0.3).abs() < 0.01 && (at.z - 0.3).abs() < 0.01, "not pushed sideways by the edges between cells, at {at}");
+    // No cells: falls the whole way.
+    let (free, _) = world.slide_among(&ball, start, Vec3::NEG_Y * 3.0, None, |_| false, &|_| false);
+    assert!((free.y + 1.0).abs() < 1e-4);
+    // Too big to look at each cell: met as if there were none, rather than stalling.
+    let huge = super::shape::Shape::sphere(20.0);
+    let (through, _) = world.slide_among(&huge, start, Vec3::NEG_Y, None, |_| false, &floor);
+    assert!((through.y - 1.0).abs() < 1e-4, "{through}");
+}

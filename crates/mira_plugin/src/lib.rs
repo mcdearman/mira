@@ -145,6 +145,27 @@ impl<T> Component<T> {
     pub fn without(self) -> Term {
         self.term(sys::MIRA_WITHOUT)
     }
+
+    /// Get a pointer to this component, or null on an entity that hasn't it, without
+    /// keeping any entity out.
+    pub fn maybe_read(self) -> Term {
+        self.term(sys::MIRA_MAYBE_READ)
+    }
+
+    /// As [`maybe_read`](Self::maybe_read), to change it.
+    pub fn maybe_write(self) -> Term {
+        self.term(sys::MIRA_MAYBE_WRITE)
+    }
+
+    /// Only visit entities whose component was added or changed since the system last ran.
+    pub fn changed(self) -> Term {
+        self.term(sys::MIRA_CHANGED)
+    }
+
+    /// Only visit entities whose component was added since the system last ran.
+    pub fn added(self) -> Term {
+        self.term(sys::MIRA_ADDED)
+    }
 }
 
 /// One part of a system's query. Made by the methods on [`Component`].
@@ -637,12 +658,44 @@ impl App {
         }
         Ok(())
     }
+
+    /// Has `run` called the moment `component` arrives on an entity that hadn't one (not one
+    /// replaced), by anything: a system of this plugin's or another's, the engine, a scene.
+    /// The hook's [`System`] has no query: it may queue work (done when the hook returns), set
+    /// signals, read and set components by name, and fail. A plugin reloaded gives its hooks
+    /// again; the old version's are never called once it is gone.
+    pub fn on_add<T>(&mut self, component: Component<T>, run: fn(&mut System, Entity)) -> Result<(), Error> {
+        self.hook(component.id, sys::MIRA_HOOK_ADDED, run)
+    }
+
+    /// Has `run` called the moment `component` is about to leave an entity: removed, or the
+    /// entity despawned (it is still there to be read). See [`App::on_add`].
+    pub fn on_remove<T>(&mut self, component: Component<T>, run: fn(&mut System, Entity)) -> Result<(), Error> {
+        self.hook(component.id, sys::MIRA_HOOK_REMOVED, run)
+    }
+
+    fn hook(&mut self, component: sys::MiraComponent, when: u32, run: fn(&mut System, Entity)) -> Result<(), Error> {
+        // Leaked on purpose, as a system's is: the engine may call the hook until the library
+        // is unloaded.
+        let callback = Box::into_raw(Box::new(run));
+        // SAFETY: called during load with the engine's pointer; `callback` outlives the
+        // library's use of it.
+        let status = unsafe { (api().hook_add)(self.raw, component, when, Some(hook_trampoline), callback.cast()) };
+        if status == 0 {
+            return Ok(());
+        }
+        // SAFETY: refused, so the engine never holds it.
+        drop(unsafe { Box::from_raw(callback) });
+        Err(Error("could not add a hook: an unknown component, or more than 1024 hooks".to_owned()))
+    }
 }
 
+/// How many pointers the engine writes for one entity of a query: one for each term that
+/// gives one (a read or a write, of a component that must or may be there).
 fn pointer_count(terms: &[Term]) -> usize {
     terms
         .iter()
-        .filter(|t| matches!(t.0.access, sys::MIRA_READ | sys::MIRA_WRITE))
+        .filter(|t| matches!(t.0.access, sys::MIRA_READ | sys::MIRA_WRITE | sys::MIRA_MAYBE_READ | sys::MIRA_MAYBE_WRITE))
         .count()
 }
 
@@ -653,10 +706,23 @@ unsafe extern "C" fn trampoline(system: *mut sys::MiraSystem, user: *mut c_void)
         raw: system,
         pointers: callback.pointers,
     };
-    // A panic must not unwind into the engine: it is caught here, and the engine told.
     let raw = system.raw;
+    guarded(raw, || (callback.run)(&mut system));
+}
+
+unsafe extern "C" fn hook_trampoline(system: *mut sys::MiraSystem, entity: sys::MiraEntity, user: *mut c_void) {
+    // SAFETY: `user` is the function leaked in `App::hook`.
+    let run = *user.cast::<fn(&mut System, Entity)>();
+    // A hook's run has no query: nothing for it to point at.
+    let mut hooked = System { raw: system, pointers: 0 };
+    guarded(system, || run(&mut hooked, Entity(entity)));
+}
+
+/// Runs a plugin's function for the engine. A panic must not unwind into the engine: it is
+/// caught here, and the engine told, as of a system that failed.
+unsafe fn guarded(raw: *mut sys::MiraSystem, run: impl FnOnce()) {
     failure::watch(true);
-    let result = catch_unwind(AssertUnwindSafe(|| (callback.run)(&mut system)));
+    let result = catch_unwind(AssertUnwindSafe(run));
     failure::watch(false);
     if let Err(payload) = result {
         let message = if let Some(text) = payload.downcast_ref::<&str>() {
@@ -867,6 +933,29 @@ impl System {
 
     /// Where the pointer (the mouse, or else the first finger) points on the level plane at
     /// `height`, as the camera sees it; None with no pointer or camera.
+    /// Sets a component the engine registered, by its name (`mira.AnimationGraph`), to `json`:
+    /// the component as a scene file writes it. Takes effect when the system's work is
+    /// applied. False if no such component is registered or `json` is not JSON.
+    pub fn set_value(&self, entity: Entity, component: &str, json: &str) -> bool {
+        // SAFETY: called inside the system, with lengths that are the strings'.
+        unsafe { (api().component_set_value)(self.raw, entity.0, component.as_ptr(), component.len(), json.as_ptr(), json.len()) == 0 }
+    }
+
+    /// An entity's component, by its name, as JSON; none if it has no such component.
+    pub fn value(&self, entity: Entity, component: &str) -> Option<String> {
+        let mut out = vec![0u8; 256];
+        loop {
+            // SAFETY: as above; the engine writes no more than `out.len()` bytes.
+            let whole = unsafe { (api().component_get_value)(self.raw, entity.0, component.as_ptr(), component.len(), out.as_mut_ptr(), out.len()) };
+            let whole = usize::try_from(whole).ok()?;
+            if whole <= out.len() {
+                out.truncate(whole);
+                return String::from_utf8(out).ok();
+            }
+            out.resize(whole, 0);
+        }
+    }
+
     pub fn pointer_on_ground(&self, height: f32) -> Option<[f32; 3]> {
         let mut at = [0.0f32; 3];
         // SAFETY: called inside the system; the engine writes three floats into `at`.
@@ -921,7 +1010,7 @@ impl System {
     fn check<const N: usize>(&self) {
         assert!(
             N == self.pointers,
-            "this system has {} read/write terms, but {N} pointers were asked for",
+            "this system has {} pointer-giving terms (read, write, maybe read, maybe write), but {N} pointers were asked for",
             self.pointers
         );
     }
@@ -934,7 +1023,7 @@ impl System {
         self.check::<N>();
         let mut entity = sys::MIRA_ENTITY_NONE;
         let mut pointers = [std::ptr::null_mut(); N];
-        // SAFETY: `pointers` has room for every read/write term (checked above).
+        // SAFETY: `pointers` has room for every pointer-giving term (checked above).
         let found = unsafe { (api().query_next)(self.raw, &mut entity, pointers.as_mut_ptr()) };
         (found != 0).then_some((Entity(entity), pointers))
     }
@@ -952,12 +1041,12 @@ impl System {
     pub fn next_in<const N: usize>(&mut self, query: Query) -> Option<(Entity, [*mut c_void; N])> {
         assert!(
             N == query.pointers,
-            "this query has {} read/write terms",
+            "this query has {} pointer-giving terms (read, write, maybe read, maybe write)",
             query.pointers
         );
         let mut entity = sys::MIRA_ENTITY_NONE;
         let mut pointers = [std::ptr::null_mut(); N];
-        // SAFETY: `pointers` has room for every read/write term (checked above).
+        // SAFETY: `pointers` has room for every pointer-giving term (checked above).
         let found = unsafe {
             (api().query_next_in)(self.raw, query.index, &mut entity, pointers.as_mut_ptr())
         };
@@ -972,7 +1061,7 @@ impl System {
     ) -> Option<[*mut c_void; N]> {
         assert!(
             N == query.pointers,
-            "this query has {} read/write terms",
+            "this query has {} pointer-giving terms (read, write, maybe read, maybe write)",
             query.pointers
         );
         let mut pointers = [std::ptr::null_mut(); N];
@@ -1406,7 +1495,12 @@ pub unsafe fn __load(
     app: *mut sys::MiraApp,
     load: fn(&mut App) -> Result<(), Error>,
 ) -> i32 {
-    if api.is_null() || (*api).abi_version != sys::MIRA_ABI_VERSION {
+    // The table grows at its end within an interface version: an engine older than these
+    // bindings has a shorter one, and calling past its end would jump anywhere.
+    if api.is_null()
+        || (*api).abi_version != sys::MIRA_ABI_VERSION
+        || ((*api).size as usize) < std::mem::size_of::<sys::MiraApi>()
+    {
         return -1;
     }
     API.store(api.cast_mut(), Ordering::Relaxed);
@@ -1456,4 +1550,20 @@ macro_rules! export_plugin {
             $crate::__unload()
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every term that gives a pointer is counted, so that the engine never writes more
+    /// pointers than a system's buffer has room for.
+    #[test]
+    fn every_term_that_gives_a_pointer_is_counted() {
+        let c = |id| Component::<u32> { id, _marker: PhantomData };
+        let terms = [c(1).read(), c(2).maybe_read(), c(3).maybe_write(), c(4).with(), c(5).without(), c(6).changed(), c(7).added(), c(8).write()];
+        assert_eq!(pointer_count(&terms), 4);
+        assert_eq!(pointer_count(&[c(1).maybe_write()]), 1);
+        assert_eq!(pointer_count(&[c(1).changed(), c(2).added()]), 0);
+    }
 }

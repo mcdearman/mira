@@ -92,7 +92,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Processed> {
         let (w, h, len) = (number(&mut rest)?, number(&mut rest)?, number(&mut rest)?);
         levels.push((w, h, take(&mut rest, len as usize)?.to_vec()));
     }
-    (levels.len() == count as usize).then_some(Processed { format, width, height, average, levels })
+    let processed = Processed { format, width, height, average, levels };
+    // Whole, or none: a cache entry is read on every launch, and one whose sizes don't add up
+    // would fail the same way each time.
+    (processed.levels.len() == count as usize && processed.is_whole()).then_some(processed)
 }
 
 /// What the cache holds under `key`, if anything whole.
@@ -159,6 +162,26 @@ mod tests {
             average: [0.25, 0.5, 0.75],
             levels: vec![(8, 4, vec![7; 32]), (4, 4, vec![9; 16])],
         }
+    }
+
+    #[test]
+    fn an_entry_whose_sizes_do_not_add_up_is_not_a_picture() {
+        assert!(decode(&encode(&picture()).unwrap()).is_some());
+        let mut none = picture();
+        none.levels.clear();
+        assert!(decode(&encode(&none).unwrap()).is_none());
+        let mut short = picture();
+        short.levels[0].2.truncate(16);
+        assert!(decode(&encode(&short).unwrap()).is_none());
+        let mut wide = picture();
+        wide.width = 1 << 20;
+        assert!(decode(&encode(&wide).unwrap()).is_none());
+        let mut odd = picture();
+        odd.levels[1].0 = 8;
+        assert!(decode(&encode(&odd).unwrap()).is_none());
+        let mut many = picture();
+        many.levels.extend([(4, 4, vec![0; 16]), (4, 4, vec![0; 16]), (4, 4, vec![0; 16])]);
+        assert!(decode(&encode(&many).unwrap()).is_none());
     }
 
     #[test]

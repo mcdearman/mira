@@ -8,7 +8,7 @@ use super::{
     condition::{BoxedCondition, IntoCondition},
     guard,
     pool::Pool,
-    system::{BoxedSystem, IntoSystem},
+    system::{BoxedSystem, IntoSystem, System},
     world::World,
 };
 
@@ -356,8 +356,14 @@ impl Schedule {
             start = end;
         }
         // What these systems wrote is told to whatever watches for it, before the next
-        // stage runs.
-        world.tell_of_changes();
+        // stage runs. A hook that fails is reported as a system would be.
+        if self.guarded {
+            if let Err(caught) = guard::catch(|| world.tell_of_changes()) {
+                self.failures.push(failure("on_change hooks", caught));
+            }
+        } else {
+            world.tell_of_changes();
+        }
     }
 
     /// Asks the conditions of the system at `place`, catching a panic if guarded. Returns
@@ -417,6 +423,9 @@ impl Schedule {
             system.run(world);
             Ok(started.elapsed())
         };
+        if outcome.is_err() {
+            discard(system.as_mut(), world);
+        }
         self.record(place, outcome);
     }
 
@@ -500,12 +509,21 @@ impl Schedule {
         // Back to one thread: what the systems deferred is applied in the order they are
         // written, and the bookkeeping done.
         outcomes.sort_by_key(|(place, _)| *place);
-        for (place, outcome) in outcomes {
-            if outcome.is_ok() {
-                let system = &mut self.systems[self.order[place]].1.system;
-                if let Some(system) = system.shared() {
-                    system.apply_deferred(world);
-                }
+        for (place, mut outcome) in outcomes {
+            let system = &mut self.systems[self.order[place]].1.system;
+            if let (Ok(took), Some(shared)) = (&outcome, system.shared()) {
+                // A command, or a hook it sets off, may fail as the system itself may: caught
+                // the same way as when it runs alone.
+                let took = *took;
+                outcome = if guarded {
+                    guard::catch(|| shared.apply_deferred(world)).map(|()| took)
+                } else {
+                    shared.apply_deferred(world);
+                    Ok(took)
+                };
+            }
+            if outcome.is_err() {
+                discard(system.as_mut(), world);
             }
             self.record(place, outcome);
         }
@@ -583,6 +601,14 @@ impl Schedule {
 
     pub fn is_empty(&self) -> bool {
         self.systems.is_empty()
+    }
+}
+
+/// Throws away what a system that failed had deferred: none of a failed run's work is done
+/// later, when it runs again. Undoing it may fail too; that is not reported twice.
+fn discard(system: &mut dyn System, world: &mut World) {
+    if let Some(shared) = system.shared() {
+        let _ = guard::catch(|| shared.discard_deferred(world));
     }
 }
 

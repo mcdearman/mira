@@ -86,7 +86,7 @@ impl SaveGames {
     /// so that it is a file's name on any system and can lead nowhere else.
     fn file(&self, slot: &str) -> anyhow::Result<PathBuf> {
         let plain = !slot.is_empty() && slot.len() <= 64 && slot.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')) && slot.trim() == slot;
-        if !plain {
+        if !plain || reserved_on_windows(slot) {
             bail!("`{slot}` cannot name a save: letters, digits, spaces, `-` and `_` only");
         }
         Ok(self.folder.join(format!("{slot}.{ENDING}")))
@@ -116,8 +116,20 @@ impl SaveGames {
         ]);
         std::fs::create_dir_all(&self.folder).with_context(|| format!("making {}", self.folder.display()))?;
         let beside = path.with_extension("writing");
-        std::fs::write(&beside, json::to_string(&file)).with_context(|| format!("writing {}", beside.display()))?;
-        std::fs::rename(&beside, &path).with_context(|| format!("putting {} in place", path.display()))?;
+        // On the disk before it takes the old one's place, so a power cut can't leave an empty
+        // save where a whole one was; and nothing half-made left behind if it can't be put.
+        let written = (|| {
+            use std::io::Write;
+            let mut out = std::fs::File::create(&beside)?;
+            out.write_all(json::to_string(&file).as_bytes())?;
+            out.sync_all()?;
+            drop(out);
+            std::fs::rename(&beside, &path)
+        })();
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&beside);
+            return Err(err).with_context(|| format!("writing {}", path.display()));
+        }
         Ok(info)
     }
 
@@ -136,8 +148,11 @@ impl SaveGames {
                 Some(Value::Text(note)) => note.clone(),
                 _ => String::new(),
             },
-            saved_at: UNIX_EPOCH + Duration::from_secs(number("saved_at") as u64),
-            played: Duration::from_secs_f64(number("played")),
+            // A file says anything; a time past what can be held is taken as none.
+            saved_at: UNIX_EPOCH
+                .checked_add(Duration::from_secs(number("saved_at") as u64))
+                .unwrap_or(UNIX_EPOCH),
+            played: Duration::try_from_secs_f64(number("played")).unwrap_or_default(),
             entities: number("entity_count") as usize,
         };
         Ok((info, file))
@@ -183,12 +198,23 @@ impl SaveGames {
             .filter_map(|file| {
                 let path = file.ok()?.path();
                 let slot = path.file_name()?.to_str()?.strip_suffix(&format!(".{ENDING}"))?.to_owned();
+                // Only what can be loaded and deleted by its name again.
+                self.file(&slot).ok()?;
                 Some(Self::read(&path, &slot).ok()?.0)
             })
             .collect();
         saves.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then_with(|| a.slot.cmp(&b.slot)));
         saves
     }
+}
+
+/// Names Windows keeps for devices: a file by one of them, whatever its ending, is not a file.
+fn reserved_on_windows(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((name.starts_with("COM") || name.starts_with("LPT"))
+            && name.len() == 4
+            && name.as_bytes()[3].is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -233,6 +259,21 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mira-saves-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         SaveGames::in_folder(folder)
+    }
+
+    #[test]
+    fn a_save_with_absurd_numbers_is_listed_not_a_panic() {
+        let saves = saves("absurd");
+        std::fs::create_dir_all(saves.folder()).unwrap();
+        std::fs::write(
+            saves.folder().join("big.save.json"),
+            r#"{"mira_save": 1, "saved_at": 1e30, "played": 1e400, "entity_count": -5, "scene": {"version": 1, "entities": []}}"#,
+        )
+        .unwrap();
+        assert_eq!(saves.list().len(), 1);
+        let info = saves.info("big").unwrap();
+        assert_eq!(info.played, Duration::ZERO);
+        let _ = std::fs::remove_dir_all(saves.folder());
     }
 
     #[test]
@@ -313,6 +354,11 @@ mod tests {
         saves.delete("first").unwrap();
         saves.delete("first").unwrap();
         assert_eq!(saves.list().iter().map(|save| save.slot.as_str()).collect::<Vec<_>>(), ["second"]);
+        // A file in the folder that no slot name could have made is not listed: it could be
+        // neither loaded nor deleted by its name.
+        std::fs::write(saves.folder().join("a.b.save.json"), std::fs::read(saves.folder().join("second.save.json")).unwrap()).unwrap();
+        assert_eq!(saves.list().len(), 1);
+        let _ = std::fs::remove_file(saves.folder().join("a.b.save.json"));
         // Nothing half-written is left beside them.
         let left: Vec<String> = std::fs::read_dir(saves.folder()).unwrap().map(|file| file.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert!(!left.iter().any(|name| name.ends_with(".writing")), "{left:?}");
@@ -323,7 +369,7 @@ mod tests {
     fn a_name_that_leads_elsewhere_and_a_file_that_is_no_save_are_refused() {
         let saves = saves("refused");
         let mut app = game();
-        for slot in ["", "../outside", "a/b", "c:\\d", "dot.dot", " padded ", &"x".repeat(65)] {
+        for slot in ["", "../outside", "a/b", "c:\\d", "dot.dot", " padded ", &"x".repeat(65), "CON", "nul", "Com1", "LPT9"] {
             assert!(saves.save(&app.world, slot, "").is_err(), "`{slot}`");
             assert!(!saves.exists(slot));
         }

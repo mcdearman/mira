@@ -5,6 +5,7 @@ pub mod actions;
 pub mod app;
 pub mod asset_cache;
 pub mod audio;
+pub mod changes;
 pub mod asset_server;
 pub mod assets;
 /// The entity component system, which is a crate of its own: `mira_ecs`.
@@ -14,7 +15,10 @@ pub mod input;
 pub mod live;
 pub mod logging;
 pub mod mcp;
+pub mod mcp_http;
 pub mod nav;
+pub mod package;
+pub mod private_temp;
 pub mod physics;
 pub mod plugin;
 pub mod prefab;
@@ -73,7 +77,7 @@ pub mod prelude {
             Children, GlobalTransform, HierarchyCommands, Interpolate, Name, Parent, Transform,
         },
         voxel::{BlockId, BlockRegistry, ChunkViewer, VoxelPlugin, VoxelSettings, VoxelWorld},
-        window::{Window, WindowFocused, WindowResized, WindowSettings},
+        window::{Lifecycle, Window, WindowFocused, WindowResized, WindowSettings},
     };
     pub use glam::{EulerRot, IVec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 }

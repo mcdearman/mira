@@ -1,0 +1,155 @@
+# Animation
+
+A model file's skeleton and clips are played by an `Animator`, which the engine gives an
+entity with a `Model` that has them. What it plays is said one of two ways, both plain data
+that scenes save, the engine app shows, agents set over [MCP](MCP.md) and scripts set as
+[data](PLUGINS.md#any-registered-component-as-data).
+
+## One clip: `Playing`
+
+`Playing { clip, time, speed, fade }` beside the model plays one clip, looping. Change
+`clip` and the animator cross-fades to it over `fade` seconds; `time` is kept up with how far
+into the clip it is, so a saved scene comes back mid-stride.
+
+## States and how to go between them: `AnimationGraph`
+
+An animation graph is the states a model can be in and when it goes from one to another,
+the way a state machine with blend trees is in other engines. What drives it is the game's
+own [signals](SIGNALS.md).
+
+- **A state** plays one clip (`clip`), or blends several by the number a signal holds
+  (`blend` and `points`): an idle at 0, a walk at 1.5 and a run at 4, blended by
+  `player.speed`. Blended clips are kept in step, each at the same part of its own cycle, so
+  feet come down together; the state's cycle is between theirs. `speed` scales it.
+- **In two dimensions**, a state blends by two signals (`blend` and `across`), each point
+  at a value of both (`at` and `across`): walks forward, back and to each side, blended by
+  how fast the character goes forward and sideways. Points may be anywhere; each weighs
+  more the nearer it is, and plays alone at its own point.
+- **A transition** goes from a state (`from`; empty or `*` for any) to another (`to`) when
+  the signal `when` is true, once `after` of the state's cycle has played (0 for any time,
+  0.9 to finish a swing first), cross-fading over `fade` seconds. The first that may be
+  taken is.
+- **`state`** is the state it is in, kept up to date. Set it (from a scene file, the engine
+  app, an agent) and the graph goes there, fading as a transition does.
+- **`root_motion`**: on, how the clips move the root bone over the ground (`root_bone`;
+  empty for the skeleton's first root) moves the entity instead, turned and scaled as the
+  entity is. A walk carries the character as far as its feet go, with no sliding, and the
+  root stays over the entity; its rise and fall stay in the pose. With `root_turn` on as
+  well, how the clips turn the root about the up axis turns the entity too, and the root
+  keeps facing the way the entity does: a turn on the spot turns the character, and a walk
+  around a bend goes around it. It is off by default, since most walks sway their hips a
+  little, which would rock the character (and a camera behind it).
+- **`layers`** are more state machines played over the graph's, each over all before it,
+  with `states`, `transitions` and `state` of their own: an upper body that waves or aims
+  while the legs walk. A layer plays on the bones it names in `bones` and every bone below
+  each (empty for all of them), and shows by `weight` (0 to 1), or by the number the signal
+  `weight_signal` holds. It replaces the pose below on its bones, or, `additive`, adds how
+  its clips move from their first frame: a lean, a breath or a flinch on top of whatever
+  plays. Layers play in place; only the graph's own states carry the entity.
+
+```rust
+use mira::render::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition};
+
+let graph = AnimationGraph::new("ground")
+    .with_state(AnimationState::blend("ground", "player.speed", [(0.0, "Idle"), (1.5, "Walk"), (4.0, "Run")]))
+    .with_state(AnimationState::clip("air", "Jump"))
+    .with_transition(AnimationTransition::new("ground", "air", "player.airborne").with_fade(0.1))
+    .with_transition(AnimationTransition::new("air", "ground", "player.on_ground"));
+commands.entity(character).insert(graph);
+
+let strafing = AnimationGraph::new("move")
+    .with_state(AnimationState::blend_2d("move", "player.forward", "player.sideways", [
+        (0.0, 0.0, "Idle"), (1.0, 0.0, "Walk"), (-1.0, 0.0, "WalkBack"), (0.0, -1.0, "StrafeLeft"), (0.0, 1.0, "StrafeRight"),
+    ]))
+    .with_root_motion("Hips");
+
+// Turning on the spot, the character turns as the clip does.
+let turning = AnimationGraph::new("turn").with_state(AnimationState::clip("turn", "TurnLeft")).with_root_motion("Hips").with_root_turn();
+
+// Waving with the right arm, as much as `player.greeting` says, while walking.
+let waving = graph.with_layer(
+    AnimationLayer::new("arm", "down")
+        .with_state(AnimationState::clip("down", "ArmDown"))
+        .with_state(AnimationState::clip("wave", "Wave"))
+        .with_transition(AnimationTransition::new("down", "wave", "player.greeting"))
+        .on_bones(["RightShoulder"])
+        .weighted_by("player.greeting"),
+);
+```
+
+From a Meadow script it is the same as JSON:
+
+```
+M.setComponentValue sys character "mira.AnimationGraph" "{\"states\": [{\"name\": \"walk\", \"clip\": \"Walk\"}, {\"name\": \"run\", \"clip\": \"Run\"}], \"transitions\": [{\"from\": \"walk\", \"to\": \"run\", \"when\": \"fast\"}]}"
+```
+
+A model with a graph plays what the graph says, and not a `Playing`.
+
+## Clips from other files: retargeting
+
+A `Model` plays its own file's clips, and those of the files it names in `animations`,
+made for its skeleton: a library of walks, runs and jumps made once and played by every
+character, however each is built.
+
+```rust
+commands.entity(character).insert(Model::new("people/citizen.glb").with_animations("moves/run.glb"));
+```
+
+or, from a scene file or a script, `{"name": "people/citizen.glb", "animations": ["moves/run.glb"]}`.
+
+- Bones are matched by name, without case, without anything up to a `:` (`mixamorig:Hips`
+  is `Hips`) and without what isn't a letter or a digit (`Left_Arm` is `LeftArm`), in any
+  script. A name with no letter or digit matches nothing. A bone with no namesake rests.
+- Each bone is turned in the model's space as its namesake is turned from where it rests,
+  so rigs whose bones point their own axes different ways, or that stand under a turned and
+  scaled armature (as Blender's do), take the same pose. Both should rest in the same pose
+  (both in a T, say).
+- The hips (the highest bone the clip moves from place to place) go as far as the clip's,
+  times how much higher or lower they rest; every other bone keeps its own length.
+- The clips are made once for each model file and animation file, and shared by every
+  character of that model. Each clip is sampled at its keys, up to 1024 of them; a clip that
+  only steps from pose to pose still steps. A model plays from at most 16 files, and one
+  file's clips are made within a bound of work (a file of very many long clips for a big
+  skeleton has those past it left out, with a warning).
+- A clip of the same name as one before it (the model's own first) isn't reached by name.
+
+Rigs whose names differ more than in spelling (Unreal's `pelvis`, `spine_01` and
+`upperarm_l` for Mixamo's `Hips`, `Spine` and `LeftArm`) are matched by a map of bones: each
+pair says which bone of the clips' skeleton (`from`) a bone of the model (`to`) follows.
+
+```rust
+Model::new("people/guard.glb").with_animations("moves/run.glb").with_bone("Hips", "pelvis").with_bone("LeftArm", "upperarm_l")
+```
+
+or, in a scene or from a script, `"bones": [{"from": "Hips", "to": "pelvis"}]`. The map is
+looked at before names: a bone in it follows the bone it names (one mapped to `""` rests,
+even with a namesake), and the rest are matched by name as before. Its names are matched as
+names are, whatever their spelling; the first pair for a bone is it, and only the first 1024
+pairs are looked at. A map changed makes the clips again.
+
+`AnimationClip::retargeted(from, to)` does the same from code (`retargeted_by(from, to, map)`
+with a map), with `GltfScene::nodes` as the skeleton a file's clips were made for.
+
+## Seen from outside
+
+An agent or a script reads a model's `mira.Animator` by name: the clips it can play (each
+`name` and `duration`), its skeleton's `bones` by name in their places, what is `playing`,
+and its `speed`; `playing` is the clip's own name, which names it and no other. That is what
+to name in a `mira.Playing` or a `mira.AnimationGraph`. It is never set: the model makes it.
+`mira.Reach` (limbs reaching for targets in the world, each naming its bones by their
+places) is saved and set like any component: a limb left out of it is as one is made
+(reaching all the way, easing over a quarter of a second), one set again each frame (a
+script moving its target) goes on easing from where it was, a limb naming bones the
+skeleton hasn't or a target that is no number reaches for nothing, and only the first 32
+limbs reach. `mira.Gait` (legs that step for themselves, `mira.Leg` each, moving to
+`mira.GaitPattern`s) is the same: a leg's resting place is worked out from the skeleton as it
+first steps, a gait set again (each frame by a script, or one value by an agent) walks on from
+where its feet were, a gait naming bones the skeleton hasn't, or with no pattern, does nothing,
+values that are no number are taken as a gait is made, and only the first 16 legs step.
+
+## By hand
+
+`Animator::play(name, fade, offset)` cross-fades from code, and its `pose` can be changed
+before it is skinned: `reach` (two-bone inverse kinematics), `turn` and `shift` for
+procedural motion, and `gait::walk` for feet that keep to the ground.
+

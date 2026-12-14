@@ -123,7 +123,13 @@ struct Reader<'a> {
     at: usize,
     /// The column past the end of the line, for a mistake that is the line ending too soon.
     end: usize,
+    /// How many expressions deep the reading is, which is kept to [`DEEPEST`].
+    depth: usize,
 }
+
+/// The deepest an expression may nest (brackets, `not`s, `if`s): deeper than any rule a
+/// person writes, and shallow enough that reading one can't run out of stack.
+const DEEPEST: usize = 100;
 
 
 impl Reader<'_> {
@@ -149,8 +155,23 @@ impl Reader<'_> {
         }
     }
 
+    /// Reads with `read` one level deeper, refusing to go past [`DEEPEST`].
+    fn deeper(&mut self, read: impl FnOnce(&mut Self) -> Read<Expr>) -> Read<Expr> {
+        if self.depth >= DEEPEST {
+            return Err((self.column(), format!("this is nested more than {DEEPEST} deep")));
+        }
+        self.depth += 1;
+        let read = read(self);
+        self.depth -= 1;
+        read
+    }
+
     /// `if a then b else c`, or anything that binds tighter.
     fn expr(&mut self) -> Read<Expr> {
+        self.deeper(Self::expr_here)
+    }
+
+    fn expr_here(&mut self) -> Read<Expr> {
         if !self.take(&Token::Word("if")) {
             return self.either();
         }
@@ -183,6 +204,10 @@ impl Reader<'_> {
     }
 
     fn negated(&mut self) -> Read<Expr> {
+        self.deeper(Self::negated_here)
+    }
+
+    fn negated_here(&mut self) -> Read<Expr> {
         if !self.take(&Token::Word("not")) {
             return self.compared();
         }
@@ -364,7 +389,7 @@ impl Expr {
     pub fn read(text: &str) -> Result<Expr, Mistake> {
         let wrong = |(column, why)| Mistake { line: 1, column, why };
         let (tokens, _) = tokens(text).map_err(wrong)?;
-        let mut reader = Reader { tokens: &tokens, at: 0, end: text.trim_end().len() + 1 };
+        let mut reader = Reader { tokens: &tokens, at: 0, end: text.trim_end().len() + 1, depth: 0 };
         let expr = reader.expr().map_err(wrong)?;
         match reader.peek() {
             None => Ok(expr),
@@ -493,7 +518,7 @@ impl Rules {
             if !names.insert(name.clone()) {
                 return Err(wrong((1, format!("`{name}` has a rule already, further up"))));
             }
-            let mut reader = Reader { tokens: &tokens, at: 2, end: line.len() - comment.len() + 1 };
+            let mut reader = Reader { tokens: &tokens, at: 2, end: line.len() - comment.len() + 1, depth: 0 };
             let expr = reader.expr().map_err(wrong)?;
             if let Some(extra) = reader.peek() {
                 return Err(wrong((reader.column(), format!("{} is more than the rule", shown(extra)))));
@@ -716,6 +741,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rules a file nests past all reason are a mistake, not a crash: reading them can't run
+    /// out of stack.
+    #[test]
+    fn brackets_nested_too_deep_are_a_mistake() {
+        let line = format!("a = {}1{}", "(".repeat(100_000), ")".repeat(100_000));
+        assert!(Rules::read(&line).is_err());
+        assert!(Expr::read(&"not ".repeat(100_000)).is_err());
+        let iffy = format!("{}1{}", "if 1 then ".repeat(10_000), " else 0".repeat(10_000));
+        assert!(Expr::read(&iffy).is_err());
+        // As deep as a person might write is still read.
+        let deep = format!("{}1{}", "(".repeat(30), ")".repeat(30));
+        assert!(Expr::read(&deep).is_ok());
+        assert!(Expr::read(&format!("{}a", "not ".repeat(30))).is_ok());
+    }
 
     fn read(text: &str) -> Expr {
         Expr::read(text).unwrap_or_else(|mistake| panic!("{text}: {mistake}"))

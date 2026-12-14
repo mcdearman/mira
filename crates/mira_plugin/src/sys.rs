@@ -35,6 +35,15 @@ pub const MIRA_READ: u32 = 0;
 pub const MIRA_WRITE: u32 = 1;
 pub const MIRA_WITH: u32 = 2;
 pub const MIRA_WITHOUT: u32 = 3;
+/// Every entity the other terms let through, with a pointer to the component, or null where
+/// it hasn't one.
+pub const MIRA_MAYBE_READ: u32 = 4;
+/// As `MIRA_MAYBE_READ`, the value to change (and marked changed).
+pub const MIRA_MAYBE_WRITE: u32 = 5;
+/// Only entities whose component was added or changed since the system last ran.
+pub const MIRA_CHANGED: u32 = 6;
+/// Only entities whose component was added since the system last ran.
+pub const MIRA_ADDED: u32 = 7;
 
 pub const MIRA_KEY_A: u32 = 0;
 pub const MIRA_KEY_Z: u32 = 25;
@@ -75,14 +84,14 @@ pub const MIRA_AFTER: u32 = 1;
 pub const MIRA_IMAGE_PIXELATED: u32 = 1;
 pub const MIRA_IMAGE_LINEAR: u32 = 2;
 
-/// For setting iew_mode.
+/// For the setting `view_mode`.
 pub const MIRA_VIEW_LIT: u32 = 0;
 pub const MIRA_VIEW_UNLIT: u32 = 1;
 pub const MIRA_VIEW_LIGHTING_ONLY: u32 = 2;
 pub const MIRA_VIEW_NORMALS: u32 = 3;
 pub const MIRA_VIEW_WIREFRAME: u32 = 4;
 
-/// What ction_state says of an action: held, pressed this frame, let go this frame.
+/// What `action_state` says of an action: held, pressed this frame, let go this frame.
 pub const MIRA_ACTION_DOWN: u32 = 1;
 pub const MIRA_ACTION_PRESSED: u32 = 2;
 pub const MIRA_ACTION_RELEASED: u32 = 4;
@@ -236,6 +245,13 @@ pub struct MiraTerm {
 }
 
 pub type MiraSystemFn = unsafe extern "C" fn(system: *mut MiraSystem, user: *mut c_void);
+/// A plugin's function called at a moment of a component's, on the entity it is about.
+pub type MiraHookFn = unsafe extern "C" fn(system: *mut MiraSystem, entity: MiraEntity, user: *mut c_void);
+
+/// A hook's moment: a component arriving on an entity that hadn't one.
+pub const MIRA_HOOK_ADDED: u32 = 0;
+/// A hook's moment: a component about to leave an entity (removed, or the entity despawned).
+pub const MIRA_HOOK_REMOVED: u32 = 1;
 pub type MiraDropFn = unsafe extern "C" fn(value: *mut c_void);
 
 #[repr(C)]
@@ -570,6 +586,29 @@ pub struct MiraApi {
         capacity: usize,
     ) -> i64,
     pub pointer_on_ground: unsafe extern "C" fn(system: *mut MiraSystem, height: f32, out: *mut f32) -> u8,
+    pub component_set_value: unsafe extern "C" fn(
+        system: *mut MiraSystem,
+        entity: MiraEntity,
+        component: *const u8,
+        component_len: usize,
+        json: *const u8,
+        json_len: usize,
+    ) -> i32,
+    pub component_get_value: unsafe extern "C" fn(
+        system: *mut MiraSystem,
+        entity: MiraEntity,
+        component: *const u8,
+        component_len: usize,
+        out: *mut u8,
+        capacity: usize,
+    ) -> i64,
+    pub hook_add: unsafe extern "C" fn(
+        app: *mut MiraApp,
+        component: MiraComponent,
+        when: u32,
+        run: Option<MiraHookFn>,
+        user: *mut c_void,
+    ) -> i32,
 }
 
 /// `mira.Transform`: 48 bytes, 16-byte aligned.

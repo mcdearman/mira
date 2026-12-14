@@ -146,6 +146,11 @@ fn meant(text: &str) -> Option<Meant> {
         return None;
     }
     let seconds = seconds.and_then(Result::ok);
+    // A time that is not one (not a number, endless, before now) would be written into the
+    // rules as something that can't be read back.
+    if seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
+        return None;
+    }
     Op::named(name, None, seconds).ok().map(Meant::Op)
 }
 
@@ -177,6 +182,9 @@ pub struct SignalGraph {
     moved: bool,
     typing: Option<Typing>,
     edits: Vec<Edit>,
+    /// Whether the last press was on the panel: only then are its keys the panel's, so that
+    /// Backspace typed into something else (the game's own text field) takes no rule out.
+    engaged: bool,
 }
 
 impl Default for SignalGraph {
@@ -192,6 +200,7 @@ impl Default for SignalGraph {
             moved: false,
             typing: None,
             edits: Vec::new(),
+            engaged: false,
         }
     }
 }
@@ -235,6 +244,9 @@ impl SignalGraph {
 pub enum Message {
     Toggle,
     Pointer(Point),
+    /// A press somewhere other than the panel: its keys are not the panel's until it is
+    /// pressed on again.
+    Elsewhere,
     Hold(HeldAt),
     Release,
     Edit(Edit),
@@ -265,6 +277,7 @@ impl App for SignalGraph {
     fn update(&mut self, message: Message) {
         match message {
             Message::Toggle => self.hidden = !self.hidden,
+            Message::Elsewhere => self.engaged = false,
             Message::Pointer(at) => {
                 self.pointer = at;
                 match &self.held {
@@ -285,6 +298,7 @@ impl App for SignalGraph {
                 }
             }
             Message::Hold(at) => {
+                self.engaged = true;
                 self.pressed = self.pointer;
                 self.moved = false;
                 self.typing = None;
@@ -430,8 +444,9 @@ impl App for SignalGraph {
                     line: Line::Meaning,
                 })
             }
-            // Over a box that isn't a source, these take it out of the graph.
-            Key::Backspace | Key::Delete if !self.hidden => {
+            // Over a box that isn't a source, these take it out of the graph: if it is the
+            // panel being worked in.
+            Key::Backspace | Key::Delete if !self.hidden && self.engaged => {
                 let plan = Plan::of(&self.nodes, &self.placed, self.origin);
                 let over = (0..self.nodes.len())
                     .find(|&index| plan.boxes[index].contains(self.pointer))?;
@@ -1099,7 +1114,10 @@ impl Circuit {
                     cx.emit(message);
                     Status::Captured
                 }
-                None => Status::Ignored,
+                None => {
+                    cx.emit(Message::Elsewhere);
+                    Status::Ignored
+                }
             },
             Event::PointerPressed {
                 pos,
@@ -1446,6 +1464,9 @@ mod tests {
             "and 1 2",
             "nan",
             "xor",
+            "held_for nan",
+            "held_for inf",
+            "held_for -1",
         ] {
             assert_eq!(meant(nonsense), None, "{nonsense}");
         }
@@ -1624,9 +1645,18 @@ mod tests {
             panel.update(Message::Pointer(Point::new(b.x + 20.0, b.y + 30.0)));
         };
         over(&mut panel, "calm");
+        // Not worked in yet (the keys are typed into something else): nothing is taken out.
+        assert!(panel.on_key(&key(Key::Backspace)).is_none(), "the panel wasn't pressed on");
+        panel.update(Message::Hold(HeldAt::Panel { grip: Point::new(0.0, 0.0) }));
+        panel.update(Message::Release);
         assert!(
             matches!(panel.on_key(&key(Key::Backspace)), Some(Message::Edit(Edit::Remove { node })) if node == "calm")
         );
+        // Pressed elsewhere since: the keys are no longer the panel's.
+        panel.update(Message::Elsewhere);
+        assert!(panel.on_key(&key(Key::Backspace)).is_none());
+        panel.update(Message::Hold(HeldAt::Panel { grip: Point::new(0.0, 0.0) }));
+        panel.update(Message::Release);
         over(&mut panel, "held");
         assert!(
             panel.on_key(&key(Key::Backspace)).is_none(),

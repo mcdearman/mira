@@ -53,7 +53,7 @@ settings gear at the right, and one line under the bar to part it from the panel
 The app opens arranged like the engine editors people know. The game is in the middle,
 under the tool bar. Down the right side are the entities (with Place and Signals behind
 them as tabs) over the inspector (with the world's settings behind it). Along the bottom is
-a strip with a label for each **drawer**: Assets, Agent, Log and Console. A drawer is shut
+a strip with a label for each **drawer**: Assets, Agent, Log and MCP. A drawer is shut
 until its label is clicked; it then opens across the window over the strip, one at a time,
 and the same click shuts it. The strip's other end says what frame the game is on and what
 the app last did.
@@ -67,10 +67,11 @@ its top; panels meet each other at single lines, which can be dragged to resize.
 |---|---|
 | Place | Things to put in the scene: a cube, a ball, a floor, a sun, a camera, an empty entity to hang others on. Each goes on the ground in the middle of the picture, named and chosen. Also Duplicate and Delete for the chosen entity (Cmd/Ctrl+D; Delete or Backspace), which take everything under it along, and **Save as prefab**, which writes the chosen entity and what is under it to `prefabs/<its name>.json` to be placed again from Assets. All of it can be taken back |
 | Assets | The project's models, pictures, and saved scenes and prefabs, by folder, with a box to narrow them. **Place** puts a model in the scene (an entity named for the file, a `Model`: the file is read in the background, its parts appear under the entity when it has been, and again when the file is saved) or adds a saved scene or prefab to it, on the ground in the middle of the picture. Found when "Look again" is pressed |
-| Log | What the engine and the game have logged, newest at the bottom, by level; a box to show only lines with some text in them |
-| Console | A line to type anything the debug connection understands (`pause`, `entities with=mira.Camera`, `signal_set name=open value=true`), with the answers |
+| Log | The output log, as in Unreal: what the engine and the game have logged, newest at the bottom, with the commands run from it among the lines in the order things happened. Over it, a switch for each level (errors, warnings, info, debug, each with how many there are), a box to show only lines with some text in them, and Clear. Under it, the **command line**, which speaks two ways: **Cmd**, anything the debug connection understands (`pause`, `entities with=mira.Camera`, `signal_set name=open value=true`), answered at once; and **MCP**, one of the game's MCP tools (`screenshot width=640`; the `mira_` may be left off), called through the game's own server as an agent calls it, its answer (a picture too) coming when the game has given it. Up and Down go back and forward through what was run; the names that fit what is typed are offered under the line, a click puts one in it |
+| MCP | What agents are doing to the game through the MCP server it serves: where it is served and whether it wants a token, **Connect an agent…** for the `claude mcp add` command to give Claude Code (the token in it, to select and copy), how many calls each client has made, and every call as it is made (the last 300): when, which tool, what it was given, who, how long it took and whether it failed. Click a call for all of what it was given and what came back. Calls from the Log's MCP line are among them |
 | Profiler | The last frames as a graph, the usual and the worst frame, the time each stage took, and the slowest systems |
 | Signal graph | The game's rules as a circuit, the one `mira_ui` draws inside a game: wires lit while true, rewired by dragging, lamps clicked to force a signal, lines clicked to type over them |
+| Script | A Meadow script of the game's as boxes and wires, the first step of the node editor: a box for each function, value and type at the top of the script, a wire from each to every one it uses, laid out from what is used on the left to what uses it on the right. Click a box to read its text and light its wires; drag boxes to arrange them. A button for each of the game's Meadow scripts chooses which; a script is read again when its file is saved. Its outline comes at once; a few seconds later, once MeadowBoot has studied it with its package and mira's bindings (`meadowboot types --json`, in `.mira/types` beside the script), each wire is what a name in it means (a constructor or a field is its type's) and each box says its definition's type. With a MeadowBoot from before pre.7, uses are found by name. Choose a box and type a new name to rename its definition in the script, where it is declared and wherever it is meant, as MeadowBoot says; the rename is checked to change nothing else (a name a parameter would take over is refused, and said why), the script is written and built again, and the box keeps its place |
 | Systems | Every system by stage, in the order and the batch it runs in, with how much it reads and writes; one that has failed is red |
 | Player view | The game through its own camera, in a picture of its own, while the scene is looked at through the app's camera: what the player sees beside what you are doing to it |
 | Physics | Switches that draw physics over the scene as lines (colliders coloured by what moves them, contacts, velocities, joints), and what the last step found: bodies, how many are asleep, colliders, contacts, gravity |
@@ -149,10 +150,11 @@ The agent is a program of its own that the window runs, behind a small interface
 `Editor::with_agent`. The one the app starts with is Claude Code (`agent::ClaudeCode`), run
 once for each thing asked and resuming the same conversation. It is found at `MIRA_AGENT`,
 else `~/.local/bin/claude`, else `claude` on the path. It is given mira's own tools
-(`mira_*`, served by `mira-mcp`: found at `MIRA_MCP`, else beside the app) attached to the
-game in the window, so it sees the frame, reads every entity and signal, and can pause,
-step and change the game, the same as an agent outside ([MCP.md](MCP.md)). It may also read
-the project's files.
+(`mira_*`), which the game in the window serves itself over MCP, on a port and with a token of
+its own, so it sees the frame, reads every entity and signal, and can pause, step and change
+the game, the same as an agent outside ([MCP.md](MCP.md)). It may also read the project's
+files. The tools that write or read files the game names, load code or end the game ask you
+first, as below.
 
 When it wants to do something that needs a yes from you, such as changing a file or running
 a command, the question appears in the conversation with **Allow** and **Refuse**; it waits
@@ -173,6 +175,21 @@ It needs a graphics card, so it runs when asked:
 MIRA_FRAME_TESTS=1 cargo test -p mira_app --test editor
 MIRA_FRAME_TESTS=1 MIRA_EDITOR_SHOT=window.png cargo test -p mira_app --test editor   # and a picture
 ```
+
+## Playing from the scene as edited
+
+The round Play button in the bar plays the game from the scene as it was edited, as in
+Unity or Unreal; pressed again, it stops it and has the scene back as it was. Whatever the
+game made while it played is gone, whatever it changed is as it was, and whatever it took
+away is back, with the entities it was edited as. What was changed by hand while the game
+played goes with the rest, and is not left to undo: playing is for trying things, and
+editing is done with the game stopped. What there was to undo and redo when play began is
+there again, whatever was undone while playing. Saving while playing saves the scene as it
+was edited, not as the game has made it. The pause and step buttons work within a play as
+outside one. What the scene holds is what [scenes](SCENES.md) save: every registered
+component and setting. The [signals](SIGNALS.md) go back too: each one's value and timer,
+and the facts and values the game told them, those told first while playing taken away.
+What a plugin keeps to itself (its own state blocks) stays as the play left it.
 
 ## The game inside another program
 
