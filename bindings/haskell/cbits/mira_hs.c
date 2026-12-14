@@ -12,9 +12,10 @@
 
 #include "mira.h"
 
-/* Exported from Haskell: the plugin's own entry point, and two from the Mira module. */
+/* Exported from Haskell: the plugin's own entry point, and three from the Mira module. */
 extern int32_t mira_hs_main(MiraApp *app);
 extern void mira_hs_dispatch(MiraSystem *system, void *user);
+extern void mira_hs_hook(MiraSystem *system, MiraEntity entity, void *user);
 extern void mira_hs_unload(void);
 
 static const MiraApi *api;
@@ -92,6 +93,12 @@ int32_t mira_hs_system_add(MiraApp *app, const char *name, size_t name_len, uint
         .term_count = term_count,
     };
     return api->system_add(app, &desc);
+}
+
+/* `closure` is a stable pointer to the Haskell function; every hook runs through the one
+ * dispatcher, as every system does. */
+int32_t mira_hs_hook_add(MiraApp *app, uint32_t component, uint32_t moment, void *closure) {
+    return api->hook_add(app, component, moment, mira_hs_hook, closure);
 }
 
 float mira_hs_delta_seconds(MiraSystem *system) { return api->delta_seconds(system); }

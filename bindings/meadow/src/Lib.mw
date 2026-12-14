@@ -57,7 +57,7 @@ fun mira_plugin_abi_version () : UInt32 = abiVersion ()
     toInt32 (body (Plugin api appAt mine))
 
 -- The last place in the engine's table of functions that these bindings call.
-fun lastSlot () = 83
+fun lastSlot () = 84
 
 -- The run of a system, from what mira called the system's function with.
 @pub fun system (s : Int) (user : Int) : System ! { Process | e } =
@@ -262,11 +262,54 @@ fun mira_meadow_run (s : Int) (user : Int) : () ! Process =
   let mine = okPtr (Ffi.readPtr (Ffi.field one running 0)) in
   let body = Ffi.functionAt (okPtr (Ffi.readPtr (Ffi.field one running 1))) in
   let r = Ffi.callUnit body [Arg.Int s, Arg.Int (Ffi.address mine)] in
+  told s mine
+
+-- Tells the engine, with `system_fail`, why the call just made failed, if it did.
+fun told (s : Int) (mine : Ptr) =
   match Ffi.failure () with
   | Just why ->
       let api = okPtr (Ffi.readPtr (Ffi.field mine block 0)) in
       Ffi.withText why (\t n -> let f = Ffi.callUnit (slot api 47) [Arg.Int s, Arg.Ptr t, Arg.Int n, Arg.Ptr Ffi.null, Arg.Int 0] in ())
   | None -> ()
+
+-- ---------------------------------------------------------------------------------------
+-- Hooks (while loading)
+
+-- Has the plugin's exported function named `run` called the moment `component` arrives on
+-- an entity that hadn't one (not one replaced), by anything: a system of this plugin's or
+-- another's, the engine, a scene. The function is `(s : Int) (entity : Int) (user : Int) :
+-- () ! Process`; inside it, `M.system s user` gives what the calls here take, a system with
+-- no query: it may queue work (done when the function returns), set signals, read and set
+-- components by name, and fail. A plugin reloaded gives its hooks again; the old version's
+-- are never called once it is gone. Answers 0, or -1: no exported function of that name, a
+-- component that doesn't exist, or more than 1024 hooks.
+@pub fun onAdd (p : Plugin) (component : Int) (run : String) : Int ! { Process | e } = addHook p component 0 run
+
+-- Has the function named `run` called the moment `component` is about to leave an entity:
+-- removed, or the entity despawned (it is still there to be read). See `onAdd`.
+@pub fun onRemove (p : Plugin) (component : Int) (run : String) : Int ! { Process | e } = addHook p component 1 run
+
+fun addHook (p : Plugin) (component : Int) (moment : Int) (run : String) =
+  match p with
+  | Plugin api app mine ->
+      let body = ownFunction run in
+      if Ffi.address body == 0 then 0 - 1
+      else
+        let one = Ffi.alloc (Ffi.sizeOf (StructOf running)) in
+        let v1 = Ffi.writePtr (Ffi.field one running 0) mine in
+        let v2 = Ffi.writePtr (Ffi.field one running 1) body in
+        signed32 (ok (Ffi.callInt (slot api 84) [Arg.Int app, Arg.Int component, Arg.Int moment, Arg.Ptr (ownFunction "mira_meadow_hook"), Arg.Ptr one]))
+
+-- Runs one hook for the engine, as `mira_meadow_run` runs a system: the function that is the
+-- hook, with the entity, and the engine told if it failed. Exported from here, with every
+-- plugin.
+@export
+fun mira_meadow_hook (s : Int) (entity : Int) (user : Int) : () ! Process =
+  let one = Ptr user in
+  let mine = okPtr (Ffi.readPtr (Ffi.field one running 0)) in
+  let body = Ffi.functionAt (okPtr (Ffi.readPtr (Ffi.field one running 1))) in
+  let r = Ffi.callUnit body [Arg.Int s, Arg.Int entity, Arg.Int (Ffi.address mine)] in
+  told s mine
 
 -- ---------------------------------------------------------------------------------------
 -- Inside a system: time, entities and queries
