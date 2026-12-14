@@ -191,7 +191,7 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
         .map_err(|err| format!("MeadowBoot could not be run ({err}); a Meadow script needs it: `meadowboot` on the path, or MIRA_MEADOWBOOT saying where it is. It comes in Meadow's releases, as a meadowboot-<system> archive to unpack anywhere: https://github.com/meadow-lang/meadow/releases (see docs/PLUGINS.md)"))?;
     if !output.status.success() {
         let said = [output.stdout, output.stderr].concat();
-        return Err(String::from_utf8_lossy(&said).trim().to_owned());
+        return Err(with_bindings_told(String::from_utf8_lossy(&said).trim(), &boot));
     }
     // Where MeadowBoot puts the library: named after the package, or as `program` before it
     // learnt to. The one it has just written is the one wanted.
@@ -222,6 +222,20 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
     std::fs::copy(&made, &beside).map_err(|err| format!("can't copy {}: {err}", made.display()))?;
     std::fs::rename(&beside, &built).map_err(|err| format!("can't put {} in its place: {err}", built.display()))?;
     Ok(built)
+}
+
+/// What MeadowBoot said of a build that failed, and, when it was the bindings (the package
+/// `Mira`) that did not build, why that is likely: they build with the MeadowBoot the engine
+/// is made for, so one that can't build them is another release, most often an older one.
+pub(crate) fn with_bindings_told(said: &str, boot: &Path) -> String {
+    let bindings = said.contains("Mira did not build") || said.contains("Mira/src/Lib.mw:");
+    if !bindings {
+        return said.to_owned();
+    }
+    format!(
+        "{said}\n\nThe failure is in mira's bindings, not the script: the MeadowBoot used ({}) is likely not the release mira is built for. Use the one docs/PLUGINS.md names, with MIRA_MEADOWBOOT saying where its MeadowBoot is.",
+        boot.display()
+    )
 }
 
 /// Lays out the script `name`, whose text is `text`, as a package of its own under the
@@ -622,6 +636,19 @@ fn written_whole(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An older MeadowBoot fails in the bindings, which reads like a fault in mira or the
+    /// script; it is told for what it is, and a script's own mistake is left as it was said.
+    #[test]
+    fn bindings_that_do_not_build_point_at_the_meadowboot() {
+        let boot = Path::new("C:/old/MeadowBoot.exe");
+        let old = "C:/game/.mira/build/meadow/Mira: Mira/src/Lib.mw:512:1: `Float` does not implement `Div`\n   Blocked script_world: Mira did not build";
+        let told = with_bindings_told(old, boot);
+        assert!(told.starts_with(old), "{told}");
+        assert!(told.contains("C:/old/MeadowBoot.exe") && told.contains("docs/PLUGINS.md") && told.contains("MIRA_MEADOWBOOT"), "{told}");
+        let mine = "script_world/src/Main.mw:3:5: unknown name `speed`";
+        assert_eq!(with_bindings_told(mine, boot), mine);
+    }
 
     /// A turn's file that for a moment can't be made for being denied (on Windows, one another
     /// program is still deleting, or a virus scanner has open) is waited for, not taken for one
