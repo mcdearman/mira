@@ -362,7 +362,7 @@ fn the_app_is_worked_by_clicking_on_it() {
     // Every other panel opens from the Window menu and draws what it has to show.
     for panel in [
         "Log",
-        "Console",
+        "MCP",
         "Profiler",
         "Systems",
         "World",

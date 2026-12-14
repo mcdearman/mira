@@ -626,6 +626,16 @@ pub fn tools_used_unasked(launches: bool) -> Vec<String> {
         .collect()
 }
 
+/// The names of every tool (`mira_status` and so on) a server that can (`launches`) or can't
+/// start games offers.
+pub fn tool_names(launches: bool) -> Vec<String> {
+    TOOLS
+        .iter()
+        .filter(|tool| launches || !LAUNCHING.contains(&tool.command))
+        .map(|tool| format!("mira_{}", tool.command))
+        .collect()
+}
+
 /// How the server reaches the game and the files it writes.
 pub trait Game {
     /// Sends one debug command (an object with `cmd` and its arguments) and returns what the
