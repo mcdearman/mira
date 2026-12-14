@@ -667,14 +667,13 @@ fn control(
                     s.x >= lo.x && s.x <= hi.x && s.y >= lo.y && s.y <= hi.y
                 };
                 let _ = from;
-                for u in 0..b.units.len() {
-                    let unit = &b.units[u];
+                for (u, unit) in b.units.iter().enumerate() {
                     if unit.side == Side::Rome && unit.alive() && inside(unit.pos - unit.forward() * unit.depth() * 0.5) && !chosen.units.contains(&u) {
                         chosen.units.push(u);
                     }
                 }
-                for r in 0..b.riders.len() {
-                    if inside(b.riders[r].pos) && !chosen.riders.contains(&r) {
+                for (r, rider) in b.riders.iter().enumerate() {
+                    if inside(rider.pos) && !chosen.riders.contains(&r) {
                         chosen.riders.push(r);
                     }
                 }
