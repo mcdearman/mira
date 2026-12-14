@@ -12,7 +12,7 @@ use super::Mesh;
 use crate::{assets::Handle, ecs::Component};
 
 /// A joint hierarchy, as the nodes of a glTF file, and the joints a skin binds to.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Skeleton {
     pub names: Vec<String>,
     pub parents: Vec<Option<usize>>,
@@ -139,6 +139,34 @@ impl AnimationClip {
         let t = if self.duration > 0.0 { time.rem_euclid(self.duration) } else { 0.0 };
         for c in &self.channels {
             let Some(target) = pose.get_mut(c.node) else { continue };
+            c.apply(t, target);
+        }
+    }
+
+    /// One node's translation, rotation and scale at `time` (not looped: `time` is taken as it
+    /// is, between 0 and the clip's length), starting from `rest`.
+    pub(crate) fn sample_node(&self, node: usize, time: f32, rest: (Vec3, Quat, Vec3)) -> (Vec3, Quat, Vec3) {
+        let mut local = rest;
+        for c in self.channels.iter().filter(|c| c.node == node) {
+            c.apply(time, &mut local);
+        }
+        local
+    }
+
+    /// Whether this clip moves `node` from place to place.
+    pub(crate) fn moves(&self, node: usize) -> bool {
+        self.channels.iter().any(|c| c.node == node && c.property == Property::Translation)
+    }
+}
+
+impl Channel {
+    /// Sets `target`'s part this channel animates to its value at `t`.
+    fn apply(&self, t: f32, target: &mut (Vec3, Quat, Vec3)) {
+        let c = self;
+        if c.times.is_empty() || c.values.len() < c.times.len() {
+            return;
+        }
+        {
             let i = c.times.partition_point(|&k| k <= t).clamp(1, c.times.len().max(1)) - 1;
             let j = (i + 1).min(c.times.len() - 1);
             let f = if j == i || c.step { 0.0 } else { ((t - c.times[i]) / (c.times[j] - c.times[i])).clamp(0.0, 1.0) };
@@ -194,6 +222,56 @@ pub struct Animator {
 }
 impl Component for Animator {}
 
+/// An [`Animator`] as it is read by name: what it can play, the bones it moves, and what it
+/// plays now. For an agent or a script to know what clips there are to name in a
+/// `mira.Playing` or a `mira.AnimationGraph`, and which bones a `mira.Reach` may use.
+#[derive(crate::reflect::Reflect)]
+#[reflect(name = "mira.Animator")]
+struct AnimatorSeen {
+    clips: Vec<ClipSeen>,
+    /// The skeleton's bones, by name, in their places.
+    bones: Vec<String>,
+    playing: String,
+    speed: f32,
+}
+
+#[derive(crate::reflect::Reflect)]
+#[reflect(name = "mira.Clip")]
+struct ClipSeen {
+    name: String,
+    /// Seconds.
+    duration: f32,
+}
+
+/// Read by name, never set: an animator is made by its model, and played through
+/// `mira.Playing` or `mira.AnimationGraph`.
+impl crate::reflect::Reflect for Animator {
+    fn type_name() -> &'static str {
+        AnimatorSeen::type_name()
+    }
+
+    fn to_value(&self) -> crate::reflect::Value {
+        AnimatorSeen {
+            clips: self.clips.iter().map(|clip| ClipSeen { name: clip.name.clone(), duration: clip.duration }).collect(),
+            bones: self.skeleton.names.clone(),
+            // The clip's own name, which names it and no other.
+            playing: self.clips.get(self.current).map_or_else(String::new, |clip| clip.name.clone()),
+            speed: self.speed,
+        }
+        .to_value()
+    }
+
+    fn from_value(_: &crate::reflect::Value) -> Result<Self, crate::reflect::ReflectError> {
+        Err(crate::reflect::ReflectError::new(
+            "mira.Animator is made by its model: play its clips with mira.Playing or mira.AnimationGraph".to_owned(),
+        ))
+    }
+
+    fn schema() -> crate::reflect::Schema {
+        AnimatorSeen::schema()
+    }
+}
+
 impl Animator {
     pub fn new(skeleton: Arc<Skeleton>, clips: Vec<Arc<AnimationClip>>) -> Self {
         let palette = Arc::new(Mutex::new(vec![Mat4::IDENTITY; skeleton.joints.len()]));
@@ -220,9 +298,10 @@ impl Animator {
             .or_else(|| self.clips.iter().position(|c| c.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('_'))))
     }
 
-    /// The name of the clip playing, as passed to `play`.
+    /// The name of the clip playing, as passed to `play` (nothing, with no clips).
     pub fn playing(&self) -> &str {
-        let name = &self.clips[self.current].name;
+        let Some(clip) = self.clips.get(self.current) else { return "" };
+        let name = &clip.name;
         name.split('_').next().unwrap_or(name)
     }
 
@@ -320,8 +399,14 @@ impl Animator {
         if l1 < 1e-6 || l2 < 1e-6 {
             return;
         }
+        // A target so far off that its distance is no number is taken as that way, as far as
+        // the limb goes.
         let to = target - a;
-        let dist = to.length().clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9995);
+        let to = if to.length().is_finite() { to } else { to / to.abs().max_element() * (l1 + l2) };
+        // The nearest and furthest the end can be: with bones too short to tell apart, the
+        // nearest may come out past the furthest, which `clamp` won't have.
+        let nearest = (l1 - l2).abs() + 1e-4;
+        let dist = to.length().clamp(nearest.min((l1 + l2) * 0.9995), (l1 + l2) * 0.9995);
         let dir = to.normalize_or(Vec3::NEG_Y);
         // The middle joint: on the circle where the two lengths meet, turned toward the pole.
         let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);

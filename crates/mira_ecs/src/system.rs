@@ -28,6 +28,10 @@ pub trait SystemParam: Sized {
 
     /// Applies deferred work (like commands) after the system has run.
     fn apply(_state: &mut Self::State, _world: &mut World) {}
+
+    /// Throws away deferred work, and undoes what was done in deferring it, after a run that
+    /// failed.
+    fn discard(_state: &mut Self::State, _world: &mut World) {}
 }
 
 pub type SystemParamItem<'w, 's, P> = <P as SystemParam>::Item<'w, 's>;
@@ -55,6 +59,11 @@ macro_rules! impl_system_param_tuple {
             fn apply(state: &mut Self::State, world: &mut World) {
                 let ($($P,)*) = state;
                 $($P::apply($P, world);)*
+            }
+
+            fn discard(state: &mut Self::State, world: &mut World) {
+                let ($($P,)*) = state;
+                $($P::discard($P, world);)*
             }
         }
     };
@@ -106,6 +115,9 @@ pub trait SharedSystem: Send {
 
     /// Applies what the last `run_shared` deferred.
     fn apply_deferred(&mut self, world: &mut World);
+
+    /// Throws away what the last `run_shared` deferred, after it failed (or applying it did).
+    fn discard_deferred(&mut self, _world: &mut World) {}
 }
 
 pub type BoxedSystem = Box<dyn System>;
@@ -220,6 +232,12 @@ impl<Marker: 'static, F: SystemParamFunction<Marker>> SharedSystem for FunctionS
     fn apply_deferred(&mut self, world: &mut World) {
         if let Some(state) = self.state.as_mut() {
             F::Param::apply(state, world);
+        }
+    }
+
+    fn discard_deferred(&mut self, world: &mut World) {
+        if let Some(state) = self.state.as_mut() {
+            F::Param::discard(state, world);
         }
     }
 }

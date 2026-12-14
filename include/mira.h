@@ -74,13 +74,24 @@ enum {
     MIRA_STAGE_LAST = 6
 };
 
-/* How a system uses a component. READ and WRITE terms yield a pointer per entity, in the
- * order they are listed; WITH and WITHOUT only filter. WRITE marks the value as changed. */
+/* How a system uses a component. READ, WRITE, MAYBE_READ and MAYBE_WRITE terms yield a
+ * pointer per entity, in the order they are listed; the rest only filter. WRITE and
+ * MAYBE_WRITE mark the value as changed.
+ *   READ, WRITE    only entities that have it, and a pointer to it
+ *   WITH, WITHOUT  only entities that have it, or that haven't
+ *   MAYBE_READ, MAYBE_WRITE  keep no entity out: a pointer to it, or NULL where it isn't
+ *   CHANGED        only entities whose value was added or changed since the system last ran
+ *   ADDED          only entities whose value was added since the system last ran
+ * A system's first run finds everything added and changed. */
 enum {
     MIRA_READ = 0,
     MIRA_WRITE = 1,
     MIRA_WITH = 2,
-    MIRA_WITHOUT = 3
+    MIRA_WITHOUT = 3,
+    MIRA_MAYBE_READ = 4,
+    MIRA_MAYBE_WRITE = 5,
+    MIRA_CHANGED = 6,
+    MIRA_ADDED = 7
 };
 
 /* Keys, by position on a US keyboard (so WASD is the same four keys on every layout). */
@@ -130,7 +141,7 @@ enum { MIRA_BEFORE = 0, MIRA_AFTER = 1 };
  * pixel art), and read as plain numbers rather than sRGB colour (for data, such as normals). */
 enum { MIRA_IMAGE_PIXELATED = 1, MIRA_IMAGE_LINEAR = 2 };
 
-/* For `setting` iew_mode. */
+/* For the setting `view_mode`. */
 enum {
     MIRA_VIEW_LIT = 0,
     MIRA_VIEW_UNLIT = 1, /* each surface in its own colour, with no light or shadow on it */
@@ -291,10 +302,24 @@ enum {
 
 typedef struct MiraTerm {
     MiraComponent component;
-    uint32_t access; /* MIRA_READ, MIRA_WRITE, MIRA_WITH or MIRA_WITHOUT */
+    uint32_t access; /* MIRA_READ, MIRA_WRITE, MIRA_WITH, MIRA_WITHOUT, MIRA_MAYBE_READ,
+                        MIRA_MAYBE_WRITE, MIRA_CHANGED or MIRA_ADDED */
 } MiraTerm;
 
 typedef void (*MiraSystemFn)(MiraSystem *system, void *user);
+
+/* A hook: called at a moment of a component's (see hook_add), with the entity it is about.
+ * `system` is as a system's, with no query: it may queue work (applied when the hook
+ * returns), set signals, read and set components by name, and fail. */
+typedef void (*MiraHookFn)(MiraSystem *system, MiraEntity entity, void *user);
+
+/* A hook's moment: a component arriving on an entity that hadn't one (not one replaced), or
+ * about to leave an entity, by removal or because the entity is despawned (it is still there
+ * to be read). */
+enum {
+    MIRA_HOOK_ADDED = 0,
+    MIRA_HOOK_REMOVED = 1
+};
 
 typedef struct MiraSystemDesc {
     const char *name; /* unique within the plugin; a reloaded system replaces its namesake */
@@ -356,8 +381,9 @@ typedef struct MiraApi {
     float (*delta_seconds)(MiraSystem *system);    /* frame time, or the fixed timestep */
     double (*elapsed_seconds)(MiraSystem *system); /* since the app started */
 
-    /* Advances to the next matching entity. Writes one pointer per READ/WRITE term into
-     * `components`. Returns 0 when there are no more. */
+    /* Advances to the next matching entity. Writes one pointer per READ, WRITE, MAYBE_READ
+     * or MAYBE_WRITE term into `components`, in the order listed (NULL for a MAYBE term the
+     * entity is without). Returns 0 when there are no more. */
     uint8_t (*query_next)(MiraSystem *system, MiraEntity *entity, void **components);
 
     /* Looks up one entity directly. Returns 0 if it does not match the system's terms. */
@@ -610,8 +636,7 @@ typedef struct MiraApi {
     /* ---- pictures and sounds made by the plugin (inside a system) ---- */
 
     /* An image made from width x height pixels, four bytes each (red, green, blue,
-     * alpha), row by row from the top. lags is MIRA_IMAGE_ values. It is kept under 
-ame:
+     * alpha), row by row from the top. `flags` is MIRA_IMAGE_ values. It is kept under `name`:
      * the same name gives the same image every time, its pixels made anew from these, so a
      * reloaded plugin has the images it had. Returns 0 if it cannot be made. */
     MiraImage (*image_create)(MiraSystem *system, const char *name, size_t len, uint32_t width,
@@ -621,8 +646,7 @@ ame:
      * draws it all. When the system returns; the entity is given a material if it has none. */
     void (*set_alpha_cutoff)(MiraSystem *system, MiraEntity entity, float cutoff);
     /* A sound made from count samples, each from -1 to 1, channels to a frame (1 or 2,
-     * interleaved), ate frames a second. Kept under 
-ame as images are: the first time a
+     * interleaved), `rate` frames a second. Kept under `name` as images are: the first time a
      * name is asked for it is made, and every time after it is the same sound. Returns 0 if
      * it cannot be made. */
     MiraSound (*sound_create)(MiraSystem *system, const char *name, size_t len, uint32_t rate,
@@ -651,8 +675,9 @@ ame as images are: the first time a
      * `SwipeDown`, `SwipeLeft`, `SwipeRight`, `Tap`, `PadSouth`; and for a game steered on a
      * screen, `DragUp`, `DragDown`, `DragLeft`, `DragRight` (a finger held on the left half
      * and drawn that way: a stick), `TouchLeft`, `TouchRight`, `Touch` (a finger held down on a
-     * half, or anywhere) and `TapLeft`, `TapRight`. Returns 0, or -1 for a binding with no
-     * such name or an app without actions. */
+     * half, or anywhere) and `TapLeft`, `TapRight`; and two fingers moving apart or together
+     * (`PinchOut`, `PinchIn`) or turning (`TwistRight`, clockwise, and `TwistLeft`), held while
+     * they do. Returns 0, or -1 for a binding with no such name or an app without actions. */
     int32_t (*action_bind)(MiraApp *app, const char *action, size_t action_len,
                            const char *binding, size_t binding_len);
     /* During load: binds an axis to a pair, the first pulling it toward -1 and the second
@@ -668,11 +693,9 @@ ame as images are: the first time a
 
     /* ---- the game's own files ---- */
 
-    /* Writes a small file, 
-ame, into the folder the system keeps the game's own files in
+    /* Writes a small file, `name`, into the folder the system keeps the game's own files in
      * for the person playing (its saved games' folder: see SaveGames::for_game), at once and
-     * whole. game names the game; 
-ame is a file's name, with no folders in it. Returns 0,
+     * whole. `game` names the game; `name` is a file's name, with no folders in it. Returns 0,
      * or -1 if it could not be written. */
     int32_t (*file_write)(MiraSystem *system, const char *game, size_t game_len,
                           const char *name, size_t name_len, const uint8_t *data, size_t len);
@@ -689,6 +712,33 @@ ame is a file's name, with no folders in it. Returns 0,
      * writes three floats and returns 1, or returns 0 with no pointer, window or camera, or
      * when it points away from the plane. */
     uint8_t (*pointer_on_ground)(MiraSystem *system, float height, float *out);
+
+    /* ---- any registered component, as data ---- */
+
+    /* Sets a component the engine registered (or a plugin described), by its name, such as
+     * "mira.AnimationGraph", "mira.Playing" or "mira.PointLight", to `json`: the component as
+     * a scene file writes it, `{"$asset": kind, "name": ...}` for an asset. Takes effect when
+     * the system's work is applied, as an insert does. Returns 0, or -1 if no such component
+     * is registered or `json` is not JSON. */
+    int32_t (*component_set_value)(MiraSystem *system, MiraEntity entity, const char *component,
+                                   size_t component_len, const char *json, size_t json_len);
+
+    /* Writes an entity's component, by its name, as JSON into `out` (no more than `capacity`
+     * bytes) and returns how long it is whole, which may be more than was written: ask again
+     * with room for it. Returns -1 if the entity has no such component. */
+    int64_t (*component_get_value)(MiraSystem *system, MiraEntity entity, const char *component,
+                                   size_t component_len, char *out, size_t capacity);
+
+    /* ---- hooks ---- */
+
+    /* During load: has `run` called (with `user`) the moment `component` arrives on an entity
+     * that hadn't one (MIRA_HOOK_ADDED), or is about to leave one (MIRA_HOOK_REMOVED), by
+     * anything: a system of this plugin or another's, the engine, a scene. A plugin reloaded
+     * gives its hooks again; the old version's are never called once it is gone. Returns 0,
+     * or -1 for a component that doesn't exist, an unknown moment, no function, or more than
+     * 1024 hooks. */
+    int32_t (*hook_add)(MiraApp *app, MiraComponent component, uint32_t when, MiraHookFn run,
+                        void *user);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

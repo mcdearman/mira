@@ -63,11 +63,12 @@ impl Sound {
             let body = at + 8;
             match name {
                 b"fmt " => format = Some((number(body, 2)?, number(body + 2, 2)?, number(body + 4, 4)?, number(body + 14, 2)?)),
-                b"data" => data = Some(bytes.get(body..(body + length).min(bytes.len())).context("the WAV file ends early")?),
+                b"data" => data = Some(bytes.get(body..body.saturating_add(length).min(bytes.len())).context("the WAV file ends early")?),
                 _ => {}
             }
-            // Parts begin on even bytes.
-            at = body + length + (length & 1);
+            // Parts begin on even bytes. A length past the end of the file ends the walk; it
+            // must not wrap round to the start (where `usize` is 32 bits).
+            at = body.saturating_add(length).saturating_add(length & 1);
         }
         let (Some((kind, channels, rate, bits)), Some(data)) = (format, data) else { bail!("the WAV file has no format or no sound") };
         if channels == 0 || rate == 0 {
@@ -102,6 +103,20 @@ impl Sound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A part whose length runs past the end of the file ends the reading, without the walk
+    /// wrapping round (as it would where `usize` is 32 bits) or reading past the end.
+    #[test]
+    fn a_part_longer_than_the_file_is_refused() {
+        let mut file = wav(1, 8_000, 8, &[128, 128]);
+        let junk_at = 12;
+        let mut junk = b"junk".to_vec();
+        junk.extend(0xffff_fff8u32.to_le_bytes());
+        file.splice(junk_at..junk_at, junk);
+        let started = std::time::Instant::now();
+        assert!(Sound::from_wav(&file).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     /// A WAV file of whole numbers, as a recorder would write it.
     fn wav(channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {

@@ -47,7 +47,9 @@ impl ProbeGrid {
 
     fn dims(&self) -> [u32; 3] {
         let n = ((self.max - self.min) / self.spacing).ceil();
-        [n.x, n.y, n.z].map(|n| (n.max(0.0) as u32 + 1).min(MAX_PROBES_PER_AXIS))
+        // Spacing of nothing (or not a number) makes no more probes than are allowed.
+        let most = (MAX_PROBES_PER_AXIS - 1) as f32;
+        [n.x, n.y, n.z].map(|n| if n.is_nan() { 1 } else { n.clamp(0.0, most) as u32 + 1 })
     }
 }
 
@@ -305,6 +307,19 @@ impl ProbeBaker {
             volume.baked = true;
             volume.baked_scene = Some(scene);
             log::info!("baked {} light probes", x * y * z);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grid_with_no_spacing_still_has_probes() {
+        for spacing in [0.0, 1e-12, -1.0, f32::NAN, f32::INFINITY, 2.0] {
+            let dims = ProbeGrid::new(Vec3::ZERO, Vec3::splat(10.0), spacing).dims();
+            assert!(dims.iter().all(|n| (1..=MAX_PROBES_PER_AXIS).contains(n)), "{spacing}: {dims:?}");
         }
     }
 }

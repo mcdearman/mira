@@ -96,6 +96,102 @@ pub fn view_texture(world: &World, camera: Entity) -> Option<wgpu::Texture> {
     view.offscreen.as_ref().map(|offscreen| offscreen.0.clone())
 }
 
+/// A picture to be taken from a viewpoint, on a camera made for it: drawn a few frames first,
+/// for what is built up over frames (the blend over time, shadows) to settle; then saved to
+/// `path`, and the camera let go. See [`App::shoot_from`].
+pub(crate) struct ShotFrom {
+    path: std::path::PathBuf,
+    frames: u32,
+}
+
+impl Component for ShotFrom {}
+
+/// How many frames a camera made for a picture is drawn before the picture is taken.
+const SETTLING_FRAMES: u32 = 8;
+
+impl App {
+    /// Takes a picture of the scene from `from`, looking at `at`, `width` by `height` pixels,
+    /// and saves it to `path` as a PNG a few frames later: with a camera of its own, so the
+    /// view the window shows is left as it is. Fails in a game that draws nothing.
+    pub fn shoot_from(&mut self, path: impl Into<std::path::PathBuf>, from: glam::Vec3, at: glam::Vec3, (width, height): (u32, u32)) -> Result<Entity, String> {
+        // Each is a whole view drawn every frame until it is taken: a few at a time.
+        if self.world.query::<&ShotFrom>().iter().count() >= MOST_SHOTS_WAITING {
+            return Err(format!("{MOST_SHOTS_WAITING} pictures are being taken already; ask again once they are"));
+        }
+        if !self.world.contains_resource::<Gpu>() || !self.world.contains_resource::<ExtraViews>() {
+            return Err("this game draws nothing (it has no renderer), so there is nothing to see".to_owned());
+        }
+        if !(from.is_finite() && at.is_finite()) || from.distance(at) < 1e-4 {
+            return Err("a picture is taken from one place looking at another".to_owned());
+        }
+        Ok(self.world.spawn(shot_camera(path.into(), from, at, shot_size(width, height))))
+    }
+}
+
+/// How many pictures from a viewpoint may be waiting to be taken at once.
+pub(crate) const MOST_SHOTS_WAITING: usize = 4;
+
+/// The most pixels a picture from a viewpoint has: 4096 by 4096, which with what is drawn
+/// alongside it (depth, the blend over time, bloom) is already some hundreds of megabytes
+/// of the card's memory.
+const MOST_SHOT_PIXELS: u64 = 4096 * 4096;
+
+/// The size a picture asked to be `width` by `height` is taken at: each side at least 16
+/// pixels and no more than a target may be, and the whole no more than
+/// [`MOST_SHOT_PIXELS`], shrunk keeping its shape.
+fn shot_size(width: u32, height: u32) -> (u32, u32) {
+    let largest = super::graph::LARGEST_TARGET;
+    let (width, height) = (width.clamp(16, largest), height.clamp(16, largest));
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels <= MOST_SHOT_PIXELS {
+        return (width, height);
+    }
+    let shrink = (MOST_SHOT_PIXELS as f64 / pixels as f64).sqrt();
+    let side = |n: u32| ((f64::from(n) * shrink).floor() as u32).max(16);
+    (side(width), side(height))
+}
+
+/// The camera that takes a picture from a viewpoint: drawing nothing to the window, and
+/// never saved with the scene, nor taken away when play in the editor stops.
+fn shot_camera(path: std::path::PathBuf, from: glam::Vec3, at: glam::Vec3, size: (u32, u32)) -> impl crate::ecs::Bundle {
+    let camera = Camera { active: false, ..Camera::default() };
+    let placed = crate::transform::Transform::from_translation(from).looking_at(at, glam::Vec3::Y);
+    (
+        placed,
+        crate::transform::GlobalTransform(placed.matrix()),
+        camera,
+        ViewTarget::new(size.0, size.1),
+        ShotFrom { path, frames: SETTLING_FRAMES },
+        crate::reflect::NotSaved,
+    )
+}
+
+/// Saves the pictures whose cameras have settled, and lets those cameras go. Called once the
+/// extra views are drawn.
+pub(crate) fn take_shots(app: &mut App) {
+    let world = &mut app.world;
+    let waiting: Vec<Entity> = world.query::<(Entity, &ShotFrom)>().iter().map(|(entity, _)| entity).collect();
+    for camera in waiting {
+        let Some(shot) = world.get_mut::<ShotFrom>(camera) else { continue };
+        shot.frames = shot.frames.saturating_sub(1);
+        if shot.frames > 0 {
+            continue;
+        }
+        let path = shot.path.clone();
+        if let (Some(texture), Some(gpu)) = (view_texture(world, camera), world.get_resource::<Gpu>()) {
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("picture from a viewpoint") });
+            if let Some(readback) = super::screenshot::copy_to_buffer(gpu, &mut encoder, &texture) {
+                gpu.queue.submit([encoder.finish()]);
+                match super::screenshot::save(gpu, readback, &path) {
+                    Ok(()) => log::info!("saved a picture from a viewpoint to {}", path.display()),
+                    Err(err) => log::error!("failed to save a picture from a viewpoint: {err:#}"),
+                }
+            }
+        }
+        world.despawn(camera);
+    }
+}
+
 /// Draws every camera that has a target of its own. Called once the frame is drawn.
 pub(crate) fn draw(app: &mut App) {
     let world = &mut app.world;
@@ -105,7 +201,11 @@ pub(crate) fn draw(app: &mut App) {
     let wanted: Vec<(Entity, (u32, u32))> = world
         .query::<(Entity, &Camera, &ViewTarget)>()
         .iter()
-        .map(|(entity, _, target)| (entity, (target.width.max(1), target.height.max(1))))
+        .map(|(entity, _, target)| {
+            // No larger than a graphics card takes.
+            let side = |length: u32| length.clamp(1, super::graph::LARGEST_TARGET);
+            (entity, (side(target.width), side(target.height)))
+        })
         .collect();
     let mut views = std::mem::take(&mut world.resource_mut::<ExtraViews>().0);
     views.retain(|camera, _| wanted.iter().any(|(entity, _)| entity == camera));
@@ -124,4 +224,43 @@ pub(crate) fn draw(app: &mut App) {
         views.insert(camera, view);
     }
     app.world.resource_mut::<ExtraViews>().0 = views;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture is no bigger than the card can be asked to hold, and keeps its shape.
+    #[test]
+    fn a_picture_from_a_viewpoint_is_kept_to_a_size() {
+        assert_eq!(shot_size(1280, 720), (1280, 720));
+        assert_eq!(shot_size(0, 0), (16, 16));
+        let (width, height) = shot_size(8192, 8192);
+        assert!(u64::from(width) * u64::from(height) <= MOST_SHOT_PIXELS, "{width} by {height}");
+        let (width, height) = shot_size(8192, 4608);
+        assert!(u64::from(width) * u64::from(height) <= MOST_SHOT_PIXELS);
+        assert!((width as f32 / height as f32 - 16.0 / 9.0).abs() < 0.01, "{width} by {height}");
+    }
+
+    /// Only a few pictures wait to be taken at once; more are refused, not each drawn.
+    #[test]
+    fn only_a_few_pictures_wait_at_once() {
+        let mut app = App::new();
+        for n in 0..MOST_SHOTS_WAITING {
+            app.world.spawn(ShotFrom { path: format!("{n}.png").into(), frames: SETTLING_FRAMES });
+        }
+        let refused = app.shoot_from("x.png", glam::Vec3::ONE, glam::Vec3::ZERO, (64, 64)).unwrap_err();
+        assert!(refused.contains("already"), "{refused}");
+    }
+
+    /// The camera that takes a picture is never saved with the scene.
+    #[test]
+    fn the_camera_taking_a_picture_is_not_saved() {
+        let mut world = crate::ecs::World::new();
+        let mut registry = crate::reflect::TypeRegistry::default();
+        registry.register::<crate::transform::Transform>();
+        registry.register::<Camera>();
+        world.spawn(shot_camera("x.png".into(), glam::Vec3::ONE, glam::Vec3::ZERO, (64, 64)));
+        assert!(crate::reflect::Scene::capture(&world, &registry).entities.is_empty());
+    }
 }

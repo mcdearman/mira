@@ -136,6 +136,7 @@ impl Plugin for VoxelPlugin {
             return;
         };
         draw.0.push(draw_chunks);
+        app.world.resource_mut::<ChunkStreaming>().drawn = true;
         app.add_systems(Stage::PreStartup, init_renderer).add_systems(Stage::Prepare, prepare_chunks);
         app.world
             .resource_mut::<ShadowDrawFunctions>()
@@ -174,11 +175,13 @@ fn prepare_chunks(
     mut renderer: ResMut<VoxelRenderer>,
 ) {
     if !streaming.uploads.is_empty() || !streaming.removals.is_empty() {
-        for (chunk, mesh) in streaming.uploads.drain(..) {
-            renderer.upload(&gpu, chunk, &mesh);
-        }
+        // What went first: a mesh waiting to be drawn is always newer than a removal of its
+        // chunk (one from before it was taken out is dropped then).
         for chunk in streaming.removals.drain(..) {
             renderer.remove(chunk);
+        }
+        for (chunk, mesh) in streaming.uploads.drain(..) {
+            renderer.upload(&gpu, chunk, &mesh);
         }
     }
     renderer.cull(frame.view_proj);

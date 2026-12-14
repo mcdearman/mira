@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use mira::{
     plugin::cargo_library_path,
     prelude::*,
-    reflect::{Scene, TypeRegistry},
 };
 
 fn main() -> anyhow::Result<()> {
@@ -28,7 +27,9 @@ fn main() -> anyhow::Result<()> {
         .skip(1)
         .partition(|argument| argument.ends_with(".json"));
     let scene = PathBuf::from(scenes.first().map_or("scene.json", String::as_str));
-    let opening = !scenes.is_empty() && scene.exists();
+    // The scene file is opened if there is one, named or not: one saved last time is the
+    // level, not something to put the starter scene over.
+    let opening = scene.exists();
 
     let mut game = App::new();
     // The starter scene's walker and gun are there for scenes saved from it too.
@@ -73,12 +74,5 @@ fn open_scene(world: &mut World) {
     let Some(Opening(path)) = world.remove_resource::<Opening>() else {
         return;
     };
-    match Scene::load(&path) {
-        Ok(scene) => {
-            world.resource_scope(|world, registry: &mut TypeRegistry| {
-                scene.spawn(world, registry);
-            });
-        }
-        Err(why) => log::error!("can't open {}: {why}", path.display()),
-    }
+    mira_app::editor::open_scene(world, &path);
 }

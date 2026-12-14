@@ -61,14 +61,54 @@ Three exported functions:
   are plain bytes.
 - **Find a component** someone else defined with `component_lookup`, such as the engine's
   `mira.Transform`. It reports the size and alignment so the plugin can check its own
-  definition matches.
+  definition matches. The engine also gives `mira.NotShadowCaster`, a marker of no bytes
+  (insert it with any value) that keeps a mesh out of the sun's shadows: words and panels
+  hung in front of the camera, say. It is there only when the app draws.
 - **Get persistent state** with `state`: a zeroed block of memory that survives reloads.
 - **Add a system** with `system_add`: a function, the stage it runs in, and its *terms*.
 
 A system's terms say which entities it visits and what it does with each component:
 `MIRA_READ` and `MIRA_WRITE` give a pointer to the value, `MIRA_WITH` and `MIRA_WITHOUT` only
-filter. Inside the system, `query_next` steps through the matching entities. `spawn`,
+filter. `MIRA_MAYBE_READ` and `MIRA_MAYBE_WRITE` keep no entity out and give a pointer to the
+value, or `NULL` on an entity without it (as `Option<&T>` in a Rust query). `MIRA_CHANGED` lets
+through only entities whose value was added or changed since the system last ran, and
+`MIRA_ADDED` only those whose value was added (as `Changed<T>` and `Added<T>`): a system's
+first run finds everything new, and a value is changed when anything reaches it to write
+(`MIRA_WRITE`, `MIRA_MAYBE_WRITE`, or Rust's `&mut`). Inside the system, `query_next` steps
+through the matching entities. `spawn`,
 `despawn`, `insert` and `remove` queue changes that apply when the system returns.
+
+A plugin can also be told the moment one of a component arrives on an entity, or is about to
+leave one (removed, or the entity despawned), whoever did it: `hook_add(app, component,
+MIRA_HOOK_ADDED or MIRA_HOOK_REMOVED, run, user)` during load. A hook is called as a system
+with no query is: it may queue work, which is applied when it returns, set signals, read and
+set components by name, and fail. A plugin built again gives its hooks again, and the old
+version's are never called once it is gone. A component that arrives while the engine is
+spawning a scene or a prefab, or setting a component by name, is heard once that is done (at
+the latest when the next frame begins), so the hook can read it by name; and hooks that call
+hooks (one adding what it hears of) go no deeper than 64.
+
+In the bindings, a hook is a function given the system and the entity:
+
+```rust
+app.on_add(tag, |system, entity| { /* ... */ })?;     // Rust: fn(&mut System, Entity)
+app.on_remove(tag, |system, entity| { /* ... */ })?;
+```
+
+```haskell
+onAdd app tags $ \sys entity -> ...                  -- Haskell
+onRemove app tags $ \sys entity -> ...
+```
+
+```text
+M.onAdd p tag "arrived"                              -- Meadow: an exported function's name,
+M.onRemove p tag "leaving"                           -- (s : Int) (entity : Int) (user : Int)
+```
+
+In Meadow, `M.system s user` inside the hook gives what the calls take, as in a system.
+`onAdd` answers 0, or -1 for a function the plugin doesn't export (or a component that
+doesn't exist). A hook that panics (Rust) or throws (Haskell), or a Meadow hook that fails,
+is told of as a failing system is, and the work it queued is undone.
 
 A system can have more queries (`system_add_query`), for rules that relate two kinds of
 entity: the player and the things it can collect, say. Two queries of one system may reach the
@@ -163,6 +203,17 @@ So one game is played with keys at a desk and with swipes on a phone, and does n
 finger down, points on a level plane, as the camera sees it: what a game aimed or steered by
 pointing at the floor asks. It is worked out at the start of each frame, through the first
 active camera drawing to the window.
+
+## Any registered component, as data
+
+Every component the engine registers (and every one a plugin describes) can be set and read
+by its name as JSON, the way a scene file writes it: `component_set_value(system, entity,
+"mira.AnimationGraph", json)` and `component_get_value(...)` in C, `set_value`/`value` in
+Rust, `setComponentValue`/`componentValue` in Meadow and Haskell. So a script reaches what
+has no function of its own: an [animation graph](ANIMATION.md), a light's settings, a
+clip `Playing`. An asset is named in it as in a scene, `{"$asset": "image", "name":
+"brick.png"}`, and loaded when the value is set. `mira_types` and `mira_schema` over
+[MCP](MCP.md) say what there is and its shape.
 
 ## The game's own files
 
@@ -273,7 +324,7 @@ fun drift (s : Int) (user : Int) : () ! Process =
   let sys = M.system s user in
   M.forEach1 sys (\e t ->
     let (x, y, z) = M.translation t in
-    M.setTranslation t (x +. M.deltaSeconds sys, y, z))
+    M.setTranslation t (x + M.deltaSeconds sys, y, z))
 ```
 
 The bindings export the rest of what the engine looks for: the interface's version, and the
@@ -291,7 +342,7 @@ its entities, as the sacred sites' facts are.
 
 To build Meadow scripts the engine needs MeadowBoot: `MIRA_MEADOWBOOT` saying where it is
 (or `meadowboot` on the path), and clang on the path. It comes with Meadow's release
-([v0.4.0](https://github.com/meadow-lang/meadow/releases/tag/v0.4.0), the `meadowboot-` archives:
+([meadowboot-v0.1.0-pre.9](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.9), the `meadow-` archives:
 Windows on x86-64, Linux and macOS on x86-64 and ARM), unpacked anywhere: it finds the
 `meadow` and `lib/Std` beside it. CI tests the Meadow scripts on Linux, macOS and Windows
 with it, and fails if it cannot run them. The editor's tests, the hosted game and the signal
@@ -333,8 +384,10 @@ pluginMain = plugin $ \app -> do
     modifyRef place $ \t -> t {translation = translation t + V3 0 dt 0}
 ```
 
-A system's query is a value built from `readC`, `write`, `with` and `without` and combined
-applicatively, for example `(,) <$> write transform <*> readC velocity <* without frozen`. The
+A system's query is a value built from `readC`, `write`, `with` and `without` (and
+`maybeRead`, `maybeWrite`, giving a `Maybe`, and `changed`, `added`, which only let through
+what is new to the system) and combined applicatively, for example
+`(,) <$> write transform <*> readC velocity <* without frozen`. The
 query decides both which entities are visited and what the system's function receives for
 each, so a system cannot read a component it did not ask for, and there is nothing to cast.
 A component is any type with a `Storable` instance.
@@ -382,6 +435,30 @@ that built.
 
 From Rust it is `app.load_scripts("folder")`, or `app.load_script("One.mw")`;
 `app.script_problems()` gives the scripts that do not build as they stand.
+
+### Giving the game to someone
+
+A game of scripts is packaged into a folder that plays it on a machine with no compiler:
+
+```
+cargo build --release --bin mira-play
+target/release/mira-play examples/retro_dunk --package retro-dunk
+retro-dunk/retro-dunk          # retro-dunk.exe on Windows: the game
+```
+
+Each script is built once, and the folder gets the built scripts (`plugins/`), the game's
+other files as they were laid out beside its scripts, a copy of `mira-play` named after the
+game, and `mira-game.json`, which says what the game is called and which plugins to load.
+That copy, run with no folder, plays the game beside it: it loads the plugins as they are,
+reads the game's files from its own folder, and builds, reloads and listens for nothing
+(`MIRA_DEBUG` and `MIRA_MCP` still open it to a debugger or an agent). The package is made
+for the system it is made on. Meadow scripts package everywhere; Haskell ones, whose plugins
+need GHC's runtime beside them on Linux and macOS, only on Windows so far. Packaging into a
+folder that has other things in it is refused, not overwritten; one made before is replaced.
+From Rust it is `mira::package::package(folder, out, player)` and `app.load_package(...)`.
+
+Phones are packaged by the Android and iOS workflows, which build the scripts ahead of time
+for them ([ANDROID.md](ANDROID.md), [IOS.md](IOS.md)).
 
 ### Built by hand
 
@@ -497,6 +574,7 @@ mouse, `cursorGrabbed` says whether it is held, and `quit` ends the game after t
 ## What the interface does not cover yet
 
 Plugins cannot yet play a model's animations, draw text or UI, use joints or character
-controllers, or see any engine component other than `mira.Transform`. Point and spot lights don't exist in the engine yet. Queries have no
+controllers, or see any engine component other than `mira.Transform` and
+`mira.NotShadowCaster`. Point and spot lights don't exist in the engine yet. Queries have no
 optional terms or change filters. A plugin cannot be removed while the app runs. The table of functions is
 versioned and carries its own size, so these can be added without breaking existing plugins.

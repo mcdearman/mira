@@ -71,9 +71,13 @@ impl Entities {
         }
         let i = entity.index as usize;
         self.alive[i] = false;
-        // Bump the generation so any handle still pointing at this slot goes stale.
-        self.generations[i] = self.generations[i].wrapping_add(1);
-        self.free.push(entity.index);
+        // Bump the generation so any handle still pointing at this slot goes stale. A slot
+        // whose generations have all been used is retired rather than started again at 0,
+        // where an old handle would come to life again.
+        if let Some(next) = self.generations[i].checked_add(1) {
+            self.generations[i] = next;
+            self.free.push(entity.index);
+        }
         self.len -= 1;
         true
     }
@@ -96,5 +100,30 @@ impl Entities {
                 index: i as u32,
                 generation: self.generations[i],
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slot_whose_generations_are_used_up_is_retired() {
+        let mut entities = Entities::default();
+        let first = entities.alloc();
+        entities.generations[first.index as usize] = u32::MAX;
+        let last = Entity {
+            index: first.index,
+            generation: u32::MAX,
+        };
+        assert!(entities.free(last));
+        // Never handed out again, so no handle from any generation of it comes back to life.
+        let next = entities.alloc();
+        assert_ne!(next.index, first.index);
+        assert!(!entities.contains(last));
+        assert!(!entities.contains(Entity {
+            index: first.index,
+            generation: 0
+        }));
     }
 }

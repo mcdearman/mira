@@ -378,6 +378,55 @@ fn what_cannot_be_restored_is_skipped_and_reported() {
     assert!(Scene::from_json("not json").is_err());
 }
 
+/// Where an entity is in the world can be read by name, as a `Transform`; scenes don't keep
+/// it (it is worked out each frame), and putting a scene back doesn't take it away.
+#[test]
+fn world_positions_are_read_by_name_and_not_kept_by_scenes() {
+    use crate::transform::GlobalTransform;
+    let mut app = App::new();
+    app.add_plugins(TransformPlugin);
+    let parent = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
+    let child = app.world.spawn((Transform::from_xyz(0.0, 2.0, 0.0), Parent(parent)));
+    app.update();
+    let registry = app.world.resource::<TypeRegistry>();
+    let global = registry.get("mira.GlobalTransform").expect("registered");
+    let value = (global.get)(&app.world, child).expect("the child has one");
+    let placed = Transform::from_value(&value).unwrap();
+    assert!((placed.translation - glam::Vec3::new(1.0, 2.0, 0.0)).length() < 1e-5, "{placed:?}");
+    let scene = Scene::capture(&app.world, registry);
+    assert!(scene.entities.iter().all(|entity| entity.components.iter().all(|(name, _)| name != "mira.GlobalTransform")));
+    app.world.resource_scope(|world, registry: &mut TypeRegistry| {
+        scene.restore(world, registry);
+    });
+    assert!(app.world.get::<GlobalTransform>(child).is_some(), "putting the scene back left it");
+}
+
+/// The engine's sound sources, emitters and navigators are set by name from JSON, as an
+/// agent or a script sets them, with what isn't said left as it would be made.
+#[test]
+fn sources_emitters_and_navigators_are_set_by_name() {
+    use crate::{nav::Navigator, render::ParticleEmitter};
+    let mut app = App::new();
+    app.register_type::<Navigator>().register_type::<ParticleEmitter>();
+    let entity = app.world.spawn_empty();
+    let set = |app: &mut App, name: &str, json: &str| {
+        let value = crate::reflect::json::parse(json).unwrap();
+        let registry = app.world.remove_resource::<TypeRegistry>().unwrap();
+        let done = (registry.get(name).unwrap().insert)(&mut app.world, entity, &value);
+        app.world.insert_resource(registry);
+        done
+    };
+    set(&mut app, "mira.Navigator", r#"{"goal": [3.0, 0.0, 4.0], "speed": 2.5}"#).unwrap();
+    let navigator = app.world.get::<Navigator>(entity).unwrap();
+    assert_eq!(navigator.goal, Some(glam::Vec3::new(3.0, 0.0, 4.0)));
+    assert_eq!((navigator.speed, navigator.near, navigator.turns), (2.5, 0.25, true));
+    set(&mut app, "mira.ParticleEmitter", r#"{"rate": 40.0, "particle": {"life": 2.0, "color": [1.0, 0.5, 0.0]}}"#).unwrap();
+    let emitter = app.world.get::<ParticleEmitter>(entity).unwrap();
+    assert_eq!((emitter.rate, emitter.particle.life, emitter.particle.color), (40.0, 2.0, glam::Vec3::new(1.0, 0.5, 0.0)));
+    assert_eq!(emitter.particle.size, crate::render::Particle::default().size);
+    assert!(set(&mut app, "mira.Navigator", r#"{"speed": "fast"}"#).is_err());
+}
+
 #[test]
 fn engine_plugins_register_their_components() {
     let mut app = App::new();
@@ -391,6 +440,7 @@ fn engine_plugins_register_their_components() {
             "mira.Parent",
             "mira.Name",
             "mira.Interpolate",
+            "mira.GlobalTransform",
             "test.Health"
         ]
     );
@@ -531,4 +581,14 @@ fn an_orthographic_camera_does_not_shrink_what_is_far() {
     );
     let old = Value::Map(vec![("fov_y".into(), Value::Float(1.0))]);
     assert_eq!(Camera::from_value(&old).unwrap().orthographic_height, None);
+}
+
+/// Half of a surrogate pair followed by an escape that is not the other half: neither a panic
+/// nor the second escape lost.
+#[test]
+fn a_lone_high_surrogate_does_not_eat_the_next_escape() {
+    assert_eq!(json::parse(r#""\ud800A""#).unwrap(), Value::Text("\u{fffd}A".into()));
+    assert_eq!(json::parse(r#""\ud800A""#).unwrap(), Value::Text("\u{fffd}A".into()));
+    assert_eq!(json::parse(r#""😀""#).unwrap(), Value::Text("\u{1f600}".into()));
+    assert_eq!(json::parse(r#""\ude00""#).unwrap(), Value::Text("\u{fffd}".into()));
 }

@@ -28,7 +28,7 @@ use crate::{
     assets::{Assets, Handle},
     ecs::{ResMut, World},
     reflect::{TypeRegistry, Value},
-    render::{Animator, GltfScene, Image, Mesh, Playing, Skinned},
+    render::{AnimationClip, Animator, GltfScene, Image, Mesh, Playing, Skinned},
     tasks::{Mailbox, TaskPool},
 };
 
@@ -163,6 +163,11 @@ pub struct AssetServer {
     imported: Mailbox<ImportedModel>,
     models_loading: HashSet<String>,
     models_failed: HashSet<String>,
+    /// Sound files that could not be read, not tried again.
+    sounds_failed: HashSet<String>,
+    /// Each file's clips made for each model's skeleton, by the model's file and theirs, with
+    /// the two as they were read: made once for every character that plays them.
+    retargeted: HashMap<(String, String), Vec<Retargeted>>,
     watched_models: Vec<WatchedModel>,
     arrived: Vec<String>,
     /// The images being decoded, and those whose files could not be.
@@ -194,6 +199,21 @@ impl Default for AssetServer {
 }
 
 /// A file name without the `?how` or `#part` after it.
+/// Whether a relative path stays inside the folder it is relative to.
+pub(crate) fn within(path: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = 0usize;
+    for part in path.components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
+}
+
 fn file_part(name: &str) -> &str {
     name.split(['?', '#']).next().unwrap_or(name)
 }
@@ -203,10 +223,28 @@ impl AssetServer {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let mut resolvers: HashMap<&'static str, Resolver> = HashMap::new();
         resolvers.insert("image", |server, world, name| {
+            // A picture inside a model file: load the file, which names its pictures.
+            if name.contains('#') {
+                world.resource_scope(|world, meshes: &mut Assets<Mesh>| {
+                    world.resource_scope(|_, images: &mut Assets<Image>| {
+                        server.load_gltf(file_part(name), meshes, images)
+                    })
+                })?;
+                return server
+                    .find::<Image>(name)
+                    .map(|handle| handle.id())
+                    .with_context(|| format!("there is no picture named `{name}`"));
+            }
             let images = world
                 .get_resource_mut::<Assets<Image>>()
                 .context("this app has no image assets")?;
             Ok(server.load_image(images, name).id())
+        });
+        resolvers.insert("sound", |server, world, name| {
+            let sounds = world
+                .get_resource_mut::<Assets<crate::audio::Sound>>()
+                .context("this app has no sound")?;
+            Ok(server.load_sound(sounds, name)?.id())
         });
         resolvers.insert("mesh", |server, world, name| {
             if name.starts_with("shape:") {
@@ -242,6 +280,8 @@ impl AssetServer {
             imported: Mailbox::default(),
             models_loading: HashSet::new(),
             models_failed: HashSet::new(),
+            retargeted: HashMap::new(),
+            sounds_failed: HashSet::new(),
             watched_models: Vec::new(),
             arrived: Vec::new(),
             images_loading: HashSet::new(),
@@ -265,9 +305,28 @@ impl AssetServer {
         self.root = root.into();
     }
 
-    /// Where the file behind a name is.
+    /// Where the file behind a name is. A name is within the root: one that is absolute, or
+    /// climbs out with `..`, names no file (a scene from anywhere can name assets, and must
+    /// not reach the rest of the disk through them).
     pub fn path(&self, name: &str) -> PathBuf {
-        self.root.join(file_part(name))
+        let file = file_part(name);
+        if !within(Path::new(file)) {
+            log::warn!("`{name}` is outside the game's folder, so it is not read");
+            return self.root.join(".mira").join("outside");
+        }
+        self.root.join(file)
+    }
+
+    /// What a handle is saved as: `{"$asset": kind, "name": …}` if this server knows its name,
+    /// for a value that must mean the same asset in a later run (such as a prefab override,
+    /// set with [`PrefabInstance::set_override`](crate::prefab::PrefabInstance::set_override)).
+    /// None for an asset with no name, which only a run that makes it the same way has.
+    pub fn reference<T: 'static>(&self, handle: Handle<T>) -> Option<crate::reflect::Value> {
+        let (kind, name) = self.names.get(&(TypeId::of::<T>(), handle.id()))?;
+        Some(crate::reflect::Value::Asset {
+            kind: (*kind).to_owned(),
+            name: name.clone(),
+        })
     }
 
     /// Makes a handle findable under a name, and so savable in scenes. `kind` is what scene
@@ -806,7 +865,7 @@ impl AssetServer {
         meshes: &mut Assets<Mesh>,
         images: &mut Assets<Image>,
     ) -> anyhow::Result<Arc<GltfScene>> {
-        let (first_mesh, first_image) = (meshes.next_id(), images.next_id());
+        let first_mesh = meshes.next_id();
         let scene = Arc::new(GltfScene::build(imported, meshes, images)?);
         // Whatever the loader added is this file's, in an order that depends only on the file.
         let mut parts = Vec::new();
@@ -815,9 +874,17 @@ impl AssetServer {
             self.name("mesh", Handle::<Mesh>::from_id(id), part.clone());
             parts.push(part);
         }
-        for id in first_image..images.next_id() {
-            let part = format!("{name}#image{}", id - first_image);
-            self.name("image", Handle::<Image>::from_id(id), part.clone());
+        // Pictures by their place in the file, which doesn't change from one run to the next
+        // (the order images are made in does: one may be shared with a file loaded earlier).
+        // A picture used both as colour and as data is two images; the second is `-linear`.
+        let mut named = std::collections::HashSet::new();
+        for (index, srgb, handle) in &scene.images {
+            let part = if named.insert(*index) {
+                format!("{name}#image{index}")
+            } else {
+                format!("{name}#image{index}-{}", if *srgb { "srgb" } else { "linear" })
+            };
+            self.name("image", *handle, part.clone());
             parts.push(part);
         }
         // The file needs its parts and each part the file: a model stays or goes whole.
@@ -845,6 +912,75 @@ impl AssetServer {
     /// The scene of a model file, if it has been loaded.
     pub fn model(&self, name: &str) -> Option<Arc<GltfScene>> {
         self.gltf.get(name).cloned()
+    }
+
+    /// Reads a sound file (`.wav` or `.ogg`) by its name, once: a scene's sound sources name
+    /// their sounds so. Read whole, at once.
+    ///
+    /// One file is read once however it is named (`a.ogg`, `./a.ogg`, `a.ogg?again`), one that
+    /// could not be read is not tried again, and none bigger than 64 MiB is read. A `made:`
+    /// name is a sound a script made, never a file.
+    pub fn load_sound(&mut self, sounds: &mut Assets<crate::audio::Sound>, name: &str) -> anyhow::Result<Handle<crate::audio::Sound>> {
+        let file = file_name(name);
+        if let Some(known) = self.find::<crate::audio::Sound>(&file).filter(|known| sounds.get(*known).is_some()) {
+            return Ok(known);
+        }
+        if file.starts_with("made:") {
+            anyhow::bail!("`{file}` is a sound a script makes, and it hasn't made it (yet)");
+        }
+        if self.sounds_failed.contains(&file) {
+            anyhow::bail!("`{file}` could not be read as a sound before");
+        }
+        let path = self.path(&file);
+        let read = std::fs::metadata(&path).map_err(anyhow::Error::from).and_then(|found| {
+            anyhow::ensure!(found.len() <= MOST_SOUND_FILE, "`{file}` is {} MiB, more than a sound may be", found.len() >> 20);
+            crate::audio::Sound::load(&path)
+        });
+        let sound = match read {
+            Ok(sound) => sound,
+            Err(err) => {
+                self.sounds_failed.insert(file);
+                return Err(err);
+            }
+        };
+        let handle = sounds.add(sound);
+        self.name("sound", handle, file);
+        Ok(handle)
+    }
+
+    /// The clips of the file `from` made for the skeleton of the model `to`, by the map of
+    /// bones `map`: once for the two as they are, and again only when either is read again or
+    /// the map changes.
+    fn retargeted(&mut self, to: &str, from: &str, map: &[crate::render::retarget::BoneMatch]) -> Option<Vec<Arc<AnimationClip>>> {
+        let (model, other) = (self.gltf.get(to)?.clone(), self.gltf.get(from)?.clone());
+        let skeleton = model.skeleton.clone()?;
+        let key = (to.to_owned(), from.to_owned());
+        // The clips made for the two as they are now, by each map asked for lately (models of
+        // one file may each have their own).
+        let made = self.retargeted.entry(key.clone()).or_default();
+        made.retain(|made| Arc::ptr_eq(&made.skeleton, &skeleton) && Arc::ptr_eq(&made.from, &other));
+        if let Some(made) = made.iter().find(|made| made.map == map) {
+            return Some(made.clips.clone());
+        }
+        // Within a bound for the whole file, however many clips it has: those past it are
+        // not played.
+        let mut work = MOST_RETARGET_WORK;
+        let mut clips: Vec<Arc<AnimationClip>> = Vec::new();
+        for clip in &other.clips {
+            match clip.retargeted_within(&other.nodes, &skeleton, map, &mut work) {
+                Some(made) => clips.push(Arc::new(made)),
+                None => {
+                    log::warn!("{from} has more animation than is made for {to}: its clips from `{}` on are not played", clip.name);
+                    break;
+                }
+            }
+        }
+        let made = self.retargeted.entry(key).or_default();
+        made.push(Retargeted { skeleton, from: other, map: map.to_vec(), clips: clips.clone() });
+        if made.len() > MOST_MAPS_KEPT {
+            made.remove(0);
+        }
+        Some(clips)
     }
 
     /// Asks for a model file to be loaded without waiting for it: the file is read and
@@ -960,23 +1096,74 @@ pub(crate) fn update_asset_server(
 /// A model file, shown where this entity is: the engine reads the file without holding the
 /// game up, and puts each part of the model under the entity when it arrives, and again
 /// whenever the file is saved. Saved in a scene by the file's name alone.
+///
+/// A model with a skeleton plays its own file's clips, and those of the files named in
+/// `animations` too, [retargeted](crate::render::retarget) to its skeleton by bone name:
+/// a library of walks and jumps made once, played by every character.
 #[derive(Clone, Debug, Default, PartialEq, Eq, crate::reflect::Reflect)]
-#[reflect(name = "mira.Model")]
+#[reflect(name = "mira.Model", default)]
 pub struct Model {
     /// The file, by the name the asset server knows it by.
     pub name: String,
+    /// Other files whose clips it plays as well, after its own (a clip of the same name as
+    /// one before it is not reached by name).
+    pub animations: Vec<String>,
+    /// Which bone of those files' skeletons each bone of the model follows, where their names
+    /// differ more than in spelling; the rest are matched by name.
+    pub bones: Vec<crate::render::retarget::BoneMatch>,
 }
 
 impl crate::ecs::Component for Model {}
 
 impl Model {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
+        Self { name: name.into(), animations: Vec::new(), bones: Vec::new() }
+    }
+
+    /// Has the model's bone `to` follow the bone `from` of the clips' skeletons.
+    pub fn with_bone(mut self, from: impl Into<String>, to: impl Into<String>) -> Self {
+        self.bones.push(crate::render::retarget::BoneMatch::new(from, to));
+        self
+    }
+
+    /// Plays the clips of `file` as well, retargeted.
+    pub fn with_animations(mut self, file: impl Into<String>) -> Self {
+        self.animations.push(file.into());
+        self
     }
 }
 
-/// On an entity with a [`Model`]: which file's parts are under it now.
-pub struct ModelShown(String);
+/// Clips made for a skeleton from another file's, and what from, by what map of bones.
+struct Retargeted {
+    skeleton: Arc<crate::render::Skeleton>,
+    from: Arc<GltfScene>,
+    map: Vec<crate::render::retarget::BoneMatch>,
+    clips: Vec<Arc<AnimationClip>>,
+}
+
+/// The biggest sound file read, in bytes: it is read whole, at once.
+const MOST_SOUND_FILE: u64 = 64 * 1024 * 1024;
+
+/// The most files of animations a model plays from.
+const MOST_ANIMATION_FILES: usize = 16;
+/// The most maps of bones whose clips are kept for one model file and one file of
+/// animations: past it, the one made longest ago is let go.
+const MOST_MAPS_KEPT: usize = 8;
+/// Bones times keys, at most, worked through making one file's clips for one skeleton.
+const MOST_RETARGET_WORK: usize = 4 * crate::render::retarget::MOST_WORK;
+
+/// A file's name as it is read: without what follows a `?` or `#`, nor any `./` before it,
+/// and with `/` between folders. Two names for one file are one.
+pub(crate) fn file_name(name: &str) -> String {
+    let mut name = file_part(name).replace('\\', "/");
+    while let Some(rest) = name.strip_prefix("./") {
+        name = rest.to_owned();
+    }
+    name
+}
+
+/// On an entity with a [`Model`]: which file's parts are under it now, and whose clips.
+pub struct ModelShown(String, Vec<String>, Vec<crate::render::retarget::BoneMatch>);
 
 impl crate::ecs::Component for ModelShown {}
 
@@ -998,16 +1185,31 @@ pub(crate) fn show_models(world: &mut World) {
         return;
     }
     let arrived = world.resource_mut::<AssetServer>().take_arrived_models();
-    let wanted: Vec<(crate::ecs::Entity, String, bool)> = world
+    type Wanted = (crate::ecs::Entity, String, Vec<String>, Vec<crate::render::retarget::BoneMatch>, bool);
+    let wanted: Vec<Wanted> = world
         .query::<(crate::ecs::Entity, &Model, Option<&ModelShown>)>()
         .iter()
         .map(|(entity, model, shown)| {
-            let fresh =
-                shown.is_some_and(|shown| shown.0 == model.name) && !arrived.contains(&model.name);
-            (entity, model.name.clone(), fresh)
+            let mut animations: Vec<String> = Vec::new();
+            let own = file_name(&model.name);
+            for file in model.animations.iter().map(|file| file_name(file)) {
+                if animations.len() >= MOST_ANIMATION_FILES {
+                    break;
+                }
+                if !file.is_empty() && file != own && !animations.contains(&file) {
+                    animations.push(file);
+                }
+            }
+            let bones = || model.bones.iter().take(crate::render::retarget::MOST_MATCHES);
+            let fresh = shown.is_some_and(|shown| shown.0 == model.name && shown.1 == animations && shown.2.iter().eq(bones()))
+                && !arrived.contains(&model.name)
+                && !animations.iter().any(|file| arrived.contains(file));
+            // Its map copied only to be shown again: not for every model every frame.
+            let bones = if fresh { Vec::new() } else { bones().cloned().collect() };
+            (entity, model.name.clone(), animations, bones, fresh)
         })
         .collect();
-    for (entity, name, fresh) in wanted {
+    for (entity, name, animations, bones, fresh) in wanted {
         if fresh || name.is_empty() {
             continue;
         }
@@ -1016,6 +1218,19 @@ pub(crate) fn show_models(world: &mut World) {
             server.request_gltf(&name);
             continue;
         };
+        // The clips of the other files it plays, made for its skeleton; a file not read yet
+        // is asked for, and the model shown again when it comes.
+        let mut clips = scene.clips.clone();
+        if scene.skeleton.is_some() {
+            for file in &animations {
+                match server.retargeted(&name, file, &bones) {
+                    Some(made) => clips.extend(made),
+                    None => {
+                        server.request_gltf(file);
+                    }
+                }
+            }
+        }
         // Out with the parts that were there, in with this file's.
         let old: Vec<crate::ecs::Entity> = world
             .query::<(crate::ecs::Entity, &Parent, &ModelPart)>()
@@ -1034,7 +1249,7 @@ pub(crate) fn show_models(world: &mut World) {
         }
         // A model with a skeleton gets an animator, which its skinned parts follow.
         let palette = scene.skeleton.as_ref().map(|skeleton| {
-            let animator = Animator::new(skeleton.clone(), scene.clips.clone());
+            let animator = Animator::new(skeleton.clone(), clips);
             let palette = animator.palette.clone();
             world.insert(entity, (animator,));
             if let Some(playing) = world.get_mut::<Playing>(entity) {
@@ -1085,13 +1300,26 @@ pub(crate) fn show_models(world: &mut World) {
                 NotSaved,
             ));
         }
-        world.insert(entity, ModelShown(name));
+        world.insert(entity, ModelShown(name, animations, bones));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name in a scene can't reach a file outside the game's folder.
+    #[test]
+    fn names_outside_the_root_name_no_file() {
+        let server = AssetServer::new("game");
+        assert_eq!(server.path("models/tree.glb#mesh0"), Path::new("game").join("models/tree.glb"));
+        assert_eq!(server.path("a/../b.png"), Path::new("game").join("a/../b.png"));
+        for outside in ["../secret.txt", "a/../../secret.txt", "/etc/passwd", "C:\\Windows\\win.ini", "\\\\server\\share\\x"] {
+            let path = server.path(outside);
+            assert!(path.starts_with("game"), "{outside}: {}", path.display());
+            assert!(!path.to_string_lossy().contains("secret") && !path.to_string_lossy().contains("passwd"), "{outside}");
+        }
+    }
     use crate::{
         reflect::{Scene, TypeRegistry},
         render::{Material, Mesh3d},
@@ -1241,6 +1469,151 @@ mod tests {
         assert!(app.world.get::<ModelShown>(second).is_some());
     }
 
+    /// A model plays the clips of the files it names, made for its skeleton once and shared
+    /// by every model like it; a file still on its way, or never coming, holds nothing up.
+    #[test]
+    fn a_model_plays_the_clips_of_other_files() {
+        use crate::{app::App, transform::TransformPlugin};
+        let dir = TempDir::new("retarget");
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("res/paris/models");
+        for file in ["citizen.glb", "boy1.glb"] {
+            std::fs::copy(models.join(file), dir.0.join(file)).unwrap();
+        }
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin)
+            .insert_resource(AssetServer::new(&dir.0))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(crate::app::Stage::PreUpdate, (update_asset_server, show_models));
+        // One file, however it is spelt, is read once; the model's own is not read again.
+        let citizen = || {
+            ["boy1.glb", "./boy1.glb", "boy1.glb?again", "boy1.glb#mesh0", "nowhere.glb", "./citizen.glb", "citizen.glb?2", ""]
+                .into_iter()
+                .fold(Model::new("citizen.glb"), Model::with_animations)
+        };
+        let (one, two) = (app.world.spawn((Transform::IDENTITY, citizen())), app.world.spawn((Transform::IDENTITY, citizen())));
+        let has = |app: &App, entity, clip: &str| app.world.get::<Animator>(entity).is_some_and(|animator| animator.clip(clip).is_some());
+        // Two whole people read and made in a build that isn't optimised, on a machine running
+        // every other test too: waited for by time.
+        let began = std::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(120) {
+            app.update();
+            if has(&app, one, "run") && has(&app, two, "run") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(has(&app, one, "run") && has(&app, two, "run"), "the boy's run, played by each citizen");
+        assert!(has(&app, one, "talk3"), "and the citizen's own clips first");
+        let run = |entity| {
+            let animator = app.world.get::<Animator>(entity).unwrap();
+            animator.clips[animator.clip("run").unwrap()].clone()
+        };
+        assert!(Arc::ptr_eq(&run(one), &run(two)), "made once, for both");
+        assert_eq!(app.world.get::<ModelShown>(one).unwrap().1, ["boy1.glb", "nowhere.glb"]);
+        let animator = app.world.get::<Animator>(one).unwrap();
+        assert_eq!(animator.clips.iter().filter(|clip| clip.name == "run").count(), 1, "the boy's clips once");
+        let own = app.world.resource::<AssetServer>().model("citizen.glb").unwrap().skeleton.clone().unwrap();
+        assert!(run(one).channels.iter().all(|channel| channel.node < own.names.len()));
+        // Taken off the list, the clips go.
+        app.world.get_mut::<Model>(one).unwrap().animations.clear();
+        app.update();
+        assert!(!has(&app, one, "run") && has(&app, one, "talk3"));
+    }
+
+    /// A file of very many long clips is made for a big skeleton within one bound of work,
+    /// however many clips it has: those past it are not played.
+    #[test]
+    fn a_file_of_very_many_clips_is_made_within_bounds() {
+        use crate::render::Skeleton;
+        let n = 1000;
+        let rig = Skeleton {
+            names: (0..n).map(|i| format!("b{i}")).collect(),
+            parents: (0..n).map(|i| (i > 0).then_some(0)).collect(),
+            rest: vec![(glam::Vec3::Y, glam::Quat::IDENTITY, glam::Vec3::ONE); n],
+            order: (0..n).collect(),
+            joints: Vec::new(),
+            inverse_bind: Vec::new(),
+        };
+        let rig = Arc::new(rig);
+        let times: Vec<f32> = (0..1024).map(|i| i as f32 / 1023.0).collect();
+        let long = AnimationClip {
+            name: "long".into(),
+            duration: 1.0,
+            channels: vec![crate::render::Channel {
+                node: 0,
+                property: crate::render::Property::Rotation,
+                times: times.clone(),
+                values: vec![glam::Quat::IDENTITY.to_array(); times.len()],
+                step: false,
+            }],
+        };
+        let mut server = AssetServer::new("game");
+        let model = GltfScene { skeleton: Some(rig.clone()), nodes: rig.clone(), ..Default::default() };
+        let moves = GltfScene { clips: (0..1000).map(|_| Arc::new(long.clone())).collect(), nodes: rig, ..Default::default() };
+        server.gltf.insert("rig.glb".into(), Arc::new(model));
+        server.gltf.insert("moves.glb".into(), Arc::new(moves));
+        let clips = server.retargeted("rig.glb", "moves.glb", &[]).unwrap();
+        let keys: usize = clips.iter().map(|clip| clip.channels.first().map_or(0, |channel| channel.times.len())).sum();
+        assert!(clips.len() < 1000 && !clips.is_empty(), "{} clips", clips.len());
+        assert!(keys * 2 * n <= MOST_RETARGET_WORK, "{keys} keys");
+    }
+
+    /// The clips made for a model by a map of bones are made again when the map changes, and
+    /// not when it doesn't.
+    #[test]
+    fn clips_are_made_again_for_another_map_of_bones() {
+        use crate::render::{retarget::BoneMatch, Skeleton};
+        let skeleton = |names: &[&str]| {
+            Arc::new(Skeleton {
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+                parents: vec![None, Some(0)],
+                rest: vec![(glam::Vec3::Y, glam::Quat::IDENTITY, glam::Vec3::ONE); 2],
+                order: vec![0, 1],
+                joints: Vec::new(),
+                inverse_bind: Vec::new(),
+            })
+        };
+        let (theirs, ours) = (skeleton(&["Hips", "Spine"]), skeleton(&["pelvis", "spine_01"]));
+        let turn = AnimationClip {
+            name: "turn".into(),
+            duration: 1.0,
+            channels: vec![crate::render::Channel { node: 1, property: crate::render::Property::Rotation, times: vec![0.0, 1.0], values: vec![glam::Quat::IDENTITY.to_array(), glam::Quat::from_rotation_y(1.0).to_array()], step: false }],
+        };
+        let mut server = AssetServer::new("game");
+        server.gltf.insert("rig.glb".into(), Arc::new(GltfScene { skeleton: Some(ours.clone()), nodes: ours, ..Default::default() }));
+        server.gltf.insert("moves.glb".into(), Arc::new(GltfScene { clips: vec![Arc::new(turn)], nodes: theirs, ..Default::default() }));
+        let by_name = server.retargeted("rig.glb", "moves.glb", &[]).unwrap();
+        assert!(by_name[0].channels.is_empty(), "no names in common");
+        let map = [BoneMatch::new("Spine", "spine_01")];
+        let mapped = server.retargeted("rig.glb", "moves.glb", &map).unwrap();
+        assert!(mapped[0].channels.iter().any(|channel| channel.node == 1), "the spine follows by the map");
+        let again = server.retargeted("rig.glb", "moves.glb", &map).unwrap();
+        assert!(Arc::ptr_eq(&again[0], &mapped[0]), "the same map: the same clips");
+        // Two models of one file with maps of their own: each map's clips are kept, not made
+        // again by turns for every model shown.
+        let other = [BoneMatch::new("Hips", "pelvis")];
+        server.retargeted("rig.glb", "moves.glb", &other).unwrap();
+        let back = server.retargeted("rig.glb", "moves.glb", &map).unwrap();
+        assert!(Arc::ptr_eq(&back[0], &mapped[0]), "the first map's clips were made again");
+        // Only so many maps are kept: past them, the one made longest ago is let go.
+        for at in 0..MOST_MAPS_KEPT {
+            server.retargeted("rig.glb", "moves.glb", &[BoneMatch::new("Spine", format!("bone{at}"))]).unwrap();
+        }
+        assert!(server.retargeted.get(&("rig.glb".to_owned(), "moves.glb".to_owned())).unwrap().len() <= MOST_MAPS_KEPT);
+        assert!(server.retargeted("rig.glb", "moves.glb", &[]).unwrap()[0].channels.is_empty(), "the map taken away: by name again");
+        // A model's map is saved with it, and old saves have none.
+        use crate::reflect::Reflect;
+        let model = Model::new("rig.glb").with_animations("moves.glb").with_bone("Spine", "spine_01");
+        let saved = model.to_value();
+        assert_eq!(Model::from_value(&saved).unwrap(), model);
+        let mut old = saved.clone();
+        if let crate::reflect::Value::Map(fields) = &mut old {
+            fields.retain(|(name, _)| name != "bones");
+        }
+        assert!(Model::from_value(&old).unwrap().bones.is_empty());
+    }
+
     #[test]
     fn images_load_by_name_once_and_reload_when_saved() {
         let dir = TempDir::new("images");
@@ -1324,6 +1697,37 @@ mod tests {
         ] {
             assert!(server.shape(&mut meshes, bad).is_err(), "{bad}");
         }
+    }
+
+    /// A picture inside a model file, as a saved scene names it, is found in a run that has
+    /// not loaded the file: the name loads it. And the name is the picture's place in the
+    /// file, so it is the same whichever files were loaded first.
+    #[test]
+    fn a_picture_in_a_model_file_is_found_by_its_name_in_a_new_run() {
+        let hen = Path::new(env!("CARGO_MANIFEST_DIR")).join("res/paris/models/animals/hen_white.glb");
+        let dir = std::env::temp_dir().join(format!("mira-assets-{}-pictures", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&hen, dir.join("a.glb")).unwrap();
+        std::fs::copy(&hen, dir.join("b.glb")).unwrap();
+
+        // One run loads `a` and then `b`, which holds the same pictures and so shares them.
+        let (mut meshes, mut images) = (Assets::<Mesh>::default(), Assets::<Image>::default());
+        let mut server = AssetServer::new(&dir);
+        server.load_gltf("a.glb", &mut meshes, &mut images).unwrap();
+        let b = server.load_gltf("b.glb", &mut meshes, &mut images).unwrap();
+        let (index, _, picture) = b.images[0];
+        assert_eq!(server.name_of(picture), Some(format!("b.glb#image{index}").as_str()));
+
+        // A new run, with nothing loaded, finds it by that name.
+        let mut world = World::new();
+        world.insert_resource(AssetServer::new(&dir));
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<Image>>();
+        let id = AssetServer::resolve(&mut world, "image", &format!("b.glb#image{index}")).unwrap();
+        let found = world.resource::<Assets<Image>>().get_by_id(id).expect("the picture is there");
+        let first = images.get(picture).unwrap();
+        assert_eq!((found.width, found.height), (first.width, first.height));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1689,6 +2093,85 @@ mod tests {
         );
     }
 
+    /// A sound source is saved in a scene by its sound's file name, and in a later run the
+    /// file is read by that name; one that isn't there is told of.
+    #[test]
+    fn a_sound_source_is_saved_by_its_sounds_name() {
+        use crate::audio::{AudioSource, Sound};
+        let dir = TempDir::new("sounds");
+        // A tenth of a second of 16-bit mono silence at 8 kHz.
+        let samples = 800_u32;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + samples * 2).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(8000_u32.to_le_bytes());
+        wav.extend(16000_u32.to_le_bytes());
+        wav.extend(2_u16.to_le_bytes());
+        wav.extend(16_u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((samples * 2).to_le_bytes());
+        wav.extend(vec![0_u8; samples as usize * 2]);
+        std::fs::write(dir.0.join("bang.wav"), &wav).unwrap();
+
+        let with_sound = |root: &Path| {
+            let (mut world, mut registry) = world(root);
+            world.init_resource::<Assets<Sound>>();
+            registry.register::<AudioSource>();
+            (world, registry)
+        };
+        let (mut first, registry) = with_sound(&dir.0);
+        let bang = first.resource_scope(|world, server: &mut AssetServer| server.load_sound(world.resource_mut::<Assets<Sound>>(), "bang.wav")).unwrap();
+        first.spawn(AudioSource::new(bang).looping().with_volume(0.25));
+        let text = Scene::capture(&first, &registry).to_json();
+        assert!(text.contains(r#"{"$asset": "sound", "name": "bang.wav"}"#), "{text}");
+
+        // A later run, with other sounds already holding the low ids.
+        let (mut second, registry) = with_sound(&dir.0);
+        second.resource_mut::<Assets<Sound>>().add(Sound::tone(440.0, 0.1));
+        let spawned = Scene::from_json(&text).unwrap().spawn(&mut second, &registry);
+        assert!(spawned.skipped.is_empty(), "{:?}", spawned.skipped);
+        let source = second.get::<AudioSource>(spawned.entities[0]).unwrap().clone();
+        assert_eq!((source.volume, source.looping), (0.25, true));
+        assert_eq!(second.resource::<AssetServer>().name_of(source.sound), Some("bang.wav"));
+        assert_eq!(second.resource::<Assets<Sound>>().get(source.sound).unwrap().samples.len(), samples as usize);
+
+        // Gone by then: told of, and the rest goes on.
+        std::fs::remove_file(dir.0.join("bang.wav")).unwrap();
+        let (mut third, registry) = with_sound(&dir.0);
+        let spawned = Scene::from_json(&text).unwrap().spawn(&mut third, &registry);
+        assert_eq!(spawned.skipped.len(), 1, "{:?}", spawned.skipped);
+    }
+
+    /// One sound file is read once however its name is spelt; one that can't be read isn't
+    /// read again; and a name a script makes a sound by is never a file.
+    #[test]
+    fn a_sound_file_is_read_once_whatever_it_is_called() {
+        use crate::audio::Sound;
+        let dir = TempDir::new("sound-names");
+        // Not a sound, and not to be read again and again.
+        std::fs::write(dir.0.join("notes.wav"), b"not a sound").unwrap();
+        std::fs::write(dir.0.join("made"), b"a file of that name").unwrap();
+        let mut server = AssetServer::new(&dir.0);
+        let mut sounds = Assets::<Sound>::default();
+        let first = server.load_sound(&mut sounds, "notes.wav");
+        assert!(first.is_err());
+        std::fs::remove_file(dir.0.join("notes.wav")).unwrap();
+        let again = server.load_sound(&mut sounds, "./notes.wav?2").unwrap_err();
+        assert!(format!("{again:#}").contains("before"), "{again:#}");
+        assert!(format!("{:#}", server.load_sound(&mut sounds, "made:x").unwrap_err()).contains("script"));
+        // A real one, by four names: one sound.
+        let made = sounds.add(Sound::tone(440.0, 0.1));
+        server.name("sound", made, "tone.wav");
+        for name in ["tone.wav", "./tone.wav", "tone.wav?again", "tone.wav#0"] {
+            assert_eq!(server.load_sound(&mut sounds, name).unwrap(), made, "{name}");
+        }
+        assert_eq!(sounds.len(), 1);
+    }
+
     #[test]
     fn assets_that_cannot_be_loaded_are_reported() {
         let registry = {
@@ -1706,7 +2189,7 @@ mod tests {
         let spawned = scene.spawn(&mut with_server, &registry);
         assert_eq!(spawned.skipped.len(), 2, "{:?}", spawned.skipped);
         assert!(spawned.skipped[0].contains("there is no shape called `blob`"));
-        assert!(spawned.skipped[1].contains("nothing knows how to load a `sound`"));
+        assert!(spawned.skipped[1].contains("this app has no sound"), "{}", spawned.skipped[1]);
 
         // A world with no asset server at all.
         let spawned = scene.spawn(&mut World::new(), &registry);

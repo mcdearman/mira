@@ -22,20 +22,27 @@ platform (ray tracing, say), the engine goes without it there and still runs.
 
 The work that is particular to it is listed under Phase 10.
 
-## Where we are (October 2026)
+## Where we are (December 2026)
+
+The goal is an engine that can do what Unreal and Unity do, for one person working with
+agents, and that agents can drive themselves: the engine serves the
+[Model Context Protocol](MCP.md) from inside, and everything it holds is data an agent can
+read and change.
 
 | Area | Have | Missing |
 |---|---|---|
-| Core | Hand-written sparse-set ECS, function systems, change detection, commands, events, startup access checks, fixed timestep with interpolation; ordering, run conditions and states; systems and single queries run across threads; hooks, observers and relations; reflection and derive macros; signals | Table storage; hooks, observers and relations from plugins |
-| Data | glTF and image loading, typed handles; JSON scenes and prefabs; an asset server that loads off the main thread, reloads what changes, unloads what nothing refers to, and compresses pictures to BC7 | ASTC, meshes in a binary form, streamed textures |
-| Rendering | Forward HDR + MSAA + TAA with motion vectors, PBR, image-based lighting, cascaded sun shadows, bloom, light shafts, decals, GPU skinning, hand-authored LODs; the frame as a graph of passes; what is seen decided on the card; lights with a place, by the thousand, with shadows; surface shaders; particles; temporal upscaling | Occlusion culling, bindless textures, shading each pixel once, particles moved on the card |
-| Lighting | Ray-traced shadows/AO/reflections (Vulkan only), light probes baked once | Dynamic global illumination, anything ray-traced on Metal |
-| Voxels | Chunked storage, threaded generation and meshing with ambient occlusion, streaming, raycasts, saving edits | Greedy meshing, chunk LOD, transparent blocks, voxel lighting |
-| Simulation | Rigid bodies with sleeping, joints, character controller, fluids; shapes: sphere, box, capsule, plane, static triangle mesh | Convex hulls, continuous collision, ragdolls, vehicles, cloth, destruction |
-| Animation | Clips, cross-fades, masks, two-bone IK, procedural gait, skins loaded from glTF | State machines, blend trees, retargeting, compression |
-| Runtime | Keyboard, mouse, touch and game controllers, bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game, with a first set of controls | Behaviour trees, a true navigation mesh, networking, a game run on a phone |
-| Plugins | Native plugins over a C interface (`include/mira.h`) in any language, hot-reloaded with their data intact; Rust and Haskell bindings; a whole game as a plugin | Animation, joints and much else of the engine from a plugin (see Phase 1A) |
-| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it; a debug connection and an MCP server; screenshots and image-diff tests; CI on Linux and macOS with clippy, Miri and ThreadSanitizer | Play in editor, material editor, a profiler's timeline |
+| Core | Hand-written sparse-set ECS, function systems, change detection, commands, events, ordering, run conditions and states, systems and queries across threads, hooks, observers and relations, reflection and derive macros, signals as rules; audited for soundness (December 2026) | Table storage; hooks, observers and relations from plugins |
+| Data | glTF and images, typed handles; JSON scenes and prefabs; an asset server that loads off the main thread, reloads what changes, unloads what nothing refers to, and compresses pictures to BC7; saved games | ASTC, meshes in a binary form, streamed textures |
+| Rendering | Forward HDR + MSAA + TAA, PBR, image-based lighting, cascaded sun shadows, bloom, light shafts, decals, GPU skinning, LODs; the frame as a graph of passes; culling on the card; thousands of lights with shadows; surface shaders; particles; temporal upscaling | Occlusion culling, bindless textures, shading each pixel once, particles on the card, virtualized geometry |
+| Lighting | Ray-traced shadows, AO and reflections (Vulkan), probes baked once | Dynamic global illumination; anything ray-traced on Metal |
+| Voxels | Chunks, threaded generation and greedy meshing with AO, streaming, raycasts, saved edits | Chunk LOD, transparent blocks, voxel lighting, region files |
+| Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes | Convex hulls, continuous collision, ragdolls, vehicles, cloth, destruction |
+| Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, root motion that moves and turns, layers on some bones or all, replacing or adding, and clips retargeted between skeletons by bone name | A map of bones for retargeting |
+| Runtime | Keys, mouse, touch and controllers bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game | Behaviour trees, a true navmesh, networking |
+| Scripts and plugins | Games written as Meadow (or Haskell) scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts; removing a plugin at runtime |
+| Agents | MCP served by the game and the engine app themselves, kept to the machine; every registered type readable and writable; screenshots, input, stepping, rewinding and the signal graph as tools; notifications as they happen; screenshots from any viewpoint; scripts read and written, scenes loaded and saved, prefabs placed; the app's own agent, which asks before touching files | Prefabs made from what is in the world; the same tools inside the engine app |
+| Platforms | Windows, macOS and Linux in CI; Android packages built on every change and run on real phones; iOS built and run in the simulator | Signed iOS builds; a phone's app life in full; desktop installers; the web |
+| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it, and play from the scene as edited; a debug connection; image-diff tests | A material editor, a profiler's timeline |
 
 ## Principles
 
@@ -110,7 +117,14 @@ contract is `include/mira.h`; see [PLUGINS.md](PLUGINS.md).
       voxel terrain, text and UI, sound
 - [x] Ordering a plugin's systems (`system_order`); orthographic cameras
       (`set_camera_orthographic`)
-- [ ] Optional terms and change filters in queries; hooks from plugins
+- [x] Optional terms and change filters in queries: `MIRA_MAYBE_READ`, `MIRA_MAYBE_WRITE`,
+      `MIRA_CHANGED`, `MIRA_ADDED` (and in the Rust, Haskell and Meadow bindings); see
+      [PLUGINS.md](PLUGINS.md)
+- [x] Hooks from plugins: a plugin's function called as its component arrives on an entity
+      or leaves one (`hook_add`, `MIRA_HOOK_ADDED`, `MIRA_HOOK_REMOVED`), let go before its
+      library is; see [PLUGINS.md](PLUGINS.md)
+- [x] Hooks in the Rust, Haskell and Meadow bindings (`App::on_add`/`on_remove`, `onAdd`/
+      `onRemove`, `M.onAdd`/`M.onRemove`)
 - [ ] Removing a plugin at runtime, with its components and systems
 - [ ] A generic script host for languages that can't build a shared library themselves
 - [x] Meadow bindings, once Meadow can export C functions (`bindings/meadow`)
@@ -168,28 +182,64 @@ game's state, change it, and control time and code. The means is the Model Conte
       components and resources by name, spawn and despawn, systems, failures with stacks,
       pause, step, rewind, time scale, signals, plugin reload, scene save; see
       [MCP.md](MCP.md)
+- [x] MCP built into the engine: a game serves it itself over HTTP (`App::serve_mcp`,
+      `MIRA_MCP`, and `mira-play` always), kept to this machine (loopback only, `Host` and
+      `Origin` checked, an optional token); the engine app gives its agent the game's own
+      server with a token, and asks before tools that touch files or end the game
 - [x] Seeing the scene: a screenshot tool that returns the next frame as an image, at a
       chosen size
 - [ ] Screenshots from a chosen camera or a free viewpoint, with debug overlays (entity ids,
       bounds, colliders, the signal graph); loading a scene
 - [x] The scene in words: where the camera is and what there is, on screen first and nearest
       first (`describe`), for when an image is more than is needed
-- [ ] What changed since last asked; sizes and what hides what
+- [x] What changed since last asked: `changes`, from a mark to now (entities spawned and
+      despawned, components added, removed and changed, resources), for agents too
+      (`mira_changes`)
+- [x] Sizes and what hides what: `describe` gives each drawn thing's size (the box it fills
+      in the world) and, of those on screen, what hides each from the camera
 - [x] The schema of every registered type, so an agent knows what it may read and write and
       in what shape
 - [x] A report of state that is not reflected, and so invisible (`unregistered`)
-- [ ] Total knowledge: registering what that report lists in the engine itself (the
-      renderer's and physics' resources, `GlobalTransform`, animation)
+- [x] Total knowledge, a first part: where things are in the world (`mira.GlobalTransform`,
+      read by name and never kept in scenes, which leave what is worked out each frame),
+      sound sources and the listener, particle emitters, navigators
+- [x] Total knowledge, the animator: what clips a model can play and its bones, read by name
+      (`mira.Animator`, never set), and limbs that reach saved and set (`mira.Reach`)
+- [x] Total knowledge, gait: legs that step for themselves saved and set (`mira.Gait`,
+      `mira.Leg`, `mira.GaitPattern`), their resting places worked out from the skeleton
+- [x] Total knowledge, physics: gravity and the solver's passes read and set by name
+      (`mira.PhysicsSettings`, the one place they are kept), and a resource set by name one
+      part at a time (`path`)
+- [ ] Total knowledge, the rest: the renderer's resources
 - [x] Signal rules as text, and the text and the graph kept the same: a file saved changes
       the running rules, and a rule changed in the graph rewrites its line and no other
       (see [SIGNALS.md](SIGNALS.md#rules-as-text)). The first step toward the node editor below
+- [x] The node editor's ground: a Meadow script read as a tree that gives its text back to
+      the byte, with names for its definitions that outlast an edit (`meadowboot syntax
+      --json`, MeadowBoot pre.6), and edits spliced into the text (`plugin::syntax`)
+- [x] A script's definitions as boxes and wires in the engine app (the Script panel; see
+      [EDITOR.md](EDITOR.md))
+- [x] Wires from what MeadowBoot says each name means, and each definition's type on its
+      box (`meadowboot types --json`, `meadow-types/1`, MeadowBoot pre.7; `plugin::types`):
+      a script studied as it is built, with mira's bindings
+- [x] The first edit made in the boxes: a definition renamed where it is meant, checked by
+      MeadowBoot to change nothing else (`plugin::edit`; the Script panel, and agents'
+      `script_rename` with `script_renamed` events)
+- [x] A record's field renamed wherever it is named (read, given, updated, matched), one
+      named and bound at once (`Point { x }`) written out (`Point { z = x }`) so the variable
+      keeps its name (MeadowBoot pre.8); and a record's type renamed where a record of it is
+      built or matched too (pre.9)
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
-      either changes the other at once. For Meadow, whose tools must give a syntax tree
-      that loses nothing, types for the wires, and names for definitions that outlast an edit
+      either changes the other at once. Still to come: more edits made in the boxes (a call
+      added, an argument changed), and a box's inputs and outputs from its calls' arguments
 - [ ] The rules' text beside their graph in the panel; where boxes sit kept with the text
 - [x] Events pushed, not polled, over the debug connection: failures, signal changes, pauses
       (`watch`, `mira-debug events`)
-- [ ] The same events through MCP; log lines and plugin reloads as events
+- [x] The same events through MCP: a stream (Streamable HTTP's GET) tells failures, signal
+      changes and pauses as log messages (see [MCP.md](MCP.md#told-as-it-happens))
+- [x] Log lines (warnings and errors), plugin loads and reloads, and scripts that stop or
+      start building again, as events, over the debug connection, MCP's stream and
+      `mira-mcp`'s standard output
 - [x] Running to a condition: step frames and wait for them, or run until a signal is true
 - [x] Input from the agent: keys and mouse injected as if played, so an agent can play-test
       what it built
@@ -197,11 +247,14 @@ game's state, change it, and control time and code. The means is the Model Conte
       it down
 - [x] Running with the window hidden (`MIRA_HIDDEN=1`), rendering off screen; a game an
       agent launches is hidden by default
-- [ ] Rendering on a machine with no display; seeding; gamepad and text input
-- [ ] Editing through the same door: write a prefab or a scene, define signals, build and
-      reload a plugin, and see the result, without leaving the conversation
-- [ ] The same tools from inside the editor (Phase 5), so a person and an agent can work on
-      one running game
+- [x] Gamepad and text input from the agent (`mira_input`: `pad_button`, `pad_axis`, `text`)
+- [ ] Rendering on a machine with no display; seeding
+- [x] Editing through the same door: scripts read and written (and built while the game
+      runs), prefabs saved from what is in the world and placed, scenes saved and loaded,
+      signals defined, plugins reloaded, without leaving the conversation
+- [x] The same tools from inside the editor (Phase 5), so a person and an agent can work on
+      one running game: the engine app's agent is given the game's own MCP, with a token, and
+      asks the person before anything that writes files, loads code or ends the game
 
 **Exit test:** an agent with only the MCP tools is asked to "make the red team win faster in
 the sacred-site game and show me": it finds the rule in the signal graph, changes it, steps
@@ -387,8 +440,8 @@ dying in any order; the timer is right in every case because no code ever sets i
       [PERFORMANCE.md](PERFORMANCE.md))
 - [x] Particles as an engine feature: lit, soft puffs let out by an emitter or by a system,
       moved on the processor (see [PARTICLES.md](PARTICLES.md)); the demos' smoke is these
-- [ ] Particles moved on the card, for many more of them; emitters saved in scenes; sorted
-      or order-independent transparency
+- [ ] Particles moved on the card, for many more of them; sorted or order-independent
+      transparency
 - [x] Voxels: faces that lie side by side joined into large quads (greedy meshing)
 - [ ] Voxels: a pass for blocks that are seen through, and chunk draws through the same
       indirect path as meshes
@@ -413,25 +466,52 @@ dying in any order; the timer is right in every case because no code ever sets i
       own
 - [x] Audio: sounds mixed, heard from where they are, and music read as it plays (see
       [AUDIO.md](AUDIO.md))
-- [ ] Audio: sounds loaded by name and sources saved in scenes; buses and effects
+- [x] Audio: sounds read by name, and sources saved in scenes by their sounds' names (see
+      [AUDIO.md](AUDIO.md))
+- [x] Audio: buses and effects. Sounds gathered into buses with their own volume, mute and
+      parent, and low-pass, high-pass and echo effects (`mira.AudioBuses`, a source's `bus`);
+      see [AUDIO.md](AUDIO.md)
 - [x] Input: named actions and axes, rebinding, and bindings kept in a file (see
       [INPUT.md](INPUT.md))
 - [x] Input: touch. Fingers, taps and swipes, bound to the same actions as keys (see
       [INPUT.md](INPUT.md)); not yet tried on a phone
 - [x] Input: game controllers. Buttons bound to actions and sticks to axes, beside keys
       (see [INPUT.md](INPUT.md)); not yet tried with one plugged in
-- [ ] Input: two-finger gestures, a stick and buttons drawn on the screen; rumble
-- [ ] Animation graph: state machines, blend trees, retargeting, root motion
+- [x] Input: two-finger gestures. Pinch, twist and pan, as values and as bindings
+      (`PinchOut`, `PinchIn`, `TwistRight`, `TwistLeft`), and a second finger played in by an
+      agent (`touch2`); see [INPUT.md](INPUT.md)
+- [ ] Input: a stick and buttons drawn on the screen (with the game's own interface, below);
+      rumble
+- [x] Animation graph: states, each a clip or a blend of clips by a number kept in step,
+      and transitions on signals with cross-fades (`AnimationGraph`, data that scenes save
+      and agents and scripts set); see [ANIMATION.md](ANIMATION.md)
+- [x] Animation: blends in two dimensions (gradient bands, by two signals) and root
+      motion moving the character; see [ANIMATION.md](ANIMATION.md)
+- [x] Animation: layers in the graph, each a state machine of its own on the bones it
+      names (and all below), shown by a weight or a signal, replacing or adding to what is
+      below; see [ANIMATION.md](ANIMATION.md)
+- [x] Animation: retargeting clips between skeletons by bone name, in the model's space,
+      with the hips' travel scaled (`Model.animations`); see [ANIMATION.md](ANIMATION.md)
+- [x] Animation: root motion that turns the character (`root_turn`), a walk around a bend
+      going around it
+- [x] Animation: retargeting by a map of bones, for rigs whose names differ more than in
+      spelling (`Model.bones`, `mira.BoneMatch`); see [ANIMATION.md](ANIMATION.md)
 - [ ] Physics: convex hulls, continuous collision, ragdolls; decide here whether to keep the
       custom solver or adopt Rapier
 - [x] Navigation: a grid of where there is standing, made from a level's colliders or a
       world's blocks; the way over it; and a component that walks it (see
       [NAVIGATION.md](NAVIGATION.md))
-- [ ] Navigation: more than one height to a cell (a true navmesh), walkers keeping out of
-      each other's way; behaviour trees
+- [x] Navigation: walkers keeping out of each other's way. Each a circle (`radius`) that
+      steers aside, on its right, from those it is about to meet, is pushed apart from those
+      it is against, goes round those standing, and has arrived where another stands at its
+      goal (`avoids`); see [NAVIGATION.md](NAVIGATION.md)
+- [ ] Navigation: more than one height to a cell (a true navmesh); behaviour trees
 - [x] Save games, built on Phase 1: the world saved under a name and loaded in any run (see
       [SAVES.md](SAVES.md))
-- [ ] Voxels: save edited chunks to region files; player collision against blocks
+- [x] Voxels: characters walk on the blocks and are stopped by them (`CharacterController`,
+      `PhysicsWorld::slide_among`), waiting where the ground isn't loaded yet
+- [ ] Voxels: save edited chunks to region files, written as they unload; rigid bodies
+      against blocks
 
 **Exit test:** ship a small complete game (menu, saves, sound, enemies that find their way)
 using only the engine.
@@ -471,8 +551,9 @@ editor needs from it.
       dragging, or along one direction by a handle; a frame round the chosen one
 - [x] Undo and redo of what is changed from the app; saving the scene and opening one;
       names for entities (`Name`), given in the tree
-- [ ] Play in editor: the scene as edited kept apart from the game as it runs, so that
-      stopping puts it back
+- [x] Play in editor: the scene as edited kept apart from the game as it runs, so that
+      stopping puts it back (the Play button in the engine app's bar; what was changed
+      while playing goes, and is not left to undo)
 - [ ] Material editor; voxel sculpting and painting tools
 - [x] Panels for what the engine already knows: Log (the engine's log is now kept as well as
       printed), Console, Profiler, Systems, World settings, History, Time, Failures,
@@ -571,21 +652,24 @@ depends on resolution rather than scene size.
       pixels and samples, sprites cut out by alpha, the engine's settings (the flat look),
       input actions bound by name to keys, mouse, swipes, taps and controllers, and small
       files kept where the system keeps a game's own (in C, Rust, Haskell and Meadow)
-- [ ] Tail Lights as a Meadow script, beside the Rust one; and Meadow games on phones, which
-      needs Meadow libraries built ahead of time for Android and iOS
+- [x] Tail Lights as a Meadow script, beside the Rust one: `examples/tail_lights_script`, the
+      same roads, pictures, sounds and keys, played by a test (it plays itself, as `watch` does)
+- [ ] Meadow games on phones, which needs Meadow libraries built ahead of time for Android and
+      iOS
 - [x] Meadow the language the examples and the docs lead with, Haskell beside it: the games
       are Meadow scripts (`examples/sound`, `sacred_sites`, `voxel_world`), each also in
       Haskell (`examples/haskell`); the editor's tests, the hosted game and the signal graph
       example play the Meadow sacred sites; CI runs the Meadow scripts on Linux, macOS and
-      Windows (MeadowBoot from Meadow v0.4.0)
+      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.9)
 - [x] Scripts built by the engine itself, so that no shell is needed on any system: a game
       is a folder of scripts, built, loaded, and built again when one is saved
       (`mira-play <folder>`; see [PLUGINS.md](PLUGINS.md))
 - [ ] Every example a folder of scripts: the Rust examples ported, and what the scripts'
       interface lacks for them added (sound, named actions, touch, particles, lights, voxels,
       finding a way, saved games, the interface, flat pictures)
-- [ ] A game of scripts packaged to give to someone: built once, with no compiler needed
-      where it is played
+- [x] A game of scripts packaged to give to someone: built once, with no compiler needed
+      where it is played (`mira-play <folder> --package <out>`; Meadow everywhere, Haskell
+      on Windows; see [PLUGINS.md](PLUGINS.md#giving-the-game-to-someone))
 - [x] The engine is built for Android on every change (see [ANDROID.md](ANDROID.md)); a
       game there is told its activity, and keeps its saved games among the app's own files
 - [x] A game packaged for Android: Tail Lights as an `.apk`, built by a workflow
@@ -595,9 +679,11 @@ depends on resolution rather than scene size.
       nothing, so phones decide it on the processor for now
 - [x] Tail Lights built for iOS and tried on the iPhone simulator in CI (see [IOS.md](IOS.md));
       not yet signed for or run on a real iPhone, which needs an Apple developer account
-- [ ] Mobile, so that a game can be made for phones and tablets: signing and TestFlight for iOS; the app's life on
-      a phone (put away, brought back, the screen turned,
-      the surface lost and made again); touch as input, through the same actions as keys;
+- [x] The app's life on a phone: put away and brought back, the surface let go of and taken
+      up again, sound held, and the game told as it goes (`Lifecycle`, the signal
+      `app.away`) in a frame of its own, in time to save (see [ANDROID.md](ANDROID.md))
+- [ ] Mobile, so that a game can be made for phones and tablets: signing and TestFlight for
+      iOS; the screen turned; touch as input, through the same actions as keys;
       an interface that fits a small screen and its cut-outs; sound and saved games in the
       places a phone allows; a renderer that holds its frame rate on a phone's graphics
       (no ray tracing, compressed textures a phone reads, a render scale chosen for it)
@@ -624,12 +710,17 @@ project grows.
 
 ## Next three steps
 
-1. Phase 3, the GPU-driven renderer: the frame as a graph of passes, culling and drawing
-   driven from the GPU, clustered lights, and materials as data.
-2. What Phases 1 and 2 leave: hooks, observers and relations from plugins; meshes in a
-   binary form and ASTC; table storage if a game shows the need. The Paris demo saved to a
-   scene and loaded back is still Phase 1's exit test, and waits on its assets going
-   through the asset server.
-3. In the app: the first run of the agent against Claude Code, made by hand, and the panels
-   that wait on engine systems (materials, animation, particles, audio, navigation) as
-   those systems arrive.
+1. What a person making a game reaches for first in Unity or Unreal and doesn't find here:
+   the node editor for scripts (play in editor, blends in two dimensions, root motion,
+   animation layers and retargeting are done).
+2. Agents at the controls in full: notifications over MCP (failures, signals, frames),
+   screenshots from any camera, and tools that edit what the game is made of (scenes,
+   prefabs, scripts, rules) as well as what it is doing; then the same tools inside the
+   engine app.
+3. Shipping: the phone's app life (put away, brought back, the screen turned), desktop
+   installers, and iOS signing once there is an Apple developer account; the renderer's
+   next steps (occlusion culling, shading each pixel once) as games show the need.
+
+Alongside, audits by agents keep going over the code (each finding fixed with a test that
+fails without the fix), as they did in December 2026 across the ECS, plugins, the debug
+connection, loading files, the runtime, physics, voxels, the renderer and the editor.

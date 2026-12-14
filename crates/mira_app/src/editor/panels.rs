@@ -19,9 +19,6 @@ use mira::{
     time::Time,
 };
 
-/// How many of the log's last lines the Log panel shows.
-const LOG_SHOWN: usize = 400;
-
 fn milliseconds(time: Duration) -> f32 {
     time.as_secs_f32() * 1000.0
 }
@@ -41,7 +38,7 @@ fn page(rows: Column<Message>) -> Element<Message> {
 }
 
 /// What a panel says when it has nothing to show.
-fn nothing(glyph: neo::theme::Icon, said: &str) -> Element<Message> {
+pub(super) fn nothing(glyph: neo::theme::Icon, said: &str) -> Element<Message> {
     container(
         column()
             .spacing(6.0)
@@ -288,34 +285,6 @@ impl Editor {
         }
     }
 
-    /// Runs what is typed in the console against the game, and keeps the answer.
-    pub(super) fn run_command(&mut self) {
-        let typed = std::mem::take(&mut self.command);
-        let typed = typed.trim();
-        if typed.is_empty() {
-            return;
-        }
-        let answer = match request(typed) {
-            Some(request) => {
-                let line = mira::remote::respond(&mut self.game, &json::to_line(&request));
-                match json::parse(&line) {
-                    Ok(answer) => match (answer.field("ok"), answer.field("error")) {
-                        (Some(ok), _) => json::to_string(ok),
-                        (_, Some(Value::Text(why))) => format!("refused: {why}"),
-                        _ => line,
-                    },
-                    Err(_) => line,
-                }
-            }
-            None => "A command is a word, then name=value for each thing it takes.".to_owned(),
-        };
-        self.asked.push((typed.to_owned(), answer));
-        // Enough to look back over; not the whole session.
-        let over = self.asked.len().saturating_sub(50);
-        self.asked.drain(..over);
-        self.lists = super::Lists::of(&self.game, self.chosen);
-    }
-
     /// Things to put in the scene, and what can be done with the chosen one.
     pub(super) fn place_panel(&self) -> Element<Message> {
         let thing = |glyph, name: &str, what: Placed| {
@@ -542,6 +511,166 @@ impl Editor {
             .into()
     }
 
+    /// The game's Meadow scripts, and the one chosen as boxes and wires.
+    pub(super) fn script_panel(&self) -> Element<Message> {
+        use mira_ui::armature::App as _;
+        let scripts = self.meadow_scripts();
+        if scripts.is_empty() {
+            return nothing(icons::LIST_TREE, "This game has no Meadow scripts to show.");
+        }
+        let mut bar = row().spacing(6.0);
+        for path in scripts {
+            let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+            let chosen = self.script_read.shown.as_deref() == Some(path.as_path());
+            bar = bar.push(button(name).selected(chosen).on_press(Message::ShowScript(path)));
+        }
+        let mut panel = column().push(container(bar).padding(8.0));
+        // The box chosen, renamed in its script where it is meant.
+        if let Some(part) = self.script.chosen() {
+            let mut rename = row()
+                .spacing(6.0)
+                .push(
+                    text_input(format!("A new name for {}…", part.name), self.script_rename.name.clone())
+                        .on_input(Message::ScriptNewName)
+                        .on_submit(Message::RenameInScript)
+                        .width(Length::Fixed(260.0)),
+                )
+                .push(button("Rename").on_press(Message::RenameInScript));
+            if let Some(said) = &self.script_rename.said {
+                rename = rename.push(text(said.clone()));
+            }
+            panel = panel.push(container(rename).padding([0.0, 8.0]));
+        }
+        panel.push(self.script.view().map(Message::Script)).into()
+    }
+
+    /// Renames the box chosen in the Script panel, as typed: in its script, beside the app
+    /// (MeadowBoot takes a few seconds); said in the panel when it is done.
+    pub(super) fn rename_in_script(&mut self) {
+        let to = self.script_rename.name.trim().to_owned();
+        let (Some(part), Some(path)) = (self.script.chosen(), self.script_read.shown.clone()) else { return };
+        // By its whole path: the game may have another script of its file's name.
+        self.script_rename.said = Some(match self.game.rename_in_script(&path.display().to_string(), &part.id, &to) {
+            Ok(_) => format!("renaming {} to {to}…", part.name),
+            Err(why) => why,
+        });
+    }
+
+    /// Takes in the game's renames that have finished: the Script panel says how each of its
+    /// script's went, and a box renamed keeps its place. Says whether there is anything new.
+    pub(super) fn keep_script_renames(&mut self) -> bool {
+        let mut changed = false;
+        let finished: Vec<mira::plugin::scripts::ScriptRenamed> = self.game.script_renames().filter(|renamed| renamed.number > self.script_rename.seen).cloned().collect();
+        for renamed in finished {
+            self.script_rename.seen = renamed.number;
+            if self.script_read.shown.as_deref() != Some(renamed.script.as_path()) {
+                continue;
+            }
+            let name = mira::plugin::edit::name_of(&renamed.id);
+            self.script_rename.said = Some(match &renamed.problem {
+                None => {
+                    let (key, _) = script_names(&renamed.script);
+                    self.script.rename_part(&key, &renamed.id, &mira::plugin::edit::id_renamed(&renamed.id, &renamed.to));
+                    self.script_rename.name.clear();
+                    format!("renamed {name} to {}", renamed.to)
+                }
+                Some(problem) => format!("{name} was not renamed: {problem}"),
+            });
+            changed = true;
+        }
+        changed
+    }
+
+    /// The game's scripts that are Meadow, as their files.
+    pub(super) fn meadow_scripts(&self) -> Vec<std::path::PathBuf> {
+        self.game
+            .scripts()
+            .map(|(path, _, _)| path.to_owned())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "mw"))
+            .collect()
+    }
+
+    /// Keeps the Script panel's script read as its file is: the first of the game's Meadow
+    /// scripts unless another was chosen, read again (beside the app, with its boxes worked
+    /// out there too) when its file changes: its outline first, then with what its names
+    /// mean and its types. A file that can't be found is not tried again
+    /// until it can be; a reading that never ends is given up after a minute (and a study of
+    /// its types after [`LONGEST_STUDY`]). Says whether
+    /// there is something new to show.
+    pub(super) fn keep_script_read(&mut self) -> bool {
+        let mut changed = false;
+        if let Some((reading, until)) = &self.script_read.reading {
+            match reading.try_recv() {
+                Ok((path, read, all)) => {
+                    let (key, name) = script_names(&path);
+                    match read {
+                        Ok((parts, problem)) => self.script.show_parts(&key, &name, parts, problem),
+                        Err(problem) => self.script.show_problem(&key, &name, problem),
+                    }
+                    match all {
+                        true => self.script_read.reading = None,
+                        // The study for its types has its own while: it may wait its turn
+                        // at the script's package, and then take MeadowBoot some seconds.
+                        false => {
+                            if let Some((_, until)) = &mut self.script_read.reading {
+                                *until = std::time::Instant::now() + LONGEST_STUDY;
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) if std::time::Instant::now() < *until => return false,
+                Err(_) => self.script_read.reading = None,
+            }
+        }
+        if self.script_read.shown.is_none() {
+            self.script_read.shown = self.meadow_scripts().into_iter().next();
+        }
+        let Some(path) = self.script_read.shown.clone() else { return changed };
+        let stamp = std::fs::metadata(&path).and_then(|file| file.modified()).ok();
+        // Read as it is now already, or not to be found as it was not before.
+        if self.script_read.read == Some(stamp) {
+            return changed;
+        }
+        self.script_read.read = Some(stamp);
+        let (tell, heard) = std::sync::mpsc::channel();
+        self.script_read.reading = Some((heard, std::time::Instant::now() + LONGEST_READ));
+        std::thread::spawn(move || {
+            // Read once: its tree and its types are of the same text.
+            let read = std::fs::read_to_string(&path).map_err(|err| format!("can't read {}: {err}", path.display())).and_then(|source| {
+                let tree = mira::plugin::syntax::read_text(&path.display().to_string(), &source)?;
+                Ok((tree, source))
+            });
+            let (tree, source) = match read {
+                Ok(read) => read,
+                Err(problem) => {
+                    let _ = tell.send((path, Err(problem), true));
+                    return;
+                }
+            };
+            let mistake = |at: usize, message: &str| format!("a mistake at byte {at}: {message}");
+            let problem = tree.errors.first().map(|error| mistake(error.span.0, &error.message));
+            // Its outline straight away, by its names; then, once MeadowBoot has studied it
+            // (which takes a few seconds), by what each name means, with its types.
+            if tell.send((path.clone(), Ok((mira_ui::script_graph::parts_of(&tree, &source), problem.clone())), false)).is_err() {
+                return;
+            }
+            let typed = match mira::plugin::types::read_types(&path, &source) {
+                Ok(types) => {
+                    let problem = problem.or_else(|| types.errors.first().map(|error| mistake(error.span.0, &error.message)));
+                    Ok((mira_ui::script_graph::parts_typed(&tree, &types, &source), problem))
+                }
+                // Not studied (a MeadowBoot from before it could): the outline stands.
+                Err(why) => {
+                    log::debug!("the Script panel shows {} by its names: {why}", path.display());
+                    Ok((mira_ui::script_graph::parts_of(&tree, &source), problem))
+                }
+            };
+            let _ = tell.send((path, typed, true));
+        });
+        changed
+    }
+
     /// Which files of the project the scene uses, and which entities use each.
     pub(super) fn references_panel(&self) -> Element<Message> {
         let world = &self.game.world;
@@ -682,110 +811,6 @@ impl Editor {
             .height(Length::Fill)
             .push(container(listed).height(Length::Fill))
             .push(container(search).padding([8.0, 6.0]))
-            .into()
-    }
-
-    /// What the game and the engine have logged.
-    pub(super) fn log_panel(&self) -> Element<Message> {
-        let wanted = self.log_filter.to_lowercase();
-        let lines = logging::lines(None);
-        let from = lines.len().saturating_sub(LOG_SHOWN);
-        let mut rows = column().spacing(1.0).width(Length::Fill);
-        let mut shown = 0;
-        for line in &lines[from..] {
-            if !wanted.is_empty()
-                && !line.text.to_lowercase().contains(&wanted)
-                && !line.from.to_lowercase().contains(&wanted)
-            {
-                continue;
-            }
-            shown += 1;
-            let tone = match line.level {
-                log::Level::Error => Tone::Bad,
-                log::Level::Warn => Tone::Warn,
-                log::Level::Info => Tone::Inherit,
-                _ => Tone::Muted,
-            };
-            rows = rows.push(
-                row()
-                    .spacing(8.0)
-                    .push(
-                        text(format!("{:<5}", line.level.as_str().to_lowercase()))
-                            .mono()
-                            .size(12.0)
-                            .tone(tone),
-                    )
-                    .push(text(line.text.clone()).mono().size(12.0).tone(tone))
-                    .push(Space::fill_x())
-                    .push(
-                        text(short_module(&line.from))
-                            .mono()
-                            .size(11.0)
-                            .tone(Tone::Faint),
-                    ),
-            );
-        }
-        let said: Element<Message> = if shown == 0 {
-            nothing(
-                icons::LIST_TREE,
-                "Nothing logged, or nothing with that in it.",
-            )
-        } else {
-            scrollable(container(rows).padding(8.0))
-                .follow_end(true)
-                .into()
-        };
-        column()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .push(container(said).height(Length::Fill))
-            .push(
-                container(
-                    text_input("Show only lines with…", self.log_filter.clone())
-                        .on_input(Message::LogFilter)
-                        .width(Length::Fill),
-                )
-                .padding([8.0, 6.0]),
-            )
-            .into()
-    }
-
-    /// A line to tell the game anything the debug connection understands.
-    pub(super) fn console_panel(&self) -> Element<Message> {
-        let mut rows = column().spacing(8.0).width(Length::Fill);
-        for (asked, answer) in &self.asked {
-            rows = rows
-                .push(
-                    text(format!("› {asked}"))
-                        .mono()
-                        .size(12.5)
-                        .tone(Tone::Accent),
-                )
-                .push(text(answer.clone()).mono().size(12.0).tone(Tone::Muted));
-        }
-        let said: Element<Message> = if self.asked.is_empty() {
-            nothing(
-                icons::TYPE,
-                "pause  ·  entities with=mira.Camera  ·  signal_set name=open value=true  ·  describe",
-            )
-        } else {
-            scrollable(container(rows).padding(8.0))
-                .follow_end(true)
-                .into()
-        };
-        column()
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .push(container(said).height(Length::Fill))
-            .push(
-                container(
-                    text_input("A command, then name=value…", self.command.clone())
-                        .on_input(Message::Command)
-                        .on_submit(Message::Run)
-                        .width(Length::Fill),
-                )
-                .padding([8.0, 6.0]),
-            )
             .into()
     }
 
@@ -1117,7 +1142,8 @@ impl Editor {
                 .push(toggle(on, move |on| Message::PhysicsDrawn(which, on)))
                 .push(text(label).size(13.0))
         };
-        let gravity = physics.gravity;
+        let settings = world.get_resource::<mira::physics::PhysicsSettings>().copied().unwrap_or_default().within_reason();
+        let gravity = settings.gravity;
         let rows = column()
             .spacing(8.0)
             .push(heading("Drawn over the scene"))
@@ -1147,7 +1173,7 @@ impl Editor {
                 "gravity",
                 format!("{:.2}, {:.2}, {:.2}", gravity.x, gravity.y, gravity.z),
             ))
-            .push(pair("solver passes", physics.iterations.to_string()));
+            .push(pair("solver passes", settings.iterations.to_string()));
         page(rows)
     }
 
@@ -1202,7 +1228,7 @@ pub(super) fn assets_in(value: &Value, named: &mut Vec<String>) {
 
 /// A module's name without the crate it is in: `mira::render::environment` is
 /// `render::environment`.
-fn short_module(module: &str) -> String {
+pub(super) fn short_module(module: &str) -> String {
     module
         .split_once("::")
         .map_or(module, |(_, rest)| rest)
@@ -1229,4 +1255,17 @@ pub(super) fn short_path(path: &str) -> String {
         ),
         None => name,
     }
+}
+
+/// A script's key (its path) and its name (its file's), as the Script panel knows it.
+/// The longest the Script panel waits for a script's outline.
+const LONGEST_READ: std::time::Duration = std::time::Duration::from_secs(60);
+/// The longest it waits, once the outline has come, for the script's types: a turn at the
+/// script's package left by an app that stopped mid-study is taken after a minute, and
+/// MeadowBoot is stopped after a minute and a half.
+pub(super) const LONGEST_STUDY: std::time::Duration = std::time::Duration::from_secs(180);
+
+fn script_names(path: &std::path::Path) -> (String, String) {
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+    (path.display().to_string(), name)
 }
