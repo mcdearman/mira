@@ -931,6 +931,15 @@ impl App {
     pub fn serve_mcp_with_token(&mut self, address: &str, token: &str) -> std::io::Result<SocketAddr> {
         let endpoint = McpEndpoint::start(address, Some(token.to_owned()))?;
         let address = endpoint.address;
+        // Said whether or not it takes another's place, so that the last word in the log about
+        // where MCP is served is true. The token is not said: whoever is given it, is given it.
+        match self.mcp.as_ref() {
+            Some(before) => log::info!(
+                "serving MCP at http://{address}/mcp, which wants a token, in place of http://{}/mcp",
+                before.address
+            ),
+            None => log::info!("serving MCP at http://{address}/mcp, which wants a token"),
+        }
         self.mcp = Some(endpoint);
         Ok(address)
     }
