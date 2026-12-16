@@ -186,6 +186,10 @@ typedef struct MiraApi {
     void *component_set_value; /* not described here: see mira.h */
     void *component_get_value; /* not described here: see mira.h */
     void *hook_add; /* not described here: see mira.h */
+    void *save_game; /* not described here: see mira.h */
+    void *load_game; /* not described here: see mira.h */
+    void *saved_games; /* not described here: see mira.h */
+    void *nav_path; /* not described here: see mira.h */
 } MiraApi;
 
 /* Expands a string literal to the (pointer, length) pair the API takes. */

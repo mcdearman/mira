@@ -149,6 +149,12 @@ module Mira
     -- * The game's own files
   , writeGameFile
   , readGameFile
+    -- * Saved games
+  , saveGame
+  , loadGame
+  , savedGames
+    -- * Finding the way
+  , navPath
     -- * Signals
   , SignalOp (..)
   , setSignal
@@ -1699,6 +1705,57 @@ readGameFile (System system) game name =
       else allocaArray (max 1 (fromIntegral size)) $ \out -> do
         got <- c_file_read system g glen n nlen out (fromIntegral size)
         Just <$> peekArray (fromIntegral (min size got)) out
+
+-- | Saves the whole world under a slot (letters, digits, spaces, @-@ and @_@) among the
+-- game's saved games, with a few words to show in a list of them, when the system's work is
+-- applied, in place of a save there.
+saveGame :: System -> String -> String -> String -> IO ()
+saveGame (System system) game slot note = do
+  status <- withName game $ \g glen -> withName slot $ \s slen -> withName note $ \n nlen ->
+    c_save_game system g glen s slen n nlen
+  when (status /= 0) $ ioError (userError ("`" ++ slot ++ "` can't name a save of `" ++ game ++ "`"))
+
+-- | Makes the world what was saved under a slot, when the system's work is applied.
+-- 'False' if there is no such save.
+loadGame :: System -> String -> String -> IO Bool
+loadGame (System system) game slot =
+  withName game $ \g glen -> withName slot $ \s slen -> (== 0) <$> c_load_game system g glen s slen
+
+-- | The game's saved games, the latest first, as JSON: @slot@, @note@, @saved_at@ (seconds
+-- since 1970), @played@ (seconds) and @entities@ of each.
+savedGames :: System -> String -> IO String
+savedGames (System system) game =
+  withName game $ \g glen -> do
+    size <- c_saved_games system g glen Foreign.nullPtr 0
+    if size <= 0
+      then pure "[]"
+      else allocaArray (fromIntegral size) $ \out -> do
+        got <- c_saved_games system g glen out (fromIntegral size)
+        GHC.Foreign.peekCStringLen utf8 (out, fromIntegral (max 0 (min size got)))
+
+-- | The way over the navigation grid from one place to another, round what is in the way:
+-- the points to walk through in turn, the last at the goal. 'Nothing' with no grid or no way.
+navPath :: System -> V3 -> V3 -> IO (Maybe [V3])
+navPath (System system) (V3 fx fy fz) (V3 tx ty tz) =
+  Foreign.withArray (map realToFrac [fx, fy, fz] :: [CFloat]) $ \from -> Foreign.withArray (map realToFrac [tx, ty, tz] :: [CFloat]) $ \to -> do
+    count <- c_nav_path system from to Foreign.nullPtr 0
+    if count < 0
+      then pure Nothing
+      else allocaArray (3 * max 1 (fromIntegral count)) $ \out -> do
+        got <- c_nav_path system from to out (fromIntegral count)
+        floats <- map realToFrac <$> peekArray (3 * fromIntegral (max 0 (min count got))) out
+        let points (x : y : z : rest) = V3 x y z : points rest
+            points _ = []
+        pure (Just (points floats))
+
+foreign import ccall unsafe "mira_hs_save_game"
+  c_save_game :: Ptr () -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO CInt
+foreign import ccall unsafe "mira_hs_load_game"
+  c_load_game :: Ptr () -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO CInt
+foreign import ccall unsafe "mira_hs_saved_games"
+  c_saved_games :: Ptr () -> Ptr CChar -> CSize -> Ptr CChar -> CSize -> IO Int64
+foreign import ccall unsafe "mira_hs_nav_path"
+  c_nav_path :: Ptr () -> Ptr CFloat -> Ptr CFloat -> Ptr CFloat -> CSize -> IO Int64
 
 foreign import ccall unsafe "mira_hs_setting" c_setting :: Ptr () -> Ptr CChar -> CSize -> CDouble -> IO CInt
 foreign import ccall unsafe "mira_hs_action_bind"

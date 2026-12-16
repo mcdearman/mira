@@ -739,6 +739,36 @@ typedef struct MiraApi {
      * 1024 hooks. */
     int32_t (*hook_add)(MiraApp *app, MiraComponent component, uint32_t when, MiraHookFn run,
                         void *user);
+
+    /* ---- saved games ---- */
+
+    /* Saves the whole world, as loading will make it again, under `slot` (letters, digits,
+     * spaces, `-` and `_`, at most 64) among `game`'s saved games (the folder file_write
+     * writes to), with `note`, a few words a list of saves shows. Done when the system's work
+     * is applied, so what it did this frame is saved too, in place of a save there; whether
+     * it was written is logged. Returns 0, or -1 for a game or slot that can't be named so. */
+    int32_t (*save_game)(MiraSystem *system, const char *game, size_t game_len, const char *slot,
+                         size_t slot_len, const char *note, size_t note_len);
+    /* Makes the world what was saved under `slot` when the system's work is applied: what a
+     * scene would capture of it now is despawned and the save put in its place. What could
+     * not be loaded is logged. Returns 0, or -1 if there is no such save. */
+    int32_t (*load_game)(MiraSystem *system, const char *game, size_t game_len, const char *slot,
+                         size_t slot_len);
+    /* Writes `game`'s saved games as JSON into `out` (no more than `capacity` bytes): a list,
+     * the latest first, of {"slot", "note", "saved_at" (seconds since 1970), "played" (seconds
+     * of the game's own clock), "entities"}. Returns how long it is whole, which may be more
+     * than was written: ask again with room for it. */
+    int64_t (*saved_games)(MiraSystem *system, const char *game, size_t game_len, char *out,
+                           size_t capacity);
+
+    /* ---- finding the way ---- */
+
+    /* The way over the game's navigation grid from `from` to `to` (three floats each), round
+     * what is in the way: writes up to `capacity` points (three floats each) to `out`, the
+     * last at `to`, and returns how many there are, which may be more than were written.
+     * Returns -1 with no grid, or no way there. */
+    int64_t (*nav_path)(MiraSystem *system, const float *from, const float *to, float *out,
+                        size_t capacity);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

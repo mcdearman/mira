@@ -343,6 +343,17 @@ const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        command: "record_animation",
+        about: "Records a character's motion as the game plays it (its clips, animation graph, gait and reaching, and the entity moving as a whole) to a motion-capture file (`.bvh`) in the game's asset folder, to play again with `mira_import_animation`: retargeted to another character, or as an animated rig. It begins now and is written once `seconds` of game time have played (paused, nothing is recorded: run or step the game). The entity's `mira.MotionRecording` says how it goes: `frames` so far, `done`, and the `problem` if one stopped it. Returns the file and how many frames it will hold.",
+        arguments: &[
+            "entity: integer: the character (an entity whose model has a skeleton)",
+            "file?: string: where to write it, as `recordings/wave.bvh` (default `recordings/<the entity's name>.bvh`)",
+            "seconds?: number: how long to record, in seconds of game time (default 5, at most 600)",
+            "fps?: number: frames a second (default 30, from 1 to 240)",
+            "replace?: boolean: write over a file of that name already there (default false)",
+        ],
+    },
+    Tool {
         command: "changes",
         about: "What changed in the game since you last asked, instead of reading the world again. Ask with no `since` first: the answer is a `mark` for how everything is now (and how many entities, components and resources there are). Ask again with that mark as `since`: the answer has the entities `spawned` (with their components) and `despawned`, the components `added`, `removed` and `changed` (each with its entity and what it is now), the `resources` changed, `more` (how many changes past `limit` weren't told), and a new `mark` for next time, in place of the one asked from. The last 8 marks given are kept, each asker holding one.",
         arguments: &[

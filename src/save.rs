@@ -84,6 +84,11 @@ impl SaveGames {
 
     /// The file a slot is kept in. A slot's name is letters, digits, spaces, `-` and `_`,
     /// so that it is a file's name on any system and can lead nowhere else.
+    /// Whether `slot` can name a save here, and if not, why.
+    pub fn check_slot(&self, slot: &str) -> anyhow::Result<()> {
+        self.file(slot).map(|_| ())
+    }
+
     fn file(&self, slot: &str) -> anyhow::Result<PathBuf> {
         let plain = !slot.is_empty() && slot.len() <= 64 && slot.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')) && slot.trim() == slot;
         if !plain || reserved_on_windows(slot) {

@@ -4448,3 +4448,86 @@ fun leaving (s : Int) (entity : Int) (user : Int) : () ! Process = bump (M.syste
     app.update();
     assert_eq!(app.world.resource::<Signals>().get("mwhook.left"), Some(Signal::Number(1.0)), "told of its leaving");
 }
+
+/// A plugin that saves the game, lists its saves, finds a way, and loads the game again.
+const KEEPER: &str = r#"
+#include <string.h>
+
+static MiraComponent transform_c;
+static int32_t *frame;
+
+static void say(MiraSystem *s, const char *name, size_t len, double value) {
+    api->signal_set(s, name, len, value, 1);
+}
+
+#define GAME "mira plugin test keeper"
+
+static void play(MiraSystem *s, void *user) {
+    *frame += 1;
+    if (*frame == 1) {
+        say(s, MIRA_STR("keeper.saved"), api->save_game(s, MIRA_STR(GAME), MIRA_STR("start"), MIRA_STR("the beginning")) == 0);
+        say(s, MIRA_STR("keeper.bad_slot"), api->save_game(s, MIRA_STR(GAME), MIRA_STR("../start"), MIRA_STR("")) == -1);
+        say(s, MIRA_STR("keeper.bad_game"), api->save_game(s, MIRA_STR("a/b"), MIRA_STR("start"), MIRA_STR("")) == -1);
+        say(s, MIRA_STR("keeper.no_save"), api->load_game(s, MIRA_STR(GAME), MIRA_STR("nowhere")) == -1);
+        float from[3] = {1.5f, 0.0f, 1.5f}, to[3] = {8.5f, 0.0f, 8.5f}, off[3] = {500.0f, 0.0f, 500.0f};
+        float way[3 * 64];
+        int64_t points = api->nav_path(s, from, to, way, 64);
+        say(s, MIRA_STR("keeper.way_points"), (double)points);
+        say(s, MIRA_STR("keeper.way_end_x"), points > 0 ? way[3 * (points - 1)] : -1.0);
+        say(s, MIRA_STR("keeper.way_end_z"), points > 0 ? way[3 * (points - 1) + 2] : -1.0);
+        say(s, MIRA_STR("keeper.way_counted"), api->nav_path(s, from, to, NULL, 0) == points);
+        say(s, MIRA_STR("keeper.no_way"), api->nav_path(s, from, off, way, 64) == -1);
+    } else if (*frame == 2) {
+        char list[512] = {0};
+        int64_t length = api->saved_games(s, MIRA_STR(GAME), list, sizeof list - 1);
+        say(s, MIRA_STR("keeper.listed"), length > 0 && length < 511 && strstr(list, "start") != NULL && strstr(list, "the beginning") != NULL);
+        say(s, MIRA_STR("keeper.list_length"), api->saved_games(s, MIRA_STR(GAME), NULL, 0) == length);
+        say(s, MIRA_STR("keeper.none_listed"), api->saved_games(s, MIRA_STR("mira plugin test no saves"), list, 2) == 2 && list[0] == '[' && list[1] == ']');
+        /* Something new since the save, which loading takes away. */
+        MiraTransform here = {{4, 0, 4}, 0, {0, 0, 0, 1}, {1, 1, 1}, 0};
+        MiraEntity late = api->spawn(s);
+        api->insert(s, late, transform_c, &here);
+    } else if (*frame == 3) {
+        api->load_game(s, MIRA_STR(GAME), MIRA_STR("start"));
+    }
+}
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    transform_c = api->component_lookup(app, MIRA_STR("mira.Transform"), NULL, NULL);
+    frame = api->state(app, MIRA_STR("keeper.frame"), sizeof(int32_t), _Alignof(int32_t));
+    MiraSystemDesc play_desc = {MIRA_STR("play"), MIRA_STAGE_UPDATE, 0, play, NULL, NULL, 0};
+    return api->system_add(app, &play_desc);
+}
+"#;
+
+#[test]
+fn a_plugin_saves_and_loads_the_game_and_finds_its_way() {
+    use crate::{nav::NavGrid, save::SaveGames, transform::Transform};
+    let workspace = Workspace::new("keeper");
+    let library = workspace.compile("keeper", KEEPER, &["ABI=MIRA_ABI_VERSION"]);
+    let kept = SaveGames::for_game("mira plugin test keeper").folder().to_path_buf();
+    let _ = std::fs::remove_dir_all(&kept);
+    let mut app = app();
+    app.register_type::<Transform>().insert_resource(NavGrid::flat(glam::Vec2::ZERO, 1.0, 20, 20, 0.0));
+    app.world.spawn(Transform::from_xyz(1.0, 0.0, 1.0));
+    app.load_native_plugin(&library).unwrap();
+    let placed = |app: &mut App| app.world.query::<&Transform>().iter().count();
+
+    // It saves, then makes something new, then loads the save: what came after it is gone.
+    app.update();
+    app.update();
+    assert_eq!(placed(&mut app), 2, "the one placed here, and the one it made after saving");
+    app.update();
+    assert_eq!(placed(&mut app), 1, "the one made after the save is gone once it is loaded");
+    let said = |app: &App, what: &str| app.world.resource::<crate::signal::Signals>().number(what);
+    for what in ["keeper.saved", "keeper.bad_slot", "keeper.bad_game", "keeper.no_save", "keeper.way_counted", "keeper.no_way", "keeper.listed", "keeper.list_length", "keeper.none_listed"] {
+        assert_eq!(said(&app, what), 1.0, "{what}");
+    }
+    assert!(said(&app, "keeper.way_points") >= 1.0);
+    assert_eq!((said(&app, "keeper.way_end_x"), said(&app, "keeper.way_end_z")), (8.5, 8.5), "the way ends at the goal");
+    assert!(SaveGames::for_game("mira plugin test keeper").exists("start"));
+    assert!(!kept.parent().unwrap().join("start.save.json").exists(), "nothing saved outside the game's folder");
+
+    let _ = std::fs::remove_dir_all(&kept);
+}

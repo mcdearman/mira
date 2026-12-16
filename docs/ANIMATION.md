@@ -161,6 +161,27 @@ matched with `bones` and the recording imported again; given no character, a new
 it, standing where it is put (`at`) and as tall as asked (`height`; one taller than 3 units,
 as recordings in centimetres or inches are, stands as tall as a person unless asked).
 
+### Recording motion
+
+What a character does as the game plays it (its clips and graph, its gait and reaching, and
+the entity moving as a whole, as root motion moves it) is recorded to a BVH file by a
+`mira.MotionRecording` on it: `file` (a `.bvh` in the asset folder), `seconds` of game time
+(5; at most 600), `fps` (30; 1 to 240) and `replace` (to write over a file there). The game
+records from the next frame, writes the file when the seconds have played, and keeps the
+recording, `done`, with the `frames` it holds, or the `problem` that stopped it. A paused game
+records nothing; a slowed one records slowly.
+
+```rust
+commands.entity(character).insert(MotionRecording::new("recordings/wave.bvh", 3.0));
+```
+
+The recording's joints rest where the model's rest, square to the model, and turn each frame
+as the model's bones turned from their rest: read again, it rests as the model does, plays on
+it as it played, and is retargeted to others as any recording is. Scale is not kept.
+
+An agent records with [`mira_record_animation`](MCP.md) and reads the entity's
+`mira.MotionRecording` until it is `done`.
+
 ## Seen from outside
 
 An agent or a script reads a model's `mira.Animator` by name: the clips it can play (each

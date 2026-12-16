@@ -609,6 +609,18 @@ pub struct MiraApi {
         run: Option<MiraHookFn>,
         user: *mut c_void,
     ) -> i32,
+    pub save_game: unsafe extern "C" fn(
+        system: *mut MiraSystem,
+        game: *const u8,
+        game_len: usize,
+        slot: *const u8,
+        slot_len: usize,
+        note: *const u8,
+        note_len: usize,
+    ) -> i32,
+    pub load_game: unsafe extern "C" fn(system: *mut MiraSystem, game: *const u8, game_len: usize, slot: *const u8, slot_len: usize) -> i32,
+    pub saved_games: unsafe extern "C" fn(system: *mut MiraSystem, game: *const u8, game_len: usize, out: *mut u8, capacity: usize) -> i64,
+    pub nav_path: unsafe extern "C" fn(system: *mut MiraSystem, from: *const f32, to: *const f32, out: *mut f32, capacity: usize) -> i64,
 }
 
 /// `mira.Transform`: 48 bytes, 16-byte aligned.
