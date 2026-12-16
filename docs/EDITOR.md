@@ -14,8 +14,10 @@ one onto another to make it its child, or beside one to share its parent), an in
 in which the chosen entity's parts are fields to change (numbers and vectors drag or take a
 typed value, true-or-false is a switch, a colour opens a picker, and a field that names an
 entity takes one dragged onto it from the tree (a click on it goes to the entity it names);
-text is typed; asset references are shown but not
-yet changed there), each change written straight to the running game,
+text is typed; a field that names an asset (a mesh, a picture) shows its name, as a scene
+saves it, and takes another typed and given with Enter, of the same kind, Escape letting it
+go; one that names none yet can't be given one there), each change written straight to the
+running game,
 and the game's signals with their values. All are read from the game a few times a second.
 They are panels of a dock:
 drag a tab to move a panel, onto another to stack them or to an edge to split; drag the bar

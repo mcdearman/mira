@@ -52,6 +52,15 @@ use neo::prelude::*;
 use neo::{wgpu, Color, Graphics, Image, Key, KeyEvent, Point, PointerButton, Rect};
 use neo_desktop::{AppPrefs, Desktop, DesktopMsg};
 
+/// A field that names an asset: of a component of the chosen entity, or (`setting`) of one
+/// of the world's settings, and where in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetField {
+    pub setting: bool,
+    pub component: String,
+    pub path: Vec<String>,
+}
+
 /// What happens in the window.
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -81,6 +90,13 @@ pub enum Message {
     /// A field of the chosen entity was given a new value in the inspector: the component
     /// by its full name, the way down to the field, and the value.
     Edited(String, Vec<String>, Value),
+    /// A name typed in a field that names an asset, not yet given.
+    AssetTyped(AssetField, String),
+    /// The name typed in a field that names an asset given (Enter): the field names that
+    /// asset, of the kind it named before.
+    AssetNamed(AssetField, String),
+    /// What was typed in a field that names an asset let go (Escape).
+    AssetLetGo,
     /// Something was typed in what is being written to the agent.
     Writing(Action),
     /// What was written is sent to the agent.
@@ -402,7 +418,7 @@ impl Lists {
                         entities.entry(entity).or_default().push(name.to_owned());
                     }
                 }
-                if let Some(value) = chosen.and_then(|chosen| (component.get)(world, chosen)) {
+                if let Some(value) = chosen.and_then(|chosen| named(world, || (component.get)(world, chosen))) {
                     made_of.push((component.name.to_owned(), value));
                 }
             }
@@ -507,6 +523,9 @@ pub struct Editor {
     told: String,
     /// The entity whose name is being typed in the tree, and what has been typed.
     naming: Option<(Entity, String)>,
+    /// The asset a field names, being typed: the field, and what has been typed so far. Set
+    /// when the name is given (Enter), so a name half typed loads nothing.
+    asset_typed: Option<(AssetField, String)>,
     /// The game's rules as a circuit, as `mira_ui` draws them inside a game.
     graph: mira_ui::signal_graph::SignalGraph,
     /// A script of the game's as boxes and wires, and how it is read.
@@ -609,6 +628,7 @@ impl Editor {
             prefab_files: std::collections::HashMap::new(),
             told: String::new(),
             naming: None,
+            asset_typed: None,
             graph: Default::default(),
             script: Default::default(),
             script_read: ScriptRead::default(),
@@ -670,8 +690,8 @@ impl Editor {
         }
         let registry = world.get_resource::<TypeRegistry>()?;
         match of {
-            Some(entity) => (registry.get(name)?.get)(world, entity),
-            None => (registry.resource(name)?.get)(world),
+            Some(entity) => named(world, || (registry.get(name)?.get)(world, entity)),
+            None => named(world, || (registry.resource(name)?.get)(world)),
         }
     }
 
@@ -692,6 +712,19 @@ impl Editor {
             self.lists = Lists::of(&self.game, self.chosen);
             return true;
         }
+        // The assets it names by name, loaded and given by their handles.
+        let resolved = match to {
+            Some(value) => {
+                let mut value = value.clone();
+                if let Err(err) = mira::asset_server::AssetServer::resolve_names(&mut self.game.world, &mut value) {
+                    log::warn!("`{name}` was not changed: {err:#}");
+                    return false;
+                }
+                Some(value)
+            }
+            None => None,
+        };
+        let to = resolved.as_ref();
         let taken = self
             .game
             .world
@@ -734,7 +767,7 @@ impl Editor {
             if let Some(registry) = world.get_resource::<TypeRegistry>() {
                 // What scenes keep: what is worked out from that is worked out again.
                 for kind in registry.saved() {
-                    if let Some(value) = (kind.get)(world, entity) {
+                    if let Some(value) = named(world, || (kind.get)(world, entity)) {
                         parts.push((kind.name.to_owned(), value));
                     }
                 }
@@ -770,6 +803,9 @@ impl Editor {
                 let mut value = value.clone();
                 for (was, now) in &became {
                     repoint(&mut value, *was, now.to_bits());
+                }
+                if mira::asset_server::AssetServer::resolve_names(&mut self.game.world, &mut value).is_err() {
+                    continue;
                 }
                 self.game
                     .world
@@ -1994,7 +2030,7 @@ impl Editor {
                     .weight(Weight::SEMIBOLD)
                     .tone(Tone::Accent),
             );
-            rows = fields(rows, component, &mut Vec::new(), value);
+            rows = fields(rows, component, &mut Vec::new(), value, self.asset_typed.as_ref());
         }
         scrollable(container(rows).padding(10.0)).into()
     }
@@ -2210,6 +2246,15 @@ fn field_row(name: &str, depth: usize, control: Element<Message>) -> Element<Mes
         .into()
 }
 
+/// Reads with the assets the game knows by name given as those names, if it has an asset
+/// server: so a field that names a mesh says which, and can be given another by name.
+fn named<R>(world: &mira::ecs::World, read: impl FnOnce() -> R) -> R {
+    match world.get_resource::<mira::asset_server::AssetServer>() {
+        Some(server) => server.named(read),
+        None => read(),
+    }
+}
+
 /// Adds the controls for a value to the inspector's rows: one for each plain field, and
 /// what is inside a field under its name. Each control sends the field's whole new value.
 fn fields(
@@ -2217,8 +2262,9 @@ fn fields(
     component: &str,
     path: &mut Vec<String>,
     value: &Value,
+    typed: Option<&(AssetField, String)>,
 ) -> Column<Message> {
-    fields_of(rows, component, false, path, value)
+    fields_of(rows, component, false, path, value, typed)
 }
 
 /// As [`fields`], for a component of the chosen entity or (`setting`) one of the world's
@@ -2229,6 +2275,7 @@ fn fields_of(
     setting: bool,
     path: &mut Vec<String>,
     value: &Value,
+    typed: Option<&(AssetField, String)>,
 ) -> Column<Message> {
     let depth = path.len();
     let name = path.last().cloned().unwrap_or_default();
@@ -2334,7 +2381,7 @@ fn fields_of(
             };
             for (step, field) in inside {
                 path.push(step);
-                rows = fields_of(rows, component, setting, path, field);
+                rows = fields_of(rows, component, setting, path, field, typed);
                 path.pop();
             }
             return rows;
@@ -2356,7 +2403,28 @@ fn fields_of(
             })
             .into()
         }
-        Value::Asset { kind, name } => said(format!("{kind} {name}")),
+        // An asset is named by typing its name, as a scene names it (`hen.glb#mesh0`,
+        // `wall.png`), and giving it with Enter: of the kind it was. Escape lets it go.
+        Value::Asset { kind, name } => {
+            let field = AssetField { setting, component: component.to_owned(), path: path.clone() };
+            let shown = match typed {
+                Some((at, typed)) if *at == field => typed.clone(),
+                _ => name.clone(),
+            };
+            let (typing, giving) = (field.clone(), field);
+            row()
+                .spacing(6.0)
+                .align(Align::Center)
+                .push(text(kind.clone()).size(11.5).tone(Tone::Faint))
+                .push(
+                    text_input(kind.clone(), shown)
+                        .on_input(move |written| Message::AssetTyped(typing.clone(), written))
+                        .on_submit(Message::AssetNamed(giving, kind.clone()))
+                        .on_cancel(Message::AssetLetGo)
+                        .width(Length::Fill),
+                )
+                .into()
+        }
     };
     rows.push(field_row(&name, depth.saturating_sub(1), control))
 }
@@ -2632,6 +2700,30 @@ impl App for Editor {
                 let parent = parent.map(|parent| Value::Entity(parent.to_bits()));
                 self.joins = false;
                 self.change(dragged, "mira.Parent", Vec::new(), parent);
+            }
+            Message::AssetTyped(field, written) => {
+                self.asset_typed = Some((field, written));
+            }
+            Message::AssetLetGo => {
+                self.asset_typed = None;
+            }
+            Message::AssetNamed(field, kind) => {
+                // What was typed in this field, if anything; the name as it is otherwise.
+                let Some((at, name)) = self.asset_typed.take() else { return };
+                if at != field {
+                    self.asset_typed = Some((at, name));
+                    return;
+                }
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return;
+                }
+                let value = Value::Asset { kind, name };
+                self.update(if field.setting {
+                    Message::Setting(field.component, field.path, value)
+                } else {
+                    Message::Edited(field.component, field.path, value)
+                });
             }
             Message::Edited(component, path, value) => {
                 let Some(entity) = self.chosen else { return };
@@ -3561,6 +3653,50 @@ fun main () : Float = twice (area 2.0)
         // Past the end is the end.
         editor.update(Message::Jump(99));
         assert_eq!(editor.done.len(), 3);
+    }
+
+    #[test]
+    fn an_asset_a_field_names_is_changed_by_typing_its_name() {
+        use mira::prelude::*;
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::transform::TransformPlugin)
+            .insert_resource(mira::asset_server::AssetServer::new(std::env::temp_dir()))
+            .init_resource::<mira::assets::Assets<Mesh>>()
+            .register_type::<Mesh3d>();
+        mira::asset_server::AssetServer::resolve(&mut game.world, "mesh", "shape:cube:1").unwrap();
+        let cube = game.world.resource::<mira::asset_server::AssetServer>().find::<Mesh>("shape:cube:1").unwrap();
+        let entity = game.world.spawn((Transform::IDENTITY, Mesh3d(cube)));
+        let mut editor = Editor::new(game);
+        editor.update(Message::Chosen(entity));
+        let named = |editor: &Editor| match editor.component(entity, "mira.Mesh3d") {
+            Some(Value::Asset { kind, name }) => (kind, name),
+            other => panic!("the mesh as {other:?}"),
+        };
+        assert_eq!(named(&editor), ("mesh".to_owned(), "shape:cube:1".to_owned()));
+        let field = AssetField { setting: false, component: "mira.Mesh3d".into(), path: Vec::new() };
+
+        // Typed, nothing changes until it is given.
+        editor.update(Message::AssetTyped(field.clone(), "shape:sph".into()));
+        editor.update(Message::AssetTyped(field.clone(), " shape:sphere:1 ".into()));
+        assert_eq!(named(&editor).1, "shape:cube:1");
+        // Given for another field, it is kept for this one.
+        let other = AssetField { path: vec!["elsewhere".into()], ..field.clone() };
+        editor.update(Message::AssetNamed(other, "mesh".into()));
+        assert_eq!(named(&editor).1, "shape:cube:1");
+        let done = editor.done.len();
+        editor.update(Message::AssetNamed(field.clone(), "mesh".into()));
+        assert_eq!(named(&editor), ("mesh".to_owned(), "shape:sphere:1".to_owned()), "the name given, trimmed");
+        assert_eq!(editor.done.len(), done + 1, "and it can be undone");
+        assert!(editor.asset_typed.is_none());
+
+        // Let go, or given empty, nothing changes.
+        editor.update(Message::AssetTyped(field.clone(), "shape:cube:2".into()));
+        editor.update(Message::AssetLetGo);
+        editor.update(Message::AssetNamed(field.clone(), "mesh".into()));
+        editor.update(Message::AssetTyped(field.clone(), "  ".into()));
+        editor.update(Message::AssetNamed(field.clone(), "mesh".into()));
+        assert_eq!(named(&editor).1, "shape:sphere:1");
+        assert_eq!(editor.done.len(), done + 1);
     }
 
     #[test]
