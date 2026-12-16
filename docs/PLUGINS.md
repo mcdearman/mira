@@ -222,6 +222,24 @@ the folder the system keeps a program's own files in for the person playing: the
 saved games' folder, which on a phone is among the app's own files. A file is named
 plainly, with no folders in it, and written whole, so it is never found half written.
 
+## Saved games
+
+`save_game(system, game, slot, note)` saves the whole world, as [SAVES.md](SAVES.md) says,
+under a slot among the game's saved games (in that same folder), with a few words a list of
+saves shows; `load_game(system, game, slot)` makes the world what was saved; both are done
+when the system's work is applied, and say how it went in the log. `saved_games(system,
+game, out, capacity)` gives the saves as JSON, the latest first: `slot`, `note`, `saved_at`
+(seconds since 1970), `played` and `entities` of each. In Meadow, `saveGame`, `loadGame` and
+`savedGames`; in Haskell the same; in Rust `save_game`, `load_game` and `saved_games`.
+
+## Finding the way
+
+`nav_path(system, from, to, out, capacity)` is the way over the game's
+[navigation grid](NAVIGATION.md) between two places, round what is in the way: the points to
+walk through in turn, the last at the goal, or -1 with no grid or no way. For walking an
+entity along it, set its `mira.Navigator` as data. `navPath` in Meadow and Haskell,
+`nav_path` in Rust.
+
 ## Hierarchy
 
 `set_parent` makes one entity a child of another, so its transform is relative to the
@@ -573,8 +591,9 @@ mouse, `cursorGrabbed` says whether it is held, and `quit` ends the game after t
 
 ## What the interface does not cover yet
 
-Plugins cannot yet play a model's animations, draw text or UI, use joints or character
-controllers, or see any engine component other than `mira.Transform` and
-`mira.NotShadowCaster`. Point and spot lights don't exist in the engine yet. Queries have no
-optional terms or change filters. A plugin cannot be removed while the app runs. The table of functions is
+Plugins reach the engine's own components as data (`component_set_value`): a model's
+animations (`mira.Playing`, `mira.AnimationGraph`, `mira.Reach`, `mira.Gait`), recording them
+(`mira.MotionRecording`), lights, particle emitters, navigators and character controllers.
+They cannot yet draw text or UI, or use joints. Queries have no optional terms or change
+filters. A plugin cannot be removed while the app runs. The table of functions is
 versioned and carries its own size, so these can be added without breaking existing plugins.

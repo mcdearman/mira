@@ -57,7 +57,7 @@ fun mira_plugin_abi_version () : UInt32 = abiVersion ()
     toInt32 (body (Plugin api appAt mine))
 
 -- The last place in the engine's table of functions that these bindings call.
-fun lastSlot () = 84
+fun lastSlot () = 88
 
 -- The run of a system, from what mira called the system's function with.
 @pub fun system (s : Int) (user : Int) : System ! { Process | e } =
@@ -1201,3 +1201,48 @@ fun actionBits (sys : System) (action : String) : Int ! { Process | e } =
         let got = call sys 83 [Arg.Int entity, Arg.Ptr c, Arg.Int cn, Arg.Ptr out, Arg.Int size] in
         if got < 0 then None
         else Just (Ffi.readText out (if got < size then got else size))))
+-- ---------------------------------------------------------------------------------------
+-- Saved games: the whole world kept under a name, in the game's own folder.
+
+-- Saves the world under `slot` (letters, digits, spaces, `-` and `_`), with a few words to
+-- show in a list of saves, when the system's work is applied, in place of a save there.
+-- Answers whether the names were taken.
+@pub fun saveGame (sys : System) (game : String) (slot : String) (note : String) : Bool ! { Process | e } =
+  Ffi.withText game (\g gn -> Ffi.withText slot (\s sn -> Ffi.withText note (\n nn ->
+    signed32 (call sys 85 [Arg.Ptr g, Arg.Int gn, Arg.Ptr s, Arg.Int sn, Arg.Ptr n, Arg.Int nn]) == 0)))
+
+-- Makes the world what was saved under `slot`, when the system's work is applied. Answers
+-- whether there is such a save.
+@pub fun loadGame (sys : System) (game : String) (slot : String) : Bool ! { Process | e } =
+  Ffi.withText game (\g gn -> Ffi.withText slot (\s sn ->
+    signed32 (call sys 86 [Arg.Ptr g, Arg.Int gn, Arg.Ptr s, Arg.Int sn]) == 0))
+
+-- The game's saved games, the latest first, as JSON: `slot`, `note`, `saved_at` (seconds since
+-- 1970), `played` (seconds) and `entities` of each.
+@pub fun savedGames (sys : System) (game : String) : String ! { Process | e } =
+  Ffi.withText game (\g gn ->
+    let size = call sys 87 [Arg.Ptr g, Arg.Int gn, Arg.Ptr Ffi.null, Arg.Int 0] in
+    if size <= 0 then "[]"
+    else
+      Ffi.withBuffer size (\out ->
+        let got = call sys 87 [Arg.Ptr g, Arg.Int gn, Arg.Ptr out, Arg.Int size] in
+        if got < 0 then "[]" else Ffi.readText out (if got < size then got else size)))
+
+-- ---------------------------------------------------------------------------------------
+-- Finding the way
+
+-- The way over the navigation grid from one place to another, round what is in the way: the
+-- points to walk through in turn, the last at the goal. None with no grid or no way.
+@pub fun navPath (sys : System) (from : (Float, Float, Float)) (to : (Float, Float, Float)) : Maybe [(Float, Float, Float)] ! { Process | e } =
+  let (fx, fy, fz) = from in
+  let (tx, ty, tz) = to in
+  Ffi.withBuffer 12 (\f -> Ffi.withBuffer 12 (\t ->
+    let u1 = Ffi.writeFloats f 4 [fx, fy, fz] in
+    let u2 = Ffi.writeFloats t 4 [tx, ty, tz] in
+    let count = call sys 88 [Arg.Ptr f, Arg.Ptr t, Arg.Ptr Ffi.null, Arg.Int 0] in
+    if count < 0 then None
+    else
+      Ffi.withBuffer (max 12 (12 * count)) (\out ->
+        let got = call sys 88 [Arg.Ptr f, Arg.Ptr t, Arg.Ptr out, Arg.Int count] in
+        let n = if got < count then got else count in
+        Just (map (\i -> (readFloat32 out (3 * i), readFloat32 out (3 * i + 1), readFloat32 out (3 * i + 2))) (range 0 n)))))

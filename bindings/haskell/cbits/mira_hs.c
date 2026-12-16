@@ -477,3 +477,23 @@ int64_t mira_hs_component_get_value(MiraSystem *system, MiraEntity entity, const
                                     size_t component_len, char *out, size_t capacity) {
     return api->component_get_value(system, entity, component, component_len, out, capacity);
 }
+
+int32_t mira_hs_save_game(MiraSystem *system, const char *game, size_t game_len, const char *slot,
+                          size_t slot_len, const char *note, size_t note_len) {
+    return api->save_game(system, game, game_len, slot, slot_len, note, note_len);
+}
+
+int32_t mira_hs_load_game(MiraSystem *system, const char *game, size_t game_len, const char *slot,
+                          size_t slot_len) {
+    return api->load_game(system, game, game_len, slot, slot_len);
+}
+
+int64_t mira_hs_saved_games(MiraSystem *system, const char *game, size_t game_len, char *out,
+                            size_t capacity) {
+    return api->saved_games(system, game, game_len, out, capacity);
+}
+
+int64_t mira_hs_nav_path(MiraSystem *system, const float *from, const float *to, float *out,
+                         size_t capacity) {
+    return api->nav_path(system, from, to, out, capacity);
+}

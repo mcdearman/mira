@@ -176,6 +176,10 @@ pub(crate) static API: MiraApi = MiraApi {
     component_set_value,
     component_get_value,
     hook_add,
+    save_game,
+    load_game,
+    saved_games,
+    nav_path,
 };
 
 /// Runs `body`, turning a panic into `fallback` so it never unwinds into the plugin.
@@ -2285,6 +2289,124 @@ unsafe extern "C" fn component_get_value(
             std::ptr::copy_nonoverlapping(json.as_ptr(), out, written);
         }
         json.len() as i64
+    })
+}
+
+/// A game's saved games, by its name: the folder `file_write` writes to.
+unsafe fn saves_of(call: &str, game: *const u8, game_len: usize) -> Option<crate::save::SaveGames> {
+    let game = text(game, game_len)?;
+    if !plain_file_name(game) {
+        log::error!(target: "plugin", "{call}: `{game}` must be a plain name, with no folders in it");
+        return None;
+    }
+    Some(crate::save::SaveGames::for_game(game))
+}
+
+unsafe extern "C" fn save_game(
+    system: *mut MiraSystem,
+    game: *const u8,
+    game_len: usize,
+    slot: *const u8,
+    slot_len: usize,
+    note: *const u8,
+    note_len: usize,
+) -> i32 {
+    guard("save_game", -1, || {
+        let (Some(context), Some(saves), Some(slot)) = (context(system), saves_of("save_game", game, game_len), text(slot, slot_len)) else {
+            return -1;
+        };
+        let note = if note_len == 0 { "" } else { text(note, note_len).unwrap_or("") };
+        if let Err(err) = saves.check_slot(slot) {
+            log::error!(target: "plugin", "save_game: {err:#}");
+            return -1;
+        }
+        let (slot, note) = (slot.to_owned(), note.to_owned());
+        // When the system's work is applied, so what it did this frame is saved with the rest.
+        context.queue.push(move |world| match saves.save(world, &slot, &note) {
+            Ok(info) => log::info!(target: "plugin", "saved the game as `{slot}` ({} entities)", info.entities),
+            Err(err) => log::error!(target: "plugin", "save_game: `{slot}` could not be saved: {err:#}"),
+        });
+        0
+    })
+}
+
+unsafe extern "C" fn load_game(system: *mut MiraSystem, game: *const u8, game_len: usize, slot: *const u8, slot_len: usize) -> i32 {
+    guard("load_game", -1, || {
+        let (Some(context), Some(saves), Some(slot)) = (context(system), saves_of("load_game", game, game_len), text(slot, slot_len)) else {
+            return -1;
+        };
+        if !saves.exists(slot) {
+            log::error!(target: "plugin", "load_game: there is no save `{slot}`");
+            return -1;
+        }
+        let slot = slot.to_owned();
+        context.queue.push(move |world| match saves.load(world, &slot) {
+            Ok((_, spawned)) => {
+                for problem in &spawned.skipped {
+                    log::warn!(target: "plugin", "load_game: `{slot}`: {problem}");
+                }
+            }
+            Err(err) => log::error!(target: "plugin", "load_game: `{slot}` could not be loaded: {err:#}"),
+        });
+        0
+    })
+}
+
+unsafe extern "C" fn saved_games(system: *mut MiraSystem, game: *const u8, game_len: usize, out: *mut u8, capacity: usize) -> i64 {
+    guard("saved_games", -1, || {
+        let (Some(_), Some(saves)) = (context(system), saves_of("saved_games", game, game_len)) else {
+            return -1;
+        };
+        use crate::reflect::Value;
+        let seconds = |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
+        let list = Value::List(
+            saves
+                .list()
+                .into_iter()
+                .map(|info| {
+                    Value::Map(vec![
+                        ("slot".to_owned(), Value::Text(info.slot)),
+                        ("note".to_owned(), Value::Text(info.note)),
+                        ("saved_at".to_owned(), Value::Float(seconds(info.saved_at))),
+                        ("played".to_owned(), Value::Float(info.played.as_secs_f64())),
+                        ("entities".to_owned(), Value::Int(info.entities as i64)),
+                    ])
+                })
+                .collect(),
+        );
+        let json = crate::reflect::json::to_line(&list);
+        if !out.is_null() && capacity > 0 && capacity <= isize::MAX as usize {
+            std::ptr::copy_nonoverlapping(json.as_ptr(), out, json.len().min(capacity));
+        }
+        json.len() as i64
+    })
+}
+
+/// The most points `nav_path` reads or writes of one way.
+const MOST_WAY_POINTS: usize = 1 << 20;
+
+unsafe extern "C" fn nav_path(system: *mut MiraSystem, from: *const f32, to: *const f32, out: *mut f32, capacity: usize) -> i64 {
+    guard("nav_path", -1, || {
+        if from.is_null() || to.is_null() {
+            return -1;
+        }
+        let point = |at: *const f32| glam::Vec3::new(at.read(), at.add(1).read(), at.add(2).read());
+        let (from, to) = (point(from), point(to));
+        if !from.is_finite() || !to.is_finite() {
+            return -1;
+        }
+        let way = context(system).and_then(|context| context.world().get_resource::<crate::nav::NavGrid>()).and_then(|grid| grid.path(from, to));
+        let Some(way) = way else {
+            return -1;
+        };
+        if !out.is_null() {
+            for (i, at) in way.iter().take(capacity.min(MOST_WAY_POINTS)).enumerate() {
+                out.add(i * 3).write(at.x);
+                out.add(i * 3 + 1).write(at.y);
+                out.add(i * 3 + 2).write(at.z);
+            }
+        }
+        way.len() as i64
     })
 }
 

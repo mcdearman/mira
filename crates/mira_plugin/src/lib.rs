@@ -995,6 +995,55 @@ impl System {
         Some(out)
     }
 
+    /// Saves the whole world under `slot` among `game`'s saved games, with a few words to
+    /// show in a list of them, when the system's work is applied, in place of a save there.
+    pub fn save_game(&mut self, game: &str, slot: &str, note: &str) -> Result<(), Error> {
+        // SAFETY: called inside the system; the engine copies the names and the note.
+        let status = unsafe {
+            (api().save_game)(self.raw, game.as_ptr(), game.len(), slot.as_ptr(), slot.len(), note.as_ptr(), note.len())
+        };
+        if status == 0 { Ok(()) } else { Err(Error(format!("`{slot}` can't name a save of `{game}`"))) }
+    }
+
+    /// Makes the world what was saved under `slot`, when the system's work is applied.
+    pub fn load_game(&mut self, game: &str, slot: &str) -> Result<(), Error> {
+        // SAFETY: as above.
+        let status = unsafe { (api().load_game)(self.raw, game.as_ptr(), game.len(), slot.as_ptr(), slot.len()) };
+        if status == 0 { Ok(()) } else { Err(Error(format!("`{game}` has no save `{slot}`"))) }
+    }
+
+    /// `game`'s saved games, the latest first, as JSON: `slot`, `note`, `saved_at` (seconds
+    /// since 1970), `played` (seconds) and `entities` of each.
+    pub fn saved_games(&self, game: &str) -> Option<String> {
+        let mut out = vec![0u8; 1024];
+        loop {
+            // SAFETY: called inside the system; the engine writes no more than `out.len()` bytes.
+            let whole = unsafe { (api().saved_games)(self.raw, game.as_ptr(), game.len(), out.as_mut_ptr(), out.len()) };
+            let whole = usize::try_from(whole).ok()?;
+            if whole <= out.len() {
+                out.truncate(whole);
+                return String::from_utf8(out).ok();
+            }
+            out.resize(whole, 0);
+        }
+    }
+
+    /// The way over the navigation grid from `from` to `to`, round what is in the way: the
+    /// points to walk through in turn, the last at `to`. `None` with no grid or no way.
+    pub fn nav_path(&self, from: [f32; 3], to: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+        let mut out: Vec<[f32; 3]> = vec![[0.0; 3]; 64];
+        loop {
+            // SAFETY: called inside the system; the engine writes no more than `out.len()` points.
+            let whole = unsafe { (api().nav_path)(self.raw, from.as_ptr(), to.as_ptr(), out.as_mut_ptr().cast(), out.len()) };
+            let whole = usize::try_from(whole).ok()?;
+            if whole <= out.len() {
+                out.truncate(whole);
+                return Some(out);
+            }
+            out.resize(whole, [0.0; 3]);
+        }
+    }
+
     /// Seconds since the last frame (or the fixed timestep, in `FixedUpdate`).
     pub fn delta(&self) -> f32 {
         // SAFETY: called inside the system with the engine's pointer.
