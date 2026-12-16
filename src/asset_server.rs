@@ -363,6 +363,33 @@ impl AssetServer {
     }
 
     /// Loads an asset knowing only its kind and name, as a scene file gives them.
+    /// Runs `read` with handles this server knows by name read as those names: a component's
+    /// `Reflect::to_value` gives `{"$asset": kind, "name": ...}` for them, as a scene saves
+    /// them, rather than a number that means nothing to a person.
+    pub fn named<R>(&self, read: impl FnOnce() -> R) -> R {
+        with_names(self, read)
+    }
+
+    /// Loads every asset `value` names (`Value::Asset`) and puts its handle in place of the
+    /// name, as loading a scene does: so a value read by [`named`](Self::named) can be set
+    /// again. Says which name could not be loaded, and why.
+    pub fn resolve_names(world: &mut World, value: &mut crate::reflect::Value) -> anyhow::Result<()> {
+        let mut failed = None;
+        value.for_each_asset(&mut |asset| {
+            let crate::reflect::Value::Asset { kind, name } = &*asset else {
+                return;
+            };
+            if failed.is_some() {
+                return;
+            }
+            match Self::resolve(world, kind, name) {
+                Ok(id) => *asset = crate::reflect::Value::Int(i64::from(id)),
+                Err(err) => failed = Some(anyhow::anyhow!("the asset `{name}`: {err:#}")),
+            }
+        });
+        failed.map_or(Ok(()), Err)
+    }
+
     pub fn resolve(world: &mut World, kind: &str, name: &str) -> anyhow::Result<u32> {
         if !world.contains_resource::<AssetServer>() {
             anyhow::bail!("this app has no asset server");

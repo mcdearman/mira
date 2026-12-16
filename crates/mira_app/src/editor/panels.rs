@@ -921,7 +921,7 @@ impl Editor {
             }
             any = true;
             rows = rows.push(heading(short(setting.name)));
-            rows = fields_of(rows, setting.name, true, &mut Vec::new(), &value);
+            rows = fields_of(rows, setting.name, true, &mut Vec::new(), &value, self.asset_typed.as_ref());
         }
         if !any {
             return nothing(
