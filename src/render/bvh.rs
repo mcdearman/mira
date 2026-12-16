@@ -247,6 +247,107 @@ impl Recording {
     }
 }
 
+/// Writes a recording of `skeleton` moving: for each frame, each node's place in the model
+/// (`skeleton.globals` of its pose then, or of the model moved as a whole), `frame_time`
+/// seconds apart.
+///
+/// Its joints are written unturned at rest, square to the model, each where it rests in the
+/// model: so read again, the recording rests as the skeleton does, however that skeleton's
+/// bones are turned at rest, and plays each bone turned from its rest as it was, which is what
+/// retargeting matches. A joint is written with positions only if it moves from place to place
+/// (the roots always); scale is not kept. A joint with no children ends in a short end of its
+/// own, half as long as the bone to it, for the figure.
+pub fn write(skeleton: &Skeleton, frames: &[Vec<Mat4>], frame_time: f32) -> String {
+    use std::fmt::Write;
+    let count = skeleton.names.len().min(skeleton.parents.len()).min(skeleton.rest.len());
+    let rest = skeleton.globals(&skeleton.rest);
+    let parts = |global: &Mat4| {
+        let (_, turn, place) = global.to_scale_rotation_translation();
+        (turn.normalize(), place)
+    };
+    let rest: Vec<(Quat, Vec3)> = rest.iter().take(count).map(parts).collect();
+    let parent = |node: usize| skeleton.parents[node].filter(|&p| p < count);
+    let offset = |node: usize| match parent(node) {
+        Some(p) => rest[node].1 - rest[p].1,
+        None => rest[node].1,
+    };
+    // Each frame: each joint turned from its rest, in the model.
+    let turned: Vec<Vec<(Quat, Vec3)>> = frames
+        .iter()
+        .map(|globals| {
+            (0..count)
+                .map(|node| {
+                    let (turn, place) = globals.get(node).map_or(rest[node], parts);
+                    ((turn * rest[node].0.inverse()).normalize(), place)
+                })
+                .collect()
+        })
+        .collect();
+    // Where each joint is from its parent, in the parent's turned frame.
+    let placed = |frame: &[(Quat, Vec3)], node: usize| match parent(node) {
+        Some(p) => frame[p].0.inverse() * (frame[node].1 - frame[p].1),
+        None => frame[node].1,
+    };
+    let size = rest.iter().map(|(_, place)| place.length()).fold(0.0_f32, f32::max).max(1e-6);
+    let moves: Vec<bool> = (0..count)
+        .map(|node| parent(node).is_none() || turned.iter().any(|frame| placed(frame, node).distance(offset(node)) > size * 1e-4))
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for node in 0..count {
+        if let Some(p) = parent(node) {
+            children[p].push(node);
+        }
+    }
+    // Names others can read: no spaces or braces, and none empty.
+    let names: Vec<String> = (0..count)
+        .map(|node| {
+            let name: String = skeleton.names[node].chars().map(|c| if c.is_whitespace() || c == '{' || c == '}' { '_' } else { c }).collect();
+            if name.is_empty() { format!("joint{node}") } else { name }
+        })
+        .collect();
+
+    let mut text = String::from("HIERARCHY\n");
+    let mut written = Vec::with_capacity(count);
+    let mut stack: Vec<(usize, usize, bool)> = (0..count).filter(|&node| parent(node).is_none()).rev().map(|node| (node, 0, false)).collect();
+    while let Some((node, depth, closing)) = stack.pop() {
+        let indent = "  ".repeat(depth);
+        if closing {
+            if children[node].is_empty() {
+                let end = offset(node) * 0.5;
+                let _ = writeln!(text, "{indent}  End Site\n{indent}  {{\n{indent}    OFFSET {} {} {}\n{indent}  }}", end.x, end.y, end.z);
+            }
+            let _ = writeln!(text, "{indent}}}");
+            continue;
+        }
+        written.push(node);
+        let at = offset(node);
+        let kind = if parent(node).is_none() { "ROOT" } else { "JOINT" };
+        let channels = if moves[node] { "6 Xposition Yposition Zposition Zrotation Xrotation Yrotation" } else { "3 Zrotation Xrotation Yrotation" };
+        let _ = writeln!(text, "{indent}{kind} {}\n{indent}{{\n{indent}  OFFSET {} {} {}\n{indent}  CHANNELS {channels}", names[node], at.x, at.y, at.z);
+        stack.push((node, depth, true));
+        stack.extend(children[node].iter().rev().map(|&child| (child, depth + 1, false)));
+    }
+    let _ = writeln!(text, "MOTION\nFrames: {}\nFrame Time: {frame_time}", frames.len());
+    for frame in &turned {
+        let mut numbers: Vec<String> = Vec::with_capacity(written.len() * 6);
+        for &node in &written {
+            if moves[node] {
+                let at = placed(frame, node);
+                numbers.extend([at.x, at.y, at.z].map(|n| n.to_string()));
+            }
+            // Turned from its parent: Z, then X, then Y, as the channels say.
+            let own = match parent(node) {
+                Some(p) => frame[p].0.inverse() * frame[node].0,
+                None => frame[node].0,
+            };
+            let (z, x, y) = own.normalize().to_euler(glam::EulerRot::ZXY);
+            numbers.extend([z, x, y].map(|angle| angle.to_degrees().to_string()));
+        }
+        let _ = writeln!(text, "{}", numbers.join(" "));
+    }
+    text
+}
+
 /// The words of a BVH file: what is between spaces, with braces words of their own.
 struct Words<'a> {
     rest: &'a str,
@@ -432,5 +533,72 @@ Frame Time: 0.5
         assert!(wrong("HIERARCHY ROOT A { OFFSET 0 0 0 CHANNELS 1 Xrotation } MOTION Frames: 2 Frame Time: 0.1 5").contains("frame 1"));
         assert!(wrong("HIERARCHY ROOT A { OFFSET 0 0 0 CHANNELS 1 Xrotation } MOTION Frames: 1 Frame Time: 0 5").contains("Frame Time"));
         assert!(wrong("HIERARCHY ROOT A { OFFSET 0 0 0 CHANNELS 1 Xrotation } MOTION Frames: 1 Frame Time: 0.1 nan").contains("finite"));
+    }
+
+    /// A skeleton turned at rest, as glTF rigs are, under a scaled root, as Blender's are.
+    fn turned_rig() -> Skeleton {
+        let rest = vec![
+            (Vec3::new(0.0, 0.0, 0.0), Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), Vec3::splat(0.01)),
+            (Vec3::new(0.0, 0.0, 95.0), Quat::from_rotation_z(0.3), Vec3::ONE),
+            (Vec3::new(0.0, 40.0, 0.0), Quat::from_rotation_y(0.7), Vec3::ONE),
+            (Vec3::new(10.0, 0.0, 0.0), Quat::from_rotation_x(1.1), Vec3::ONE),
+        ];
+        Skeleton {
+            names: ["Armature", "Hips", "Spine", "Left Arm"].map(String::from).to_vec(),
+            parents: vec![None, Some(0), Some(1), Some(2)],
+            rest,
+            order: vec![0, 1, 2, 3],
+            joints: Vec::new(),
+            inverse_bind: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_recording_written_and_read_again_moves_every_joint_as_it_moved() {
+        let rig = turned_rig();
+        // Three frames: the hips travel and turn, the spine bends, the arm reaches out.
+        let poses: Vec<Vec<(Vec3, Quat, Vec3)>> = (0..3)
+            .map(|frame| {
+                let f = frame as f32;
+                let mut pose = rig.rest.clone();
+                pose[1].0 += Vec3::new(5.0 * f, 0.0, 2.0 * f);
+                pose[1].1 = Quat::from_rotation_z(0.3 + 0.4 * f) * Quat::from_rotation_x(0.2 * f);
+                pose[2].1 *= Quat::from_rotation_x(-0.5 * f);
+                pose[3].0 = Vec3::new(10.0 + 3.0 * f, 0.0, 0.0);
+                pose
+            })
+            .collect();
+        let frames: Vec<Vec<Mat4>> = poses.iter().map(|pose| rig.globals(pose)).collect();
+        let text = write(&rig, &frames, 0.25);
+        assert!(text.contains("JOINT Left_Arm"), "names others can read");
+        let read = parse(&text, "take").unwrap();
+        assert_eq!(read.skeleton.names, ["Armature", "Hips", "Spine", "Left_Arm", "Left_Arm_end"]);
+        assert_eq!(read.clip.duration, 0.5);
+
+        // Read again, it rests where the rig rests.
+        let places = |globals: &[Mat4]| globals.iter().map(|global| global.w_axis.truncate()).collect::<Vec<_>>();
+        let rested = places(&read.skeleton.globals(&read.skeleton.rest));
+        for (node, at) in places(&rig.globals(&rig.rest)).iter().enumerate() {
+            assert!(rested[node].abs_diff_eq(*at, 1e-3), "joint {node} rests at {}, not {at}", rested[node]);
+        }
+        // And each frame, every joint is where it was, turned from its rest as it was.
+        for (frame, globals) in frames.iter().enumerate() {
+            let pose: Vec<_> = (0..read.skeleton.names.len())
+                .map(|node| read.clip.sample_node(node, frame as f32 * 0.25, read.skeleton.rest[node]))
+                .collect();
+            let again = read.skeleton.globals(&pose);
+            let rest = rig.globals(&rig.rest);
+            for node in 0..4 {
+                let (_, turn, at) = globals[node].to_scale_rotation_translation();
+                let (_, turn_again, at_again) = again[node].to_scale_rotation_translation();
+                assert!(at_again.abs_diff_eq(at, 1e-3), "frame {frame}, joint {node}: {at_again} for {at}");
+                let (_, rest_turn, _) = rest[node].to_scale_rotation_translation();
+                let from_rest = turn * rest_turn.inverse();
+                assert!(turn_again.dot(from_rest).abs() > 1.0 - 1e-5, "frame {frame}, joint {node} turned otherwise");
+            }
+        }
+        // Only what moves from place to place is written with positions.
+        assert!(text.contains("ROOT Armature\n{\n  OFFSET 0 0 0\n  CHANNELS 6"));
+        assert!(text.contains("JOINT Spine\n    {\n      OFFSET") && text.contains("CHANNELS 3 Zrotation"));
     }
 }

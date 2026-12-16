@@ -565,6 +565,62 @@ fn import_animation(app: &mut App, request: &Value) -> Answer {
     ]))
 }
 
+/// A character's motion, as the game plays it, recorded to a `.bvh` file in the asset folder:
+/// begun now, written when its seconds have played.
+fn record_animation(app: &mut App, request: &Value) -> Answer {
+    use crate::render::{Animator, MotionRecording};
+    let entity = entity(app, request)?;
+    let bits = entity.to_bits();
+    if app.world.get::<Animator>(entity).is_none() {
+        return Err(format!("entity {bits} has no animator to record: a model with a skeleton, once it has been read"));
+    }
+    if app.world.get::<MotionRecording>(entity).is_some_and(|recording| !recording.done) {
+        return Err(format!("entity {bits} is being recorded already"));
+    }
+    let file = match request.field("file") {
+        Some(Value::Text(file)) => file.clone(),
+        Some(_) => return Err("`file` must be text".to_owned()),
+        // Named for the entity.
+        None => {
+            let name: String = app
+                .world
+                .get::<crate::transform::Name>(entity)
+                .map(|name| name.0.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect())
+                .filter(|name: &String| !name.is_empty())
+                .unwrap_or_else(|| format!("entity-{bits}"));
+            format!("recordings/{name}.bvh")
+        }
+    };
+    let positive = |key: &str, default: f32| match request.field(key) {
+        None => Ok(default),
+        Some(value) => value.as_f64().map(|n| n as f32).ok_or(format!("`{key}` must be a number")),
+    };
+    let recording = MotionRecording {
+        file: file.clone(),
+        seconds: positive("seconds", 5.0)?,
+        fps: positive("fps", 30.0)?,
+        replace: matches!(request.field("replace"), Some(Value::Bool(true))),
+        ..Default::default()
+    };
+    if let Some(why) = recording.refused() {
+        return Err(why);
+    }
+    let there = app.world.get_resource::<crate::asset_server::AssetServer>().ok_or("this game has no asset folder to write to")?.path(&file).exists();
+    if there && !recording.replace {
+        return Err(format!("`{file}` is there already (ask with `replace` to write over it)"));
+    }
+    let frames = recording.wanted();
+    let (seconds, fps) = (recording.seconds, recording.fps);
+    app.world.insert(entity, recording);
+    Ok(map([
+        ("entity", Value::Int(bits as i64)),
+        ("file", Value::Text(file)),
+        ("seconds", Value::Float(seconds as f64)),
+        ("fps", Value::Float(fps as f64)),
+        ("frames", Value::Int(frames as i64)),
+    ]))
+}
+
 fn map(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Map(
         fields
@@ -1723,6 +1779,7 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             Ok(Value::Int(entity.to_bits() as i64))
         }
         "import_animation" => import_animation(app, request),
+        "record_animation" => record_animation(app, request),
         "save_prefab" => {
             // An entity and what is under it, saved as a prefab to place again.
             let root = entity(app, request)?;
@@ -2022,7 +2079,7 @@ pub const COMMANDS: &[&str] = &[
     "input", "window", "time_scale", "record", "history", "rewind", "failures", "systems",
     "passes", "assets", "types", "schema", "profile", "unregistered", "describe", "screenshot",
     "screenshot_from", "changes", "entities", "get", "set", "remove", "spawn", "despawn",
-    "resource", "scripts", "script_read", "script_write", "script_rename", "spawn_prefab", "import_animation",
+    "resource", "scripts", "script_read", "script_write", "script_rename", "spawn_prefab", "import_animation", "record_animation",
     "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
     "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
     "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
@@ -3570,6 +3627,81 @@ Frame Time: 0.5
         let bare = app.world.spawn(Transform::IDENTITY).to_bits();
         assert!(refused(&mut app, &format!("{{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'onto': {bare}}}")).contains("no model"));
         assert!(refused(&mut app, &format!("{{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'onto': {bits}, 'bones': ['Hips']}}")).contains("from"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_characters_motion_is_recorded_to_a_file_to_be_imported_again() {
+        use crate::render::{bvh, motion_recording::record_motion, Animator, MotionRecording};
+        let (mut app, root) = game_with_assets("record", &[("mocap/nod.bvh", NOD.as_bytes())]);
+        app.add_systems(crate::app::Stage::Last, record_motion);
+        let made = ask(&mut app, "{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'play': false, 'height': 1.1}");
+        let rig = Entity::from_bits(made.field("entity").unwrap().as_f64().unwrap() as u64);
+        let bits = rig.to_bits();
+        // Not before it has an animator to record.
+        assert!(refused(&mut app, &format!("{{'cmd': 'record_animation', 'entity': {bits}}}")).contains("no animator"));
+        assert!(update_until(&mut app, |app| app.world.get::<Animator>(rig).is_some()));
+
+        for (bad, why) in [
+            ("'file': 'take.json'", "no `.bvh`"),
+            ("'file': '../take.bvh'", "asset folder"),
+            ("'file': '/tmp/take.bvh'", "asset folder"),
+            ("'seconds': 0", "seconds"),
+            ("'fps': 1000", "fps"),
+            ("'file': 'mocap/nod.bvh'", "there already"),
+        ] {
+            let said = refused(&mut app, &format!("{{'cmd': 'record_animation', 'entity': {bits}, {bad}}}"));
+            assert!(said.contains(why), "{bad}: {said}");
+        }
+
+        // Half a second at ten frames a second: six frames, named for the rig.
+        let begun = ask(&mut app, &format!("{{'cmd': 'record_animation', 'entity': {bits}, 'seconds': 0.5, 'fps': 10}}"));
+        assert_eq!(begun.field("file"), Some(&Value::Text("recordings/nod_rig.bvh".to_owned())));
+        assert_eq!(begun.field("frames"), Some(&Value::Int(6)));
+        assert!(refused(&mut app, &format!("{{'cmd': 'record_animation', 'entity': {bits}}}")).contains("already"));
+        // While it records, the character walks along x and nods its head down.
+        let done = update_until(&mut app, |app| app.world.get::<MotionRecording>(rig).is_some_and(|recording| recording.done));
+        assert!(done);
+        assert_eq!(ask(&mut app, "{'cmd': 'failures'}"), Value::List(Vec::new()));
+        let recording = app.world.get::<MotionRecording>(rig).unwrap().clone();
+        assert_eq!((recording.frames, recording.problem.as_str()), (6, ""));
+        let text = std::fs::read_to_string(root.join("recordings/nod_rig.bvh")).unwrap();
+        let read = bvh::parse(&text, "again").unwrap();
+        assert_eq!(read.skeleton.names, ["Hips", "Spine", "Head", "Head_end", "Head_end_end"]);
+        assert!((read.clip.duration - 0.5).abs() < 1e-6);
+
+        // Recorded again with the character moving: what it did is what is written.
+        let _ = std::fs::remove_file(root.join("recordings/nod_rig.bvh"));
+        ask(&mut app, &format!("{{'cmd': 'record_animation', 'entity': {bits}, 'seconds': 0.5, 'fps': 10, 'file': 'recordings/walk.bvh'}}"));
+        let head = app.world.get::<Animator>(rig).unwrap().skeleton.find("Head").unwrap();
+        let began = app.world.get::<Transform>(rig).unwrap().translation;
+        let mut frames = 0;
+        while !app.world.get::<MotionRecording>(rig).unwrap().done && frames < 1000 {
+            frames += 1;
+            app.world.get_mut::<Transform>(rig).unwrap().translation.x += 0.01;
+            // No animation runs in this game: its pose is set here, as animation would.
+            let animator = app.world.get_mut::<Animator>(rig).unwrap();
+            animator.pose = animator.skeleton.rest.clone();
+            animator.pose[head].1 = glam::Quat::from_rotation_x(-0.5);
+            app.update();
+        }
+        let read = bvh::parse(&std::fs::read_to_string(root.join("recordings/walk.bvh")).unwrap(), "walk").unwrap();
+        let rest = read.skeleton.rest.clone();
+        let at = |time: f32| -> Vec<(glam::Vec3, glam::Quat, glam::Vec3)> {
+            (0..rest.len()).map(|node| read.clip.sample_node(node, time, rest[node])).collect()
+        };
+        let (first, last) = (at(0.0), at(0.5));
+        // The hips went along x, in the rig's own units (it stands 1.1 tall for 110 units).
+        let scale = app.world.get::<Transform>(rig).unwrap().scale.x;
+        let walked = (last[0].0 - first[0].0).x * scale;
+        assert!((walked - 0.5).abs() < 0.03, "walked {walked}, moved {}", app.world.get::<Transform>(rig).unwrap().translation.x - began.x);
+        // And the head turned down, as it was.
+        let nod = read.skeleton.globals(&last)[2];
+        let (_, turn, _) = nod.to_scale_rotation_translation();
+        assert!(turn.abs_diff_eq(glam::Quat::from_rotation_x(-0.5), 1e-3) || turn.abs_diff_eq(-glam::Quat::from_rotation_x(-0.5), 1e-3), "{turn}");
+        // What was recorded plays again as a rig.
+        let again = ask(&mut app, "{'cmd': 'import_animation', 'file': 'recordings/walk.bvh'}");
+        assert_eq!(again.field("playing"), Some(&Value::Text("walk".to_owned())));
         let _ = std::fs::remove_dir_all(root);
     }
 }

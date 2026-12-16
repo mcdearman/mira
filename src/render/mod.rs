@@ -18,6 +18,7 @@ mod instances;
 mod lights;
 mod mesh;
 mod motion;
+pub mod motion_recording;
 mod particles;
 mod post;
 mod probes;
@@ -61,6 +62,7 @@ pub(crate) use animation::{Channel, Property};
 pub(crate) use animation::follow_playing;
 pub use gait::{Gait, Leg, Pattern};
 pub use reach::{Limb, Reach};
+pub use motion_recording::MotionRecording;
 pub use probes::ProbeGrid;
 pub use volumetric::VolumetricLight;
 pub use renderer::MeshRenderer;
@@ -1440,6 +1442,7 @@ impl Plugin for RenderPlugin {
             .register_type::<particles::ParticleEmitter>()
             .register_type::<reach::Reach>()
             .register_type::<gait::Gait>()
+            .register_type::<motion_recording::MotionRecording>()
             .register_unsaved_type::<Animator>()
             .register_type::<Material>()
             .register_type::<Surface>()
@@ -1478,6 +1481,7 @@ impl Plugin for RenderPlugin {
             .init_resource::<Particles>()
             .add_systems(Stage::Last, particles::simulate)
             .add_systems(Stage::Last, follow_sun)
+            .add_systems(Stage::Last, motion_recording::record_motion)
             .add_systems(Stage::Extract, (sync_instances, extract, extract_skins))
             .add_systems(Stage::Prepare, (prepare, particles::prepare))
             .add_systems(Stage::Render, render);
