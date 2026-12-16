@@ -47,6 +47,39 @@ impl BoneMatch {
     }
 }
 
+/// Each bone of `to`, and the bone of `from` it follows when `from`'s clips are played on it:
+/// as the map says where `from` has the bone it names (a map is for every file a model plays,
+/// and one made for another rig names bones this one hasn't), or by name; mapped to no name,
+/// none. A bone that follows none rests.
+pub fn followed(from: &Skeleton, to: &Skeleton, map: &[BoneMatch]) -> Vec<Option<usize>> {
+    let mut keys = std::collections::HashMap::new();
+    for (node, name) in from.names.iter().enumerate() {
+        let key = bone_key(name);
+        if !key.is_empty() {
+            keys.entry(key).or_insert(node);
+        }
+    }
+    // The map, by the bones of `to` (the first pair for a bone is it).
+    let mut mapped: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for pair in map.iter().take(MOST_MATCHES) {
+        let key = bone_key(&pair.to);
+        if !key.is_empty() {
+            mapped.entry(key).or_insert_with(|| bone_key(&pair.from));
+        }
+    }
+    to.names
+        .iter()
+        .map(|name| {
+            let key = bone_key(name);
+            match mapped.get(&key) {
+                Some(follows) if follows.is_empty() => None,
+                Some(follows) => keys.get(follows).or_else(|| keys.get(&key)).copied(),
+                None => keys.get(&key).copied(),
+            }
+        })
+        .collect()
+}
+
 /// A bone's name as it is matched: see the module.
 pub fn bone_key(name: &str) -> String {
     let name = name.rsplit(':').next().unwrap_or(name);
@@ -75,36 +108,7 @@ impl AnimationClip {
     /// off it): sampled more sparsely to keep within it, and not at all (`None`) if that would
     /// be fewer than two keys.
     pub(crate) fn retargeted_within(&self, from: &Skeleton, to: &Skeleton, map: &[BoneMatch], work: &mut usize) -> Option<AnimationClip> {
-        let mut keys = std::collections::HashMap::new();
-        for (node, name) in from.names.iter().enumerate() {
-            let key = bone_key(name);
-            if !key.is_empty() {
-                keys.entry(key).or_insert(node);
-            }
-        }
-        // The map, by the bones of `to` (the first pair for a bone is it).
-        let mut mapped: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        for pair in map.iter().take(MOST_MATCHES) {
-            let key = bone_key(&pair.to);
-            if !key.is_empty() {
-                mapped.entry(key).or_insert_with(|| bone_key(&pair.from));
-            }
-        }
-        // Each bone of `to` and the bone of `from` it follows: as the map says where this
-        // skeleton has the bone it names (a map is for every file a model plays, and one made
-        // for another rig names bones this one hasn't), or by name; mapped to no name, none.
-        let source: Vec<Option<usize>> = to
-            .names
-            .iter()
-            .map(|name| {
-                let key = bone_key(name);
-                match mapped.get(&key) {
-                    Some(follows) if follows.is_empty() => None,
-                    Some(follows) => keys.get(follows).or_else(|| keys.get(&key)).copied(),
-                    None => keys.get(&key).copied(),
-                }
-            })
-            .collect();
+        let source = followed(from, to, map);
         let count = from.names.len().min(from.parents.len()).min(from.rest.len());
         // Which bones of `from` the clip turns or moves, and moves from place to place.
         let (mut animated, mut translated) = (vec![false; count], vec![false; count]);

@@ -130,6 +130,37 @@ pairs are looked at. A map changed makes the clips again.
 `AnimationClip::retargeted(from, to)` does the same from code (`retargeted_by(from, to, map)`
 with a map), with `GltfScene::nodes` as the skeleton a file's clips were made for.
 
+## Recorded motion
+
+Motion capture (a suit, cameras, a phone app) and the libraries of motion it fills (the CMU
+library, say) keep their recordings in BVH files: a skeleton and its motion, frame by frame. A
+`.bvh` file is read as a model file is, so a recording is played as any file of clips is:
+
+```rust
+// On a character, retargeted to its skeleton: its one clip is named for the file.
+Model::new("people/citizen.glb").with_animations("mocap/walk.bvh").with_bone("Hips", "Bip01 Pelvis")
+// On its own, as an animated rig: the recording's skeleton, drawn as a figure of bones.
+commands.spawn((Transform::from_scale(Vec3::splat(0.01)), Model::new("mocap/walk.bvh"), Playing::new("walk")));
+```
+
+- The skeleton rests where the file's offsets put its joints, unturned: for most recordings,
+  standing in a T, which is what a model's bones are matched from. Its joints are named as
+  the file names them, and the end of a chain (`End Site`) after its joint, `Head_end`.
+- Each joint turns as the file lists its channels (`Zrotation Xrotation Yrotation` is about Z,
+  then X, then Y), in degrees; a joint with position channels moves there, and one without
+  stays at its offset.
+- Distances are the file's own, mostly centimetres. Retargeted, that doesn't matter: the hips
+  go as far as the recording's, times how much higher the model's rest. On its own, scale
+  the entity.
+- A recording is read whole, up to 256 MiB, 1024 joints and 64 million numbers of motion.
+
+An agent does it with [`mira_import_animation`](MCP.md): given `onto`, a character, its model
+plays the recording too and plays it now, and the answer names the character's bones the
+recording moves and those that rest, with the recording's own bones, so that the rest can be
+matched with `bones` and the recording imported again; given no character, a new rig plays
+it, standing where it is put (`at`) and as tall as asked (`height`; one taller than 3 units,
+as recordings in centimetres or inches are, stands as tall as a person unless asked).
+
 ## Seen from outside
 
 An agent or a script reads a model's `mira.Animator` by name: the clips it can play (each
