@@ -1737,7 +1737,7 @@ savedGames (System system) game =
 -- the points to walk through in turn, the last at the goal. 'Nothing' with no grid or no way.
 navPath :: System -> V3 -> V3 -> IO (Maybe [V3])
 navPath (System system) (V3 fx fy fz) (V3 tx ty tz) =
-  withArray (map realToFrac [fx, fy, fz] :: [CFloat]) $ \from -> withArray (map realToFrac [tx, ty, tz] :: [CFloat]) $ \to -> do
+  Foreign.withArray (map realToFrac [fx, fy, fz] :: [CFloat]) $ \from -> Foreign.withArray (map realToFrac [tx, ty, tz] :: [CFloat]) $ \to -> do
     count <- c_nav_path system from to Foreign.nullPtr 0
     if count < 0
       then pure Nothing
