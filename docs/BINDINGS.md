@@ -101,3 +101,33 @@ is a whole binding, for Haskell, written over the C glue in
 For the engine to build a language's scripts itself, as it does Haskell's
 (`App::load_scripts`), it needs one command that turns a source file into a library at a
 path it names, with a non-zero exit and readable errors when it cannot.
+
+## On phones
+
+A phone builds nothing while the game runs, so a language's plugins reach one built ahead of
+time, on a desktop or a runner, as Meadow's do (`scripts/meadow-for.sh`; [ANDROID.md](ANDROID.md),
+[IOS.md](IOS.md)). For a language to be played on phones as it is on a desktop, its toolchain
+needs, beside what the counter needs:
+
+- **Building for another machine**: one command that builds a plugin, with mira's bindings
+  beside it, for a target named as Rust names them (`aarch64-linux-android`,
+  `aarch64-apple-ios`, `aarch64-apple-ios-sim`), from any desktop, with the language's
+  runtime for that target taken from its release, not from the machine building.
+- **Android**: a shared library (`lib<Name>.so`) linked against the NDK's C library for the
+  API level the apps use, which the app carries (cargo-apk's `runtime_libs`) and loads with
+  `App::load_bundled_plugin`. Everything it needs is inside it or in the system's own
+  libraries: the phone has no language runtime installed.
+- **iOS**: a static library (`lib<Name>.a`), as an iOS app may open no library of its own;
+  the app links it and starts it with `App::load_linked_plugin`, handing the engine the
+  entry points it links. The entry points keep their names (`mira_plugin_load` and the
+  rest), so one app links one plugin of a language at a time; a language that can name its
+  exports otherwise can link more. **No code is made while it runs**: iOS does not let an
+  app write memory and then run it, so the runtime must work without a JIT, compiled ahead
+  of time whole.
+- **Its runtime's start and stop on a phone**: a phone puts an app away and brings it back,
+  and may end it without warning; the runtime must not need a terminal, environment
+  variables or files beside the program, and must not stop the app when its own threads are
+  paused.
+- **A test**: the counter (or the game it is written for) built for each target in CI, as
+  the Android and iOS workflows build RetroDunk from Meadow, and played on the iOS
+  simulator.
