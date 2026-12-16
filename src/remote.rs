@@ -427,6 +427,144 @@ fn load_assets(world: &mut crate::ecs::World, value: &Value) -> Result<Value, St
     failed.map_or(Ok(value), Err)
 }
 
+/// The most of a skeleton's bones named in an answer about how a recording plays on it.
+const MOST_BONES_TOLD: usize = 64;
+
+/// A motion recording (a `.bvh`, or a model file's clips) played: on a character, retargeted
+/// to its skeleton (`onto`), or on its own as an animated rig, a new entity.
+fn import_animation(app: &mut App, request: &Value) -> Answer {
+    use crate::{asset_server::{AssetServer, Model}, render::{retarget::{followed, BoneMatch}, AnimationGraph, GltfScene, Playing}, transform::{Name, Transform}};
+    let file = text(request, "file")?.to_owned();
+    let server = app.world.get_resource::<AssetServer>().ok_or("this game has no asset server")?;
+    // Read now, to say what it holds; the asset server reads it again as a model's file.
+    let (skeleton, clips) = GltfScene::import(server.path(&file)).map_err(|err| format!("{err:#}"))?.motion();
+    let first = clips.first().ok_or_else(|| format!("`{file}` has no clips"))?.name.clone();
+    let play = !matches!(request.field("play"), Some(Value::Bool(false)));
+    let told_clips = Value::List(
+        clips.iter().map(|clip| map([("name", Value::Text(clip.name.clone())), ("duration", Value::Float(clip.duration as f64))])).collect(),
+    );
+    let bones: Vec<BoneMatch> = match request.field("bones") {
+        None => Vec::new(),
+        Some(Value::List(pairs)) => pairs
+            .iter()
+            .map(|pair| match pair {
+                Value::Map(_) => match (pair.field("from"), pair.field("to")) {
+                    (Some(Value::Text(from)), Some(Value::Text(to))) => Ok(BoneMatch::new(from.clone(), to.clone())),
+                    _ => Err("each of `bones` is {\"from\": a bone of the recording, \"to\": a bone of the model}".to_owned()),
+                },
+                _ => Err("each of `bones` is {\"from\": a bone of the recording, \"to\": a bone of the model}".to_owned()),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("`bones` is a list of {\"from\", \"to\"}".to_owned()),
+    };
+
+    let Some(onto) = request.field("onto") else {
+        // On its own: a new entity playing it, its figure drawn, standing where it is put and
+        // as tall as asked.
+        if !bones.is_empty() {
+            return Err("`bones` is for playing a recording on a model (`onto`)".to_owned());
+        }
+        let at = match request.field("at") {
+            Some(Value::List(xyz)) if xyz.len() == 3 => {
+                let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or("`at` is three numbers");
+                glam::Vec3::new(n(0)?, n(1)?, n(2)?)
+            }
+            None => glam::Vec3::ZERO,
+            Some(_) => return Err("`at` is three numbers".to_owned()),
+        };
+        let globals = skeleton.globals(&skeleton.rest);
+        let (low, high) = globals.iter().fold((f32::MAX, f32::MIN), |(low, high), joint| (low.min(joint.w_axis.y), high.max(joint.w_axis.y)));
+        let tall = if high > low { high - low } else { 0.0 };
+        let height = match request.field("height") {
+            Some(value) => {
+                let height = value.as_f64().filter(|h| h.is_finite() && *h > 0.0).ok_or("`height` is a number above 0")? as f32;
+                Some(height)
+            }
+            // Recordings of people are mostly in centimetres or inches: one taller than three
+            // units is shown as tall as a person.
+            None => (tall > 3.0).then_some(1.75),
+        };
+        let scale = match height {
+            Some(height) if tall > 0.0 => height / tall,
+            _ => 1.0,
+        };
+        let stem = std::path::Path::new(&file).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| file.clone());
+        let mut transform = Transform::from_translation(at);
+        transform.scale = glam::Vec3::splat(scale);
+        let entity = app.world.spawn((transform, Name(format!("{stem} rig")), Model::new(file.clone())));
+        if play {
+            app.world.insert(entity, Playing::new(first.clone()));
+        }
+        return Ok(map([
+            ("entity", Value::Int(entity.to_bits() as i64)),
+            ("clips", told_clips),
+            ("bones", Value::Int(skeleton.names.len() as i64)),
+            ("height", Value::Float((tall * scale) as f64)),
+            ("scale", Value::Float(scale as f64)),
+            ("playing", if play { Value::Text(first) } else { Value::Null }),
+        ]));
+    };
+
+    // On a character: its model plays the file's clips too, made for its skeleton.
+    let bits = match onto {
+        Value::Int(bits) => *bits as u64,
+        Value::Entity(bits) => *bits,
+        _ => return Err("`onto` must be an entity's number".to_owned()),
+    };
+    let character = crate::ecs::Entity::from_bits(bits);
+    let mut model = app.world.get::<Model>(character).cloned().ok_or_else(|| format!("entity {bits} has no model to play it on"))?;
+    if model.name == file {
+        return Err(format!("entity {bits}'s model is `{file}` itself"));
+    }
+    if !model.animations.contains(&file) {
+        model.animations.push(file.clone());
+    }
+    model.bones.extend(bones.iter().cloned());
+    // How it plays on the model's skeleton, if the model has been read.
+    let scene = app.world.resource::<AssetServer>().model(&model.name);
+    let how = match scene.as_ref().and_then(|scene| scene.skeleton.clone()) {
+        Some(theirs) => {
+            let follows = followed(&skeleton, &theirs, &model.bones);
+            let named = |follows_one: bool| {
+                texts(
+                    follows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, from)| from.is_some() == follows_one)
+                        .take(MOST_BONES_TOLD)
+                        .map(|(bone, _)| theirs.names[bone].clone()),
+                )
+            };
+            let moved = follows.iter().filter(|from| from.is_some()).count();
+            let own = scene.as_ref().is_some_and(|scene| scene.clips.iter().any(|clip| clip.name == first));
+            map([
+                ("moved", Value::Int(moved as i64)),
+                ("resting", Value::Int((follows.len() - moved) as i64)),
+                ("bones_moved", named(true)),
+                ("bones_resting", named(false)),
+                ("recording_bones", texts(skeleton.names.iter().take(MOST_BONES_TOLD).cloned())),
+                // A clip of the model's own by that name is the one played by it.
+                ("hidden_by_own_clip", Value::Bool(own)),
+            ])
+        }
+        None if scene.is_some() => return Err(format!("entity {bits}'s model `{}` has no skeleton to play it on", model.name)),
+        None => map([("loading", Value::Bool(true))]),
+    };
+    app.world.insert(character, model);
+    // A character with an animation graph plays what the graph says: the clip is its to use.
+    let graph = app.world.get::<AnimationGraph>(character).is_some();
+    if play && !graph {
+        app.world.insert(character, Playing::new(first.clone()));
+    }
+    Ok(map([
+        ("entity", Value::Int(bits as i64)),
+        ("clips", told_clips),
+        ("retargeted", how),
+        ("playing", if play && !graph { Value::Text(first) } else { Value::Null }),
+        ("graph", Value::Bool(graph)),
+    ]))
+}
+
 fn map(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Map(
         fields
@@ -1584,6 +1722,7 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 .spawn((crate::transform::Transform::from_translation(at), crate::prefab::PrefabInstance::new(name)));
             Ok(Value::Int(entity.to_bits() as i64))
         }
+        "import_animation" => import_animation(app, request),
         "save_prefab" => {
             // An entity and what is under it, saved as a prefab to place again.
             let root = entity(app, request)?;
@@ -1883,7 +2022,7 @@ pub const COMMANDS: &[&str] = &[
     "input", "window", "time_scale", "record", "history", "rewind", "failures", "systems",
     "passes", "assets", "types", "schema", "profile", "unregistered", "describe", "screenshot",
     "screenshot_from", "changes", "entities", "get", "set", "remove", "spawn", "despawn",
-    "resource", "scripts", "script_read", "script_write", "script_rename", "spawn_prefab",
+    "resource", "scripts", "script_read", "script_write", "script_rename", "spawn_prefab", "import_animation",
     "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
     "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
     "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
@@ -3286,5 +3425,151 @@ Content-Length: 17
                 >= 3.0
         );
         assert_eq!(systems[0].field("runs"), Some(&Value::Int(5)));
+    }
+
+    /// A small motion recording: hips that rise and turn, a spine and a head above them.
+    const NOD: &str = "HIERARCHY
+ROOT Hips
+{
+  OFFSET 0 0 0
+  CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+  JOINT Spine
+  {
+    OFFSET 0 40 0
+    CHANNELS 3 Zrotation Xrotation Yrotation
+    JOINT Head
+    {
+      OFFSET 0 50 0
+      CHANNELS 3 Zrotation Xrotation Yrotation
+      End Site { OFFSET 0 20 0 }
+    }
+  }
+}
+MOTION
+Frames: 2
+Frame Time: 0.5
+0 90 0 0 0 0  0 0 0  0 0 0
+0 95 0 0 30 0 10 0 0 0 30 0
+";
+
+    /// A game with an asset folder holding `files`, that reads and shows models.
+    fn game_with_assets(test: &str, files: &[(&str, &[u8])]) -> (App, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("mira-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (file, bytes) in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        let mut app = app();
+        app.insert_resource(crate::asset_server::AssetServer::new(&root))
+            .init_resource::<crate::assets::Assets<crate::render::Mesh>>()
+            .init_resource::<crate::assets::Assets<crate::render::Image>>()
+            .add_systems(crate::app::Stage::PreUpdate, (crate::asset_server::update_asset_server, crate::asset_server::show_models));
+        (app, root)
+    }
+
+    /// Updates the game until `done`, for at most two minutes (a model is read on a worker).
+    fn update_until(app: &mut App, done: impl Fn(&App) -> bool) -> bool {
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_secs(120) {
+            app.update();
+            if done(app) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn a_recording_is_imported_as_an_animated_rig() {
+        use crate::{asset_server::Model, render::{Animator, Playing, Skinned}, transform::Parent};
+        let (mut app, root) = game_with_assets("import-rig", &[("mocap/nod.bvh", NOD.as_bytes())]);
+
+        let made = ask(&mut app, "{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'at': [2, 0, 1], 'height': 1.8}");
+        let rig = Entity::from_bits(made.field("entity").unwrap().as_f64().unwrap() as u64);
+        assert_eq!(made.field("bones"), Some(&Value::Int(4)));
+        assert_eq!(made.field("playing"), Some(&Value::Text("nod".to_owned())));
+        let clips = made.field("clips").unwrap();
+        assert_eq!(clips, &Value::List(vec![map([("name", Value::Text("nod".to_owned())), ("duration", Value::Float(0.5))])]));
+        // It stands 1.8 tall: its joints rest 110 apart, from the hips to the head's end.
+        let transform = *app.world.get::<Transform>(rig).unwrap();
+        assert_eq!(transform.translation, glam::Vec3::new(2.0, 0.0, 1.0));
+        assert!((transform.scale.y - 1.8 / 110.0).abs() < 1e-6);
+        assert_eq!(app.world.get::<crate::transform::Name>(rig).unwrap().0, "nod rig");
+        assert_eq!(app.world.get::<Model>(rig).unwrap().name, "mocap/nod.bvh");
+        assert_eq!(app.world.get::<Playing>(rig).unwrap().clip, "nod");
+
+        // Read as a model is, it plays the recording, its figure drawn and moved by it.
+        let shown = update_until(&mut app, |app| app.world.get::<Animator>(rig).is_some_and(|animator| animator.clip("nod").is_some()));
+        assert!(shown, "the rig plays its recording");
+        let figure = app.world.query::<(&Parent, &Skinned)>().iter().filter(|(parent, _)| parent.0 == rig).count();
+        assert_eq!(figure, 1, "its figure, skinned to it");
+
+        // Without a size, one as big as a person in centimetres stands as tall as one.
+        let made = ask(&mut app, "{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'play': false}");
+        assert!((made.field("height").unwrap().as_f64().unwrap() - 1.75).abs() < 1e-5);
+        assert_eq!(made.field("playing"), Some(&Value::Null));
+        let unplayed = Entity::from_bits(made.field("entity").unwrap().as_f64().unwrap() as u64);
+        assert!(app.world.get::<Playing>(unplayed).is_none());
+
+        // What isn't a recording, or isn't there, says so.
+        std::fs::write(root.join("mocap/bad.bvh"), "HIERARCHY ROOT A { OFFSET 0 0 } MOTION").unwrap();
+        assert!(refused(&mut app, "{'cmd': 'import_animation', 'file': 'mocap/bad.bvh'}").contains("number"));
+        assert!(refused(&mut app, "{'cmd': 'import_animation', 'file': 'mocap/none.bvh'}").contains("none.bvh"));
+        assert!(refused(&mut app, "{'cmd': 'import_animation'}").contains("`file`"));
+        assert!(refused(&mut app, "{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'height': -1}").contains("above 0"));
+        assert!(refused(&mut app, "{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'bones': [{'from': 'Hips', 'to': 'pelvis'}]}").contains("onto"));
+        // Nothing outside the game's folder is read.
+        let outside = root.parent().unwrap().join(format!("mira-outside-{}.bvh", std::process::id()));
+        std::fs::write(&outside, NOD).unwrap();
+        let why = refused(&mut app, &format!("{{'cmd': 'import_animation', 'file': '../{}'}}", outside.file_name().unwrap().to_string_lossy()));
+        assert!(!why.is_empty());
+        let _ = std::fs::remove_file(outside);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_recording_is_played_on_a_character_with_its_bones_matched() {
+        use crate::{asset_server::{AssetServer, Model}, render::{Animator, Playing}};
+        let citizen = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("res/paris/models/citizen.glb")).unwrap();
+        let (mut app, root) = game_with_assets("import-onto", &[("citizen.glb", &citizen), ("mocap/nod.bvh", NOD.as_bytes())]);
+        let person = app.world.spawn((Transform::IDENTITY, Model::new("citizen.glb")));
+        let bits = person.to_bits();
+        assert!(update_until(&mut app, |app| app.world.resource::<AssetServer>().model("citizen.glb").is_some()));
+
+        // The recording's bones are named otherwise than the citizen's: nothing it moves is the
+        // citizen's, as the answer says, to be put right.
+        let first = ask(&mut app, &format!("{{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'onto': {bits}}}"));
+        let how = first.field("retargeted").unwrap();
+        assert_eq!(how.field("moved"), Some(&Value::Int(0)));
+        assert_eq!(how.field("recording_bones"), Some(&texts(["Hips", "Spine", "Head", "Head_end"].map(String::from))));
+        assert_eq!(first.field("playing"), Some(&Value::Text("nod".to_owned())));
+
+        // With the bones matched, they follow it.
+        let bones = "[{'from': 'Hips', 'to': 'Bip01 Pelvis'}, {'from': 'Spine', 'to': 'Bip01 Spine'}, {'from': 'Head', 'to': 'Bip01 Head'}]";
+        let matched = ask(&mut app, &format!("{{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'onto': {bits}, 'bones': {bones}}}"));
+        let how = matched.field("retargeted").unwrap();
+        assert_eq!(how.field("moved"), Some(&Value::Int(3)));
+        // In the order of the model's file.
+        let Some(Value::List(moved)) = how.field("bones_moved") else { panic!("bones_moved") };
+        let mut moved: Vec<&str> = moved.iter().filter_map(|bone| if let Value::Text(bone) = bone { Some(bone.as_str()) } else { None }).collect();
+        moved.sort_unstable();
+        assert_eq!(moved, ["Bip01 Head", "Bip01 Pelvis", "Bip01 Spine"]);
+        assert_eq!(how.field("hidden_by_own_clip"), Some(&Value::Bool(false)));
+        let model = app.world.get::<Model>(person).unwrap().clone();
+        assert_eq!(model.animations, ["mocap/nod.bvh"], "named once, however often imported");
+        assert_eq!(model.bones.len(), 3);
+        assert_eq!(app.world.get::<Playing>(person).unwrap().clip, "nod");
+        let plays = update_until(&mut app, |app| app.world.get::<Animator>(person).is_some_and(|animator| animator.clip("nod").is_some()));
+        assert!(plays, "the citizen plays the recording");
+
+        // Not onto what can't play it.
+        let bare = app.world.spawn(Transform::IDENTITY).to_bits();
+        assert!(refused(&mut app, &format!("{{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'onto': {bare}}}")).contains("no model"));
+        assert!(refused(&mut app, &format!("{{'cmd': 'import_animation', 'file': 'mocap/nod.bvh', 'onto': {bits}, 'bones': ['Hips']}}")).contains("from"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -22,7 +22,17 @@ use crate::{
 
 /// A model file read and decoded, not yet made into meshes and images. See
 /// [`GltfScene::import`].
-pub struct Imported {
+pub struct Imported(Read);
+
+/// What a model file was read as.
+enum Read {
+    Gltf(Box<GltfRead>),
+    /// A motion recording (`.bvh`): a skeleton, its clip, and no meshes but its figure.
+    Recording(super::bvh::Recording),
+}
+
+/// A glTF file read.
+struct GltfRead {
     document: gltf::Document,
     buffers: Vec<gltf::buffer::Data>,
     images: Vec<gltf::image::Data>,
@@ -30,6 +40,9 @@ pub struct Imported {
     /// colour: see [`Imported::prepare`].
     ready: HashMap<(usize, bool), Image>,
 }
+
+/// The biggest motion recording read, in bytes.
+pub const MOST_RECORDING_FILE: u64 = 256 << 20;
 
 /// One drawable piece of a glTF scene: a primitive, its material, and where it sits relative
 /// to the scene's origin.
@@ -74,28 +87,52 @@ impl GltfScene {
 
     /// Reads and decodes a model file, which is the slow part of loading one, without
     /// touching the asset stores: so it can be done on another thread.
+    ///
+    /// A `.bvh` file is a motion recording: see [`bvh`](super::bvh). Its clip is named for the
+    /// file (`walk` for `moves/walk.bvh`).
     pub fn import(path: impl AsRef<Path>) -> anyhow::Result<Imported> {
         let path = path.as_ref();
+        if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("bvh")) {
+            let size = std::fs::metadata(path).with_context(|| format!("loading {}", path.display()))?.len();
+            anyhow::ensure!(size <= MOST_RECORDING_FILE, "{} is {} MiB, more than a recording may be", path.display(), size >> 20);
+            let text = std::fs::read_to_string(path).with_context(|| format!("loading {}", path.display()))?;
+            let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            let recording = super::bvh::parse(&text, &name).with_context(|| format!("reading the recording {}", path.display()))?;
+            return Ok(Imported(Read::Recording(recording)));
+        }
         let (document, buffers, images) =
             gltf::import(path).with_context(|| format!("loading {}", path.display()))?;
-        Ok(Imported {
+        Ok(Imported(Read::Gltf(Box::new(GltfRead {
             document,
             buffers,
             images,
             ready: HashMap::new(),
-        })
+        }))))
     }
 
 }
 
 impl Imported {
+    /// The file's nodes as a skeleton and its clips, without making its meshes and images:
+    /// what it would play, and on what bones.
+    pub fn motion(&self) -> (Skeleton, Vec<AnimationClip>) {
+        match &self.0 {
+            Read::Gltf(gltf) => (read_nodes(&gltf.document), read_clips(&gltf.document, &gltf.buffers)),
+            Read::Recording(recording) => (recording.skeleton.clone(), vec![recording.clip.clone()]),
+        }
+    }
+
     /// Makes the file's textures into images now, each passed through `finish`, so that
     /// work on them (compressing them for the graphics card, say) is done where the file
     /// was read and not where the scene is built. Each image is made once for each way the
     /// file's materials use it: as colour, as data, or both.
     pub fn prepare(&mut self, finish: impl Fn(Image) -> Image) {
+        let Read::Gltf(gltf) = &mut self.0 else {
+            return;
+        };
+        let GltfRead { document, images, ready, .. } = &mut **gltf;
         let mut uses: Vec<(usize, bool)> = Vec::new();
-        for material in self.document.materials() {
+        for material in document.materials() {
             let pbr = material.pbr_metallic_roughness();
             let colour = pbr.base_color_texture().map(|t| (t.texture().source().index(), true));
             let normal = material.normal_texture().map(|t| (t.texture().source().index(), false));
@@ -105,8 +142,8 @@ impl Imported {
         uses.sort_unstable();
         uses.dedup();
         for (index, srgb) in uses {
-            if let Some(data) = self.images.get(index) {
-                self.ready.insert((index, srgb), finish(to_image(data, srgb)));
+            if let Some(data) = images.get(index) {
+                ready.insert((index, srgb), finish(to_image(data, srgb)));
             }
         }
     }
@@ -116,12 +153,13 @@ impl GltfScene {
     /// Makes a scene of a file that has been read: its meshes and images go into the asset
     /// stores, as [`load`](Self::load) says.
     pub fn build(imported: Imported, meshes: &mut Assets<Mesh>, images: &mut Assets<Image>) -> anyhow::Result<Self> {
-        let Imported {
-            document,
-            buffers,
-            images: image_data,
-            mut ready,
-        } = imported;
+        let (document, buffers, image_data, mut ready) = match imported.0 {
+            Read::Gltf(gltf) => {
+                let GltfRead { document, buffers, images, ready } = *gltf;
+                (document, buffers, images, ready)
+            }
+            Read::Recording(recording) => return Ok(Self::of_recording(recording, meshes)),
+        };
 
         // An image may be colour in one material and data in another; upload each use once.
         // Files often repeat each other's images (a figure in several poses, say), so images
@@ -243,6 +281,37 @@ impl GltfScene {
             );
         }
         Ok(scene)
+    }
+
+    /// The scene of a motion recording: its skeleton, with every joint a bone of its figure,
+    /// its one clip, and the figure, skinned to the skeleton, as its only part.
+    fn of_recording(recording: super::bvh::Recording, meshes: &mut Assets<Mesh>) -> Self {
+        let figure = recording.figure();
+        let skeleton = std::sync::Arc::new(recording.skeleton);
+        let mut scene = GltfScene {
+            min: Vec3::ZERO,
+            max: Vec3::ZERO,
+            skeleton: Some(skeleton.clone()),
+            nodes: skeleton,
+            clips: vec![std::sync::Arc::new(recording.clip)],
+            ..Default::default()
+        };
+        if let Some((mesh, weights)) = figure {
+            let (min, max) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(min, max), v| {
+                (min.min(Vec3::from(v.position)), max.max(Vec3::from(v.position)))
+            });
+            (scene.min, scene.max) = (min, max);
+            scene.parts.push(GltfPart {
+                name: "figure".to_owned(),
+                mesh: meshes.add(mesh),
+                // Warm, to stand out from grey ground and walls.
+                material: Material { color: Color::rgb(0.86, 0.52, 0.22), roughness: 0.55, ..Default::default() },
+                material_name: "figure".to_owned(),
+                transform: Mat4::IDENTITY,
+                skin: Some(std::sync::Arc::new(weights)),
+            });
+        }
+        scene
     }
 
     /// Spawns every part as a child of a new entity placed at `transform`, and returns it.

@@ -331,6 +331,18 @@ const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        command: "import_animation",
+        about: "Plays a recording of motion: a motion-capture file (`.bvh`, as suits, camera rigs and phone apps record, and libraries of recorded motion keep) or the clips of a model file (`.glb`/`.gltf`), from the game's asset folder. With `onto`, on a character: its model plays the recording's clips too, retargeted to its skeleton (bones matched by name, or by `bones`), and plays the first now; the answer says which of the character's bones the recording moves and which rest, to fix with `bones` and ask again. Without `onto`, as an animated rig: a new entity, its skeleton drawn as a figure of bones, playing the recording. Saved with the scene as a model and what it plays. Returns the clips (name, duration) and the entity.",
+        arguments: &[
+            "file: string: the recording, in the game's asset folder, as `mocap/walk.bvh` (a `.bvh` file's one clip is named for the file: `walk`)",
+            "onto?: integer: a character (an entity with a model that has a skeleton) to play it on; without it, a new animated rig is made",
+            "bones?: array: with `onto`, which bone of the recording each bone of the character follows where their names differ, as [{\"from\": \"Hips\", \"to\": \"pelvis\"}]; a bone mapped from \"\" rests",
+            "play?: boolean: play its first clip now (default true; a character with an animation graph plays what its graph says)",
+            "at?: array: without `onto`, where the rig stands, as [x, y, z] (default the origin)",
+            "height?: number: without `onto`, how tall the rig stands, in metres (default: a recording taller than 3 units, as most are in centimetres or inches, stands 1.75; a smaller one as the file says)",
+        ],
+    },
+    Tool {
         command: "changes",
         about: "What changed in the game since you last asked, instead of reading the world again. Ask with no `since` first: the answer is a `mark` for how everything is now (and how many entities, components and resources there are). Ask again with that mark as `since`: the answer has the entities `spawned` (with their components) and `despawned`, the components `added`, `removed` and `changed` (each with its entity and what it is now), the `resources` changed, `more` (how many changes past `limit` weren't told), and a new `mark` for next time, in place of the one asked from. The last 8 marks given are kept, each asker holding one.",
         arguments: &[

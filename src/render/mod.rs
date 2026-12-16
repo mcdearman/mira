@@ -1,5 +1,6 @@
 mod anim_graph;
 mod animation;
+pub mod bvh;
 mod card_clock;
 mod cull;
 pub mod compose;
