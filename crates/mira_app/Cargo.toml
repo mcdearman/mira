@@ -12,8 +12,8 @@ path = "src/main.rs"
 [dependencies]
 mira = { path = "../.." }
 mira_ui = { path = "../mira_ui" }
-neo = { git = "https://github.com/mcdearman/neo", rev = "8e355245b24e8b490f6145d1b517d7b6738fa58e" }
-neo-desktop = { git = "https://github.com/mcdearman/neo", rev = "8e355245b24e8b490f6145d1b517d7b6738fa58e" }
+neo = { git = "https://github.com/mcdearman/neo", rev = "d16b04d67ad0d8ec57b462295a1bd7e1f7f6b7bc" }
+neo-desktop = { git = "https://github.com/mcdearman/neo", rev = "d16b04d67ad0d8ec57b462295a1bd7e1f7f6b7bc" }
 anyhow = "1"
 glam = "0.30"
 image = { version = "0.25", default-features = false, features = ["png"] }
