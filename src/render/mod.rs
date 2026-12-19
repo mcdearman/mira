@@ -1,5 +1,6 @@
 mod anim_graph;
 mod animation;
+pub mod batch;
 pub mod bvh;
 mod card_clock;
 mod cull;
@@ -17,6 +18,7 @@ mod image;
 mod instances;
 mod lights;
 mod mesh;
+pub mod mesh_check;
 mod motion;
 pub mod motion_recording;
 mod particles;

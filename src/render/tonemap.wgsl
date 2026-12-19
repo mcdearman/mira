@@ -102,8 +102,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // No bloom, grading or film curve: only the exposure, which those modes divided by.
         return vec4<f32>(clamp(unsquash(middle) * post.params.x, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
-    let bloom = textureSampleLevel(bloom_texture, linear_sampler, in.uv, 0.0).rgb;
-    color += bloom * post.params.y;
+    // With no bloom the blur is not made, and what is left in it is not read.
+    if post.params.y > 0.0 {
+        color += textureSampleLevel(bloom_texture, linear_sampler, in.uv, 0.0).rgb * post.params.y;
+    }
     color *= post.params.x;
 
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
