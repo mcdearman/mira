@@ -22,7 +22,11 @@
 -- by their types; a position, a direction and a scale are a `Vec3`, a
 -- rotation a `Quat`, a colour a `Color`, and a block's place a `Cell`.
 
-use Std.Ffi (Arg, Ptr, Function, CType, Library)
+-- What a component's pointer is, for a plugin to name as `M.Ptr`.
+@pub
+use Std.Ffi (Ptr)
+
+use Std.Ffi (Arg, Function, CType, Library)
 use Std.Ffi as Ffi
 use Std.Collections.List as L
 use Std.Num.Float as F
@@ -190,6 +194,15 @@ keep (Plugin.Plugin api app mine) numbers =
 @pub
 kept : System -> Int -> Int ! Process
 kept (System.System api s mine) at = ok (Ffi.readInt (Ffi.offset (okPtr (Ffi.readPtr (Ffi.field mine block 1))) (8 * at)) CType.I64)
+
+-- The component, or the event, kept at a place.
+@pub
+keptComponent : System -> Int -> Component ! Process
+keptComponent sys at = Component.Component (kept sys at)
+
+@pub
+keptEvent : System -> Int -> Event ! Process
+keptEvent sys at = Event.Event (kept sys at)
 
 -- A pointer as a number to keep, and a kept number as the pointer it was.
 @pub
@@ -881,6 +894,15 @@ readInt64 at = ok (Ffi.readInt at CType.I64)
 @pub
 writeInt64 : Ptr -> Int -> () ! Process
 writeInt64 at n = let _ = Ffi.writeInt at CType.I64 n in ()
+
+-- An entity kept in a state block.
+@pub
+readEntity : Ptr -> Entity ! Process
+readEntity at = Entity.Entity (readInt64 at)
+
+@pub
+writeEntity : Ptr -> Entity -> () ! Process
+writeEntity at entity = writeInt64 at (entityId entity)
 
 @pub
 readFloat32 : Ptr -> Int -> Float ! Process
