@@ -162,7 +162,10 @@ pub fn build_idyll(name: &str, source: &Path, out: &Path) -> Result<PathBuf, Str
 /// `Mira`) that did not build, why that is likely: they build with the Idyll the engine is
 /// made for, so one that can't build them is another release, most often an older one.
 pub(crate) fn with_bindings_told(said: &str, idyll: &Path) -> String {
-    let bindings = said.contains("Mira@") || said.contains("Mira/src/Lib.idl");
+    // Idyll names a package that does not check as `Mira@<version> does not check`, points
+    // into its file, and blocks what depends on it: `Blocked script_<name>: Mira did not build`.
+    let bindings = said.lines().any(|line| line.starts_with("Mira@"))
+        || ["Mira/src/Lib.idl", "Mira\\src\\Lib.idl", ": Mira did not build"].iter().any(|sign| said.contains(sign));
     if !bindings {
         return said.to_owned();
     }
@@ -458,17 +461,41 @@ fn written_whole(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// An older MeadowBoot fails in the bindings, which reads like a fault in mira or the
-    /// script; it is told for what it is, and a script's own mistake is left as it was said.
+    /// An Idyll of another release fails in the bindings, which reads like a fault in mira or
+    /// the script; it is told for what it is, and a script's own mistake is left as it was said.
     #[test]
-    fn bindings_that_do_not_build_point_at_the_meadowboot() {
-        let boot = Path::new("C:/old/MeadowBoot.exe");
-        let old = "C:/game/.mira/build/meadow/Mira: Mira/src/Lib.mw:512:1: `Float` does not implement `Div`\n   Blocked script_world: Mira did not build";
-        let told = with_bindings_told(old, boot);
+    fn bindings_that_do_not_build_point_at_the_idyll() {
+        let idyll = Path::new("C:/old/idyll.exe");
+        // As `idyll build` says it.
+        let old = "   Compiled /home/me/.idyll/std/794101137
+   Failed Mira
+Mira@0.1.0 does not check:
+Error: type mismatch
+      ╭─[ C:/game/.mira/build/idyll/Mira/src/Lib.idl:512:8 ]
+      │
+  512 │ lastSlot = \"88\"
+      │            ──┬─
+      │              ╰── expected Int, but this has type String
+──────╯
+   Blocked script_world: Mira did not build
+idyll: 1 compiled, 0 up to date, 2 failed";
+        let told = with_bindings_told(old, idyll);
         assert!(told.starts_with(old), "{told}");
-        assert!(told.contains("C:/old/MeadowBoot.exe") && told.contains("docs/PLUGINS.md") && told.contains("MIRA_MEADOWBOOT"), "{told}");
-        let mine = "script_world/src/Main.mw:3:5: unknown name `speed`";
-        assert_eq!(with_bindings_told(mine, boot), mine);
+        assert!(told.contains("C:/old/idyll.exe") && told.contains("docs/PLUGINS.md") && told.contains("MIRA_IDYLL"), "{told}");
+        // Its other lines say it as well, each by itself: on Windows, say.
+        for one in ["Mira@0.1.0 does not check:", "   ╭─[ C:\\game\\.mira\\build\\idyll\\Mira\\src\\Lib.idl:512:8 ]", "   Blocked script_world: Mira did not build"] {
+            assert!(with_bindings_told(one, idyll).contains("MIRA_IDYLL"), "{one}");
+        }
+        let mine = "   Compiled Mira
+   Failed script_world
+World@0.1.0 does not check:
+Error: name not in scope: speed
+   ╭─[ C:/game/.mira/build/idyll/script_world/src/Main.idl:3:5 ]
+idyll: 2 compiled, 0 up to date, 1 failed";
+        assert_eq!(with_bindings_told(mine, idyll), mine);
+        // Nor is a script whose own name begins as the bindings' does taken for them.
+        let named = "Mira_script@0.1.0 does not check:\nError: name not in scope: speed";
+        assert_eq!(with_bindings_told(named, idyll), named);
     }
 
     /// A turn's file that for a moment can't be made for being denied (on Windows, one another
