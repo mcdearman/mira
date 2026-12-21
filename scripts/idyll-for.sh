@@ -24,7 +24,9 @@ cp "$here/bindings/idyll/Idyll.toml" "$work/Mira/"
 cp "$here/bindings/idyll/src/Lib.idl" "$work/Mira/src/"
 printf '[package]\nname = "%s"\nversion = "0.1.0"\n\n[dependencies]\nMira = { path = "../Mira" }\n' "$title" >"$work/$title/Idyll.toml"
 cp "$script" "$work/$title/src/Main.idl"
-"${MIRA_IDYLL:-idyll}" build --release "$work/$title" >&2
+# Built for this machine first (only its Cut is wanted): with no iOS version named, which
+# would have the linker build for an iPhone the libraries made for this Mac.
+env -u IPHONEOS_DEPLOYMENT_TARGET "${MIRA_IDYLL:-idyll}" build --release "$work/$title" >&2
 cut="$work/$title/target/release/link/silo/$title.cut"
 if [ ! -f "$cut" ]; then
     echo "Idyll built no Cut of $title" >&2
