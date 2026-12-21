@@ -27,9 +27,7 @@ mod api;
 mod events;
 mod hooks;
 pub mod scripts;
-pub mod edit;
 pub mod syntax;
-pub mod types;
 mod system;
 
 pub use events::PluginEvents;
@@ -73,7 +71,7 @@ const STAGES: [Stage; 7] = [
 type LoadFn = unsafe extern "C" fn(*const MiraApi, *mut MiraApp) -> i32;
 
 /// One plugin loads at a time, in the whole process. A plugin's load may start a language
-/// runtime that every plugin in that language shares (GHC's, for one), and such a runtime
+/// runtime that every plugin in that language shares, and such a runtime
 /// can't be started from two threads at once: the second caller is told it is already
 /// running while the first is still starting it. Apps load their plugins one after another
 /// anyway; this is for several apps in one process, as in the tests.
@@ -198,10 +196,6 @@ pub struct NativePlugins {
     scripts: Vec<scripts::Script>,
     /// The folders scripts were loaded from, where a new one is written.
     script_folders: Vec<PathBuf>,
-    /// Renames under way in scripts, and the last of those finished, by number.
-    renaming: Vec<scripts::Renaming>,
-    renamed: Vec<scripts::ScriptRenamed>,
-    renames_told: u64,
     /// Each plugin's state blocks, by its name and theirs.
     states: HashMap<(String, String), StateBlock>,
     last_check: Option<Instant>,
@@ -233,9 +227,6 @@ impl Default for NativePlugins {
             plugins: Vec::new(),
             scripts: Vec::new(),
             script_folders: Vec::new(),
-            renaming: Vec::new(),
-            renamed: Vec::new(),
-            renames_told: 0,
             states: HashMap::new(),
             last_check: None,
             check_interval: Duration::from_millis(200),
@@ -383,9 +374,6 @@ impl App {
     pub(crate) fn check_native_plugins(&mut self) {
         // Arrivals that came while the registry of types was lent out, told of now.
         hooks::tell_pending(&mut self.world);
-        if !self.native.renaming.is_empty() {
-            self.keep_renames();
-        }
         if self.native.hot_reload && !self.native.scripts.is_empty() {
             self.keep_scripts_built();
         }
