@@ -22,7 +22,7 @@ use mira_ui::{
 };
 
 /// The game itself is a script, built and loaded as the game begins: see
-/// `examples/sacred_sites/Sites.mw`.
+/// `examples/sacred_sites/Sites.idl`.
 const GAME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/sacred_sites");
 
 /// The round's controls. What it shows is copied in from the game every frame; what the
