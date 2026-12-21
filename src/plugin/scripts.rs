@@ -146,16 +146,35 @@ pub fn build_idyll(name: &str, source: &Path, out: &Path) -> Result<PathBuf, Str
         let said = [output.stdout, output.stderr].concat();
         return Err(with_bindings_told(String::from_utf8_lossy(&said).trim(), &idyll));
     }
-    // Where Idyll links the library, named after the package.
-    let made = package.join("target").join("release").join("link").join("bin").join(library_file_name(&title));
-    if !made.exists() {
-        return Err(format!("Idyll said it built {name} and no library was found where it puts one ({})", made.display()));
-    }
+    let made = built_library(&package, &title).ok_or_else(|| format!("Idyll said it built {name} and no library of it was found under {}", package.join("target").display()))?;
     let built = out.join(library_file_name(name));
     let beside = out.join(format!("{}.writing", library_file_name(name)));
     std::fs::copy(&made, &beside).map_err(|err| format!("can't copy {}: {err}", made.display()))?;
     std::fs::rename(&beside, &built).map_err(|err| format!("can't put {} in its place: {err}", built.display()))?;
     Ok(built)
+}
+
+/// Where Idyll put the library of the package `title`: named after the package, somewhere
+/// under its `target/release` (the compiler written in Meadow linked it in `link/bin`; the
+/// one in Rust leaves it where Silo builds it), the newest there is.
+fn built_library(package: &Path, title: &str) -> Option<PathBuf> {
+    let wanted = library_file_name(title);
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut folders = vec![package.join("target").join("release")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && entry.file_name().to_str() == Some(wanted.as_str()) {
+                if let Ok(when) = entry.metadata().and_then(|meta| meta.modified()) {
+                    found.push((when, path));
+                }
+            }
+        }
+    }
+    found.into_iter().max_by_key(|(when, _)| *when).map(|(_, path)| path)
 }
 
 /// What Idyll said of a build that failed, and, when it was the bindings (the package
@@ -198,7 +217,19 @@ pub(crate) fn idyll_package(name: &str, idyll: &Path, text: &str) -> Result<(Pat
     for (file, text) in IDYLL_BINDINGS {
         written(&bindings.join(file), text)?;
     }
-    let title: String = own.chars().take(1).flat_map(char::to_uppercase).chain(own.chars().skip(1)).collect();
+    // A package's name is written where a module's is: in PascalCase (`two_words` is
+    // `TwoWords`).
+    let title: String = own
+        .split('_')
+        .flat_map(|word| word.chars().take(1).flat_map(char::to_uppercase).chain(word.chars().skip(1)))
+        .collect();
+    // And it begins with a letter: a script called `..` or `3d` is still a package.
+    let title = match title.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        true => title,
+        false => format!("Script{title}"),
+    };
+    // Nor the bindings' name, however the script's was written (`mira.` is `Mira` too).
+    let title = if title.eq_ignore_ascii_case("mira") { "MiraScript".to_owned() } else { title };
     written(&package.join("Idyll.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
     written(&package.join("src").join("Main.idl"), text)?;
     Ok((package, title, turn))
@@ -593,7 +624,7 @@ area r = r * r
         let out = std::env::temp_dir().join(format!("mira-script-layout-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         let mut folders = std::collections::HashSet::new();
-        for name in ["mira", "MIRA", "mira.", "mira ", "mira..", "..", ".", "con", "nul", "a/../../b", "c:", "green"] {
+        for name in ["mira", "MIRA", "mira.", "mira ", "mira..", "..", ".", "con", "nul", "a/../../b", "c:", "green", "two-words", "3d"] {
             let text = format!("-- {name}\n");
             let (package, title, turn) = idyll_package(name, &out, &text).unwrap_or_else(|err| panic!("{name:?}: {err}"));
             drop(turn);
@@ -601,6 +632,7 @@ area r = r * r
             let folder = package.file_name().unwrap().to_str().unwrap().to_owned();
             assert!(folder.starts_with("script_") && folder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{name:?}: {folder}");
             assert!(!title.eq_ignore_ascii_case("mira"), "{name:?}: {title}");
+            assert!(title.starts_with(|c: char| c.is_ascii_uppercase()) && title.chars().all(|c| c.is_ascii_alphanumeric()), "{name:?}: {title}");
             assert_eq!(std::fs::read_to_string(package.join("src").join("Main.idl")).unwrap(), text, "{name:?}");
             folders.insert(folder);
             // The bindings are as they were, and nothing of the script's is among them.

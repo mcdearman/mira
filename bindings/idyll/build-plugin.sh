@@ -26,6 +26,12 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) prefix=; suffix=.dll ;;
     *) prefix=lib; suffix=.so ;;
 esac
-cp "$work/$title/target/release/link/bin/$prefix$title$suffix" "$out/$prefix$name$suffix.writing"
+# Where Idyll put it: in link/bin, or where Silo built it, by the Idyll release; the newest.
+made=$(find "$work/$title/target/release" -type f -name "$prefix$title$suffix" -exec ls -t {} + | head -n 1)
+if [ -z "$made" ]; then
+    echo "Idyll built no $prefix$title$suffix" >&2
+    exit 1
+fi
+cp "$made" "$out/$prefix$name$suffix.writing"
 mv "$out/$prefix$name$suffix.writing" "$out/$prefix$name$suffix"
 echo "$out/$prefix$name$suffix"
