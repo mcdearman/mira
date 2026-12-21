@@ -48,7 +48,7 @@ extern "C" {
 /* Returned by the optional mira_plugin_flags.
  *
  * KEEP_LOADED: never unmap this library, even after a newer version replaces it. For
- * languages whose runtime can't be unloaded (Haskell, Go): their garbage collector keeps
+ * languages whose runtime can't be unloaded (Go, say): their garbage collector keeps
  * pointers into every library it has run. Old versions are no longer called; they only cost
  * memory, once per reload. */
 #define MIRA_PLUGIN_KEEP_LOADED 1u

@@ -1,14 +1,14 @@
 //! Native plugins and hot reload.
 //!
 //! The host (this file) draws a grid of cubes and knows nothing about how they move. Three
-//! plugins animate them: `plugins/swirl` in Haskell, `plugins/wave` in Rust and
+//! plugins animate them: `plugins/swirl` in Idyll, `plugins/wave` in Rust and
 //! `plugins/pulse` in C. Build the ones you have toolchains for, run this, then edit a plugin
 //! and rebuild it while the app is running:
 //!
 //! ```text
 //! plugins/swirl/build.sh && cargo build -p wave && plugins/pulse/build.sh
 //! cargo run --example plugins
-//! # in another terminal, after changing a constant in plugins/swirl/Swirl.hs:
+//! # in another terminal, after changing a constant in plugins/swirl/Swirl.idl:
 //! plugins/swirl/build.sh
 //! ```
 

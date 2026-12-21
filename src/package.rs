@@ -265,7 +265,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let game = root.join("game");
         std::fs::create_dir_all(&game).unwrap();
-        std::fs::write(game.join("Game.mw"), "").unwrap();
+        std::fs::write(game.join("Game.idl"), "").unwrap();
         let refused = |out: &Path| package(&game, out, Path::new("player")).unwrap_err().to_string();
         assert!(refused(&game.join("pkg")).contains("inside the game"));
         // (Windows reads the `..` away first; elsewhere it is refused as it stands.)
@@ -281,9 +281,9 @@ mod tests {
         // Around the game, with a manifest in it as if made before.
         std::fs::write(root.join(MANIFEST), "{}").unwrap();
         assert!(refused(&root).contains("the game is inside"));
-        assert!(game.join("Game.mw").exists());
+        assert!(game.join("Game.idl").exists());
         let names: Vec<_> = std::fs::read_dir(&game).unwrap().flatten().map(|entry| entry.file_name()).collect();
-        assert_eq!(names, ["Game.mw"], "nothing was made in the game");
+        assert_eq!(names, ["Game.idl"], "nothing was made in the game");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -293,7 +293,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let game = root.join("game");
         std::fs::create_dir_all(&game).unwrap();
-        std::fs::write(game.join("Game.mw"), "").unwrap();
+        std::fs::write(game.join("Game.idl"), "").unwrap();
         let out = root.join("somewhere");
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(out.join("precious.txt"), "keep me").unwrap();

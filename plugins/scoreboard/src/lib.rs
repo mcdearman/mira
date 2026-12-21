@@ -1,7 +1,7 @@
 //! An example mira plugin in Rust that knows nothing about any game except the name of one
 //! event: it shows the latest `chase.Collected` in the window title.
 //!
-//! The event is sent by `plugins/chase`, which is written in Haskell. Neither plugin refers
+//! The event is sent by `plugins/chase`, which is written in Idyll. Neither plugin refers
 //! to the other; they agree only on the event's name and that it is one 32-bit integer.
 
 use std::sync::OnceLock;

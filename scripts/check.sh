@@ -6,8 +6,9 @@
 #     scripts/check.sh --miri-only
 #     scripts/check.sh --tsan-only   the ECS tests under ThreadSanitizer (nightly + rust-src)
 #
-# The Haskell plugin tests skip themselves when GHC isn't installed. Set MIRA_REQUIRE_GHC=1
-# (as CI does) to make a missing GHC a failure instead.
+# The Idyll script tests skip themselves when Idyll isn't installed (MIRA_IDYLL, or `idyll`
+# on the path; scripts/install-idyll.sh fetches it). Set MIRA_REQUIRE_IDYLL=1 (as CI does) to
+# make a missing Idyll a failure instead.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -57,19 +58,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 step "example plugins"
 plugins/pulse/build.sh
-if command -v ghc >/dev/null 2>&1; then
+if command -v "${MIRA_IDYLL:-idyll}" >/dev/null 2>&1; then
     plugins/swirl/build.sh
     plugins/chase/build.sh
-    # The Haskell is kept free of hlint hints (CI has hlint; locally it runs if installed).
-    if command -v hlint >/dev/null 2>&1; then
-        step "hlint"
-        hlint bindings plugins
-    fi
-elif [ "${MIRA_REQUIRE_GHC:-0}" = 1 ]; then
-    echo "GHC is required (MIRA_REQUIRE_GHC=1) but not installed" >&2
+elif [ "${MIRA_REQUIRE_IDYLL:-0}" = 1 ]; then
+    echo "Idyll is required (MIRA_REQUIRE_IDYLL=1) but not installed" >&2
     exit 1
 else
-    echo "GHC not installed: the Haskell plugins were not built"
+    echo "Idyll not installed: the Idyll plugins were not built"
 fi
 
 if [ "${1:-}" = "--miri" ]; then
