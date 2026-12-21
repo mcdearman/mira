@@ -2260,9 +2260,12 @@ fn a_script_that_will_not_load_is_a_problem_not_an_error() {
 nothing : Int -> Int
 nothing x = x
 ").unwrap();
-    // A second script called `counter`, where file names are told apart by their case.
-    std::fs::write(workspace.dir.join("counter.idl"), "-- another counter
+    // A second script called `counter`, where file names are told apart by their case (where
+    // they are not, `counter.idl` is `Counter.idl`, and is not written over).
+    if !workspace.dir.join("counter.idl").exists() {
+        std::fs::write(workspace.dir.join("counter.idl"), "-- another counter
 ").unwrap();
+    }
     let scripts = std::fs::read_dir(&workspace.dir).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|ends| ends == "idl")).count();
     let mut app = app();
     app.load_scripts(&workspace.dir).expect("the folder is read");
