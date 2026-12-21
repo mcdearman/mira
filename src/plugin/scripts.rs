@@ -584,4 +584,34 @@ area r = r * r
         assert_eq!(app.script_text("Shapes.idl").unwrap().0, files[0], "by its file's name: the first");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// A script is laid out as a package of its own, in a folder of its own within the one
+    /// given: never over the bindings (whose folder `mira` is, and on Windows `mira.` and
+    /// `MIRA ` too), never a folder above (`..`), nor a name Windows keeps for a device.
+    #[test]
+    fn a_script_is_laid_out_in_a_folder_of_its_own_whatever_it_is_called() {
+        let out = std::env::temp_dir().join(format!("mira-script-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut folders = std::collections::HashSet::new();
+        for name in ["mira", "MIRA", "mira.", "mira ", "mira..", "..", ".", "con", "nul", "a/../../b", "c:", "green"] {
+            let text = format!("-- {name}\n");
+            let (package, title, turn) = idyll_package(name, &out, &text).unwrap_or_else(|err| panic!("{name:?}: {err}"));
+            drop(turn);
+            assert_eq!(package.parent(), Some(out.as_path()), "{name:?}: {}", package.display());
+            let folder = package.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(folder.starts_with("script_") && folder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{name:?}: {folder}");
+            assert!(!title.eq_ignore_ascii_case("mira"), "{name:?}: {title}");
+            assert_eq!(std::fs::read_to_string(package.join("src").join("Main.idl")).unwrap(), text, "{name:?}");
+            folders.insert(folder);
+            // The bindings are as they were, and nothing of the script's is among them.
+            let lib = std::fs::read_to_string(out.join("Mira").join("src").join("Lib.idl")).unwrap();
+            assert_eq!(lib, include_str!("../../bindings/idyll/src/Lib.idl"), "{name:?}");
+            assert!(std::fs::read_to_string(out.join("Mira").join("Idyll.toml")).unwrap().contains("name = \"Mira\""), "{name:?}");
+            assert!(!out.join("Mira").join("src").join("Main.idl").exists(), "{name:?}");
+            assert!(!out.join("Main.idl").exists() && !out.join("src").exists() && !out.join("Idyll.toml").exists(), "{name:?}");
+        }
+        assert!(folders.contains("script_green") && folders.contains("script_mira_script"), "{folders:?}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
 }

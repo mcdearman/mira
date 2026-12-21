@@ -118,7 +118,7 @@ pub fn package(folder: &Path, out: &Path, player: &Path) -> anyhow::Result<Packa
         .collect();
     scripts.sort();
     if scripts.is_empty() {
-        bail!("{} has no scripts (.mw or .hs) to package", folder.display());
+        bail!("{} has no scripts (.idl) to package", folder.display());
     }
     // Compared as the disk has them, not as spelt: a different case (on Windows) or a link
     // would otherwise let the package be made inside the game, copying itself into itself.
@@ -151,16 +151,7 @@ pub fn package(folder: &Path, out: &Path, player: &Path) -> anyhow::Result<Packa
             .and_then(|stem| stem.to_str())
             .context("a script's file has no name")?
             .to_lowercase();
-        if !cfg!(windows) && script.extension().is_some_and(|ends| ends == "hs") {
-            bail!(
-                "{} is Haskell, whose plugins need GHC's runtime beside them on this system; only Windows packages Haskell so far (Meadow scripts package everywhere)",
-                script.display()
-            );
-        }
-        let built = match script.extension().and_then(|ends| ends.to_str()) {
-            Some("mw") => crate::plugin::scripts::build_meadow(&name, script, &build),
-            _ => crate::plugin::scripts::build_haskell(&name, script, &build),
-        }
+        let built = crate::plugin::scripts::build_idyll(&name, script, &build)
         .map_err(|said| anyhow::anyhow!("{} does not build:\n{said}", script.display()))?;
         let file = built.file_name().and_then(|name| name.to_str()).context("a built script has no name")?.to_owned();
         std::fs::copy(&built, plugins.join(&file)).with_context(|| format!("copying {}", built.display()))?;
@@ -199,7 +190,7 @@ fn resolved(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn is_script(path: &Path) -> bool {
-    path.is_file() && path.extension().is_some_and(|ends| ends == "mw" || ends == "hs")
+    path.is_file() && path.extension().is_some_and(|ends| ends == crate::plugin::scripts::SCRIPT_EXTENSION)
 }
 
 /// Copies what the game reads beside its scripts: everything but the scripts themselves and
