@@ -15,19 +15,19 @@ cargo run --example plugins
 ```
 
 A grid of cubes appears. The host program only draws them. Three plugins in three languages
-move them: `plugins/swirl` (Haskell) turns the grid, `plugins/wave` (Rust) moves the cubes up
+move them: `plugins/swirl` (Idyll) turns the grid, `plugins/wave` (Rust) moves the cubes up
 and down, and `plugins/pulse` (C) changes their size. Now edit a constant at the top of any of
 them and rebuild just that plugin in another terminal:
 
 ```
-plugins/swirl/build.sh       # after editing plugins/swirl/Swirl.hs   (needs GHC)
+plugins/swirl/build.sh       # after editing plugins/swirl/Swirl.idl  (needs Idyll)
 cargo build -p wave          # after editing plugins/wave/src/lib.rs
 plugins/pulse/build.sh       # after editing plugins/pulse/pulse.c
 ```
 
 A plugin that isn't built is skipped, so the example runs with whichever toolchains you have.
 
-A plugin can also be the whole game. `plugins/chase` is one, in Haskell: steer a cube with
+A plugin can also be the whole game. `plugins/chase` is one, in Idyll: steer a cube with
 WASD or the arrow keys, collect the spheres and shove the crates about. It sets up its own
 camera, lighting and physics; the host program only opens a window. A second plugin,
 `plugins/scoreboard` in Rust, shows the score: it knows nothing about the game except the name
@@ -53,7 +53,7 @@ Three exported functions:
 | `mira_plugin_abi_version()` | First. Must return `MIRA_ABI_VERSION`, or the plugin is refused. |
 | `mira_plugin_load(api, app)` | On first load and after every reload. Register everything here. Return 0 for success. |
 | `mira_plugin_unload()` | Optional. Before the library is closed. |
-| `mira_plugin_flags()` | Optional. `MIRA_PLUGIN_KEEP_LOADED` asks the engine never to unmap the library, for languages whose runtime can't be unloaded (Haskell, Go). |
+| `mira_plugin_flags()` | Optional. `MIRA_PLUGIN_KEEP_LOADED` asks the engine never to unmap the library, for languages whose runtime can't be unloaded (Go, say). |
 
 `api` is a table of the engine's functions. In `mira_plugin_load` a plugin can:
 
@@ -95,20 +95,15 @@ app.on_add(tag, |system, entity| { /* ... */ })?;     // Rust: fn(&mut System, E
 app.on_remove(tag, |system, entity| { /* ... */ })?;
 ```
 
-```haskell
-onAdd app tags $ \sys entity -> ...                  -- Haskell
-onRemove app tags $ \sys entity -> ...
-```
-
 ```text
-M.onAdd p tag "arrived"                              -- Meadow: an exported function's name,
-M.onRemove p tag "leaving"                           -- (s : Int) (entity : Int) (user : Int)
+M.onAdd p tag "arrived"           -- Idyll: an exported function's name, the function
+M.onRemove p tag "leaving"        -- (s : Int) -> (entity : Int) -> (user : Int) -> () ! Process
 ```
 
-In Meadow, `M.system s user` inside the hook gives what the calls take, as in a system.
-`onAdd` answers 0, or -1 for a function the plugin doesn't export (or a component that
-doesn't exist). A hook that panics (Rust) or throws (Haskell), or a Meadow hook that fails,
-is told of as a failing system is, and the work it queued is undone.
+In Idyll, `M.system s user` inside the hook gives what the calls take, as in a system.
+`M.onAdd` answers 0, or -1 for a function the plugin doesn't export (or a component that
+doesn't exist). A hook that panics (Rust), or an Idyll hook that fails, is told of as a
+failing system is, and the work it queued is undone.
 
 A system can have more queries (`system_add_query`), for rules that relate two kinds of
 entity: the player and the things it can collect, say. Two queries of one system may reach the
@@ -209,7 +204,7 @@ active camera drawing to the window.
 Every component the engine registers (and every one a plugin describes) can be set and read
 by its name as JSON, the way a scene file writes it: `component_set_value(system, entity,
 "mira.AnimationGraph", json)` and `component_get_value(...)` in C, `set_value`/`value` in
-Rust, `setComponentValue`/`componentValue` in Meadow and Haskell. So a script reaches what
+Rust, `setComponentValue`/`componentValue` in Idyll. So a script reaches what
 has no function of its own: an [animation graph](ANIMATION.md), a light's settings, a
 clip `Playing`. An asset is named in it as in a scene, `{"$asset": "image", "name":
 "brick.png"}`, and loaded when the value is set. `mira_types` and `mira_schema` over
@@ -229,15 +224,15 @@ under a slot among the game's saved games (in that same folder), with a few word
 saves shows; `load_game(system, game, slot)` makes the world what was saved; both are done
 when the system's work is applied, and say how it went in the log. `saved_games(system,
 game, out, capacity)` gives the saves as JSON, the latest first: `slot`, `note`, `saved_at`
-(seconds since 1970), `played` and `entities` of each. In Meadow, `saveGame`, `loadGame` and
-`savedGames`; in Haskell the same; in Rust `save_game`, `load_game` and `saved_games`.
+(seconds since 1970), `played` and `entities` of each. In Idyll, `saveGame`, `loadGame` and
+`savedGames`; in Rust `save_game`, `load_game` and `saved_games`.
 
 ## Finding the way
 
 `nav_path(system, from, to, out, capacity)` is the way over the game's
 [navigation grid](NAVIGATION.md) between two places, round what is in the way: the points to
 walk through in turn, the last at the goal, or -1 with no grid or no way. For walking an
-entity along it, set its `mira.Navigator` as data. `navPath` in Meadow and Haskell,
+entity along it, set its `mira.Navigator` as data. `navPath` in Idyll,
 `nav_path` in Rust.
 
 ## Hierarchy
@@ -254,7 +249,7 @@ other)`, where `other` is another of its systems by the name it was added under,
 or set by its full name (`"otherplugin::system"`, `"signals"`). Naming something that isn't
 there does nothing, so a plugin can ask to run after another plugin's system whether or not
 that plugin is loaded. What a plugin says about order is taken afresh each time it loads. In
-Rust it is `app.run_before` and `run_after`; in Haskell `runBefore` and `runAfter`.
+Rust it is `app.run_before` and `run_after`; in Idyll `M.runBefore` and `M.runAfter`.
 
 ## Failures
 
@@ -264,8 +259,8 @@ leaves that system out; save a fixed plugin and it reloads, the system comes bac
 game carries on from the frame it stopped on. In a release build the failure is logged.
 Whatever the failed run had spawned or queued is dropped.
 
-The bindings call it for you: an exception thrown in a Haskell system and a panic in a Rust
-one (with where it happened and its stack) both arrive this way. From C, call it where you
+The bindings call it for you: an Idyll system that fails (a division by nought, say) and a
+panic in a Rust one (with where it happened and its stack) both arrive this way. From C, call it where you
 would have asserted.
 
 ## Events
@@ -275,7 +270,7 @@ happened. An event type is a name and a size; `event_register` defines it or fin
 system, `event_send` sends one and `event_next` reads the next one this system hasn't seen.
 
 Any plugin that knows the name can send or read, whatever language it is written in. The
-example game sends `chase.Collected` (one 32-bit integer) from Haskell, and the scoreboard
+example game sends `chase.Collected` (one 32-bit integer) from Idyll, and the scoreboard
 plugin reads it from Rust. Asking for a name that exists with a different size fails, so two
 plugins can't silently disagree about what an event contains.
 
@@ -319,123 +314,118 @@ changes.
 A plugin is native code inside the engine's process. It can crash the app or corrupt memory,
 and the engine cannot prevent that. Only load plugins you trust.
 
-## In Meadow
+## In Idyll
 
-[Meadow](https://github.com/meadow-lang/meadow) is mira's scripting language, the one its
-examples and documentation lead with; Haskell is beside it (below). A Meadow script is a
-`.mw` file in a game's folder, built by the engine as a Haskell one is (see
-"A game that is a folder of scripts" below), with mira's bindings:
-[`bindings/meadow`](../bindings/meadow), a package named `Mira`.
+[Idyll](https://github.com/meadow-lang/idyll) is mira's scripting language, and its only
+one: the examples, the example plugins and this documentation are written in it. An Idyll
+script is a `.idl` file in a game's folder, built by the engine (see "A game that is a
+folder of scripts" below) with mira's bindings: [`bindings/idyll`](../bindings/idyll), a
+package named `Mira`.
 
 ```
 use Mira as M
+use Mira (Stage, Term, Vec3)
 
 @export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p ->
-    let transform = M.lookupComponent p "mira.Transform" in
-    let u = M.keep p [transform] in
-    M.addSystem p "drift" M.update "drift" [M.writes transform])
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let _ = M.keep p #[M.componentId transform] in
+  M.addSystem p "drift" Stage.Update "drift" #[Term.Writes transform])
 
 @export
-fun drift (s : Int) (user : Int) : () ! Process =
+drift : (s : Int) -> (user : Int) -> () ! Process
+drift s user =
   let sys = M.system s user in
-  M.forEach1 sys (\e t ->
-    let (x, y, z) = M.translation t in
-    M.setTranslation t (x + M.deltaSeconds sys, y, z))
+  let dt = M.deltaSeconds sys in
+  M.forEach1 sys (\entity t -> case M.translation t of
+    Vec3.Vec3 x y z -> M.setTranslation t (Vec3.Vec3 (x + dt) y z))
 ```
 
 The bindings export the rest of what the engine looks for: the interface's version, and the
-runner the engine calls each system through, so that a system that fails (a division by
-nought, say) is told of as any failing system is, and the game goes on. Each system is an
-exported function of its own, `(s : Int) (user : Int) : () ! Process`, named when it is
-added; `M.system s user` gives what the calls take. What a plugin's systems need
-from its setting up (the components it registered, a state block) it keeps with `M.keep`
-and reads with `M.kept`. The examples are Meadow scripts: [`examples/sound`](../examples/sound),
-[`examples/sacred_sites`](../examples/sacred_sites) and [`examples/voxel_world`](../examples/voxel_world),
-each also in Haskell under [`examples/haskell`](../examples/haskell).
+runners the engine calls each system and each hook through (`mira_idyll_run` and
+`mira_idyll_hook`), so that a system that fails (a division by nought, say) is told of as
+any failing system is, and the game goes on. Each system is an exported function of its own,
+`(s : Int) -> (user : Int) -> () ! Process`, named when it is added; `M.system s user` gives
+what the calls take. A system's terms are a list of `Term`s (`Term.Reads`, `Term.Writes`,
+`Term.Having`, `Term.Lacking`, `Term.MayRead`, `Term.MayWrite`, `Term.ChangedSince`,
+`Term.AddedSince`), and `M.forEach1`, `M.forEach2` and `M.forEach3` go through its entities
+with a pointer for each component it reads or writes (`M.forEach0` with none, `M.forEach`
+with a list). What a plugin's systems need from its setting up (the components it
+registered, the events, a state block) it keeps with `M.keep` and reads back by place with
+`M.kept`, `M.keptComponent` and `M.keptEvent`.
+
+The handles are typed: a `Component`, an `Entity`, a `Mesh`, an `Image`, a `Sound` and the
+`Voice` playing it, an `Event` and a `Block` are told apart by their types, where the header
+has plain numbers; a position, a direction or a scale is a `Vec3`, a rotation a `Quat`, a
+colour a `Color` and a block's place a `Cell`. `M.componentId`, `M.entityId` and the like
+give the number inside, for `M.keep`.
+
 A system with more than one query adds it with `M.addSystemWith` and goes through each with
 `M.forEachIn` or `M.foldIn`, by number; a fold is how a system works something out from
-its entities, as the sacred sites' facts are.
+its entities, as the sacred sites' facts are. [`plugins/chase`](../plugins/chase/Chase.idl)
+is a complete small game written this way; its collecting is two queries, one inside the
+other:
 
-To build Meadow scripts the engine needs MeadowBoot: `MIRA_MEADOWBOOT` saying where it is
-(or `meadowboot` on the path), and clang on the path. It comes with Meadow's release
-([meadowboot-v0.1.0-pre.9](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.9), the `meadow-` archives:
-Windows on x86-64, Linux and macOS on x86-64 and ARM), unpacked anywhere: it finds the
-`meadow` and `lib/Std` beside it. CI tests the Meadow scripts on Linux, macOS and Windows
-with it, and fails if it cannot run them. The editor's tests, the hosted game and the signal
-graph example play the Meadow sacred sites too.
+```
+M.addSystemWith p "collect" Stage.Update "chase_collect" #[#[Term.Reads transform, Term.Having player], #[Term.Reads transform, Term.Having pickup]]
+```
+
+```
+@export
+chase_collect : (s : Int) -> (user : Int) -> () ! Process
+chase_collect s user =
+  let sys = M.system s user in
+  M.forEachIn1 sys 0 (\p player ->
+    let at = M.translation player in
+    M.forEachIn1 sys 1 (\entity pickup ->
+      if flatDistance at (M.translation pickup) < reach then collect sys entity else ()))
+```
+
+The examples are Idyll scripts: [`examples/sound`](../examples/sound),
+[`examples/sacred_sites`](../examples/sacred_sites), [`examples/voxel_world`](../examples/voxel_world),
+[`examples/retro_dunk`](../examples/retro_dunk), [`examples/nine_greens`](../examples/nine_greens)
+and [`examples/tail_lights_script`](../examples/tail_lights_script).
 
 The bindings cover the whole of `mira.h`: components (and describing them), state, systems
-with any number of queries and their order, events (the engine's contacts among them),
-transforms and the vectors and rotations to work them out, input and the cursor, meshes
-(shapes, or from vertices), materials and textures, cameras, lights, parents, models and
-prefabs, physics, signals and their rules, sound, and voxels. Each is a call or two over
-the table, named as the header names it. The tests run the C scene plugin's checks (physics,
-contacts, events between plugins) against a Meadow port of it, and a Meadow script loads an
-image, a model and a prefab, finds one entity by itself, and plays and stops sounds.
+with any number of queries and their order, hooks, events (the engine's contacts among them),
+transforms and the vectors and rotations to work them out, input, actions and the cursor,
+meshes (shapes, or from vertices), materials and textures, images and sounds made from code,
+cameras, lights, parents, models and prefabs, physics, signals and their rules, sound,
+voxels, the game's own files, saved games, components as data and finding the way. Each is
+a call or two over the table, named as the header names it. The tests run the C scene
+plugin's checks (physics, contacts, events between plugins) against an Idyll port of it,
+and Idyll scripts load an image, a model and a prefab, find one entity by itself, play and
+stop sounds, make pictures and sounds, hear a component arrive and leave, and fail without
+ending the game.
 
-## In Haskell
+### Getting Idyll
 
-Haskell is mira's other scripting language: plugin code is type-checked against the
-components it uses, and the bindings give it no pointers to misuse. Every example game is
-written in it too ([`examples/haskell`](../examples/haskell)), and the plugins under
-[`plugins`](../plugins) are Haskell, Rust and C.
+To build Idyll scripts the engine needs Idyll: `MIRA_IDYLL` saying where it is, or `idyll`
+on the path. Idyll has no runtime of its own; its programs are built and run on Meadow's
+runtimes, Glade and Silo, so the `meadow` they come in is needed too, found as Idyll's own
+docs say (`IDYLL_MEADOW`, beside Idyll, or `meadow` on the path). That is the only part
+Meadow has here: it is the runtime Idyll's programs run on, not a language a game is
+written in. Silo links with clang, which must be on the path. There are two ways to have
+them:
 
-A plugin is one module that exports its setup function to C as `mira_hs_main`. See
-[`plugins/swirl`](../plugins/swirl/Swirl.hs).
+- **meadowup**, as [Idyll's README](https://github.com/meadow-lang/idyll#getting-started)
+  says: `meadowup install idyll nightly` installs Idyll, and Meadow beside it.
+- **[`scripts/install-idyll.sh`](../scripts/install-idyll.sh)** `<folder>` fetches Idyll's
+  and Meadow's nightly releases (Windows on x86-64, Linux and macOS on x86-64 and ARM) into
+  the folder and says what to set (`MIRA_IDYLL`, `IDYLL_MEADOW`, `MIRA_MEADOW`). CI has them
+  this way.
 
-```haskell
-module Rise where
-
-import Foreign (Ptr)
-import Foreign.C.Types (CInt (..))
-import Mira
-
-foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
-
-pluginMain :: Ptr () -> IO CInt
-pluginMain = plugin $ \app -> do
-  transform <- lookupComponent app "mira.Transform"
-  addSystem app "rise" Update (write transform) $ \sys _entity place -> do
-    dt <- deltaSeconds sys
-    modifyRef place $ \t -> t {translation = translation t + V3 0 dt 0}
-```
-
-A system's query is a value built from `readC`, `write`, `with` and `without` (and
-`maybeRead`, `maybeWrite`, giving a `Maybe`, and `changed`, `added`, which only let through
-what is new to the system) and combined applicatively, for example
-`(,) <$> write transform <*> readC velocity <* without frozen`. The
-query decides both which entities are visited and what the system's function receives for
-each, so a system cannot read a component it did not ask for, and there is nothing to cast.
-A component is any type with a `Storable` instance.
-
-`addSystem` calls its function once per matching entity. `addSystem1`, `addSystem2` and
-`addSystem3` run once per frame and hand over one, two or three queries to walk with
-`forEach` or look entities up in with `fetch`:
-
-```haskell
-addSystem2 app "collect" Update
-  (readC transform <* with player)
-  (readC transform <* with pickup)
-  $ \sys players pickups ->
-    forEach players $ \_ here ->
-      forEach pickups $ \entity there ->
-        when (distance here there < 1) (despawn sys entity)
-```
-
-[`plugins/chase`](../plugins/chase/Chase.hs) is a complete small game written this way. The
-scene, physics and events have typed wrappers too: `setCamera`, `setLight`, `setCollider`
-with `colliderOf (Box half)`, `setBody` with `bodyOf Dynamic`, `raycast`, and
-`registerEvent` / `sendEvent` / `readEvents`. `describeComponent` takes the fields as
-`Field name type count offset`, matching the component's `Storable` instance, and `loadImage`,
-`setTextures`, `spawnModel` and `spawnPrefab` load files. [Signals](SIGNALS.md#from-a-plugin)
-are set with `setSignal` and rules written as expressions with `defineRule`.
+mira is built against Idyll's nightly. A script that fails inside mira's bindings, rather
+than in the script, most likely means an Idyll of another release; the engine says so. CI
+builds and runs the Idyll scripts on Linux, macOS and Windows, with `MIRA_REQUIRE_IDYLL=1`
+so that a missing Idyll fails the tests rather than skipping them. The editor's tests, the
+hosted game and the signal graph example play the Idyll sacred sites too.
 
 ### A game that is a folder of scripts
 
-A game need be nothing but scripts. Put its scripts in a folder, Meadow's `.mw` files or
-Haskell's `.hs` (or both), and play it:
+A game need be nothing but scripts. Put its scripts in a folder, Idyll's `.idl` files, and
+play it:
 
 ```
 cargo run --bin mira-play -- plugins/chase     # the game, in a window
@@ -443,15 +433,15 @@ cargo run --bin mira-play -- examples/sacred_sites --headless   # a game with no
 cargo run -- plugins/chase                     # the game, in the engine app with its tools
 ```
 
-The engine builds each script itself (it needs MeadowBoot for Meadow and GHC for Haskell,
-and nothing else: the bindings are carried inside the engine, and no shell is run), keeps what it builds in
-`.mira/build` inside the folder, and loads each as a plugin named after its file. Save a
-script while the game runs and it is built again behind the game, which goes on with the
+The engine builds each script itself, with `idyll build --release` (it needs Idyll and the
+Meadow runtimes, as above, and nothing else: the bindings are carried inside the engine, and
+no shell is run), keeps what it builds in `.mira/build` inside the folder, and loads each as
+a plugin named after its file. Save a script while the game runs and it is built again behind the game, which goes on with the
 new one as soon as it is ready, keeping its data. A script saved with a mistake in it
 changes nothing: what the compiler said is logged, and the game carries on with the last
 that built.
 
-From Rust it is `app.load_scripts("folder")`, or `app.load_script("One.mw")`;
+From Rust it is `app.load_scripts("folder")`, or `app.load_script("One.idl")`;
 `app.script_problems()` gives the scripts that do not build as they stand.
 
 ### Giving the game to someone
@@ -470,9 +460,8 @@ game, and `mira-game.json`, which says what the game is called and which plugins
 That copy, run with no folder, plays the game beside it: it loads the plugins as they are,
 reads the game's files from its own folder, and builds, reloads and listens for nothing
 (`MIRA_DEBUG` and `MIRA_MCP` still open it to a debugger or an agent). The package is made
-for the system it is made on. Meadow scripts package everywhere; Haskell ones, whose plugins
-need GHC's runtime beside them on Linux and macOS, only on Windows so far. Packaging into a
-folder that has other things in it is refused, not overwritten; one made before is replaced.
+for the system it is made on. Packaging into a folder that has other things in it is
+refused, not overwritten; one made before is replaced.
 From Rust it is `mira::package::package(folder, out, player)` and `app.load_package(...)`.
 
 Phones are packaged by the Android and iOS workflows, which build the scripts ahead of time
@@ -480,34 +469,19 @@ for them ([ANDROID.md](ANDROID.md), [IOS.md](IOS.md)).
 
 ### Built by hand
 
-A script can also be built with the shell script, which does the same: it links the module
-with the bindings ([`bindings/haskell/Mira.hs`](../bindings/haskell/Mira.hs)) and a small
-piece of C that starts the GHC runtime:
+A script can also be built into a plugin with the shell script, which does what the engine
+does: it makes a package of the script, with the bindings beside it as the package `Mira`,
+and builds it with `idyll build --release`. The example plugins are built this way
+(`plugins/swirl/build.sh`, `plugins/chase/build.sh`).
 
 ```
-bindings/haskell/build-plugin.sh <name> <Module.hs> <output directory>
+bindings/idyll/build-plugin.sh <name> <Source.idl> <output directory>
 ```
 
-Things to know:
-
-- **It needs GHC** (tested with 9.12) with dynamic libraries, which the standard installers
-  provide. A rebuild takes a few seconds.
-- **On Windows** run the script from Git's shell (`sh bindings/haskell/build-plugin.sh …`);
-  it writes `<name>.dll`. GHC has no runtime to share between libraries there, so each
-  plugin carries its own: a library is some ten megabytes, and two Haskell plugins are two
-  runtimes side by side.
-- **No long collection pauses.** Plugins run on GHC's threaded runtime with the non-moving
-  collector for the old generation, which marks concurrently on its own thread. A frame only
-  ever waits for a young-generation collection. Because the runtime is threaded, a thread
-  started with `forkIO` keeps running between frames; it must not touch the engine, which
-  may only be called from inside a system.
-- **Top-level `IORef`s do not survive a reload**, like any plugin global. Use components or
-  `statePtr`.
-- **Old versions stay in memory.** GHC's runtime can't unload code, so each reload leaves the
-  previous version mapped (but never called). This costs memory during development only.
-- **Top-level values are never garbage collected** in a plugin. That is what makes reloading
-  safe, and it means a large constant computed once stays allocated.
-- **An exception in a system is logged**, and the system simply ends for that frame.
+It needs Idyll and the Meadow runtimes, as above, and puts `lib<name>.so` (`.dylib` on
+macOS, `<name>.dll` on Windows) in the output directory; on Windows run it from Git's shell
+(`sh bindings/idyll/build-plugin.sh …`). What is built along the way is kept under
+`<output directory>/idyll/<name>`, so a plugin built again takes a moment.
 
 ## In Rust
 
@@ -545,7 +519,7 @@ cc -shared -fPIC -I include -o libmine.dylib mine.c
 
 Anything that can produce a shared library with C-callable exports works directly against the
 header: Zig (`@cImport`), C++, Odin, Nim, D, Swift, Pascal, Go and so on. (A Go plugin must
-return `MIRA_PLUGIN_KEEP_LOADED` from `mira_plugin_flags`, as the Haskell glue does.) Bindings are a
+return `MIRA_PLUGIN_KEEP_LOADED` from `mira_plugin_flags`.) Bindings are a
 translation of `mira.h`, which is about 150 lines.
 
 Languages that run in a virtual machine or interpreter (Python, Lua, C#, Java, JavaScript)
@@ -553,7 +527,7 @@ can't be loaded as a shared library by themselves. They need a small native plug
 embeds the runtime and forwards the three functions and the system callbacks to it. Nothing in
 the engine needs to change for that, but no such shim has been written yet.
 
-Haskell, Rust and C plugins are tested today, including hot reload for each.
+Idyll, Rust and C plugins are tested today, including hot reload for each.
 
 ## Loading plugins from a host
 
@@ -581,7 +555,7 @@ A plugin that is part of the app, as on a phone, is loaded where it is and never
 ## Parts of the engine a game asks for
 
 Some of the engine is not in every game. A plugin asks for such a part while it loads, and
-the engine adds it: `require app "voxels"` in Haskell, `api->require(app, MIRA_STR("voxels"))`
+the engine adds it: `M.require p "voxels"` in Idyll, `api->require(app, MIRA_STR("voxels"))`
 in C, `app.require("voxels")` in Rust (see [VOXELS.md](VOXELS.md#from-a-script)). Voxels are the
 only such part so far. Ask the first time the plugin loads: a part added after the game has
 begun is made and not drawn.

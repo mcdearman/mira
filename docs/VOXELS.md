@@ -71,29 +71,19 @@ exactly 32,768 blocks. A chunk of a single block is one run.
 ## From a script
 
 A game of scripts asks for voxels as it loads, and then reads and changes the world by
-place, as [`examples/voxel_world/World.mw`](../examples/voxel_world/World.mw) does. In Meadow:
+place, as [`examples/voxel_world/World.idl`](../examples/voxel_world/World.idl) does. In Idyll:
 
 ```
-let u = M.require p "voxels" in                     -- in mira_plugin_load
-let u1 = M.setChunkViewer sys eye in                -- the world is made around this entity
+let voxels = M.require p "voxels" in                -- in mira_plugin_load
+let _ = M.setChunkViewer sys eye in                 -- the world is made around this entity
 let stone = M.voxelBlock sys "stone" in             -- Just a kind, by name: air, grass, dirt, stone, sand
 let hit = M.voxelRaycast sys eyeAt looking 8.0 in   -- Just (VoxelHit block face distance kind)
-let u2 = M.setVoxel sys (x, y, z) M.air in          -- or a kind, to put one there
-let solid = M.voxelSolid sys (x, y, z) in
-let kind = M.voxel sys (x, y, z) in                 -- None where the world is not made yet
+let _ = M.setVoxel sys (Cell.Cell x y z) M.air in   -- or a kind, to put one there
+let solid = M.voxelSolid sys (Cell.Cell x y z) in
+let kind = M.voxel sys (Cell.Cell x y z) in         -- Nothing where the world is not made yet
 ```
 
-In Haskell ([`examples/haskell/voxel_world/World.hs`](../examples/haskell/voxel_world/World.hs)):
-
-```haskell
-require app "voxels"                            -- in the plugin's setup, the first time it loads
-setChunkViewer sys eye                          -- the world is made around this entity
-Just stone <- voxelBlock sys "stone"            -- kinds by name: air, grass, dirt, stone, sand
-hit <- voxelRaycast sys eyeAt looking 8         -- the first solid block along a ray
-setVoxel sys (x, y, z) stone                    -- or `air` to take one away
-solid <- voxelSolid sys (x, y, z)
-kind <- voxel sys (x, y, z)                     -- Nothing where the world is not made yet
-```
+A place is a `Cell` and a kind of block a `Block`, so a kind is not taken for a coordinate.
 
 In C these are `require`, `voxel_block`, `voxel_get`, `voxel_set`, `voxel_solid`,
 `voxel_raycast` and `set_chunk_viewer` in `include/mira.h`; in a Rust plugin,

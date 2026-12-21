@@ -19,21 +19,21 @@ cargo run -- chase scoreboard     # the app, on a game made of plugins
 
 The game is in one panel; around it are its entities as a tree, an inspector that edits the
 chosen one, its signals, and a conversation with an agent. See [docs/EDITOR.md](docs/EDITOR.md).
-Everything else here is an example. Most are games written as scripts in Meadow, mira's
-scripting language, played with the player, which builds them. It needs MeadowBoot, from
-Meadow's [release](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.9)
-for Windows, Linux and macOS, and clang (see [docs/PLUGINS.md](docs/PLUGINS.md)):
+Everything else here is an example. Most are games written as scripts in
+[Idyll](https://github.com/meadow-lang/idyll), mira's scripting language, played with the
+player, which builds them. It needs Idyll; the Meadow runtimes that Idyll's programs are
+built and run on (Glade and Silo: Meadow is here only as that runtime, not as a language a
+game is written in); and clang, which Silo links with. Idyll's README installs Idyll and
+Meadow together with meadowup, and `scripts/install-idyll.sh` fetches the nightly of each
+(see [docs/PLUGINS.md](docs/PLUGINS.md)):
 
 ```
 cargo run --release --bin mira-play -- examples/voxel_world
 ```
 
-Each game is also written in Haskell, under `examples/haskell`, played the same way with GHC
-(`mira-play -- examples/haskell/voxel_world`).
-
 In the voxel world, click to capture the mouse, then: WASD / Space / Shift to fly (Ctrl to go fast), left click to
 break a block, right click to place one (1-4 picks which), F to throw a ball, Esc to release
-the mouse and again to quit. The whole game is [`examples/voxel_world/World.mw`](examples/voxel_world/World.mw).
+the mouse and again to quit. The whole game is [`examples/voxel_world/World.idl`](examples/voxel_world/World.idl).
 
 ```
 cargo run --release --bin mira-play -- examples/retro_dunk
@@ -44,7 +44,7 @@ Bowl: you play your possessions and theirs are played out for you; first to 21, 
 record kept. WASD to move, hold Space and let go at the top of the meter to shoot, E to
 pass; or hold the left mouse button, aim at the rim or a teammate, and let go. Everything in
 it, the court, the players and the sounds, is made in its script,
-[`examples/retro_dunk/Dunk.mw`](examples/retro_dunk/Dunk.mw).
+[`examples/retro_dunk/Dunk.idl`](examples/retro_dunk/Dunk.idl).
 
 ```
 cargo run --release --bin mira-play -- examples/nine_greens
@@ -59,7 +59,7 @@ with A and D and hold Space.
 Dragged anywhere else, or with the right button, the view turns and tilts. The aim sways
 while it is held, more the harder the putt, so let go when it is on line.
 The lowest total wins, and the best round played alone on each course is kept. The holes, letters and sounds
-are all made in [`examples/nine_greens/Greens.mw`](examples/nine_greens/Greens.mw).
+are all made in [`examples/nine_greens/Greens.idl`](examples/nine_greens/Greens.idl).
 
 ## Demos
 
@@ -76,8 +76,8 @@ in `examples/tail_lights/art.rs`, and every sound, the tune with them, is made t
 nothing. A small game made from the engine's parts: keys bound by name, sounds heard from
 where they are, and a folder of the game's own for what it keeps.
 
-The same game is a Meadow script too, every picture and sound in it made in the script:
-[`examples/tail_lights_script/TailLights.mw`](examples/tail_lights_script/TailLights.mw),
+The same game is an Idyll script too, every picture and sound in it made in the script:
+[`examples/tail_lights_script/TailLights.idl`](examples/tail_lights_script/TailLights.idl),
 played with `cargo run --bin mira-play -- examples/tail_lights_script`. It keeps its best in
 the same place as the Rust one, and the signal `tail.watch` has it play itself.
 
@@ -133,10 +133,10 @@ plugins/swirl/build.sh && cargo build -p wave && plugins/pulse/build.sh
 cargo run --example plugins
 ```
 
-Then edit `plugins/swirl/Swirl.hs` (Haskell), `plugins/wave/src/lib.rs`
+Then edit `plugins/swirl/Swirl.idl` (Idyll), `plugins/wave/src/lib.rs`
 (Rust) or `plugins/pulse/pulse.c` (C) and rebuild it. Each plugin is optional.
 
-A plugin can be the whole game. `plugins/chase` is a small one in Haskell (WASD to steer,
+A plugin can be the whole game. `plugins/chase` is a small one in Idyll (WASD to steer,
 collect the spheres, push the crates), with its own camera, lighting and physics. A separate
 Rust plugin shows the score from an event the game sends. The host only opens a window:
 

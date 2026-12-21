@@ -122,34 +122,21 @@ in a test as it does out loud.
 
 ## From a script
 
-The example is a script ([`examples/sound/Sound.mw`](../examples/sound/Sound.mw), and in
-Haskell [`examples/haskell/sound/Sound.hs`](../examples/haskell/sound/Sound.hs)), and
-everything above can be done from one. In Meadow:
+The example is a script, in Idyll ([`examples/sound/Sound.idl`](../examples/sound/Sound.idl)),
+and everything above can be done from one:
 
 ```
 let hum = M.soundTone sys 110.0 2.0 in               -- or: M.soundLoad sys "sounds/hum.ogg"
-let u1 = M.setSoundSource sys ball hum 0.6 12.0 True in  -- from where the ball is, within 12 metres
-let u2 = M.setListener sys eye in                    -- the camera is the ears
+let _ = M.setSoundSource sys ball hum 0.6 12.0 True in  -- from where the ball is, within 12 metres
+let _ = M.setListener sys eye in                     -- the camera is the ears
 let voice = M.playSound sys (M.soundTone sys 440.0 0.22) 0.5 in   -- at once, not from anywhere
 let still = M.soundPlaying sys voice in
-let u3 = M.stopSound sys voice in
+let _ = M.stopSound sys voice in
 M.setMasterVolume sys 0.5
 ```
 
-In Haskell:
-
-```haskell
-hum <- soundTone sys 110 2                     -- or: loadSound sys "sounds/hum.ogg"
-setSoundSource sys ball hum 0.6 12 True         -- from where the ball is, within 12 metres, going round
-setListener sys eye                             -- the camera is the ears
-note <- soundTone sys 440 0.22
-voice <- playSound sys note 0.5                 -- at once, not from anywhere
-still <- soundPlaying sys voice
-stopSound sys voice
-setMasterVolume sys 0.5
-```
-
-The same sound is given for the same name, or the same pitch and length, however often it
+A sound is a `M.Sound` and one playing a `M.Voice`, so the one is not given where the other
+is meant. The same sound is given for the same name, or the same pitch and length, however often it
 is asked for, so a script loaded anew has the sounds it had. In C these are `sound_tone`,
 `sound_load`, `sound_play`, `sound_stop`, `sound_playing`, `set_sound_source`,
 `set_listener` and `set_master_volume` in `include/mira.h`; in a Rust plugin, methods of
