@@ -78,6 +78,8 @@ pub fn parts_of(tree: &SyntaxTree, source: &str) -> Vec<Part> {
     for (id, _) in &nodes {
         let (kind, name) = id.split_once(':').unwrap_or(("", id));
         match kind {
+            // A type given a name as a value (`Pair = (Int, Int)`) is used where a type is.
+            "value" if plain_name(name).starts_with(char::is_uppercase) => types.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone()),
             "value" => values.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone()),
             "type" | "effect" | "trait" => types.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone()),
             _ => continue,
