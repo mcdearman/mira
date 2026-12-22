@@ -39,7 +39,7 @@ read and change.
 | Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes | Convex hulls, continuous collision, ragdolls, vehicles, cloth, destruction |
 | Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, root motion that moves and turns, layers on some bones or all, replacing or adding, and clips retargeted between skeletons by bone name | A map of bones for retargeting |
 | Runtime | Keys, mouse, touch and controllers bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game | Behaviour trees, a true navmesh, networking |
-| Scripts and plugins | Games written as Idyll scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts, and typed wires and renaming in it (waiting on Idyll's tooling); Idyll building for phones itself; removing a plugin at runtime |
+| Scripts and plugins | Games written as Idyll scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts, past its first edit (renaming); Idyll building for phones itself; removing a plugin at runtime |
 | Agents | MCP served by the game and the engine app themselves, kept to the machine; every registered type readable and writable; screenshots, input, stepping, rewinding and the signal graph as tools; notifications as they happen; screenshots from any viewpoint; scripts read and written, scenes loaded and saved, prefabs placed; the app's own agent, which asks before touching files | Prefabs made from what is in the world; the same tools inside the engine app |
 | Platforms | Windows, macOS and Linux in CI; Android packages built on every change and run on real phones; iOS built and run in the simulator | Signed iOS builds; a phone's app life in full; desktop installers; the web |
 | Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it, and play from the scene as edited; a debug connection; image-diff tests | A material editor, a profiler's timeline |
@@ -218,15 +218,12 @@ game's state, change it, and control time and code. The means is the Model Conte
       the byte (`idyll tree`), with names for its definitions, worked out by mira, that
       outlast an edit, and edits spliced into the text (`plugin::syntax`)
 - [x] A script's definitions as boxes and wires in the engine app (the Script panel; see
-      [EDITOR.md](EDITOR.md)), the wires found by name
-- [ ] Wires from what each name means, and each definition's type on its box: waiting on
-      Idyll's tooling, which cannot yet say what a name in a script means or what type a
-      definition has. The panel had them before Idyll took over, and lost them with the move
-- [ ] The first edit made in the boxes: a definition renamed where it is meant and nowhere
-      else, checked to change nothing else, from the Script panel and by agents
-      (`script_rename`), a record's fields and types included: waiting on Idyll's tooling,
-      which cannot yet find where a definition is meant or rename it. Had before Idyll took
-      over, and lost with the move
+      [EDITOR.md](EDITOR.md)), the wires found by name at first
+- [x] Wires from what each name means, as Idyll's checker resolves it, and each value's type
+      on its box (`idyll names --json`, `plugin::names`)
+- [x] The first edit made in the boxes: a definition renamed where it is meant and nowhere
+      else, checked by Idyll to change nothing else, from the Script panel and by agents
+      (`script_rename`), a record's fields and types included (`idyll rename`, `plugin::edit`)
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
       either changes the other at once. Still to come: more edits made in the boxes (a call
       added, an argument changed), and a box's inputs and outputs from its calls' arguments

@@ -452,6 +452,117 @@ impl App {
     }
 }
 
+/// A definition being renamed in a script, beside the game: Idyll reads the script, renames
+/// it where each name means the definition, and checks the script renamed (a moment, or some
+/// seconds the first time, while mira's bindings are compiled).
+pub(super) struct Renaming {
+    source: PathBuf,
+    /// The script's text as it was when the rename began: one saved since is not written over.
+    was: String,
+    id: String,
+    to: String,
+    done: mpsc::Receiver<Result<String, String>>,
+}
+
+/// A rename that has finished: made, or why not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptRenamed {
+    /// Counted from 1 since the game began: what has been told of, and what not.
+    pub number: u64,
+    pub script: PathBuf,
+    /// The declaration's id as it was (`value:area`), and the name asked for.
+    pub id: String,
+    pub to: String,
+    /// Why it wasn't made, if it wasn't.
+    pub problem: Option<String>,
+}
+
+/// The most renames kept to be told of.
+const MOST_RENAMES_KEPT: usize = 32;
+
+impl App {
+    /// Renames the definition `id` (as the script's tree has it: `value:area`, `type:Shape`,
+    /// `type:Shape/Circle`, `type:Point/x`) in the script `script` (its file's name, as
+    /// `Greens.idl`, or its plugin's) to `to`: where it is declared, and wherever a name in the
+    /// script means it, as Idyll renames it ([`edit`](super::edit)). Done beside the game, as
+    /// Idyll may take some seconds: the script is written once Idyll has checked the rename
+    /// changes what nothing else means (a new name that clashes, or that a parameter would
+    /// take over, is refused), and built again as any script saved is. [`script_renames`](Self::script_renames) says how it went. Returns
+    /// the script's file.
+    pub fn rename_in_script(&mut self, script: &str, id: &str, to: &str) -> Result<PathBuf, String> {
+        let (source, text) = self.script_text(script)?;
+        if source.extension().is_none_or(|kind| kind != SCRIPT_EXTENSION) {
+            return Err(format!("{} is not an Idyll script: only Idyll scripts are renamed in", source.display()));
+        }
+        if self.native.renaming.iter().any(|renaming| renaming.source == source) {
+            return Err(format!("{} is being renamed in already; wait until that is done", source.display()));
+        }
+        if id.len() > 1024 || to.len() > 1024 {
+            return Err("that is no name".to_owned());
+        }
+        let (done, heard) = mpsc::channel();
+        let (path, was, wanted, name) = (source.clone(), text.clone(), id.to_owned(), to.to_owned());
+        std::thread::Builder::new()
+            .name(format!("renaming in {}", source.display()))
+            .spawn(move || {
+                let _ = done.send(super::edit::rename_in(&path, &was, &wanted, &name));
+            })
+            .map_err(|err| format!("no thread to rename on: {err}"))?;
+        self.native.renaming.push(Renaming { source: source.clone(), was: text, id: id.to_owned(), to: to.to_owned(), done: heard });
+        Ok(source)
+    }
+
+    /// Whether a rename is under way in any script.
+    pub fn script_renaming(&self) -> bool {
+        !self.native.renaming.is_empty()
+    }
+
+    /// The renames that have finished lately, oldest first: each made, or why not.
+    pub fn script_renames(&self) -> impl Iterator<Item = &ScriptRenamed> {
+        self.native.renamed.iter()
+    }
+
+    /// Keeps a rename that has finished, to be told of: the last few are kept.
+    pub(crate) fn tell_renamed(&mut self, script: &Path, id: &str, to: &str, problem: Option<String>) {
+        self.native.renames_told += 1;
+        let number = self.native.renames_told;
+        self.native.renamed.push(ScriptRenamed { number, script: script.to_owned(), id: id.to_owned(), to: to.to_owned(), problem });
+        if self.native.renamed.len() > MOST_RENAMES_KEPT {
+            self.native.renamed.remove(0);
+        }
+    }
+
+    /// Takes in the renames that have finished, writing each that holds. Once a frame.
+    pub(super) fn keep_renames(&mut self) {
+        let mut renaming = std::mem::take(&mut self.native.renaming);
+        renaming.retain(|renaming| {
+            let finished = match renaming.done.try_recv() {
+                Ok(finished) => finished,
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => Err("the rename stopped before it was done".to_owned()),
+            };
+            let made = finished.and_then(|text| {
+                // Saved since the rename began: what was saved is kept.
+                let now = std::fs::read_to_string(&renaming.source).map_err(|err| format!("can't read {}: {err}", renaming.source.display()))?;
+                if now != renaming.was {
+                    return Err(format!("{} was changed while it was being renamed in, and is left as it was saved", renaming.source.display()));
+                }
+                // By its whole path: another script of its file's name is not it.
+                self.write_script(&renaming.source.display().to_string(), &text).map(|_| ())
+            });
+            match &made {
+                Ok(()) => log::info!("{} renamed `{}` in {}", renaming.id, renaming.to, renaming.source.display()),
+                Err(problem) => log::warn!("{} was not renamed `{}` in {}: {problem}", renaming.id, renaming.to, renaming.source.display()),
+            }
+            self.tell_renamed(&renaming.source, &renaming.id, &renaming.to, made.err());
+            false
+        });
+        // Begun while these were looked at (there are none today): kept too.
+        renaming.append(&mut self.native.renaming);
+        self.native.renaming = renaming;
+    }
+}
+
 /// The longest script that may be written through [`App::write_script`].
 const MAX_SCRIPT: usize = 4 << 20;
 

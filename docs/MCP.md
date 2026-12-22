@@ -76,7 +76,7 @@ Anyone who can reach the server can change the game, so:
 - The engine app's agent may use the tools that look at and play the game without asking;
   those that write or read files the game names, load code or end the game (`mira_save_scene`,
   `mira_signals_save`, `mira_signals_load`, `mira_load_scene`, `mira_save_prefab`, `mira_script_write`,
-  `mira_reload_plugins`, `mira_quit`) are put to the
+  `mira_script_rename`, `mira_reload_plugins`, `mira_quit`) are put to the
   person at the app first, like any change to a file.
 
 ## The tools
@@ -108,6 +108,7 @@ Each tool is one command of the [debug connection](LIVE.md#the-debug-connection)
 | `mira_record_animation` | a character's motion as the game plays it (clips, graph, gait, reaching, root motion) recorded to a `.bvh` file in the asset folder, to import again; its `mira.MotionRecording` says how it goes. See [ANIMATION.md](ANIMATION.md#recording-motion) |
 | `mira_scripts` | the game's scripts as the engine keeps them built: which build, what the compiler said of those that don't, which are being built now; and the plugins loaded. An agent that has changed a script waits here for it to be built again |
 | `mira_script_read`, `mira_script_write` | **changing the game itself**: a script's text, by its file's name or its plugin's; and a script written, or a new one made beside the others, built while the game runs and taken up once it builds. Only the game's own scripts are read or written, and a new one only in their folder |
+| `mira_script_rename` | **changing the game itself**: a definition renamed in an Idyll script, by its id (`value:area`, `type:Shape`, `type:Shape/Circle`, `type:Point/x`), where it is declared and wherever a name in the script means it, not wherever the same letters are. Idyll renames it (`idyll rename`), a record's field with its projection and a trait's method with its record's field, and checks that every name in the renamed script means what it did: a new name that clashes with one already there, that a parameter or a `let` would take over, or that would capture another's use, is refused. Not renamed: a definition exported with `@export` (the engine finds it by its name). It is done beside the game; the event `script_renamed` (or `script_rename_refused`, with why) says how it went, and the script is then built again as one saved is |
 
 A command the game refuses comes back as a tool result marked as an error, with the reason in
 words, so the agent can read it and try something else.
