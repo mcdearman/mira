@@ -1,0 +1,95 @@
+-- Sound, in Idyll: a rising scale, a note at a time, and a ball that hums as it goes round you.
+--
+--   cargo run --bin mira-play -- examples/sound
+--
+-- The whole example is this file: the engine builds it with Idyll, and builds it again when it
+-- is saved.
+
+use Mira as M
+use Mira (Stage, Term, Vec3, Quat)
+use Std.Collections.List as L
+use Std.Num.Float as F
+
+-- The notes of the scale, in hertz, one every quarter of a second from half a second in.
+scale : List Float
+scale = #[261.63, 293.66, 329.63, 349.23, 392.0, 440.0, 493.88, 523.25]
+
+-- How high the ball hums, how far off it can be heard, and how wide its circle is.
+humPitch : Float
+humPitch = 110.0
+
+humRange : Float
+humRange = 12.0
+
+circle : Float
+circle = 4.0
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  -- Marks the ball that hums: one float, how fast it goes round.
+  let hummer = M.registerComponent p "sound.Hummer" 4 4 in
+  -- How many notes have been played, kept by the engine through a reload.
+  let played = M.state p "sound.played" 4 4 in
+  let _ = M.keep p #[M.componentId transform, M.componentId hummer, M.address played] in
+  let a = M.addSystem p "setup" Stage.Startup "sound_setup" Nil in
+  let b = M.addSystem p "tune" Stage.Update "sound_tune" Nil in
+  let c = M.addSystem p "circle" Stage.Update "sound_circle" #[Term.Writes transform, Term.Reads hummer] in
+  a + b + c)
+
+@export
+sound_setup : (s : Int) -> (user : Int) -> () ! Process
+sound_setup s user =
+  let sys = M.system s user in
+  let transform = M.keptComponent sys 0 in
+  let still = Quat.Quat 0.0 0.0 0.0 1.0 in
+  let one = Vec3.Vec3 1.0 1.0 1.0 in
+  -- A ball that hums, heard from where it is.
+  let hum = M.soundTone sys humPitch 2.0 in
+  let ball = M.spawn sys in
+  let _ = M.insertTransform sys ball transform (Vec3.Vec3 circle 1.0 0.0) still one in
+  let _ = M.insertFloat32 sys ball (M.keptComponent sys 1) 0.8 in
+  let _ = M.setMesh sys ball (M.meshSphere sys 0.3) in
+  let _ = M.setColor sys ball (M.rgb 0.9 0.6 0.2) in
+  let _ = M.setSoundSource sys ball hum 0.6 humRange True in
+  let ground = M.spawn sys in
+  let _ = M.insertTransform sys ground transform (Vec3.Vec3 0.0 0.0 0.0) still one in
+  let _ = M.setMesh sys ground (M.meshPlane sys 30.0) in
+  let _ = M.setColor sys ground (M.rgb 0.3 0.32 0.35) in
+  -- Where you stand: the camera, which is also the ears, looking along -z.
+  let eye = M.spawn sys in
+  let _ = M.insertTransform sys eye transform (Vec3.Vec3 0.0 1.6 0.0) still one in
+  let _ = M.setCamera sys eye in
+  let _ = M.setListener sys eye in
+  -- A sun, tipped down a little.
+  let sun = M.spawn sys in
+  let _ = M.insertTransform sys sun transform (Vec3.Vec3 0.0 0.0 0.0) (Quat.Quat (0.0 - 0.38) 0.0 0.0 0.92) one in
+  M.setLight sys sun 3.0
+
+-- Each note is played when its time comes.
+@export
+sound_tune : (s : Int) -> (user : Int) -> () ! Process
+sound_tune s user =
+  let sys = M.system s user in
+  let played = M.pointer (M.kept sys 2) in
+  let next = M.readInt32 played in
+  let now = M.elapsedSeconds sys in
+  if next < L.length scale and 0.5 + toFloat next * 0.25 <= now then
+    let note = M.soundTone sys (noteAt next) 0.22 in
+    let _ = M.playSound sys note 0.5 in
+    M.writeInt32 played (next + 1)
+  else ()
+
+noteAt : Int -> Float
+noteAt i = L.foldl (\found (pair : (Int, Float)) -> case pair of (j, hz) -> if j == i then hz else found) 0.0 (L.zip (L.range 0 (L.size scale)) scale)
+
+-- The ball goes round you.
+@export
+sound_circle : (s : Int) -> (user : Int) -> () ! Process
+sound_circle s user =
+  let sys = M.system s user in
+  let now = M.elapsedSeconds sys in
+  M.forEach2 sys (\e t h ->
+    let speed = M.readFloat32 h 0 in
+    M.setTranslation t (Vec3.Vec3 (F.cos (now * speed) * circle) 1.0 (F.sin (now * speed) * circle)))

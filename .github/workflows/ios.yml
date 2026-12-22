@@ -1,6 +1,6 @@
 name: iOS app
 
-# Builds Tail Lights, and RetroDunk (a Meadow script), for an iPhone and for the iPhone
+# Builds Tail Lights, and RetroDunk (an Idyll script), for an iPhone and for the iPhone
 # simulator, and tries them on the simulator. Run by hand, or when what they are built from
 # changes in a pull request. Nothing here is signed for a phone yet: that needs an Apple
 # developer account (see docs/IOS.md).
@@ -11,8 +11,9 @@ on:
       - 'ios/**'
       - 'examples/tail_lights/**'
       - 'examples/retro_dunk/**'
-      - 'bindings/meadow/**'
-      - 'scripts/meadow-for.sh'
+      - 'bindings/idyll/**'
+      - 'scripts/idyll-for.sh'
+      - 'scripts/install-idyll.sh'
       - '.github/workflows/ios.yml'
 
 concurrency:
@@ -71,14 +72,14 @@ jobs:
           tried-alive.txt
         if-no-files-found: warn
 
-  # RetroDunk is a Meadow script: MeadowBoot (from Meadow's release; the Apple-silicon one
-  # carries the iPhone's runtimes) builds it ahead of time into a static library, which is
-  # linked into the program, as iOS lets an app open no library of its own.
+  # RetroDunk is an Idyll script: Idyll builds it into Cut, and Silo (from Meadow's release;
+  # the Apple-silicon one carries the iPhone's runtimes) builds that ahead of time into a
+  # static library, which is linked into the program, as iOS lets an app open no library of
+  # its own.
   retro-dunk:
     runs-on: macos-latest
     timeout-minutes: 50
     env:
-      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.9
       IPHONEOS_DEPLOYMENT_TARGET: '16.0'
       CARGO_PROFILE_DEV_OPT_LEVEL: 3
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -93,17 +94,12 @@ jobs:
         xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
         echo "Building with $xcode"
         echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-    - name: MeadowBoot
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p 'meadow-aarch64-apple-darwin.tar.gz' -D "$RUNNER_TEMP/meadowboot"
-        tar -xzf "$RUNNER_TEMP"/meadowboot/*.tar.gz -C "$RUNNER_TEMP/meadowboot"
-        echo "MIRA_MEADOWBOOT=$(find "$RUNNER_TEMP/meadowboot" -name MeadowBoot -type f | head -n 1)" >> "$GITHUB_ENV"
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
     - name: The game, for a phone and for the simulator
       run: |
-        sh scripts/meadow-for.sh examples/retro_dunk/Dunk.mw aarch64-apple-ios game/phone
-        sh scripts/meadow-for.sh examples/retro_dunk/Dunk.mw aarch64-apple-ios-sim game/simulator
+        sh scripts/idyll-for.sh examples/retro_dunk/Dunk.idl aarch64-apple-ios game/phone
+        sh scripts/idyll-for.sh examples/retro_dunk/Dunk.idl aarch64-apple-ios-sim game/simulator
         ls -l game/*
     - name: Build
       run: |

@@ -1,0 +1,152 @@
+== Shapes.idl
+File
+  VLBrace ""
+  Item
+    UseDecl
+      Use "use"
+      Whitespace " "
+      UpperIdent "Shape"
+      OpIdent ".*"
+  LaidSemi
+    VSemi ""
+  Whitespace "\n\n"
+  Item
+    DataDecl
+      Data "data"
+      Whitespace " "
+      UpperIdent "Shape"
+      Whitespace " "
+      Ctors
+        Equals "="
+        Whitespace " "
+        Ctor
+          PlainCtor
+            UpperIdent "Circle"
+          Whitespace " "
+          Name
+            UpperIdent "Float"
+        Whitespace " "
+        Bar "|"
+        Whitespace " "
+        Ctor
+          PlainCtor
+            UpperIdent "Square"
+          Whitespace " "
+          Name
+            UpperIdent "Float"
+  LaidSemi
+    VSemi ""
+  Whitespace "\n\n"
+  Item
+    Line
+      Op
+        Chain
+          App
+            Name
+              LowerIdent "area"
+        Whitespace " "
+        Annot
+          Colon ":"
+          Whitespace " "
+          Op
+            Chain
+              App
+                Name
+                  UpperIdent "Shape"
+            Whitespace " "
+            Arrow
+              RArrow "->"
+              Whitespace " "
+              Op
+                Chain
+                  App
+                    Name
+                      UpperIdent "Float"
+  LaidSemi
+    VSemi ""
+  Whitespace "\n"
+  Item
+    Line
+      Op
+        Chain
+          App
+            Name
+              LowerIdent "area"
+            Whitespace " "
+            Name
+              LowerIdent "s"
+      Whitespace " "
+      Plain
+        Equals "="
+        Whitespace " "
+        Op
+          Chain
+            App
+              Number
+                Float "1.0"
+  LaidSemi
+    VSemi ""
+  Whitespace "\n\n"
+  Item
+    Line
+      Op
+        Chain
+          App
+            Name
+              LowerIdent "main"
+        Whitespace " "
+        Annot
+          Colon ":"
+          Whitespace " "
+          Op
+            Chain
+              App
+                Paren
+                  LParen "("
+                  RParen ")"
+            Whitespace " "
+            Arrow
+              RArrow "->"
+              Whitespace " "
+              Op
+                Chain
+                  App
+                    Name
+                      UpperIdent "Float"
+  LaidSemi
+    VSemi ""
+  Whitespace "\n"
+  Item
+    Line
+      Op
+        Chain
+          App
+            Name
+              LowerIdent "main"
+            Whitespace " "
+            Paren
+              LParen "("
+              RParen ")"
+      Whitespace " "
+      Plain
+        Equals "="
+        Whitespace " "
+        Op
+          Chain
+            App
+              Name
+                LowerIdent "area"
+              Whitespace " "
+              Paren
+                LParen "("
+                Op
+                  Chain
+                    App
+                      Name
+                        UpperIdent "Circle"
+                      Whitespace " "
+                      Number
+                        Float "2.0"
+                RParen ")"
+  VRBrace ""
+  Whitespace "\n"

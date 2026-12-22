@@ -1,5 +1,5 @@
 //! Links the game into the program on iOS: libDunk.a, from the folder RETRO_DUNK_LIB names
-//! (where scripts/meadow-for.sh put it), with what Meadow's runtime asks of the system.
+//! (where scripts/idyll-for.sh put it), with what Silo's runtime asks of the system.
 fn main() {
     println!("cargo:rerun-if-env-changed=RETRO_DUNK_LIB");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {

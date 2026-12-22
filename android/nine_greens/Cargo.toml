@@ -1,5 +1,5 @@
-# Nine Greens as an app for an Android phone: the engine, with the game beside it, a Meadow
-# script built ahead of time into libGreens.so (scripts/meadow-for.sh puts it in libs/, which
+# Nine Greens as an app for an Android phone: the engine, with the game beside it, an Idyll
+# script built ahead of time into libGreens.so (scripts/idyll-for.sh puts it in libs/, which
 # the package carries). Built into a package by `cargo apk` (see docs/ANDROID.md).
 [package]
 name = "nine_greens_android"

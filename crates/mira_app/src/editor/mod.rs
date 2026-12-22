@@ -125,10 +125,6 @@ pub enum Message {
     Script(mira_ui::script_graph::Message),
     /// Another of the game's scripts is shown in the Script panel.
     ShowScript(std::path::PathBuf),
-    /// A new name is being typed for the box chosen in the Script panel.
-    ScriptNewName(String),
-    /// The box chosen in the Script panel is renamed as typed, in its script.
-    RenameInScript,
     /// The scene is looked at through the app's own camera, to fly about with, or through
     /// the game's again.
     SceneView(bool),
@@ -531,7 +527,6 @@ pub struct Editor {
     /// A script of the game's as boxes and wires, and how it is read.
     script: mira_ui::script_graph::ScriptGraph,
     script_read: ScriptRead,
-    script_rename: ScriptRename,
     /// Programs run for panels (git, cargo), by panel, and where what they say comes in.
     runs: Vec<(String, panels::Run)>,
     said_by_runs: (Sender<panels::Ran>, Receiver<panels::Ran>),
@@ -560,7 +555,7 @@ pub struct Editor {
 }
 
 /// How the Script panel's script is read: which it is, when its file was last read, and the
-/// reading under way (MeadowBoot takes a moment, so it is read beside the app).
+/// reading under way (Idyll takes a moment, so it is read beside the app).
 #[derive(Default)]
 struct ScriptRead {
     shown: Option<std::path::PathBuf>,
@@ -571,18 +566,8 @@ struct ScriptRead {
     reading: Option<(std::sync::mpsc::Receiver<ScriptReading>, std::time::Instant)>,
 }
 
-/// A rename asked for in the Script panel: the new name typed, what was last said of it, and
-/// the number of the last of the game's renames looked at.
-#[derive(Default)]
-struct ScriptRename {
-    name: String,
-    said: Option<String>,
-    seen: u64,
-}
-
-/// A script read: its parts and any mistake found, or why it couldn't be read; and whether
-/// that is all (its outline comes first, and then again with its types).
-type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>, bool);
+/// A script read: its parts and any mistake found, or why it couldn't be read.
+type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Status {
@@ -632,7 +617,6 @@ impl Editor {
             graph: Default::default(),
             script: Default::default(),
             script_read: ScriptRead::default(),
-            script_rename: ScriptRename::default(),
             runs: Vec::new(),
             said_by_runs: channel(),
             files: None,
@@ -2622,7 +2606,6 @@ impl App for Editor {
         if self.layout.shown().contains(&SCRIPT) {
             changed |= self.keep_script_read();
         }
-        changed |= self.keep_script_renames();
         let handles = self.handled();
         changed |= std::mem::replace(&mut self.handles, handles) != handles;
         let outline = self.outlined();
@@ -2764,8 +2747,6 @@ impl App for Editor {
                 self.script_read = ScriptRead { shown: Some(path), ..ScriptRead::default() };
                 self.keep_script_read();
             }
-            Message::ScriptNewName(name) => self.script_rename.name = name,
-            Message::RenameInScript => self.rename_in_script(),
             Message::SceneView(own) => self.look_through(own),
             Message::Place(what) => self.put_in(what),
             Message::PlaceModel(name) => self.put_in_model(&name),
@@ -3257,26 +3238,23 @@ mod tests {
     }
 
     /// The Script panel reads its script beside the app and shows it as boxes, and reads it
-    /// again when the file is saved.
+    /// again when the file is saved; a script with a mistake is shown round it, and said to
+    /// have one.
     #[test]
     fn the_script_panel_reads_its_script_and_follows_its_file() {
-        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
-        if std::process::Command::new(boot).arg("--version").output().is_err() {
-            eprintln!("skipped: no MeadowBoot here");
+        if std::process::Command::new(mira::plugin::scripts::idyll()).arg("--version").output().is_err() {
+            assert!(std::env::var("MIRA_REQUIRE_IDYLL").as_deref() != Ok("1"), "Idyll is required but could not be run");
+            eprintln!("skipped: no Idyll here");
             return;
         }
         let folder = std::env::temp_dir().join(format!("mira-script-panel-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("Shapes.mw");
-        std::fs::write(&file, "fun area (r : Float) : Float = r * r
-
-fun main () : Float = area 2.0
-").unwrap();
+        let file = folder.join("Shapes.idl");
+        std::fs::write(&file, "area : Float -> Float\narea r = r * r\n\nmain : () -> Float\nmain () = area 2.0\n").unwrap();
         let mut editor = Editor::new(mira::app::App::new());
         editor.script_read.shown = Some(file.clone());
         let read = |editor: &mut Editor, want: usize| {
             let began = std::time::Instant::now();
-            // Until it has been studied for its types as well.
             while editor.script.parts().len() != want || editor.script_read.reading.is_some() {
                 assert!(began.elapsed() < std::time::Duration::from_secs(90), "never read: {:?}", editor.script.parts());
                 editor.keep_script_read();
@@ -3285,96 +3263,32 @@ fun main () : Float = area 2.0
         };
         read(&mut editor, 2);
         assert_eq!(editor.script.parts()[1].uses, ["value:area"]);
-        assert_eq!(editor.script.parts()[0].ty.as_deref(), Some("Float -> Float"), "studied for its types");
-        assert!(folder.join(".mira").join("types").join("script_shapes").join("src").join("Main.mw").exists());
-        // Saved with one more: read again.
-        std::fs::write(&file, "fun area (r : Float) : Float = r * r
-
-fun twice (x : Float) : Float = x + x
-
-fun main () : Float = twice (area 2.0)
-").unwrap();
+        assert_eq!(editor.script.parts()[0].signature.as_deref(), Some("area : Float -> Float"));
+        // Saved with one more, and a mistake: read again, round it.
+        std::fs::write(&file, "area : Float -> Float\narea r = r * r\n\ntwice : Float -> Float\ntwice x = x + x\n\nbroken = )\n\nmain : () -> Float\nmain () = twice (area 2.0)\n").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
-        read(&mut editor, 3);
+        read(&mut editor, 4);
+        let names: Vec<&str> = editor.script.parts().iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(names, ["area", "twice", "broken", "main"], "the equation with the mistake in it too");
+        assert_eq!(editor.script.parts()[3].uses, ["value:twice", "value:area"]);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// The box chosen in the Script panel is renamed as typed, in its script where it is
-    /// meant: the file is written, and the box keeps its place and stays chosen; a name that
-    /// can't be is said why, and nothing is written.
+    /// The panel lists the game's Idyll scripts, and shows the first.
     #[test]
-    fn a_box_in_the_script_panel_is_renamed_in_its_script() {
-        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
-        if std::process::Command::new(boot).arg("--version").output().is_err() {
-            eprintln!("skipped: no MeadowBoot here");
-            return;
-        }
-        let folder = std::env::temp_dir().join(format!("mira-script-rename-{}", std::process::id()));
+    fn the_script_panel_lists_the_games_idyll_scripts() {
+        let folder = std::env::temp_dir().join(format!("mira-script-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let mut game = mira::app::App::new();
         game.load_scripts(&folder).unwrap();
         game.native_plugins().hot_reload = false;
-        let text = "fun area (r : Float) : Float = r * r\n\nfun twice (x : Float) : Float = area x + area x\n";
-        let (file, _) = game.write_script("Shapes.mw", text).unwrap();
         let mut editor = Editor::new(game);
-        editor.script_read.shown = Some(file.clone());
-        let settle = |editor: &mut Editor, done: &dyn Fn(&Editor) -> bool| {
-            let began = std::time::Instant::now();
-            while !done(editor) {
-                assert!(began.elapsed() < std::time::Duration::from_secs(120), "never: {:?}", editor.script_rename.said);
-                editor.game.update();
-                editor.keep_script_read();
-                editor.keep_script_renames();
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        };
-        settle(&mut editor, &|editor| editor.script.parts().len() == 2 && editor.script_read.reading.is_none());
-        // Chosen, and put somewhere.
-        let point = mira_ui::armature::Point::new(100.0, 100.0);
-        editor.update(Message::Script(mira_ui::script_graph::Message::Pointer(point)));
-        editor.update(Message::Script(mira_ui::script_graph::Message::Hold(mira_ui::script_graph::HeldAt::Part { id: "value:area".into(), grip: mira_ui::armature::Point::new(1.0, 1.0) })));
-        editor.update(Message::Script(mira_ui::script_graph::Message::Pointer(point)));
-        editor.update(Message::Script(mira_ui::script_graph::Message::Release));
-        assert_eq!(editor.script.chosen().map(|part| part.id.as_str()), Some("value:area"));
-        editor.update(Message::ScriptNewName("square".into()));
-        editor.update(Message::RenameInScript);
-        settle(&mut editor, &|editor| editor.script_rename.said.as_deref().is_some_and(|said| said.starts_with("renamed")));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("area", "square"));
-        settle(&mut editor, &|editor| editor.script.parts().iter().any(|part| part.name == "square") && editor.script_read.reading.is_none());
-        assert_eq!(editor.script.chosen().map(|part| part.id.as_str()), Some("value:square"), "still chosen");
-        assert!(editor.script_rename.name.is_empty());
-        // `twice`'s parameter `x` would take it over: said why, and nothing written.
-        editor.update(Message::ScriptNewName("x".into()));
-        editor.update(Message::RenameInScript);
-        settle(&mut editor, &|editor| editor.script_rename.said.as_deref().is_some_and(|said| said.contains("not renamed")));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("area", "square"));
+        assert!(editor.idyll_scripts().is_empty());
+        let (file, _) = editor.game.write_script("Lights.idl", "main : () -> ()\nmain () = ()\n").unwrap();
+        assert_eq!(editor.idyll_scripts(), [file]);
         let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    /// The study of a script's types has its own while, from when its outline came: a
-    /// reading near the end of its minute is not given up before its types can come.
-    #[test]
-    fn a_scripts_types_are_waited_for_from_when_its_outline_came() {
-        let file = std::env::temp_dir().join(format!("mira-script-late-{}", std::process::id())).join("Late.mw");
-        let mut editor = Editor::new(mira::app::App::new());
-        editor.script_read.shown = Some(file.clone());
-        // Read as it is (not there), so no other reading is begun.
-        editor.script_read.read = Some(None);
-        let (tell, heard) = std::sync::mpsc::channel();
-        editor.script_read.reading = Some((heard, std::time::Instant::now() + std::time::Duration::from_millis(50)));
-        tell.send((file.clone(), Ok((Vec::new(), None)), false)).unwrap();
-        assert!(editor.keep_script_read());
-        let (_, until) = editor.script_read.reading.as_ref().expect("still studying its types");
-        assert!(*until > std::time::Instant::now() + panels::LONGEST_STUDY - std::time::Duration::from_secs(5));
-        // Past where the outline's minute would have ended, the types still come.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(!editor.keep_script_read());
-        assert!(editor.script_read.reading.is_some(), "given up");
-        tell.send((file, Ok((Vec::new(), Some("typed".into()))), true)).unwrap();
-        assert!(editor.keep_script_read());
-        assert!(editor.script_read.reading.is_none());
     }
 
     /// A script that isn't there (deleted, renamed) is told of once, and not read again and
@@ -3383,7 +3297,7 @@ fun main () : Float = twice (area 2.0)
     fn a_script_not_there_is_not_read_every_frame() {
         let folder = std::env::temp_dir().join(format!("mira-script-gone-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("Gone.mw");
+        let file = folder.join("Gone.idl");
         let _ = std::fs::remove_file(&file);
         let mut editor = Editor::new(mira::app::App::new());
         editor.script_read.shown = Some(file.clone());

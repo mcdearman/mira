@@ -1,0 +1,2727 @@
+-- Nine Greens: mini golf for one to four players taking turns at one screen, on four
+-- courses of nine holes each (a meadow, dunes, a lagoon, and cliffs, whose levels a ball
+-- drops off and bounces down) of banks, bumpers, sand, water, wind and turning bars.
+-- Nothing but putting: no power-ups. The lowest total wins.
+--
+-- > cargo run --bin mira-play -- examples/nine_greens
+--
+-- Press 1 to 4, or click a number, for how many play, and then 1 to 4 for the course. On
+-- your turn, hold the left mouse button on your ball and drag back, away from where it is
+-- to go: the arrow shows the way, longer and redder the harder. Let go to putt, or let go where you began to take it back. Held anywhere
+-- else and dragged, the view turns about the hole and tilts; so does a drag with the right
+-- button, anywhere. The aim sways while it is held, more the harder the putt: let go when
+-- it is on line. Or turn with A and D (or the arrows), tilt with W and S, hold Space, and
+-- let go when the dots are long enough. On a phone, a finger does what the mouse does. A
+-- ball in the water goes back to where it was hit from, a stroke added; seven strokes is the
+-- most a hole takes.
+--
+-- Everything seen and heard is made here, from code: the holes from boxes and cylinders,
+-- the letters pixel by pixel, the sounds sample by sample.
+
+use Mira as M
+use Mira (Vec3, Quat, Color, Vertex, Stage, Term)
+use Mira.Vec3.*
+use Mira.Quat.*
+use Mira.Vertex.*
+use Std.Bool (not)
+use Std.Num.Float as F
+use Std.Num.Int as I
+use Std.Collections.Array as A
+use Std.String as S
+use Std.Char as C
+
+-- ---------------------------------------------------------------------------------------
+-- Sizes, in metres and seconds
+
+game : String = "NineGreens"
+holes : Int = 9
+ballR : Float = 0.1
+cupR : Float = 0.17
+wallT : Float = 0.16
+wallH : Float = 0.24
+-- The water's top, a little below the green's.
+waterY : Float = 0.0 - 0.1
+-- The grass round about, this far below the green.
+groundY : Float = 0.0 - 0.9
+-- How fast a rolling ball slows, on the green and in sand, in metres a second each second.
+greenDrag : Float = 1.1
+sandDrag : Float = 4.2
+-- How much of its speed into a wall a ball keeps coming off it; and a bumper (a round
+-- post) sends it back as fast as it came, and kicks it this much harder besides.
+bounce : Float = 0.88
+bumperSpring : Float = 1.0
+bumperKick : Float = 3.5
+-- The softest and hardest putts, and how far back a drag is for the hardest: across the
+-- screen, in half its height, so that a thumb on a phone reaches it before the edge.
+slowest : Float = 0.3
+fastest : Float = 7.0
+fullPull : Float = 0.5
+-- How near the ball, on the screen and in half its height, a press takes hold of it; and
+-- how far the view turns for a drag across half the screen's height.
+grabReach : Float = 0.2
+turnRate : Float = 0.8
+-- How far the view tilts for a drag up or down half the screen's height, and how far it
+-- may: from nearly level to nearly straight down.
+tiltRate : Float = 0.7
+lowest : Float = 0.3
+highest : Float = 1.4
+-- The aim sways while a putt is held, more the harder it is: so far either way at the
+-- softest and the hardest, and so fast.
+swaySoft : Float = 0.025
+swayHard : Float = 0.135
+swaySpeed : Float = 2.6
+-- A ball over the cup slower than this drops.
+dropSpeed : Float = 2.6
+mostStrokes : Int = 7
+-- The camera: its field of view, and how far down it looks while a hole is played.
+fov : Float = 0.9
+pitch : Float = 0.8
+-- Words and panels on the screen hang this far in front of the camera; half the screen's
+-- height there is hudDepth × tan (fov / 2).
+hudDepth : Float = 0.5
+hudScale : Float = 0.24153
+-- tan (fov / 2): the half height of the screen a metre in front of the camera.
+spread : Float = 0.48306
+dots : Int = 0
+
+-- What the systems are kept, by place.
+transformAt : Int = 0
+ballAt : Int = 1
+courseAt : Int = 2
+dotAt : Int = 3
+eyeAt : Int = 4
+textAt : Int = 5
+intsAt : Int = 6
+floatsAt : Int = 7
+glyphsAt : Int = 8
+unshadowedAt : Int = 9
+
+-- The game's whole numbers, by place...
+phaseI : Int = 0
+holeI : Int = 1
+playersI : Int = 2
+turnI : Int = 3
+messageI : Int = 4
+shownI : Int = 5
+roundsI : Int = 6
+aimingI : Int = 7
+bestI : Int = 8
+builtI : Int = 9
+chargingI : Int = 10
+dotsForI : Int = 11
+newBestI : Int = 12
+-- What became of the last ball to stop: 0 nothing, 1 in the cup, 2 in the water, 3 off the
+-- course; shown going there while play waits.
+dropKindI : Int = 13
+-- The course played, the best round alone on each, and the shade the arrow was last given.
+courseI : Int = 14
+bestsI : Int = 15
+arrowShadeI : Int = 19
+-- ...each player's strokes on this hole, and whether they are in...
+strokesI : Int = 20
+inI : Int = 24
+-- ...each player's score on each hole, nine a player...
+scoresI : Int = 40
+-- ...and what was made at the start.
+cubeI : Int = 80
+sphereI : Int = 81
+planeI : Int = 82
+cylinderI : Int = 83
+discI : Int = 84
+ringI : Int = 85
+chevronI : Int = 86
+stripesI : Int = 87
+puttI : Int = 90
+clackI : Int = 91
+plopI : Int = 92
+splashI : Int = 93
+cheerI : Int = 94
+bumpI : Int = 95
+cupI : Int = 88
+arrowI : Int = 89
+
+-- The fractional ones: the clocks, the aim, the camera...
+timerF : Int = 0
+nowF : Int = 1
+angleF : Int = 2
+powerF : Int = 3
+chargeF : Int = 4
+sayF : Int = 5
+rollF : Int = 6
+pressXF : Int = 7
+pressZF : Int = 8
+eyeXF : Int = 9
+lookXF : Int = 12
+-- Which way round the hole the camera looks from, how far it has turned since it was last
+-- moved, and where on the screen a drag was last, or began.
+yawF : Int = 15
+turnF : Int = 16
+lastSXF : Int = 17
+pressSXF : Int = 18
+pressSYF : Int = 19
+-- ...and each player's ball: where it is, how fast it goes, and where it was last hit from.
+ballsF : Int = 20
+-- When each bumper was last hit.
+bumpedF : Int = 52
+-- How far the view has tilted since it was last moved, where a drag was up the screen, when
+-- and where the last ball went in, and how far down the camera looks.
+tiltF : Int = 58
+lastSYF : Int = 59
+dropF : Int = 60
+dropXF : Int = 61
+dropZF : Int = 62
+pitchF : Int = 63
+
+-- The phases.
+title : Int = 0
+aiming : Int = 1
+rolling : Int = 2
+pause : Int = 3
+card : Int = 4
+final : Int = 5
+choose : Int = 6
+
+-- ---------------------------------------------------------------------------------------
+-- The holes. x is across and z along, the tee toward +z; a rectangle is (x0, z0, x1, z1).
+
+-- ---------------------------------------------------------------------------------------
+-- The courses: nine holes each. A hole of all of them is numbered course × 9 + hole.
+
+courses : Int = 4
+
+courseName : Int -> String
+courseName c =
+  case c of
+    1 -> "DUNES"
+    2 -> "LAGOON"
+    3 -> "CLIFFS"
+    _ -> "MEADOW"
+
+holeName : Int -> String
+holeName g =
+  case g / holes of
+    1 -> dunesHoleName (g % holes)
+    2 -> lagoonHoleName (g % holes)
+    3 -> cliffsHoleName (g % holes)
+    _ -> meadowHoleName g
+
+par : Int -> Int
+par g =
+  case g / holes of
+    1 -> dunesPar (g % holes)
+    2 -> lagoonPar (g % holes)
+    3 -> cliffsPar (g % holes)
+    _ -> meadowPar g
+
+tee : Int -> (Float, Float)
+tee g =
+  case g / holes of
+    1 -> dunesTee (g % holes)
+    2 -> lagoonTee (g % holes)
+    3 -> cliffsTee (g % holes)
+    _ -> meadowTee g
+
+cup : Int -> (Float, Float)
+cup g =
+  case g / holes of
+    1 -> dunesCup (g % holes)
+    2 -> lagoonCup (g % holes)
+    3 -> cliffsCup (g % holes)
+    _ -> meadowCup g
+
+floors : Int -> Array (Float, Float, Float, Float)
+floors g =
+  case g / holes of
+    1 -> dunesFloors (g % holes)
+    2 -> lagoonFloors (g % holes)
+    3 -> cliffsFloors (g % holes)
+    _ -> meadowFloors g
+
+outline : Int -> Array (Float, Float)
+outline g =
+  case g / holes of
+    1 -> dunesOutline (g % holes)
+    2 -> lagoonOutline (g % holes)
+    3 -> cliffsOutline (g % holes)
+    _ -> meadowOutline g
+
+inner : Int -> Array (Float, Float, Float, Float)
+inner g =
+  case g / holes of
+    1 -> dunesInner (g % holes)
+    2 -> lagoonInner (g % holes)
+    3 -> cliffsInner (g % holes)
+    _ -> meadowInner g
+
+posts : Int -> Array (Float, Float, Float)
+posts g =
+  case g / holes of
+    1 -> dunesPosts (g % holes)
+    2 -> lagoonPosts (g % holes)
+    3 -> cliffsPosts (g % holes)
+    _ -> meadowPosts g
+
+sand : Int -> Array (Float, Float, Float, Float)
+sand g =
+  case g / holes of
+    1 -> dunesSand (g % holes)
+    2 -> lagoonSand (g % holes)
+    3 -> cliffsSand (g % holes)
+    _ -> meadowSand g
+
+water : Int -> Array (Float, Float, Float, Float)
+water g =
+  case g / holes of
+    1 -> dunesWater (g % holes)
+    2 -> lagoonWater (g % holes)
+    3 -> cliffsWater (g % holes)
+    _ -> meadowWater g
+
+slopes : Int -> Array (Float, Float, Float, Float, Float, Float)
+slopes g =
+  case g / holes of
+    1 -> dunesSlopes (g % holes)
+    2 -> lagoonSlopes (g % holes)
+    3 -> cliffsSlopes (g % holes)
+    _ -> meadowSlopes g
+
+spinners : Int -> Array (Float, Float, Float, Float)
+spinners g =
+  case g / holes of
+    1 -> dunesSpinners (g % holes)
+    2 -> lagoonSpinners (g % holes)
+    3 -> cliffsSpinners (g % holes)
+    _ -> meadowSpinners g
+
+via : Int -> (Float, Float) -> (Float, Float)
+via g at =
+  case g / holes of
+    1 -> dunesVia (g % holes) at
+    2 -> lagoonVia (g % holes) at
+    3 -> cliffsVia (g % holes) at
+    _ -> meadowVia g at
+
+-- Ground raised above the green: (x0, z0, x1, z1, how high). Only the cliffs have any.
+tiers : Int -> Array (Float, Float, Float, Float, Float)
+tiers g =
+  case g / holes of
+    3 -> cliffsTiers (g % holes)
+    _ -> #[;]
+
+-- How high the ground is at a place: the highest tier there, or the green's nought.
+groundAt : Int -> Float -> Float -> Float
+groundAt g x z =
+  A.foldl (\most (t : (Float, Float, Float, Float, Float)) -> case t of
+      (x0, z0, x1, z1, top) -> if x >= x0 and x <= x1 and z >= z0 and z <= z1 then fmax most top else most) 0.0 (tiers g)
+
+tierRect : (Float, Float, Float, Float, Float) -> (Float, Float, Float, Float)
+tierRect (x0, z0, x1, z1, top) = (x0, z0, x1, z1)
+
+-- How each course looks round about: the ground, the banks, the green, and what grows.
+groundOf : Int -> ((Float, Float, Float), Float)
+groundOf c =
+  case c of
+    1 -> ((0.74, 0.56, 0.32), 0.95)
+    2 -> ((0.03, 0.24, 0.46), 0.08)
+    3 -> ((0.16, 0.22, 0.13), 0.95)
+    _ -> ((0.05, 0.17, 0.05), 0.95)
+
+bankOf : Int -> (Float, Float, Float)
+bankOf c =
+  case c of
+    1 -> (0.62, 0.4, 0.22)
+    2 -> (0.86, 0.76, 0.52)
+    3 -> (0.46, 0.45, 0.43)
+    _ -> (0.36, 0.23, 0.13)
+
+greenOf : Int -> (Float, Float, Float)
+greenOf c =
+  case c of
+    1 -> (0.16, 0.48, 0.16)
+    2 -> (0.07, 0.5, 0.22)
+    3 -> (0.1, 0.45, 0.2)
+    _ -> (0.1, 0.46, 0.13)
+
+-- The meadow's holes.
+
+
+meadowHoleName : Int -> String
+meadowHoleName h =
+  case h of
+    0 -> "STRAIGHT START"
+    1 -> "DOGLEG"
+    2 -> "PINBALL"
+    3 -> "BUNKER"
+    4 -> "THE BRIDGE"
+    5 -> "TILT"
+    6 -> "TURNSTILE"
+    7 -> "ZIGZAG"
+    _ -> "THE KEEP"
+
+meadowPar : Int -> Int
+meadowPar h =
+  case h of
+    0 -> 2
+    1 -> 3
+    2 -> 2
+    3 -> 3
+    4 -> 2
+    5 -> 3
+    6 -> 3
+    7 -> 3
+    _ -> 4
+
+meadowTee : Int -> (Float, Float)
+meadowTee h =
+  case h of
+    0 -> (0.0, 4.8)
+    1 -> (0.0, 5.8)
+    7 -> (2.0, 6.6)
+    8 -> (0.0, 6.8)
+    _ -> (0.0, 5.8)
+
+meadowCup : Int -> (Float, Float)
+meadowCup h =
+  case h of
+    0 -> (0.0, 0.0 - 4.4)
+    1 -> (6.6, 0.0 - 2.5)
+    2 -> (0.0, 0.0 - 5.6)
+    3 -> (0.0 - 0.8, 0.0 - 5.8)
+    4 -> (0.6, 0.0 - 5.2)
+    5 -> (0.0 - 1.2, 0.0 - 5.6)
+    6 -> (0.0, 0.0 - 5.0)
+    7 -> (1.8, 0.0 - 6.2)
+    _ -> (0.0, 0.0 - 6.1)
+
+-- The green underfoot.
+meadowFloors : Int -> Array (Float, Float, Float, Float)
+meadowFloors h =
+  case h of
+    0 -> #[(0.0 - 1.5, 0.0 - 6.0, 1.5, 6.0);]
+    1 -> #[(0.0 - 1.5, 0.0 - 4.0, 1.5, 7.0); (1.5, 0.0 - 4.0, 8.0, 0.0 - 1.0)]
+    4 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    7 -> #[(0.0 - 3.0, 0.0 - 8.0, 3.0, 8.0);]
+    8 -> #[(0.0 - 2.5, 0.0 - 8.0, 2.5, 8.0);]
+    _ -> #[(0.0 - 2.0, 0.0 - 7.0, 2.0, 7.0);]
+
+-- The walls round the edge, corner to corner.
+meadowOutline : Int -> Array (Float, Float)
+meadowOutline h =
+  case h of
+    0 -> box (0.0 - 1.5) (0.0 - 6.0) 1.5 6.0
+    1 -> #[(0.0 - 1.5, 7.0); (1.5, 7.0); (1.5, 0.0 - 1.0); (8.0, 0.0 - 1.0); (8.0, 0.0 - 4.0); (0.0 - 1.5, 0.0 - 4.0)]
+    4 -> box (0.0 - 2.5) (0.0 - 7.0) 2.5 7.0
+    7 -> box (0.0 - 3.0) (0.0 - 8.0) 3.0 8.0
+    8 -> box (0.0 - 2.5) (0.0 - 8.0) 2.5 8.0
+    _ -> box (0.0 - 2.0) (0.0 - 7.0) 2.0 7.0
+
+box : Float -> Float -> Float -> Float -> Array (Float, Float)
+box x0 z0 x1 z1 = #[(x0, z1); (x1, z1); (x1, z0); (x0, z0)]
+
+-- Walls within, end to end.
+meadowInner : Int -> Array (Float, Float, Float, Float)
+meadowInner h =
+  case h of
+    1 -> #[(0.0 - 1.5, 0.0 - 2.9, 0.0 - 0.4, 0.0 - 4.0);]
+    6 -> #[(0.0 - 2.0, 0.0 - 1.0, 0.0 - 0.7, 0.0 - 1.0); (0.7, 0.0 - 1.0, 2.0, 0.0 - 1.0)]
+    7 -> #[(0.0 - 3.0, 3.0, 1.6, 3.0); (0.0 - 1.6, 0.0 - 2.5, 3.0, 0.0 - 2.5)]
+    8 -> #[(0.0 - 1.1, 0.0 - 5.2, 1.1, 0.0 - 5.2); (0.0 - 1.1, 0.0 - 5.2, 0.0 - 1.1, 0.0 - 6.7); (1.1, 0.0 - 5.2, 1.1, 0.0 - 6.7)]
+    _ -> #[;]
+
+walls : Int -> Array (Float, Float, Float, Float)
+walls h = A.append (ring (outline h)) (inner h)
+
+-- Each corner to the next, and the last back to the first.
+ring : Array (Float, Float) -> Array (Float, Float, Float, Float)
+ring points =
+  let n = A.length points in
+  A.map (\i ->
+      case (A.getOr (0.0, 0.0) points i, A.getOr (0.0, 0.0) points ((i + 1) % n)) of
+        ((ax, az), (bx, bz)) -> (ax, az, bx, bz))
+    (A.range 0 n)
+
+-- Round posts: where, and how wide.
+meadowPosts : Int -> Array (Float, Float, Float)
+meadowPosts h =
+  case h of
+    2 -> #[(0.0, 2.2, 0.3); (0.0 - 1.0, 0.0, 0.25); (1.0, 0.0, 0.25); (0.0, 0.0 - 2.2, 0.3); (0.0 - 1.3, 0.0 - 4.0, 0.22); (1.3, 0.0 - 4.0, 0.22)]
+    7 -> #[(0.0, 0.3, 0.3);]
+    8 -> #[(0.0 - 1.6, 2.0, 0.25); (1.6, 2.0, 0.25)]
+    _ -> #[;]
+
+meadowSand : Int -> Array (Float, Float, Float, Float)
+meadowSand h =
+  case h of
+    3 -> #[(0.0 - 2.0, 0.0 - 1.4, 0.9, 0.6); (0.0 - 0.9, 0.0 - 4.4, 2.0, 0.0 - 3.2)]
+    _ -> #[;]
+
+meadowWater : Int -> Array (Float, Float, Float, Float)
+meadowWater h =
+  case h of
+    4 -> #[(0.0 - 2.5, 0.0 - 1.0, 0.0 - 0.45, 1.0); (0.45, 0.0 - 1.0, 2.5, 1.0)]
+    _ -> #[;]
+
+-- Ground that tilts: where, and the pull along it.
+meadowSlopes : Int -> Array (Float, Float, Float, Float, Float, Float)
+meadowSlopes h =
+  case h of
+    5 -> #[(0.0 - 2.0, 0.0 - 3.5, 2.0, 3.5, 0.85, 0.0);]
+    _ -> #[;]
+
+-- Bars that turn about their middle: where, how long each way, and how fast.
+meadowSpinners : Int -> Array (Float, Float, Float, Float)
+meadowSpinners h =
+  case h of
+    6 -> #[(0.0, 0.0 - 1.0, 0.6, 1.4);]
+    8 -> #[(0.0, 0.0 - 1.5, 1.4, 1.1);]
+    _ -> #[;]
+
+-- The dunes' holes.
+
+dunesHoleName : Int -> String
+dunesHoleName h =
+  case h of
+    0 -> "DUNE RUN"
+    1 -> "SIDEWINDER"
+    2 -> "CACTUS PATCH"
+    3 -> "OASIS"
+    4 -> "THE CANYON"
+    5 -> "TWIN TWISTERS"
+    6 -> "DUST BOWL"
+    7 -> "SWITCHBACK"
+    _ -> "MESA"
+
+dunesPar : Int -> Int
+dunesPar h =
+  case h of
+    0 -> 2
+    1 -> 3
+    2 -> 3
+    3 -> 3
+    4 -> 4
+    5 -> 3
+    6 -> 2
+    7 -> 4
+    _ -> 4
+
+dunesTee : Int -> (Float, Float)
+dunesTee h =
+  case h of
+    0 -> (0.0, 5.8)
+    1 -> (0.0, 5.8)
+    2 -> (0.0, 5.8)
+    3 -> (0.0, 5.8)
+    4 -> (0.0, 6.0)
+    5 -> (0.0, 5.8)
+    6 -> (0.0, 4.0)
+    7 -> (0.0 - 1.5, 5.0)
+    _ -> (0.0, 6.8)
+
+dunesCup : Int -> (Float, Float)
+dunesCup h =
+  case h of
+    0 -> (0.0, 0.0 - 5.6)
+    1 -> (1.2, 0.0 - 5.8)
+    2 -> (0.0, 0.0 - 5.8)
+    3 -> (0.0, 0.0 - 5.6)
+    4 -> (5.0, 0.0 - 5.8)
+    5 -> (0.0, 0.0 - 5.6)
+    6 -> (0.0, 0.0 - 3.0)
+    7 -> (1.5, 4.6)
+    _ -> (0.0, 0.0 - 5.5)
+
+dunesFloors : Int -> Array (Float, Float, Float, Float)
+dunesFloors h =
+  case h of
+    0 -> #[(0.0 - 1.5, 0.0 - 7.0, 1.5, 7.0);]
+    1 -> #[(0.0 - 2.0, 0.0 - 7.0, 2.0, 7.0);]
+    2 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    3 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    4 -> #[(0.0 - 1.5, 0.0 - 1.0, 1.5, 7.0); (1.5, 0.0 - 1.0, 6.5, 2.0); (3.5, 0.0 - 7.0, 6.5, 0.0 - 1.0)]
+    5 -> #[(0.0 - 1.5, 0.0 - 7.0, 1.5, 7.0);]
+    6 -> #[(0.0 - 3.0, 0.0 - 5.0, 3.0, 5.0);]
+    7 -> #[(0.0 - 3.0, 0.0 - 6.0, 3.0, 6.0);]
+    _ -> #[(0.0 - 3.0, 0.0 - 8.0, 3.0, 8.0);]
+
+dunesOutline : Int -> Array (Float, Float)
+dunesOutline h =
+  case h of
+    0 -> #[(0.0 - 1.5, 7.0); (1.5, 7.0); (1.5, 0.0 - 7.0); (0.0 - 1.5, 0.0 - 7.0)]
+    1 -> #[(0.0 - 2.0, 7.0); (2.0, 7.0); (2.0, 0.0 - 7.0); (0.0 - 2.0, 0.0 - 7.0)]
+    2 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    3 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    4 -> #[(0.0 - 1.5, 7.0); (1.5, 7.0); (1.5, 2.0); (6.5, 2.0); (6.5, 0.0 - 7.0); (3.5, 0.0 - 7.0); (3.5, 0.0 - 1.0); (0.0 - 1.5, 0.0 - 1.0)]
+    5 -> #[(0.0 - 1.5, 7.0); (1.5, 7.0); (1.5, 0.0 - 7.0); (0.0 - 1.5, 0.0 - 7.0)]
+    6 -> #[(0.0 - 3.0, 5.0); (3.0, 5.0); (3.0, 0.0 - 5.0); (0.0 - 3.0, 0.0 - 5.0)]
+    7 -> #[(0.0 - 3.0, 6.0); (3.0, 6.0); (3.0, 0.0 - 6.0); (0.0 - 3.0, 0.0 - 6.0)]
+    _ -> #[(0.0 - 3.0, 8.0); (3.0, 8.0); (3.0, 0.0 - 8.0); (0.0 - 3.0, 0.0 - 8.0)]
+
+dunesInner : Int -> Array (Float, Float, Float, Float)
+dunesInner h =
+  case h of
+    7 -> #[(0.0, 6.0, 0.0, 0.0 - 3.0);]
+    _ -> #[;]
+
+dunesPosts : Int -> Array (Float, Float, Float)
+dunesPosts h =
+  case h of
+    2 -> #[(0.0 - 1.4, 3.0, 0.28); (1.4, 3.0, 0.28); (0.0, 1.5, 0.3); (0.0 - 1.6, 0.0, 0.25); (1.6, 0.0, 0.25); (0.0, 0.0 - 1.6, 0.3); (0.0 - 1.0, 0.0 - 3.4, 0.25); (1.0, 0.0 - 3.4, 0.25)]
+    8 -> #[(0.0 - 0.85, 0.0 - 4.6, 0.22); (0.85, 0.0 - 4.6, 0.22); (0.0 - 1.25, 0.0 - 5.6, 0.22); (1.25, 0.0 - 5.6, 0.22); (0.0, 0.0 - 6.6, 0.22)]
+    _ -> #[;]
+
+dunesSand : Int -> Array (Float, Float, Float, Float)
+dunesSand h =
+  case h of
+    0 -> #[(0.0 - 1.5, 0.0 - 1.2, 1.5, 0.4);]
+    4 -> #[(4.6, 0.0 - 4.2, 6.5, 0.0 - 3.2);]
+    6 -> #[(0.0 - 3.0, 0.0 - 1.0, 0.0 - 0.6, 0.6); (0.6, 0.0 - 1.0, 3.0, 0.6)]
+    8 -> #[(0.0 - 3.0, 2.0, 0.0 - 1.2, 4.5);]
+    _ -> #[;]
+
+dunesWater : Int -> Array (Float, Float, Float, Float)
+dunesWater h =
+  case h of
+    3 -> #[(0.0 - 1.2, 0.0 - 2.0, 1.2, 1.0);]
+    _ -> #[;]
+
+dunesSlopes : Int -> Array (Float, Float, Float, Float, Float, Float)
+dunesSlopes h =
+  case h of
+    1 -> #[(0.0 - 2.0, 0.0 - 4.0, 2.0, 4.0, 0.0 - 0.7, 0.0);]
+    7 -> #[(0.0, 0.0 - 3.0, 3.0, 6.0, 0.0, 0.4);]
+    8 -> #[(0.0 - 3.0, 0.0 - 2.0, 3.0, 3.0, 0.35, 0.0);]
+    _ -> #[;]
+
+dunesSpinners : Int -> Array (Float, Float, Float, Float)
+dunesSpinners h =
+  case h of
+    5 -> #[(0.0 - 0.6, 1.5, 0.8, 1.3); (0.6, 0.0 - 2.0, 0.8, 0.0 - 1.6)]
+    _ -> #[;]
+
+dunesVia : Int -> (Float, Float) -> (Float, Float)
+dunesVia h (x, z) =
+  case h of
+    3 -> if z > 1.2 then (1.9, 1.6) else if z > (0.0 - 2.2) then (1.9, 0.0 - 2.6) else dunesCup h
+    4 -> if z > 1.6 then (0.0, 0.5) else if x < 4.2 then (5.0, 0.5) else dunesCup h
+    7 -> if x < 0.0 and z > (0.0 - 3.6) then (0.0 - 1.5, 0.0 - 4.6) else if x < 0.0 then (1.5, 0.0 - 4.4) else dunesCup h
+    _ -> dunesCup h
+
+-- The lagoon's holes.
+
+lagoonHoleName : Int -> String
+lagoonHoleName h =
+  case h of
+    0 -> "SANDBAR"
+    1 -> "TWIN BRIDGES"
+    2 -> "WHIRLPOOL"
+    3 -> "LIGHTHOUSE"
+    4 -> "CORAL REEF"
+    5 -> "TIDE POOL"
+    6 -> "THE HARBOR"
+    7 -> "MANGROVES"
+    _ -> "TREASURE ISLAND"
+
+lagoonPar : Int -> Int
+lagoonPar h =
+  case h of
+    0 -> 2
+    1 -> 3
+    2 -> 3
+    3 -> 3
+    4 -> 3
+    5 -> 3
+    6 -> 4
+    7 -> 3
+    _ -> 4
+
+lagoonTee : Int -> (Float, Float)
+lagoonTee h =
+  case h of
+    0 -> (0.0, 5.8)
+    1 -> (0.0, 5.8)
+    2 -> (0.0, 5.8)
+    3 -> (0.0, 5.8)
+    4 -> (0.0, 5.8)
+    5 -> (0.0 - 0.8, 5.8)
+    6 -> (1.5, 5.5)
+    7 -> (0.0, 5.8)
+    _ -> (0.0, 6.8)
+
+lagoonCup : Int -> (Float, Float)
+lagoonCup h =
+  case h of
+    0 -> (0.0, 0.0 - 5.6)
+    1 -> (0.0, 0.0 - 5.4)
+    2 -> (0.0, 0.0 - 5.6)
+    3 -> (0.0 - 5.4, 0.0 - 2.5)
+    4 -> (0.0, 0.0 - 5.6)
+    5 -> (0.0 - 0.8, 0.0 - 5.8)
+    6 -> (1.5, 0.0 - 5.3)
+    7 -> (0.8, 0.0 - 5.8)
+    _ -> (0.0, 0.0 - 5.5)
+
+lagoonFloors : Int -> Array (Float, Float, Float, Float)
+lagoonFloors h =
+  case h of
+    0 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    1 -> #[(0.0 - 3.0, 0.0 - 7.0, 3.0, 7.0);]
+    2 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    3 -> #[(0.0 - 1.5, 0.0 - 4.0, 1.5, 7.0); (0.0 - 6.5, 0.0 - 4.0, 0.0 - 1.5, 0.0 - 1.0)]
+    4 -> #[(0.0 - 3.0, 0.0 - 7.0, 3.0, 7.0);]
+    5 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    6 -> #[(0.0 - 3.0, 0.0 - 7.0, 3.0, 7.0);]
+    7 -> #[(0.0 - 3.0, 0.0 - 7.0, 3.0, 7.0);]
+    _ -> #[(0.0 - 3.0, 0.0 - 8.0, 3.0, 8.0);]
+
+lagoonOutline : Int -> Array (Float, Float)
+lagoonOutline h =
+  case h of
+    0 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    1 -> #[(0.0 - 3.0, 7.0); (3.0, 7.0); (3.0, 0.0 - 7.0); (0.0 - 3.0, 0.0 - 7.0)]
+    2 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    3 -> #[(0.0 - 1.5, 7.0); (1.5, 7.0); (1.5, 0.0 - 4.0); (0.0 - 6.5, 0.0 - 4.0); (0.0 - 6.5, 0.0 - 1.0); (0.0 - 1.5, 0.0 - 1.0)]
+    4 -> #[(0.0 - 3.0, 7.0); (3.0, 7.0); (3.0, 0.0 - 7.0); (0.0 - 3.0, 0.0 - 7.0)]
+    5 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    6 -> #[(0.0 - 3.0, 7.0); (3.0, 7.0); (3.0, 0.0 - 7.0); (0.0 - 3.0, 0.0 - 7.0)]
+    7 -> #[(0.0 - 3.0, 7.0); (3.0, 7.0); (3.0, 0.0 - 7.0); (0.0 - 3.0, 0.0 - 7.0)]
+    _ -> #[(0.0 - 3.0, 8.0); (3.0, 8.0); (3.0, 0.0 - 8.0); (0.0 - 3.0, 0.0 - 8.0)]
+
+lagoonInner : Int -> Array (Float, Float, Float, Float)
+lagoonInner h =
+  case h of
+    _ -> #[;]
+
+lagoonPosts : Int -> Array (Float, Float, Float)
+lagoonPosts h =
+  case h of
+    3 -> #[(0.7, 0.0 - 3.3, 0.3);]
+    4 -> #[(0.0, 2.5, 0.3); (0.0 - 1.0, 0.5, 0.25); (1.0, 0.8, 0.25); (0.0, 0.0 - 1.5, 0.3); (0.0 - 1.2, 0.0 - 3.0, 0.25); (1.2, 0.0 - 3.2, 0.25)]
+    7 -> #[(0.0 - 1.8, 3.5, 0.2); (0.6, 3.0, 0.2); (2.0, 1.8, 0.2); (0.0 - 0.8, 1.2, 0.2); (1.2, 0.0 - 0.4, 0.2); (0.0 - 2.0, 0.0 - 0.8, 0.2); (0.0, 0.0 - 2.2, 0.2); (0.0 - 1.2, 0.0 - 3.6, 0.2); (1.9, 0.0 - 3.4, 0.2)]
+    _ -> #[;]
+
+lagoonSand : Int -> Array (Float, Float, Float, Float)
+lagoonSand h =
+  case h of
+    7 -> #[(0.0 - 3.0, 0.0 - 1.8, 0.0 - 1.0, 0.2); (0.4, 1.0, 3.0, 2.6)]
+    _ -> #[;]
+
+lagoonWater : Int -> Array (Float, Float, Float, Float)
+lagoonWater h =
+  case h of
+    0 -> #[(0.0 - 2.5, 0.0 - 4.0, 0.0 - 1.0, 4.0); (1.0, 0.0 - 4.0, 2.5, 4.0)]
+    1 -> #[(0.0 - 3.0, 0.0 - 2.0, 0.0 - 1.8, 0.0); (0.0 - 1.2, 0.0 - 2.0, 1.2, 0.0); (1.8, 0.0 - 2.0, 3.0, 0.0)]
+    2 -> #[(0.0 - 2.5, 0.0 - 2.0, 0.0 - 1.7, 2.0); (1.7, 0.0 - 2.0, 2.5, 2.0)]
+    3 -> #[(0.0 - 6.5, 0.0 - 4.0, 0.0 - 3.5, 0.0 - 3.5);]
+    4 -> #[(0.0 - 3.0, 1.0, 0.0 - 1.6, 3.0); (1.6, 0.0 - 2.0, 3.0, 0.0)]
+    5 -> #[(1.2, 0.0 - 4.0, 2.5, 3.0);]
+    6 -> #[(0.0 - 1.5, 0.0 - 3.0, 3.0, 3.0);]
+    8 -> #[(0.0 - 3.0, 0.0 - 8.0, 0.0 - 1.5, 0.0 - 2.5); (1.5, 0.0 - 8.0, 3.0, 0.0 - 2.5); (0.0 - 1.5, 0.0 - 4.0, 0.0 - 0.4, 0.0 - 2.5); (0.4, 0.0 - 4.0, 1.5, 0.0 - 2.5); (0.0 - 1.5, 0.0 - 8.0, 1.5, 0.0 - 7.0)]
+    _ -> #[;]
+
+lagoonSlopes : Int -> Array (Float, Float, Float, Float, Float, Float)
+lagoonSlopes h =
+  case h of
+    5 -> #[(0.0 - 2.5, 0.0 - 4.0, 1.2, 3.0, 0.5, 0.0);]
+    _ -> #[;]
+
+lagoonSpinners : Int -> Array (Float, Float, Float, Float)
+lagoonSpinners h =
+  case h of
+    2 -> #[(0.0, 0.0, 1.3, 1.5);]
+    8 -> #[(0.0 - 1.0, 0.0 - 1.6, 1.2, 1.4);]
+    _ -> #[;]
+
+lagoonVia : Int -> (Float, Float) -> (Float, Float)
+lagoonVia h (x, z) =
+  case h of
+    1 -> if z > 0.9 then (1.5, 1.2) else if z > (0.0 - 2.4) then (1.5, 0.0 - 2.6) else lagoonCup h
+    2 -> if z > 2.3 then (1.45, 2.6) else if z > (0.0 - 2.2) then (1.55, 0.0 - 2.4) else lagoonCup h
+    3 -> if x > (0.0 - 1.2) and z > (0.0 - 2.0) then (0.0, 0.0 - 2.4) else lagoonCup h
+    6 -> if x > (0.0 - 1.6) and z > 3.0 then (0.0 - 2.2, 3.6) else if z > (0.0 - 3.2) then (0.0 - 2.2, 0.0 - 3.6) else lagoonCup h
+    _ -> lagoonCup h
+
+-- The cliffs' holes: levels, dropped from one to the next.
+
+cliffsHoleName : Int -> String
+cliffsHoleName h =
+  case h of
+    0 -> "FIRST STEP"
+    1 -> "TWO STEPS DOWN"
+    2 -> "THE LEDGE"
+    3 -> "THE PIT"
+    4 -> "SWITCHBACK DROP"
+    5 -> "TERRACES"
+    6 -> "BUMPER DROP"
+    7 -> "STAIRCASE"
+    _ -> "THE SUMMIT"
+
+cliffsPar : Int -> Int
+cliffsPar h =
+  case h of
+    0 -> 2
+    1 -> 2
+    2 -> 3
+    3 -> 2
+    4 -> 3
+    5 -> 3
+    6 -> 3
+    7 -> 2
+    _ -> 3
+
+cliffsTee : Int -> (Float, Float)
+cliffsTee h =
+  case h of
+    0 -> (0.0, 5.8)
+    1 -> (0.0, 5.8)
+    2 -> (0.0 - 1.2, 5.8)
+    3 -> (0.0, 5.8)
+    4 -> (0.0 - 1.5, 5.0)
+    5 -> (0.0 - 2.0, 5.8)
+    6 -> (0.0, 5.8)
+    7 -> (0.0, 6.0)
+    _ -> (0.0, 6.8)
+
+cliffsCup : Int -> (Float, Float)
+cliffsCup h =
+  case h of
+    0 -> (0.0, 0.0 - 5.6)
+    1 -> (0.0, 0.0 - 5.6)
+    2 -> (1.2, 0.0 - 5.6)
+    3 -> (0.0, 0.0 - 4.3)
+    4 -> (1.5, 4.6)
+    5 -> (2.0, 0.0 - 5.6)
+    6 -> (0.0, 0.0 - 5.6)
+    7 -> (0.0, 0.0 - 6.0)
+    _ -> (0.0, 0.0 - 5.5)
+
+cliffsFloors : Int -> Array (Float, Float, Float, Float)
+cliffsFloors h =
+  case h of
+    0 -> #[(0.0 - 1.5, 0.0 - 7.0, 1.5, 7.0);]
+    1 -> #[(0.0 - 2.0, 0.0 - 7.0, 2.0, 7.0);]
+    2 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    3 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    4 -> #[(0.0 - 3.0, 0.0 - 6.0, 3.0, 6.0);]
+    5 -> #[(0.0 - 3.0, 0.0 - 7.0, 3.0, 7.0);]
+    6 -> #[(0.0 - 2.5, 0.0 - 7.0, 2.5, 7.0);]
+    7 -> #[(0.0 - 1.5, 0.0 - 7.0, 1.5, 7.0);]
+    _ -> #[(0.0 - 3.0, 0.0 - 8.0, 3.0, 8.0);]
+
+cliffsOutline : Int -> Array (Float, Float)
+cliffsOutline h =
+  case h of
+    0 -> #[(0.0 - 1.5, 7.0); (1.5, 7.0); (1.5, 0.0 - 7.0); (0.0 - 1.5, 0.0 - 7.0)]
+    1 -> #[(0.0 - 2.0, 7.0); (2.0, 7.0); (2.0, 0.0 - 7.0); (0.0 - 2.0, 0.0 - 7.0)]
+    2 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    3 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    4 -> #[(0.0 - 3.0, 6.0); (3.0, 6.0); (3.0, 0.0 - 6.0); (0.0 - 3.0, 0.0 - 6.0)]
+    5 -> #[(0.0 - 3.0, 7.0); (3.0, 7.0); (3.0, 0.0 - 7.0); (0.0 - 3.0, 0.0 - 7.0)]
+    6 -> #[(0.0 - 2.5, 7.0); (2.5, 7.0); (2.5, 0.0 - 7.0); (0.0 - 2.5, 0.0 - 7.0)]
+    7 -> #[(0.0 - 1.5, 7.0); (1.5, 7.0); (1.5, 0.0 - 7.0); (0.0 - 1.5, 0.0 - 7.0)]
+    _ -> #[(0.0 - 3.0, 8.0); (3.0, 8.0); (3.0, 0.0 - 8.0); (0.0 - 3.0, 0.0 - 8.0)]
+
+cliffsInner : Int -> Array (Float, Float, Float, Float)
+cliffsInner h =
+  case h of
+    4 -> #[(0.0, 6.0, 0.0, 0.0 - 3.0);]
+    _ -> #[;]
+
+cliffsPosts : Int -> Array (Float, Float, Float)
+cliffsPosts h =
+  case h of
+    6 -> #[(0.0 - 1.0, 0.0, 0.25); (1.0, 0.0 - 0.4, 0.25); (0.0, 0.0 - 2.0, 0.3); (0.0 - 1.3, 0.0 - 3.6, 0.25); (1.3, 0.0 - 3.8, 0.25)]
+    8 -> #[(0.0 - 0.9, 0.0 - 4.6, 0.22); (0.9, 0.0 - 4.6, 0.22); (0.0 - 1.3, 0.0 - 5.8, 0.22); (1.3, 0.0 - 5.8, 0.22)]
+    _ -> #[;]
+
+cliffsSand : Int -> Array (Float, Float, Float, Float)
+cliffsSand h =
+  case h of
+    5 -> #[(1.0, 0.0 - 2.0, 3.0, 0.0);]
+    _ -> #[;]
+
+cliffsWater : Int -> Array (Float, Float, Float, Float)
+cliffsWater h =
+  case h of
+    8 -> #[(0.0 - 3.0, 0.0 - 8.0, 0.0 - 2.0, 0.0 - 2.0); (2.0, 0.0 - 8.0, 3.0, 0.0 - 2.0)]
+    _ -> #[;]
+
+cliffsSlopes : Int -> Array (Float, Float, Float, Float, Float, Float)
+cliffsSlopes h =
+  case h of
+    _ -> #[;]
+
+cliffsSpinners : Int -> Array (Float, Float, Float, Float)
+cliffsSpinners h =
+  case h of
+    8 -> #[(1.2, 1.0, 1.0, 1.3);]
+    _ -> #[;]
+
+cliffsTiers : Int -> Array (Float, Float, Float, Float, Float)
+cliffsTiers h =
+  case h of
+    0 -> #[(0.0 - 1.5, 0.0, 1.5, 7.0, 0.5);]
+    1 -> #[(0.0 - 2.0, 2.5, 2.0, 7.0, 1.0); (0.0 - 2.0, 0.0 - 1.5, 2.0, 2.5, 0.5)]
+    2 -> #[(0.0 - 2.5, 0.0 - 7.0, 0.0, 7.0, 0.6);]
+    3 -> #[(0.0 - 2.5, 0.0 - 2.5, 2.5, 7.0, 0.5); (0.0 - 2.5, 0.0 - 7.0, 0.0 - 1.2, 0.0 - 2.5, 0.5); (1.2, 0.0 - 7.0, 2.5, 0.0 - 2.5, 0.5); (0.0 - 1.2, 0.0 - 7.0, 1.2, 0.0 - 6.0, 0.5)]
+    4 -> #[(0.0 - 3.0, 0.0 - 6.0, 0.0, 6.0, 0.8);]
+    5 -> #[(0.0 - 3.0, 0.0 - 7.0, 0.0 - 1.0, 7.0, 0.9); (0.0 - 1.0, 0.0 - 7.0, 1.0, 7.0, 0.45)]
+    6 -> #[(0.0 - 2.5, 2.0, 2.5, 7.0, 0.8);]
+    7 -> #[(0.0 - 1.5, 4.0, 1.5, 7.0, 1.2); (0.0 - 1.5, 1.0, 1.5, 4.0, 0.9); (0.0 - 1.5, 0.0 - 2.0, 1.5, 1.0, 0.6); (0.0 - 1.5, 0.0 - 5.0, 1.5, 0.0 - 2.0, 0.3)]
+    8 -> #[(0.0 - 3.0, 0.0 - 1.0, 3.0, 8.0, 0.9);]
+    _ -> #[;]
+
+cliffsVia : Int -> (Float, Float) -> (Float, Float)
+cliffsVia h (x, z) =
+  case h of
+    4 -> if x < 0.0 and z > (0.0 - 3.6) then (0.0 - 1.5, 0.0 - 4.6) else if x < 0.0 then (1.5, 0.0 - 4.4) else cliffsCup h
+    _ -> cliffsCup h
+
+hubR : Float = 0.16
+barT : Float = 0.14
+
+-- Where the game, playing itself, aims from a place: the cup, or a way round to it.
+meadowVia : Int -> (Float, Float) -> (Float, Float)
+meadowVia h (x, z) =
+  case h of
+    1 -> if z > (0.0 - 1.0) then (0.0, 0.0 - 2.6) else cup h
+    3 -> if z > 0.6 then (1.45, 0.0 - 0.6) else cup h
+    7 -> if z > 3.0 then (2.3, 2.4) else if z > (0.0 - 2.5) then (0.0 - 2.4, 0.0 - 3.1) else cup h
+    8 -> if z > (0.0 - 5.0) then (1.85, 0.0 - 7.4) else if F.abs x > 1.0 then (0.0, 0.0 - 7.4) else cup h
+    _ -> cup h
+
+-- ---------------------------------------------------------------------------------------
+-- The players
+
+name : Int -> String
+name p =
+  case p of
+    0 -> "RED"
+    1 -> "BLUE"
+    2 -> "GOLD"
+    _ -> "PINK"
+
+colourOf : Int -> (Float, Float, Float)
+colourOf p =
+  case p of
+    0 -> (0.9, 0.16, 0.14)
+    1 -> (0.16, 0.42, 1.0)
+    2 -> (1.0, 0.78, 0.12)
+    _ -> (1.0, 0.42, 0.78)
+
+-- ---------------------------------------------------------------------------------------
+-- Loading
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform" in
+    -- Kept out of the sun's shadows: the words, panels and aiming dots. Not there without
+    -- a renderer, and then not needed.
+    let unshadowed = M.lookupComponent p "mira.NotShadowCaster" in
+    -- A player's ball, by the player's number.
+    let ball = M.registerComponent p "greens.Ball" 4 4 in
+    -- A piece of the hole being played: what it is (0 still, 1 a turning bar, 2 the flag)
+    -- and what it needs to move.
+    let course = M.registerComponent p "greens.Course" 16 4 in
+    -- An aiming dot by number, the last the ring under the ball to play.
+    let dot = M.registerComponent p "greens.Dot" 4 4 in
+    let eye = M.registerComponent p "greens.Eye" 4 4 in
+    -- A letter or panel on the screen.
+    let text = M.registerComponent p "greens.Text" 4 4 in
+    let ints = M.state p "greens.ints" 512 4 in
+    let floats = M.state p "greens.floats" 256 4 in
+    let glyphs = M.state p "greens.glyphs" 256 4 in
+    let _ = M.keep p #[M.componentId transform, M.componentId ball, M.componentId course, M.componentId dot, M.componentId eye, M.componentId text, M.address ints, M.address floats, M.address glyphs, M.componentId unshadowed] in
+    let looks = #[M.setting p "taa" 0.0; M.setting p "grain" 0.0; M.setting p "vignette" 0.15; M.setting p "saturation" 1.2] in
+    let bound = #[
+        -- Held and dragged back to putt, with the mouse or a finger.
+        M.bindAction p "aim" "MouseLeft";
+        M.bindAction p "aim" "Touch";
+        -- Or turned with keys, and Space held for how hard.
+        M.bindAxis p "turn" "KeyA" "KeyD";
+        M.bindAxis p "turn" "ArrowLeft" "ArrowRight";
+        M.bindAction p "charge" "Space";
+        -- The view: dragged with the right button held, or tilted with W and S.
+        M.bindAction p "look" "MouseRight";
+        M.bindAxis p "tilt" "KeyS" "KeyW";
+        M.bindAction p "on" "Enter";
+        M.bindAction p "one" "Digit1";
+        M.bindAction p "two" "Digit2";
+        M.bindAction p "three" "Digit3";
+        M.bindAction p "four" "Digit4"
+      ]
+    in
+    let added = #[
+        M.addSystem p "setup" Stage.Startup "greens_setup" Nil;
+        M.addSystemWith p "play" Stage.Update "greens_play" #[
+            #[Term.Reads ball, Term.Writes transform],
+            #[Term.Reads course, Term.Writes transform, Term.Lacking ball],
+            #[Term.Reads dot, Term.Writes transform, Term.Lacking ball, Term.Lacking course],
+            #[Term.Reads eye, Term.Writes transform, Term.Lacking ball, Term.Lacking course, Term.Lacking dot],
+            #[Term.Reads text]
+          ]
+      ]
+    in
+    if A.all (\r -> r == 0) looks and A.all (\r -> r == 0) bound and A.all (\r -> r == 0) added then 0 else 0 - 1)
+
+-- The game's numbers.
+ints : M.System -> M.Ptr ! Process
+ints sys = M.pointer (M.kept sys intsAt)
+
+floats : M.System -> M.Ptr ! Process
+floats sys = M.pointer (M.kept sys floatsAt)
+
+geti : M.System -> Int -> Int ! Process
+geti sys i = M.readInt32At (ints sys) i
+
+seti : M.System -> Int -> Int -> () ! Process
+seti sys i n = M.writeInt32At (ints sys) i n
+
+getf : M.System -> Int -> Float ! Process
+getf sys i = M.readFloat32 (floats sys) i
+
+setf : M.System -> Int -> Float -> () ! Process
+setf sys i x = M.writeFloat32 (floats sys) i x
+
+-- What was made at the start, kept among the whole numbers by its handle.
+meshAt : M.System -> Int -> M.Mesh ! Process
+meshAt sys i = M.Mesh.Mesh (geti sys i)
+
+imageAt : M.System -> Int -> M.Image ! Process
+imageAt sys i = M.Image.Image (geti sys i)
+
+soundAt : M.System -> Int -> M.Sound ! Process
+soundAt sys i = M.Sound.Sound (geti sys i)
+
+-- A player's ball: where it is and how fast it goes; and where it was hit from.
+ballOf : M.System -> Int -> (Float, Float, Float, Float) ! Process
+ballOf sys p =
+  let b = ballsF + p * 8 in
+  (getf sys b, getf sys (b + 1), getf sys (b + 2), getf sys (b + 3))
+
+setBall : M.System -> Int -> (Float, Float, Float, Float) -> () ! Process
+setBall sys p (x, z, vx, vz) =
+  let b = ballsF + p * 8 in
+  let _ = setf sys b x in
+  let _ = setf sys (b + 1) z in
+  let _ = setf sys (b + 2) vx in
+  setf sys (b + 3) vz
+
+-- How high a ball is (its lowest point) and how fast it rises or falls.
+heightOf : M.System -> Int -> (Float, Float) ! Process
+heightOf sys p =
+  let b = ballsF + p * 8 in
+  (getf sys (b + 6), getf sys (b + 7))
+
+setHeight : M.System -> Int -> (Float, Float) -> () ! Process
+setHeight sys p (y, vy) =
+  let b = ballsF + p * 8 in
+  let _ = setf sys (b + 6) y in
+  setf sys (b + 7) vy
+
+-- How high the ball to play is.
+turnHeight : M.System -> Float ! Process
+turnHeight sys =
+  case heightOf sys (geti sys turnI) of
+    (y, vy) -> y
+
+spotOf : M.System -> Int -> (Float, Float) ! Process
+spotOf sys p =
+  case ballOf sys p of
+    (x, z, vx, vz) -> (x, z)
+
+fromOf : M.System -> Int -> (Float, Float) ! Process
+fromOf sys p =
+  let b = ballsF + p * 8 in
+  (getf sys (b + 4), getf sys (b + 5))
+
+setFrom : M.System -> Int -> (Float, Float) -> () ! Process
+setFrom sys p (x, z) =
+  let b = ballsF + p * 8 in
+  let _ = setf sys (b + 4) x in
+  setf sys (b + 5) z
+
+-- The hole played, of all the courses' holes.
+holeAt : M.System -> Int ! Process
+holeAt sys = geti sys courseI * holes + geti sys holeI
+
+scoreOf : M.System -> Int -> Int -> Int ! Process
+scoreOf sys p h = geti sys (scoresI + p * holes + h)
+
+totalOf : M.System -> Int -> Int ! Process
+totalOf sys p = A.foldl (\t h -> t + scoreOf sys p h) 0 (A.range 0 holes)
+
+-- ---------------------------------------------------------------------------------------
+-- Little sums
+
+fmin : Float -> Float -> Float
+fmin a b = if a < b then a else b
+
+fmax : Float -> Float -> Float
+fmax a b = if a > b then a else b
+
+fclamp : Float -> Float -> Float -> Float
+fclamp lo hi x = if x < lo then lo else if x > hi then hi else x
+
+-- `f x`, called through a function that may call itself, which Idyll calls rather than
+-- copies into its caller. Copied in, as Idyll copies most functions, the sines, roots and
+-- turns below were copied again for each number read from the engine, or chosen between,
+-- that they were given, until checking the game took more memory than a machine has. It
+-- never does call itself: it is always given nought.
+@terminating
+called : {a b : Type} -> (a -> b) -> a -> Int -> b
+called f x n = if n > 0 then called f x (n - 1) else f x
+
+sin : Float -> Float
+sin x = called F.sin x 0
+
+cos : Float -> Float
+cos x = called F.cos x 0
+
+sqrt : Float -> Float
+sqrt x = called F.sqrt x 0
+
+exp : Float -> Float
+exp x = called F.exp x 0
+
+atan2 : Float -> Float -> Float
+atan2 y x = called (\(p : (Float, Float)) -> case p of { (b, a) -> F.atan2 b a }) (y, x) 0
+
+-- The rotation that has something at `eye` look at `target`, upright.
+lookingAt : Vec3 -> Vec3 -> Quat
+lookingAt eye target = called (\(p : (Vec3, Vec3)) -> case p of { (e, t) -> M.lookingAt e t }) (eye, target) 0
+
+apart : (Float, Float) -> (Float, Float) -> Float
+apart (ax, az) (bx, bz) = sqrt ((ax - bx) * (ax - bx) + (az - bz) * (az - bz))
+
+inside : Array (Float, Float, Float, Float) -> Float -> Float -> Bool
+inside rects x z =
+  A.any (\(r : (Float, Float, Float, Float)) -> case r of
+      (x0, z0, x1, z1) -> x >= x0 and x <= x1 and z >= z0 and z <= z1) rects
+
+-- Each of some things worked out into several, all of them one after another.
+concatMap : {a b : Type} -> (a -> Array b ! e) -> Array a -> Array b ! e
+concatMap f xs = A.concat (A.map f xs)
+
+-- A point, a direction or a size, as the engine takes one.
+vec : (Float, Float, Float) -> Vec3
+vec (x, y, z) = Vec3 x y z
+
+-- An opaque colour, as the engine takes one.
+paint : (Float, Float, Float) -> Color
+paint (r, g, b) = M.rgb r g b
+
+-- Turning about the upright, so that a thing's +x points `angle` round from +x toward +z.
+-- A flat picture's top is its +x, so this points that too.
+yaw : Float -> Quat
+yaw angle = called (M.around (Vec3 0.0 1.0 0.0)) (0.0 - angle) 0
+
+-- A flat picture facing the camera, its top up the screen.
+facing : Quat = Quat 0.5 0.5 0.5 0.5
+
+-- ---------------------------------------------------------------------------------------
+-- The ball rolling: pure sums, a short step at a time
+
+-- One step: slowed by the ground, pulled by any tilt, off walls, the sides of higher ground,
+-- bumpers and bars, falling off what it rolls off and bouncing where it lands, and into the
+-- cup, the water or off the course. What happened: 0 nothing, 1 in the cup, 2 in the
+-- water, 3 off the course; how hard it hit anything; and which bumper it hit, if one.
+step : Int -> Float -> Float -> (Float, Float, Float, Float) -> (Float, Float) -> ((Float, Float, Float, Float), (Float, Float), Int, Float, Int)
+step h now dt (x, z, vx, vz) (y, vy) =
+  let flying = y > groundAt h x z + 0.001 or vy > 0.0 in
+  case (if flying then (0.0, 0.0) else slopeAt h x z) of
+    (sx, sz) ->
+      let ux = vx + sx * dt in
+      let uz = vz + sz * dt in
+      let speed = sqrt (ux * ux + uz * uz) in
+      let drag = if flying then 0.0 else if inside (sand h) x z then sandDrag else greenDrag in
+      let left = speed - drag * dt in
+      let k = if speed <= 0.0 or left <= 0.0 then 0.0 else left / speed in
+      let moved = (x + ux * k * dt, z + uz * k * dt, ux * k, uz * k) in
+      let still = \(px : Float) (pz : Float) -> (0.0, 0.0) in
+      let walled = offAll (moved, 0.0) (walls h) (\b w -> off b w still (ballR + wallT / 2.0) bounce 0.0) in
+      -- The sides of ground higher than the ball are walls to it.
+      let sided = offAll walled (A.filter (\(t : (Float, Float, Float, Float, Float)) -> case t of { (x0, z0, x1, z1, top) -> top > y + 0.03 }) (tiers h)) (\b t ->
+          case t of
+            (x0, z0, x1, z1, top) ->
+              offAll (b, 0.0) #[(x0, z0, x1, z0); (x1, z0, x1, z1); (x1, z1, x0, z1); (x0, z1, x0, z0)] (\bb w -> off bb w still ballR bounce 0.0)) in
+      -- Bumpers and bars only where the ball is as high as they stand.
+      let level = \(px : Float) (pz : Float) -> F.abs (y - groundAt h px pz) < 0.3 in
+      case A.foldl (\(so : (((Float, Float, Float, Float), Float), Int)) i ->
+          case (so, A.getOr (0.0, 0.0, 0.0) (posts h) i) of
+            (((b, most), found), (px, pz, r)) ->
+              if not (level px pz) then so
+              else
+                case off b (px, pz, px, pz) still (ballR + r) bumperSpring bumperKick of
+                  (nb, hit) -> ((nb, fmax hit most), if hit > 0.0 then i else found)) (sided, 0 - 1) (A.range 0 (A.length (posts h))) of
+        (posted, bumped) ->
+          case offAll posted (A.filter (\(sp : (Float, Float, Float, Float)) -> case sp of { (sx2, sz2, half, turn) -> level sx2 sz2 }) (spinners h)) (\b sp -> offSpinner b sp now) of
+            (turned@(fx, fz, fvx, fvz), hit) ->
+              -- Up and down: falling where it has left the ground, and bouncing where it lands.
+              let below = groundAt h fx fz in
+              let fall =
+                    if flying then
+                      (let v = vy - 9.8 * dt in
+                       let ny = y + v * dt in
+                       if ny > below then (ny, v, 0.0)
+                       else if v < (0.0 - 1.0) then (below, 0.0 - v * 0.45, 0.0 - v)
+                       else (below, 0.0, 0.0 - v))
+                    else if below < y - 0.001 then (y, 0.0, 0.0)
+                    else (below, 0.0, 0.0)
+              in
+              case (fall, cup h) of
+                ((y1, vy1, thud), (cx, cz)) ->
+                  let landed = if thud > 0.0 then (fx, fz, fvx * 0.9, fvz * 0.9) else turned in
+                  let knock = fmax hit (thud * 0.7) in
+                  let on = y1 <= below + 0.001 and vy1 == 0.0 in
+                  let toCup = apart (fx, fz) (cx, cz) in
+                  let fast = sqrt (fvx * fvx + fvz * fvz) in
+                  let atCup = on and toCup < cupR and F.abs (y1 - groundAt h cx cz) < 0.01 in
+                  if atCup and fast < dropSpeed then ((fx, fz, 0.0, 0.0), (y1, 0.0), 1, knock, bumped)
+                  else if inside (water h) fx fz and y1 < 0.05 then (landed, (y1, vy1), 2, knock, bumped)
+                  else if not (inside (floors h) fx fz) then (landed, (y1, vy1), 3, knock, bumped)
+                  -- Too fast to drop: over the lip, slowed and drawn a little toward the middle.
+                  else if atCup then ((fx, fz, fvx * 0.97 + (cx - fx) * 0.5, fvz * 0.97 + (cz - fz) * 0.5), (y1, vy1), 0, knock, bumped)
+                  else (landed, (y1, vy1), 0, knock, bumped)
+
+slopeAt : Int -> Float -> Float -> (Float, Float)
+slopeAt h x z =
+  case A.find (\(s : (Float, Float, Float, Float, Float, Float)) -> case s of { (x0, z0, x1, z1, ax, az) -> inside #[(x0, z0, x1, z1);] x z }) (slopes h) of
+    Just (x0, z0, x1, z1, ax, az) -> (ax, az)
+    Nothing -> (0.0, 0.0)
+
+-- The ball off a segment (a post is one of no length) that may be moving: pushed back out
+-- to `reach` of it, and bounced if it was going into it, keeping `spring` of its speed into
+-- it and kicked `kick` faster away. And how hard it went in.
+off : (Float, Float, Float, Float) -> (Float, Float, Float, Float) -> (Float -> Float -> (Float, Float)) -> Float -> Float -> Float -> ((Float, Float, Float, Float), Float)
+off ball (ax, az, bx, bz) moving reach spring kick =
+  case ball of
+    (x, z, vx, vz) ->
+      let dx = bx - ax in
+      let dz = bz - az in
+      let ll = dx * dx + dz * dz in
+      let t = if ll == 0.0 then 0.0 else fclamp 0.0 1.0 (((x - ax) * dx + (z - az) * dz) / ll) in
+      let px = ax + dx * t in
+      let pz = az + dz * t in
+      let ox = x - px in
+      let oz = z - pz in
+      let d = sqrt (ox * ox + oz * oz) in
+      if d >= reach or d == 0.0 then (ball, 0.0)
+      else
+        let nx = ox / d in
+        let nz = oz / d in
+        case moving px pz of
+          (wx, wz) ->
+            let into = (vx - wx) * nx + (vz - wz) * nz in
+            let x2 = px + nx * reach in
+            let z2 = pz + nz * reach in
+            if into >= 0.0 then ((x2, z2, vx, vz), 0.0)
+            else
+              let push = kick - (1.0 + spring) * into in
+              ((x2, z2, vx + push * nx, vz + push * nz), 0.0 - into)
+
+-- The ball off each of some pieces in turn, and the hardest it hit one.
+offAll : {a : Type} -> ((Float, Float, Float, Float), Float) -> Array a -> ((Float, Float, Float, Float) -> a -> ((Float, Float, Float, Float), Float)) -> ((Float, Float, Float, Float), Float)
+offAll start pieces hitOf =
+  A.foldl (\(so : ((Float, Float, Float, Float), Float)) piece -> case so of
+      (b, most) -> case hitOf b piece of
+        (nb, hit) -> (nb, fmax hit most)) start pieces
+
+-- A turning bar, `half` long each way from its hub, at `now`; and the hub.
+offSpinner : (Float, Float, Float, Float) -> (Float, Float, Float, Float) -> Float -> ((Float, Float, Float, Float), Float)
+offSpinner ball (sx, sz, half, speed) now =
+  let a = speed * now in
+  let ex = cos a * half in
+  let ez = sin a * half in
+  let sweep = \(px : Float) (pz : Float) -> (0.0 - speed * (pz - sz), speed * (px - sx)) in
+  case off ball (sx - ex, sz - ez, sx + ex, sz + ez) sweep (ballR + barT / 2.0) bounce 0.0 of
+    (b1, hit1) ->
+      case off b1 (sx, sz, sx, sz) (\px pz -> (0.0, 0.0)) (ballR + hubR) bounce 0.0 of
+        (b2, hit2) -> (b2, fmax hit1 hit2)
+
+-- So many steps.
+steps : Int -> Float -> Float -> Int -> (Float, Float, Float, Float) -> (Float, Float) -> Float -> Int -> ((Float, Float, Float, Float), (Float, Float), Int, Float, Int)
+steps h now dt n ball rise most bumpedSoFar =
+  if n <= 0 then (ball, rise, 0, most, bumpedSoFar)
+  else
+    case step h now dt ball rise of
+      (next, nrise, event, hit, bumped) ->
+        let harder = fmax hit most in
+        let anyBumped = if bumped >= 0 then bumped else bumpedSoFar in
+        if event != 0 then (next, nrise, event, harder, anyBumped) else steps h (now + dt) dt (n - 1) next nrise harder anyBumped
+
+-- ---------------------------------------------------------------------------------------
+-- Pictures, worked out from code
+
+generated : Int -> Int -> (Int -> Int -> (Int, Int, Int, Int)) -> List Int
+generated w h colour =
+  A.toList (concatMap (\i -> case colour (i % w) (i / w) of { (r, g, b, a) -> #[r; g; b; a] }) (A.range 0 (w * h)))
+
+drawn : Array String -> (String -> (Int, Int, Int, Int)) -> List Int
+drawn rows palette =
+  A.toList (concatMap (\row -> concatMap (\c -> case palette (C.toString c) of { (r, g, b, a) -> #[r; g; b; a] }) (stringToChars row)) rows)
+
+clear : (Int, Int, Int, Int) = (0, 0, 0, 0)
+white : (Int, Int, Int, Int) = (255, 255, 255, 255)
+
+-- How far a pixel's middle is from the middle of a picture `size` across.
+fromMiddle : Int -> Int -> Int -> Float
+fromMiddle size x y =
+  let c = toFloat size / 2.0 in
+  let dx = toFloat x + 0.5 - c in
+  let dy = toFloat y + 0.5 - c in
+  sqrt (dx * dx + dy * dy)
+
+-- The cup seen from above, and the ring under the ball to play.
+discColour : Int -> Int -> (Int, Int, Int, Int)
+discColour x y = if fromMiddle 32 x y < 15.5 then white else clear
+
+ringColour : Int -> Int -> (Int, Int, Int, Int)
+ringColour x y = let d = fromMiddle 32 x y in if d < 15.5 and d > 11.5 then white else clear
+
+-- The cup as the camera sees into it, the camera toward the bottom of the picture: the
+-- white lining of its far side, its dark bottom, and a bright lip round its rim.
+cupColour : Int -> Int -> (Int, Int, Int, Int)
+cupColour x y =
+  let rim = fromMiddle 64 x y in
+  let dx = toFloat x + 0.5 - 32.0 in
+  let dy = toFloat y + 0.5 - 50.0 in
+  let toBottom = sqrt (dx * dx + dy * dy) in
+  if rim >= 31.0 then clear
+  else if rim >= 29.0 then (250, 250, 244, 255)
+  else if toBottom < 31.0 then (8, 10, 9, 255)
+  else
+    -- Down the lining: lit at the lip, darker deeper.
+    let deep = fclamp 0.0 1.0 ((31.0 - (toBottom - 31.0)) / 31.0) in
+    let v = floor (235.0 - 150.0 * deep * deep) in
+    (v, v, v - 8, 255)
+
+-- The head of the arrow aimed: a wedge, its point at the top.
+arrowColour : Int -> Int -> (Int, Int, Int, Int)
+arrowColour x y =
+  let half = (toFloat y + 0.5) * 0.5 in
+  if y >= 2 and y < 30 and F.abs (toFloat x + 0.5 - 16.0) < half then white else clear
+
+-- An arrow head, its point at the top, to show which way the ground falls.
+chevronColour : Int -> Int -> (Int, Int, Int, Int)
+chevronColour x y =
+  let d = F.abs (toFloat x + 0.5 - 8.0) in
+  let rise = toFloat y - 2.0 - d in
+  if d < 7.0 and rise >= 0.0 and rise < 3.5 then white else clear
+
+-- The letters, five pixels by seven.
+letterRows : String -> Array String
+letterRows c =
+  case c of
+    "A" -> #[".www."; "w...w"; "w...w"; "wwwww"; "w...w"; "w...w"; "w...w"]
+    "B" -> #["wwww."; "w...w"; "w...w"; "wwww."; "w...w"; "w...w"; "wwww."]
+    "C" -> #[".www."; "w...w"; "w...."; "w...."; "w...."; "w...w"; ".www."]
+    "D" -> #["wwww."; "w...w"; "w...w"; "w...w"; "w...w"; "w...w"; "wwww."]
+    "E" -> #["wwwww"; "w...."; "w...."; "wwww."; "w...."; "w...."; "wwwww"]
+    "F" -> #["wwwww"; "w...."; "w...."; "wwww."; "w...."; "w...."; "w...."]
+    "G" -> #[".www."; "w...w"; "w...."; "w.www"; "w...w"; "w...w"; ".wwww"]
+    "H" -> #["w...w"; "w...w"; "w...w"; "wwwww"; "w...w"; "w...w"; "w...w"]
+    "I" -> #[".www."; "..w.."; "..w.."; "..w.."; "..w.."; "..w.."; ".www."]
+    "J" -> #["..www"; "...w."; "...w."; "...w."; "...w."; "w..w."; ".ww.."]
+    "K" -> #["w...w"; "w..w."; "w.w.."; "ww..."; "w.w.."; "w..w."; "w...w"]
+    "L" -> #["w...."; "w...."; "w...."; "w...."; "w...."; "w...."; "wwwww"]
+    "M" -> #["w...w"; "ww.ww"; "w.w.w"; "w.w.w"; "w...w"; "w...w"; "w...w"]
+    "N" -> #["w...w"; "w...w"; "ww..w"; "w.w.w"; "w..ww"; "w...w"; "w...w"]
+    "O" -> #[".www."; "w...w"; "w...w"; "w...w"; "w...w"; "w...w"; ".www."]
+    "P" -> #["wwww."; "w...w"; "w...w"; "wwww."; "w...."; "w...."; "w...."]
+    "Q" -> #[".www."; "w...w"; "w...w"; "w...w"; "w.w.w"; "w..w."; ".ww.w"]
+    "R" -> #["wwww."; "w...w"; "w...w"; "wwww."; "w.w.."; "w..w."; "w...w"]
+    "S" -> #[".wwww"; "w...."; "w...."; ".www."; "....w"; "....w"; "wwww."]
+    "T" -> #["wwwww"; "..w.."; "..w.."; "..w.."; "..w.."; "..w.."; "..w.."]
+    "U" -> #["w...w"; "w...w"; "w...w"; "w...w"; "w...w"; "w...w"; ".www."]
+    "V" -> #["w...w"; "w...w"; "w...w"; "w...w"; "w...w"; ".w.w."; "..w.."]
+    "W" -> #["w...w"; "w...w"; "w...w"; "w.w.w"; "w.w.w"; "w.w.w"; ".w.w."]
+    "X" -> #["w...w"; "w...w"; ".w.w."; "..w.."; ".w.w."; "w...w"; "w...w"]
+    "Y" -> #["w...w"; "w...w"; ".w.w."; "..w.."; "..w.."; "..w.."; "..w.."]
+    "Z" -> #["wwwww"; "....w"; "...w."; "..w.."; ".w..."; "w...."; "wwwww"]
+    "0" -> #[".www."; "w...w"; "w..ww"; "w.w.w"; "ww..w"; "w...w"; ".www."]
+    "1" -> #["..w.."; ".ww.."; "..w.."; "..w.."; "..w.."; "..w.."; ".www."]
+    "2" -> #[".www."; "w...w"; "....w"; "...w."; "..w.."; ".w..."; "wwwww"]
+    "3" -> #["wwwww"; "...w."; "..w.."; "...w."; "....w"; "w...w"; ".www."]
+    "4" -> #["...w."; "..ww."; ".w.w."; "w..w."; "wwwww"; "...w."; "...w."]
+    "5" -> #["wwwww"; "w...."; "wwww."; "....w"; "....w"; "w...w"; ".www."]
+    "6" -> #["..ww."; ".w..."; "w...."; "wwww."; "w...w"; "w...w"; ".www."]
+    "7" -> #["wwwww"; "....w"; "...w."; "..w.."; ".w..."; ".w..."; ".w..."]
+    "8" -> #[".www."; "w...w"; "w...w"; ".www."; "w...w"; "w...w"; ".www."]
+    "9" -> #[".www."; "w...w"; "w...w"; ".wwww"; "....w"; "...w."; ".ww.."]
+    "-" -> #["....."; "....."; "....."; ".www."; "....."; "....."; "....."]
+    "+" -> #["....."; "..w.."; "..w.."; "wwwww"; "..w.."; "..w.."; "....."]
+    "!" -> #["..w.."; "..w.."; "..w.."; "..w.."; "..w.."; "....."; "..w.."]
+    "?" -> #[".www."; "w...w"; "....w"; "...w."; "..w.."; "....."; "..w.."]
+    ":" -> #["....."; ".ww.."; ".ww.."; "....."; ".ww.."; ".ww.."; "....."]
+    "." -> #["....."; "....."; "....."; "....."; "....."; ".ww.."; ".ww.."]
+    "," -> #["....."; "....."; "....."; "....."; ".ww.."; "..w.."; ".w..."]
+    _ -> #[;]
+
+-- A letter's picture: each of its pixels four across, with a clear pixel's width all round
+-- so that nothing at one edge shows at the other, smoothed where it is drawn.
+letterScale : Int = 4
+
+letterPicture : String -> List Int
+letterPicture key =
+  let cells = A.map stringToChars (letterRows key) in
+  generated (7 * letterScale) (9 * letterScale) (\x y ->
+    let col = x / letterScale - 1 in
+    let row = y / letterScale - 1 in
+    if col < 0 or col > 4 or row < 0 or row > 6 then clear
+    else if C.toString (A.getOr (C.fromCode 46) (A.getOr #[;] cells row) col) == "w" then white
+    else clear)
+
+alphabet : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+!?:.,"
+
+ink : String -> (Int, Int, Int, Int)
+ink key = if key == "w" then white else clear
+
+-- An upright cylinder a metre high and a metre across each way from its middle, its top
+-- closed: its corners, and the triangles through them.
+sides : Int = 24
+
+cylinderVertices : () -> Array Vertex
+cylinderVertices u =
+  let around = A.map (\i -> let a = toFloat i * F.tau / toFloat sides in (cos a, sin a)) (A.range 0 (sides + 1)) in
+  let wall = concatMap (\(c : (Float, Float)) -> case c of { (x, z) -> #[Vertex (Vec3 x 0.0 z) (Vec3 x 0.0 z) 0.0 0.0; Vertex (Vec3 x 1.0 z) (Vec3 x 0.0 z) 0.0 0.0] }) around in
+  let top = A.map (\(c : (Float, Float)) -> case c of { (x, z) -> Vertex (Vec3 x 1.0 z) (Vec3 0.0 1.0 0.0) 0.0 0.0 }) around in
+  A.concat #[wall; top; #[Vertex (Vec3 0.0 1.0 0.0) (Vec3 0.0 1.0 0.0) 0.0 0.0;]]
+
+cylinderIndices : () -> Array Int
+cylinderIndices u =
+  let wall = concatMap (\i -> let b0 = 2 * i in let t0 = b0 + 1 in let b1 = b0 + 2 in let t1 = b0 + 3 in #[b0; t1; b1; b0; t0; t1]) (A.range 0 sides) in
+  let rim = 2 * (sides + 1) in
+  let middle = rim + sides + 1 in
+  let top = concatMap (\i -> #[middle; rim + i + 1; rim + i]) (A.range 0 sides) in
+  A.append wall top
+
+-- ---------------------------------------------------------------------------------------
+-- Sounds, worked out from code
+
+rate : Int = 22050
+
+made : Float -> (Float -> Int -> Float) -> List Float
+made seconds wave =
+  A.toList <| A.map (\i -> fclamp (0.0 - 1.0) 1.0 (wave (toFloat i / toFloat rate) i)) (A.range 0 (floor (seconds * toFloat rate)))
+
+noise : Int -> Float
+noise i = toFloat ((i * 1103515245 + 12345) / 65536 % 32768) / 16384.0 - 1.0
+
+tone : Float -> Float -> Float
+tone hertz t = sin (F.tau * hertz * t)
+
+
+-- ---------------------------------------------------------------------------------------
+-- The start
+
+@export
+greens_setup : (s : Int) -> (user : Int) -> () ! Process
+greens_setup s user =
+  let sys = M.system s user in
+  let transform = M.keptComponent sys transformAt in
+  let _ = seti sys cubeI (M.meshId (M.meshCube sys 1.0)) in
+  let _ = seti sys sphereI (M.meshId (M.meshSphere sys 1.0)) in
+  let _ = seti sys planeI (M.meshId (M.meshPlane sys 1.0)) in
+  let _ = seti sys cylinderI (M.meshId (M.meshCreate sys (A.toList (cylinderVertices ())) (A.toList (cylinderIndices ())))) in
+  let _ = seti sys builtI (0 - 1) in
+  let _ = seti sys shownI (0 - 1) in
+
+  -- Pictures.
+  let _ = seti sys discI (M.imageId (M.createImage sys "greens.disc" 32 32 (generated 32 32 discColour) M.imageLinear)) in
+  let _ = seti sys ringI (M.imageId (M.createImage sys "greens.ring" 32 32 (generated 32 32 ringColour) M.imageLinear)) in
+  let _ = seti sys stripesI (M.imageId (M.createImage sys "greens.stripes" 1 8 (generated 1 8 (\x y -> if y % 2 == 0 then (255, 255, 255, 255) else (222, 236, 222, 255))) M.imagePixelated)) in
+  let _ = seti sys chevronI (M.imageId (M.createImage sys "greens.chevron" 16 16 (generated 16 16 chevronColour) M.imagePixelated)) in
+  let letters = M.pointer (M.kept sys glyphsAt) in
+  let _ = A.forEach (\c -> let key = C.toString c in M.writeInt32At letters (C.code c - 32) (M.imageId (M.createImage sys ("greens.letter5." ++ key) (7 * letterScale) (9 * letterScale) (letterPicture key) M.imageLinear))) (stringToChars alphabet) in
+  let _ = seti sys cupI (M.imageId (M.createImage sys "greens.cup" 64 64 (generated 64 64 cupColour) M.imageLinear)) in
+  let _ = seti sys arrowI (M.imageId (M.createImage sys "greens.arrow" 32 32 (generated 32 32 arrowColour) M.imageLinear)) in
+
+  -- Sounds: the putter's tock, a wall's knock, the cup, the water, and a cheer.
+  let _ = seti sys puttI (M.soundId (M.createSound sys "greens.putt" rate 1 (made 0.12 (\t i -> tone 1350.0 t * exp (0.0 - t * 55.0) * 0.6 + noise i * exp (0.0 - t * 160.0) * 0.3)))) in
+  let _ = seti sys clackI (M.soundId (M.createSound sys "greens.clack" rate 1 (made 0.15 (\t i -> (tone 520.0 t + 0.5 * tone 1230.0 t) * exp (0.0 - t * 38.0) * 0.45)))) in
+  let _ = seti sys plopI (M.soundId (M.createSound sys "greens.plop" rate 1 (made 0.4 (\t i -> sin (F.tau * (560.0 * t - 700.0 * t * t)) * exp (0.0 - t * 9.0) * 0.55 + (if t > 0.18 then noise i * exp (0.0 - (t - 0.18) * 30.0) * 0.25 else 0.0))))) in
+  let _ = seti sys splashI (M.soundId (M.createSound sys "greens.splash" rate 1 (made 0.7 (\t i -> noise i * fmin 1.0 (t * 30.0) * exp (0.0 - t * 5.0) * 0.5)))) in
+  let _ = seti sys cheerI (M.soundId (M.createSound sys "greens.cheer" rate 1 (made 1.4 (\t i -> noise i * sin (F.pi * t / 1.4) * 0.3)))) in
+  let _ = seti sys bumpI (M.soundId (M.createSound sys "greens.bump" rate 1 (made 0.3 (\t i -> sin (F.tau * (260.0 * t + 1500.0 * t * t)) * exp (0.0 - t * 11.0) * 0.5)))) in
+
+  -- The sun.
+  let sun = M.spawn sys in
+  let _ = M.insertTransform sys sun transform (Vec3 0.0 0.0 0.0) (lookingAt (Vec3 0.0 0.0 0.0) (Vec3 (0.0 - 0.35) (0.0 - 1.0) (0.0 - 0.6))) (Vec3 1.0 1.0 1.0) in
+  let _ = M.setLightWith sys sun (M.rgb 1.0 0.96 0.88) 2.2 True in
+  let _ = M.setAmbient sys (M.rgb 0.6 0.72 0.95) 0.3 in
+
+  -- The camera, first over the course looking down.
+  let eye = M.spawn sys in
+  let _ = M.insertTransform sys eye transform (Vec3 0.0 14.0 0.0) (lookingAt (Vec3 0.0 14.0 0.0) (Vec3 0.0 0.0 (0.0 - 0.02))) (Vec3 1.0 1.0 1.0) in
+  let _ = M.setCameraWith sys eye fov 0.05 True in
+  let _ = M.insertFloats sys eye (M.keptComponent sys eyeAt) #[0.0] in
+  let _ = setf sys (eyeXF + 1) 14.0 in
+  let _ = setf sys pitchF pitch in
+  let _ = setf sys (lookXF + 2) (0.0 - 0.02) in
+
+  -- The four balls, kept out of sight until played, and the aiming dots and ring.
+  let _ = A.forEach (\p ->
+      let entity = M.spawn sys in
+      let _ = M.insertTransform sys entity transform (Vec3 0.0 (0.0 - 50.0) 0.0) M.unturned (Vec3 ballR ballR ballR) in
+      let _ = M.setMesh sys entity (meshAt sys sphereI) in
+      let _ = M.setMaterial sys entity (paint (colourOf p)) (M.rgb 0.0 0.0 0.0) 0.3 0.0 in
+      M.insertFloats sys entity (M.keptComponent sys ballAt) #[toFloat p]) (A.range 0 4) in
+  let _ = A.forEach (\i ->
+      let entity = M.spawn sys in
+      -- The ring under the ball; a splash, six drops and two rings; and the arrow aimed,
+      -- its shaft and its head.
+      let ringed = i == dots or (i > dots + 6 and i <= dots + 8) in
+      let flat = ringed or i > dots + 8 in
+      let _ = M.insertTransform sys entity transform (Vec3 0.0 (0.0 - 50.0) 0.0) M.unturned (Vec3 0.05 0.05 0.05) in
+      let _ = M.setMesh sys entity (if flat then meshAt sys planeI else meshAt sys sphereI) in
+      let _ = M.setMaterial sys entity (M.rgb 0.0 0.0 0.0) (M.rgb 1.4 1.4 1.4) 1.0 0.0 in
+      let _ = if ringed then (let _ = M.setTextures sys entity (imageAt sys ringI) M.noImage M.noImage in M.setAlphaCutoff sys entity 0.5) else () in
+      let _ = if i == dots + 10 then (let _ = M.setTextures sys entity (imageAt sys arrowI) M.noImage M.noImage in M.setAlphaCutoff sys entity 0.5) else () in
+      let _ = unshadow sys entity in
+      M.insertFloats sys entity (M.keptComponent sys dotAt) #[toFloat i]) (A.range 0 (dots + 11)) in
+
+  -- The best round played alone, so far.
+  let _ = A.forEach (\c ->
+      let best = (case M.readGameText sys game (bestFile c) of
+        Just text -> (case S.toInt (S.trim text) of
+          Just n -> n
+          Nothing -> 0)
+        Nothing -> 0) in
+      seti sys (bestsI + c) best) (A.range 0 courses) in
+  let _ = M.defineNumber sys "greens.course" 0.0 in
+  -- Whether the game plays itself, for trying it unwatched.
+  let _ = M.defineTruth sys "greens.autoplay" False in
+  -- Whether the aim is held still, not swaying, for trying putts exactly.
+  M.defineTruth sys "greens.steady" False
+
+unshadow : M.System -> M.Entity -> () ! Process
+unshadow sys entity =
+  let marker = M.keptComponent sys unshadowedAt in
+  if M.componentId marker == 0 then () else M.insertInt32 sys entity marker 0
+
+-- ---------------------------------------------------------------------------------------
+-- Building a hole
+
+-- What was built for the last hole goes, and this one is put up.
+build : M.System -> Int -> () ! Process
+build sys h =
+  let old = M.foldIn2 sys 1 (A.empty : Array M.Entity) (\acc entity piece tr -> A.push acc entity) in
+  let _ = A.forEach (\entity -> M.despawn sys entity) old in
+  let _ = seti sys builtI h in
+  let cube = meshAt sys cubeI in
+  let cylinder = meshAt sys cylinderI in
+  let sphere = meshAt sys sphereI in
+  let plane = meshAt sys planeI in
+  let c = h / holes in
+  let green = greenOf c in
+  -- The ground round about.
+  case (groundOf c, green) of
+    ((ground, shine), (gr, gg, gb)) ->
+      let _ = piece sys plane (0.0, groundY, 0.0) M.unturned (400.0, 1.0, 400.0) ground shine #[0.0, 0.0, 0.0, 0.0] in
+      -- The green, a slab a fifth of a metre thick, its top at nought, mown in stripes, on a
+      -- bank of earth standing up out of the grass.
+      let _ = A.forEach (\(r : (Float, Float, Float, Float)) -> case r of
+          (x0, z0, x1, z1) ->
+            let bank = piece sys cube ((x0 + x1) / 2.0, (groundY - 0.2) / 2.0, (z0 + z1) / 2.0) M.unturned (x1 - x0 + wallT, 0.0 - 0.2 - groundY, z1 - z0 + wallT) (bankOf c) 0.95 #[0.0, 0.0, 0.0, 0.0] in
+            ()) (floors h) in
+      -- The green round the water, which lies lower: mown in stripes half a metre wide, the
+      -- same wherever the green is cut.
+      let _ = A.forEach (\(r : (Float, Float, Float, Float)) -> case r of
+          (x0, z0, x1, z1) ->
+            let e = piece sys cube ((x0 + x1) / 2.0, 0.0 - 0.1, (z0 + z1) / 2.0) M.unturned (x1 - x0, 0.2, z1 - z0) (gr * 0.87, gg * 0.92, gb * 0.87) 0.9 #[0.0, 0.0, 0.0, 0.0] in
+            A.forEach (\(band : (Float, Float)) -> case band of
+                (a, b) ->
+                  let s = piece sys plane ((a + b) / 2.0, 0.0015, (z0 + z1) / 2.0) M.unturned (b - a, 1.0, z1 - z0) green 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                  ()) (mown x0 x1)) (without (floors h) (A.append (water h) (A.map tierRect (tiers h)))) in
+      -- Raised ground: stone, its top mown, a wall up its side wherever it meets one.
+      let _ = A.forEach (\(t : (Float, Float, Float, Float, Float)) -> case t of
+          (x0, z0, x1, z1, top) ->
+            let mx = (x0 + x1) / 2.0 in
+            let mz = (z0 + z1) / 2.0 in
+            let block = piece sys cube (mx, (top - 0.3) / 2.0, mz) M.unturned (x1 - x0, top + 0.1, z1 - z0) (bankOf c) 0.95 #[0.0, 0.0, 0.0, 0.0] in
+            let lid = piece sys cube (mx, top - 0.05, mz) M.unturned (x1 - x0, 0.1, z1 - z0) (gr * 0.87, gg * 0.92, gb * 0.87) 0.9 #[0.0, 0.0, 0.0, 0.0] in
+            let stripes = A.forEach (\(band : (Float, Float)) -> case band of
+                (a, b) ->
+                  let e = piece sys plane ((a + b) / 2.0, top + 0.0015, mz) M.unturned (b - a, 1.0, z1 - z0) green 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                  ()) (mown x0 x1) in
+            A.forEach (\(edge : (Float, Float, Float, Float)) -> case edge of
+                (ax, az, bx, bz) ->
+                  if not (onWalls h edge) then ()
+                  else
+                    (let length = apart (ax, az) (bx, bz) in
+                     let turn = yaw (atan2 (bz - az) (bx - ax)) in
+                     let ex = (ax + bx) / 2.0 in
+                     let ez = (az + bz) / 2.0 in
+                     let rail = piece sys cube (ex, (top + wallH - 0.2) / 2.0, ez) turn (length + wallT, top + wallH + 0.2, wallT) (0.5, 0.27, 0.12) 0.6 #[0.0, 0.0, 0.0, 0.0] in
+                     let cap = piece sys cube (ex, top + wallH + 0.02, ez) turn (length + wallT + 0.03, 0.04, wallT + 0.04) (0.93, 0.87, 0.72) 0.5 #[0.0, 0.0, 0.0, 0.0] in
+                     ())) #[(x0, z0, x1, z0); (x1, z0, x1, z1); (x1, z1, x0, z1); (x0, z1, x0, z0)]) (tiers h) in
+      -- The walls, each a little longer than its length so that corners close, down to the
+      -- bank, and capped.
+      let _ = A.forEach (\(w : (Float, Float, Float, Float)) -> case w of
+          (ax, az, bx, bz) ->
+            let length = apart (ax, az) (bx, bz) in
+            let turn = yaw (atan2 (bz - az) (bx - ax)) in
+            let mx = (ax + bx) / 2.0 in
+            let mz = (az + bz) / 2.0 in
+            let e = piece sys cube (mx, (wallH - 0.2) / 2.0, mz) turn (length + wallT, wallH + 0.2, wallT) (0.5, 0.27, 0.12) 0.6 #[0.0, 0.0, 0.0, 0.0] in
+            let cap = piece sys cube (mx, wallH + 0.02, mz) turn (length + wallT + 0.03, 0.04, wallT + 0.04) (0.93, 0.87, 0.72) 0.5 #[0.0, 0.0, 0.0, 0.0] in
+            ()) (walls h) in
+      -- Bumpers: red, capped white, swelling when hit.
+      let _ = A.forEach (\i -> case A.getOr (0.0, 0.0, 0.0) (posts h) i of
+          (x, z, r) ->
+            let base = groundAt h x z in
+            let e = piece sys cylinder (x, base, z) M.unturned (r, 0.3, r) (0.9, 0.16, 0.14) 0.35 #[3.0, toFloat i, r, 0.3] in
+            let cap = piece sys cylinder (x, base + 0.3, z) M.unturned (r * 0.8, 0.05, r * 0.8) (0.97, 0.95, 0.9) 0.3 #[3.0, toFloat i, r * 0.8, 0.05] in
+            let ring = piece sys cylinder (x, base, z) M.unturned (r * 1.12, 0.06, r * 1.12) (0.97, 0.95, 0.9) 0.3 #[3.0, toFloat i, r * 1.12, 0.06] in
+            setf sys (bumpedF + i) (0.0 - 10.0)) (A.range 0 (A.length (posts h))) in
+      let _ = A.forEach (\(r : (Float, Float, Float, Float)) -> case r of { (x0, z0, x1, z1) -> let e = piece sys cube ((x0 + x1) / 2.0, 0.0 - 0.006, (z0 + z1) / 2.0) M.unturned (x1 - x0, 0.02, z1 - z0) (0.88, 0.77, 0.52) 1.0 #[0.0, 0.0, 0.0, 0.0] in () }) (sand h) in
+      -- Water: deep and glassy, white along its banks, rippling and glinting.
+      let _ = A.forEach (\k -> case A.getOr (0.0, 0.0, 0.0, 0.0) (water h) k of
+          (x0, z0, x1, z1) ->
+            let mx = (x0 + x1) / 2.0 in
+            let mz = (z0 + z1) / 2.0 in
+            let body = piece sys cube (mx, (waterY - 0.2) / 2.0, mz) M.unturned (x1 - x0, waterY + 0.2, z1 - z0) (0.12, 0.45, 0.7) 0.05 #[0.0, 0.0, 0.0, 0.0] in
+            -- Deeper, darker, away from the banks.
+            let deep = piece sys cube (mx, waterY + 0.0005, mz) M.unturned (fmax 0.05 (x1 - x0 - 0.3), 0.002, fmax 0.05 (z1 - z0 - 0.3)) (0.03, 0.2, 0.46) 0.05 #[0.0, 0.0, 0.0, 0.0] in
+            let _ = unshadow sys deep in
+            let foam = #[(mx, z0, x1 - x0, 0.05); (mx, z1, x1 - x0, 0.05); (x0, mz, 0.05, z1 - z0); (x1, mz, 0.05, z1 - z0)] in
+            let _ = A.forEach (\(f : (Float, Float, Float, Float)) -> case f of { (fx, fz, w, d) -> let e = piece sys cube (fx, waterY, fz) M.unturned (w, 0.01, d) (0.8, 0.92, 1.0) 0.5 #[0.0, 0.0, 0.0, 0.0] in unshadow sys e }) foam in
+            let _ = A.forEach (\j ->
+                let e = piece sys plane (0.0, 0.0 - 50.0, 0.0) M.unturned (0.3, 1.0, 0.3) (0.4, 0.68, 0.92) 0.2 #[7.0, toFloat k, toFloat j, 0.0] in
+                let _ = M.setTextures sys e (imageAt sys ringI) M.noImage M.noImage in
+                let _ = M.setAlphaCutoff sys e 0.5 in
+                unshadow sys e) (A.range 0 ripples) in
+            A.forEach (\j ->
+                let e = piece sys cube (0.0, 0.0 - 50.0, 0.0) M.unturned (0.4, 0.008, 0.035) (0.75, 0.9, 1.0) 0.2 #[8.0, toFloat k, toFloat j, 0.0] in
+                unshadow sys e) (A.range 0 glints)) (A.range 0 (A.length (water h))) in
+      -- Wind over tilted ground, blowing the way it pushes: arrows drifting along a metre
+      -- apart, and streaks of air going by.
+      let _ = A.forEach (\k -> case windCells h k of
+          (alongN, acrossN) ->
+            let _ = A.forEach (\cell ->
+                let e = piece sys plane (0.0, 0.0 - 50.0, 0.0) M.unturned (0.6, 1.0, 0.6) (0.5, 0.85, 0.42) 0.9 #[6.0, toFloat k, toFloat (cell % alongN), toFloat (cell / alongN)] in
+                let _ = M.setTextures sys e (imageAt sys chevronI) M.noImage M.noImage in
+                let _ = M.setAlphaCutoff sys e 0.5 in
+                unshadow sys e) (A.range 0 (alongN * acrossN)) in
+            A.forEach (\j ->
+                let e = piece sys cube (0.0, 0.0 - 50.0, 0.0) M.unturned (0.6, 0.012, 0.03) (1.0, 1.0, 1.0) 0.5 #[4.0, toFloat k, frac (toFloat j * 0.618), (toFloat j + 0.5) / toFloat windStreaks] in
+                let _ = M.setMaterial sys e (M.rgb 0.9 0.95 1.0) (M.rgb 0.5 0.55 0.6) 0.5 0.0 in
+                unshadow sys e) (A.range 0 windStreaks)) (A.range 0 (A.length (slopes h))) in
+      -- What grows round about, clear of the course: trees in the meadow, cacti and rocks in
+      -- the dunes, palms on islets in the lagoon.
+      let spots = trees h in
+      let _ = A.forEach (\i -> case A.getOr (0.0, 0.0, 1.0) spots i of
+          (x, z, size) ->
+            case c of
+              1 ->
+                (if i % 3 == 0 then
+                   (let rock = piece sys sphere (x, groundY, z) M.unturned (0.55 * size, 0.32 * size, 0.45 * size) (0.6, 0.42, 0.28) 0.9 #[0.0, 0.0, 0.0, 0.0] in ())
+                 else
+                   (let cactus = (0.22, 0.48, 0.2) in
+                    let stem = piece sys cylinder (x, groundY, z) M.unturned (0.13 * size, 1.15 * size, 0.13 * size) cactus 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                    let reach = piece sys cube (x + 0.16 * size, groundY + 0.5 * size, z) M.unturned (0.3 * size, 0.1 * size, 0.1 * size) cactus 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                    let arm = piece sys cylinder (x + 0.28 * size, groundY + 0.45 * size, z) M.unturned (0.08 * size, 0.45 * size, 0.08 * size) cactus 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                    let other = piece sys cylinder (x - 0.24 * size, groundY + 0.65 * size, z) M.unturned (0.07 * size, 0.35 * size, 0.07 * size) cactus 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                    let reach2 = piece sys cube (x - 0.13 * size, groundY + 0.7 * size, z) M.unturned (0.24 * size, 0.09 * size, 0.09 * size) cactus 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                    ()))
+              2 ->
+                (let islet = piece sys cylinder (x, groundY - 0.1, z) M.unturned (0.7 * size, 0.18, 0.7 * size) (0.88, 0.78, 0.55) 0.95 #[0.0, 0.0, 0.0, 0.0] in
+                 let top = groundY + 1.7 * size in
+                 let trunk = piece sys cylinder (x, groundY, z) M.unturned (0.06 * size, 1.7 * size, 0.06 * size) (0.55, 0.4, 0.24) 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                 let frond = (0.12, 0.46, 0.14) in
+                 let f1 = piece sys sphere (x, top, z) M.unturned (0.85 * size, 0.12 * size, 0.22 * size) frond 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                 let f2 = piece sys sphere (x, top, z) M.unturned (0.22 * size, 0.12 * size, 0.85 * size) frond 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                 let f3 = piece sys sphere (x, top, z) (yaw 0.785) (0.75 * size, 0.1 * size, 0.2 * size) frond 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                 let f4 = piece sys sphere (x, top, z) (yaw (0.0 - 0.785)) (0.75 * size, 0.1 * size, 0.2 * size) frond 0.8 #[0.0, 0.0, 0.0, 0.0] in
+                 ())
+              3 ->
+                (if i % 3 == 0 then
+                   (let boulder = piece sys sphere (x, groundY, z) M.unturned (0.6 * size, 0.45 * size, 0.5 * size) (0.42, 0.41, 0.4) 0.9 #[0.0, 0.0, 0.0, 0.0] in ())
+                 else
+                   (let trunk = piece sys cylinder (x, groundY, z) M.unturned (0.07 * size, 0.5 * size, 0.07 * size) (0.32, 0.2, 0.11) 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                    let pine = (0.06, 0.26, 0.12) in
+                    let t1 = piece sys cylinder (x, groundY + 0.4 * size, z) M.unturned (0.5 * size, 0.45 * size, 0.5 * size) pine 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                    let t2 = piece sys cylinder (x, groundY + 0.8 * size, z) M.unturned (0.36 * size, 0.45 * size, 0.36 * size) pine 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                    let t3 = piece sys cylinder (x, groundY + 1.2 * size, z) M.unturned (0.2 * size, 0.45 * size, 0.2 * size) pine 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                    ()))
+              _ ->
+                (let trunk = piece sys cylinder (x, groundY, z) M.unturned (0.08 * size, 0.75 * size, 0.08 * size) (0.36, 0.22, 0.12) 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                 let crown = piece sys sphere (x, groundY + 1.15 * size, z) M.unturned (0.6 * size, 0.7 * size, 0.6 * size) (0.08 + 0.04 * size, 0.3 + 0.06 * size, 0.1) 0.9 #[0.0, 0.0, 0.0, 0.0] in
+                 ())) (A.range 0 (A.length spots)) in
+      -- The tee, and the cup with its flag.
+      case (tee h, cup h) of
+        ((tx, tz), (cx, cz)) ->
+          let _ = piece sys cube (tx, groundAt h tx tz - 0.006, tz) M.unturned (1.1, 0.02, 0.7) (0.1, 0.4, 0.15) 0.9 #[0.0, 0.0, 0.0, 0.0] in
+          let cupBase = groundAt h cx cz in
+          let hole = piece sys plane (cx, cupBase + 0.006, cz) M.unturned (cupR * 2.1, 1.0, cupR * 2.1) (1.0, 1.0, 1.0) 1.0 #[5.0, cx, cz, 0.0] in
+          let _ = M.setTextures sys hole (imageAt sys cupI) M.noImage M.noImage in
+          let _ = M.setAlphaCutoff sys hole 0.5 in
+          let pole = piece sys cylinder (cx, cupBase, cz) M.unturned (0.018, 1.1, 0.018) (0.95, 0.95, 0.92) 0.4 #[0.0, 0.0, 0.0, 0.0] in
+          let flag = piece sys cube (cx + 0.22, cupBase + 0.95, cz) M.unturned (0.42, 0.26, 0.012) (0.95, 0.85, 0.15) 0.6 #[2.0, cx, cz, cupBase] in
+          -- Turning bars, each with its hub.
+          A.forEach (\i -> case A.getOr (0.0, 0.0, 0.0, 0.0) (spinners h) i of
+              (sx, sz, half, speed) ->
+                let gs = groundAt h sx sz in
+                let hub = piece sys cylinder (sx, gs, sz) M.unturned (hubR, 0.36, hubR) (0.85, 0.2, 0.18) 0.5 #[0.0, 0.0, 0.0, 0.0] in
+                let bar = piece sys cube (sx, gs + 0.13, sz) M.unturned (half * 2.0, 0.24, barT) (0.95, 0.93, 0.88) 0.5 #[1.0, toFloat i, 0.0, 0.0] in
+                ())
+            (A.range 0 (A.length (spinners h)))
+
+-- Whether a stretch lies along one of a hole's walls.
+onWalls : Int -> (Float, Float, Float, Float) -> Bool
+onWalls h (ax, az, bx, bz) = A.any (\w -> nearSeg w ax az and nearSeg w bx bz) (walls h)
+
+nearSeg : (Float, Float, Float, Float) -> Float -> Float -> Bool
+nearSeg (ax, az, bx, bz) x z =
+  let dx = bx - ax in
+  let dz = bz - az in
+  let ll = dx * dx + dz * dz in
+  let t = if ll == 0.0 then 0.0 else fclamp 0.0 1.0 (((x - ax) * dx + (z - az) * dz) / ll) in
+  apart (x, z) (ax + dx * t, az + dz * t) < 0.05
+
+-- Rectangles with others taken out of them: what is left, in rectangles.
+without : Array (Float, Float, Float, Float) -> Array (Float, Float, Float, Float) -> Array (Float, Float, Float, Float)
+without rects holes = A.foldl (\left hole -> concatMap (\r -> cut r hole) left) rects holes
+
+cut : (Float, Float, Float, Float) -> (Float, Float, Float, Float) -> Array (Float, Float, Float, Float)
+cut r@(x0, z0, x1, z1) (a0, b0, a1, b1) =
+  let ix0 = fmax x0 a0 in
+  let iz0 = fmax z0 b0 in
+  let ix1 = fmin x1 a1 in
+  let iz1 = fmin z1 b1 in
+  if ix0 >= ix1 or iz0 >= iz1 then #[r;]
+  else A.filter (\(q : (Float, Float, Float, Float)) -> case q of { (q0, w0, q1, w1) -> q1 - q0 > 0.001 and w1 - w0 > 0.001 })
+    #[(x0, z0, x1, iz0); (x0, iz1, x1, z1); (x0, iz0, ix0, iz1); (ix1, iz0, x1, iz1)]
+
+-- The light stripes of mown green between x0 and x1: every other half metre.
+mown : Float -> Float -> Array (Float, Float)
+mown x0 x1 =
+  let first = floor (x0 / 0.5) - 1 in
+  let last = floor (x1 / 0.5) + 1 in
+  A.filter (\(band : (Float, Float)) -> case band of { (a, b) -> b - a > 0.001 })
+    (A.map (\k -> (fmax x0 (toFloat k * 0.5), fmin x1 (toFloat k * 0.5 + 0.5)))
+      (A.filter (\k -> k % 2 == 0) (A.range first (last + 1))))
+
+ripples : Int = 5
+glints : Int = 7
+
+-- How many drifting arrows a tilted piece of ground has, along the way it pushes and across.
+windCells : Int -> Int -> (Int, Int)
+windCells h k =
+  case windWay h k of
+    (along, across, dx, dz, cx, cz) -> (I.max 1 (floor along), I.max 1 (floor across))
+
+windStreaks : Int = 9
+
+-- A tilted piece of ground as the wind over it sees it: how long it is the way it pushes,
+-- how wide across, that way, and its middle.
+windWay : Int -> Int -> (Float, Float, Float, Float, Float, Float)
+windWay h k =
+  case A.getOr (0.0, 0.0, 0.0, 0.0, 1.0, 0.0) (slopes h) k of
+    (x0, z0, x1, z1, ax, az) ->
+      let n = fmax 0.0001 (sqrt (ax * ax + az * az)) in
+      let dx = ax / n in
+      let dz = az / n in
+      let along = fmax 0.1 (F.abs dx * (x1 - x0) + F.abs dz * (z1 - z0)) in
+      let across = fmax 0.1 (F.abs dz * (x1 - x0) + F.abs dx * (z1 - z0)) in
+      (along, across, dx, dz, (x0 + x1) / 2.0, (z0 + z1) / 2.0)
+
+-- How hard a tilted piece of ground pushes.
+windStrength : Int -> Int -> Float
+windStrength h k =
+  case A.getOr (0.0, 0.0, 0.0, 0.0, 0.0, 0.0) (slopes h) k of
+    (x0, z0, x1, z1, ax, az) -> sqrt (ax * ax + az * az)
+
+frac : Float -> Float
+frac x = x - toFloat (floor x)
+
+-- Trees on either side of a hole and beyond its cup, a little way off, of sizes that vary.
+trees : Int -> Array (Float, Float, Float)
+trees h =
+  let rects = floors h in
+  let x0 = A.foldl (\m (r : (Float, Float, Float, Float)) -> case r of { (a, b, c, d) -> fmin m a }) 100.0 rects in
+  let x1 = A.foldl (\m (r : (Float, Float, Float, Float)) -> case r of { (a, b, c, d) -> fmax m c }) (0.0 - 100.0) rects in
+  let z0 = A.foldl (\m (r : (Float, Float, Float, Float)) -> case r of { (a, b, c, d) -> fmin m b }) 100.0 rects in
+  let z1 = A.foldl (\m (r : (Float, Float, Float, Float)) -> case r of { (a, b, c, d) -> fmax m d }) (0.0 - 100.0) rects in
+  let rows = floor ((z1 - z0) / 2.4) + 1 in
+  let jitter = \(i : Int) -> (noise (i * 7919 + h * 104729) + 1.0) / 2.0 in
+  let sides = concatMap (\i ->
+      let z = z0 + toFloat i * 2.4 + jitter i * 0.8 in
+      #[(x0 - 1.7 - jitter (i + 50) * 1.6, z, 0.8 + 0.5 * jitter (i + 90));
+        (x1 + 1.7 + jitter (i + 150) * 1.6, z, 0.8 + 0.5 * jitter (i + 190))]) (A.range 0 rows) in
+  let beyond = A.map (\i -> (x0 + (x1 - x0) * (toFloat i + 0.5) / 3.0 + jitter (i + 250) - 0.5, z0 - 2.0 - jitter (i + 290) * 1.2, 0.9 + 0.5 * jitter (i + 330))) (A.range 0 3) in
+  A.append sides beyond
+
+-- A piece of the hole: a mesh at a place, turned and sized, of a colour.
+piece : M.System -> M.Mesh -> (Float, Float, Float) -> Quat -> (Float, Float, Float) -> (Float, Float, Float) -> Float -> List Float -> M.Entity ! Process
+piece sys mesh at turn size colour rough kind =
+  let entity = M.spawn sys in
+  let _ = M.insertTransform sys entity (M.keptComponent sys transformAt) (vec at) turn (vec size) in
+  let _ = M.setMesh sys entity mesh in
+  let _ = M.setMaterial sys entity (paint colour) (M.rgb 0.0 0.0 0.0) rough 0.0 in
+  let _ = M.insertFloats sys entity (M.keptComponent sys courseAt) kind in
+  entity
+
+-- ---------------------------------------------------------------------------------------
+-- Play
+
+@export
+greens_play : (s : Int) -> (user : Int) -> () ! Process
+greens_play s user =
+  let sys = M.system s user in
+  let dt = fmin 0.05 (M.deltaSeconds sys) in
+  let now = getf sys nowF + dt in
+  let _ = setf sys nowF now in
+  let auto = M.signalIsTrue sys "greens.autoplay" in
+  let timer = getf sys timerF - dt in
+  let _ = setf sys timerF timer in
+  let _ = setf sys sayF (getf sys sayF - dt) in
+  let _ = if geti sys builtI != holeAt sys then build sys (holeAt sys) else () in
+  let phase = geti sys phaseI in
+  let _ =
+        case phase of
+          0 -> onTitle sys auto
+          6 -> onChoose sys auto
+          1 -> onAim sys dt auto
+          2 -> (let _ = onRoll sys dt now in if auto then () else onLook sys)
+          3 -> if timer < 0.0 then nextTurn sys else ()
+          4 -> if timer < 0.0 or goOn sys auto then nextHole sys else ()
+          5 -> if timer < 0.0 or goOn sys auto then toTitle sys else ()
+          _ -> ()
+  in
+  let _ = showBalls sys now in
+  let _ = showCourse sys now in
+  let _ = showDots sys now in
+  let _ = moveEye sys dt in
+  let _ = screen sys in
+  signals sys
+
+-- Moves on to a phase, for so many seconds.
+begin : M.System -> Int -> Float -> () ! Process
+begin sys phase seconds =
+  let _ = seti sys phaseI phase in
+  setf sys timerF seconds
+
+-- Says something in the middle of the screen, for so many seconds.
+say : M.System -> Int -> Float -> () ! Process
+say sys message seconds =
+  let _ = seti sys messageI message in
+  setf sys sayF seconds
+
+sound : M.System -> Int -> Float -> Float -> () ! Process
+sound sys at volume pitch =
+  let voice = M.playSoundWith sys (soundAt sys at) volume 0.0 pitch False in
+  ()
+
+goOn : M.System -> Bool -> Bool ! Process
+goOn sys auto =
+  (not auto) and (M.actionPressed sys "aim" or M.actionPressed sys "on" or M.actionPressed sys "charge")
+
+-- The title: how many play, by key or by the number clicked.
+onTitle : M.System -> Bool -> () ! Process
+onTitle sys auto =
+  let chosen =
+        if auto then (if getf sys timerF < 0.0 then 2 else 0)
+        else if M.actionPressed sys "one" then 1
+        else if M.actionPressed sys "two" then 2
+        else if M.actionPressed sys "three" then 3
+        else if M.actionPressed sys "four" then 4
+        else if M.actionPressed sys "aim" then tileUnder sys
+        else 0
+  in
+  if chosen > 0 then (let _ = seti sys playersI chosen in begin sys choose 0.6) else ()
+
+-- Which course: by key, or the one clicked. Playing itself, the one greens.course names.
+onChoose : M.System -> Bool -> () ! Process
+onChoose sys auto =
+  let chosen =
+        if auto then (if getf sys timerF < 0.0 then 1 + I.max 0 (I.min (courses - 1) (F.round (M.signal sys "greens.course"))) else 0)
+        else if M.actionPressed sys "one" then 1
+        else if M.actionPressed sys "two" then 2
+        else if M.actionPressed sys "three" then 3
+        else if M.actionPressed sys "four" then 4
+        else if M.actionPressed sys "aim" then courseUnder sys
+        else 0
+  in
+  if chosen > 0 then (let _ = seti sys courseI (chosen - 1) in startRound sys (geti sys playersI)) else ()
+
+-- Where the courses are on the screen, and which is under the pointer, or 0.
+courseX : Int -> Float
+courseX c = (toFloat c - 1.5) * 0.72
+
+courseY : Float = 0.0 - 0.1
+
+courseUnder : M.System -> Int ! Process
+courseUnder sys =
+  let ex = getf sys eyeXF in
+  let ey = getf sys (eyeXF + 1) in
+  let ez = getf sys (eyeXF + 2) in
+  case M.pointerOnGround sys (ey - hudDepth) of
+    Just (Vec3 x y z) ->
+      let sx = (x - ex) / hudScale in
+      let sy = (ez - z) / hudScale in
+      A.getOr 0 (A.map (\c -> c + 1) (A.filter (\c -> F.abs (sx - courseX c) < 0.33 and F.abs (sy - courseY) < 0.33) (A.range 0 courses))) 0
+    Nothing -> 0
+
+-- Where the title's numbers are on the screen.
+tileX : Int -> Float
+tileX n = toFloat n * 0.5 - 1.25
+
+tileY : Float = 0.0 - 0.2
+
+-- The number under the pointer on the title, or 0. The camera looks straight down then, so
+-- the screen's words hang level below it.
+tileUnder : M.System -> Int ! Process
+tileUnder sys =
+  let ex = getf sys eyeXF in
+  let ey = getf sys (eyeXF + 1) in
+  let ez = getf sys (eyeXF + 2) in
+  case M.pointerOnGround sys (ey - hudDepth) of
+    Just (Vec3 x y z) ->
+      let sx = (x - ex) / hudScale in
+      let sy = (ez - z) / hudScale in
+      A.getOr 0 (A.filter (\n -> F.abs (sx - tileX n) < 0.21 and F.abs (sy - tileY) < 0.23) #[1; 2; 3; 4]) 0
+    Nothing -> 0
+
+-- A round of nine holes for so many players.
+startRound : M.System -> Int -> () ! Process
+startRound sys players =
+  let _ = seti sys playersI players in
+  let _ = A.forEach (\i -> seti sys (scoresI + i) 0) (A.range 0 (4 * holes)) in
+  let _ = seti sys newBestI 0 in
+  startHole sys 0
+
+startHole : M.System -> Int -> () ! Process
+startHole sys h =
+  let n = geti sys playersI in
+  let _ = seti sys holeI h in
+  case tee (holeAt sys) of
+    (tx, tz) ->
+      let _ = A.forEach (\p ->
+          let x = tx + (toFloat p - toFloat (n - 1) / 2.0) * 0.26 in
+          let _ = setBall sys p (x, tz, 0.0, 0.0) in
+          let _ = setHeight sys p (groundAt (holeAt sys) x tz, 0.0) in
+          let _ = setFrom sys p (x, tz) in
+          let _ = seti sys (strokesI + p) 0 in
+          seti sys (inI + p) 0) (A.range 0 4) in
+      let _ = setf sys yawF 0.0 in
+      let _ = startTurn sys 0 in
+      say sys 5 2.2
+
+-- A player's turn: aimed at the hole to begin with.
+startTurn : M.System -> Int -> () ! Process
+startTurn sys p =
+  let _ = seti sys turnI p in
+  let at = spotOf sys p in
+  case (at, via (holeAt sys) at) of
+    ((bx, bz), (vx, vz)) ->
+      let _ = setf sys angleF (atan2 (vz - bz) (vx - bx)) in
+      let _ = setf sys powerF 0.0 in
+      let _ = setf sys chargeF 0.0 in
+      let _ = seti sys aimingI 0 in
+      let _ = seti sys chargingI 0 in
+      let _ = seti sys dropKindI 0 in
+      begin sys aiming 0.8
+
+-- A turn being aimed: the ball held and dragged back with the mouse or a finger, or turned
+-- and held with keys. Held anywhere else, a drag turns the view.
+onAim : M.System -> Float -> Bool -> () ! Process
+onAim sys dt auto =
+  let p = geti sys turnI in
+  if auto then (if getf sys timerF < 0.0 then autoPutt sys p else ())
+  else
+    let held = M.actionHeld sys "aim" in
+    let holding = geti sys aimingI in
+    if M.actionPressed sys "look" then beginView sys 3
+    else if M.actionPressed sys "aim" then press sys p
+    else if holding == 1 and held then drag sys
+    else if holding == 1 then
+      (let _ = seti sys aimingI 0 in
+       if getf sys powerF >= 0.04 then putt sys p (getf sys angleF + sway sys) (getf sys powerF) else setf sys powerF 0.0)
+    else if holding >= 2 then turnView sys
+    else keys sys dt p
+
+-- How far the aim has swayed from where it is held, now: the putt goes where it points when
+-- it is let go.
+sway : M.System -> Float ! Process
+sway sys =
+  if M.signalIsTrue sys "greens.steady" then 0.0
+  else (swaySoft + (swayHard - swaySoft) * getf sys powerF) * sin (getf sys nowF * swaySpeed)
+
+-- Pressed: on the ball to play, it is taken hold of; anywhere else, the view.
+press : M.System -> Int -> () ! Process
+press sys p =
+  let by = turnHeight sys in
+  case M.pointerOnGround sys (by + ballR) of
+    Just (Vec3 x y z) ->
+      case (onScreen sys (x, y, z), spotOf sys p) of
+        ((sx, sy), (bx, bz)) ->
+          if apart (sx, sy) (onScreen sys (bx, by + ballR, bz)) < grabReach then
+            (let _ = seti sys aimingI 1 in
+             let _ = setf sys pressXF x in
+             let _ = setf sys pressZF z in
+             let _ = setf sys pressSXF sx in
+             let _ = setf sys pressSYF sy in
+             setf sys powerF 0.0)
+          else viewFrom sys 2 sx sy
+    Nothing -> ()
+
+-- The view taken hold of, by the left button or a finger (2) or the right button (3).
+beginView : M.System -> Int -> () ! Process
+beginView sys mode =
+  case M.pointerOnGround sys (turnHeight sys + ballR) of
+    Just (Vec3 x y z) -> (case onScreen sys (x, y, z) of { (sx, sy) -> viewFrom sys mode sx sy })
+    Nothing -> ()
+
+viewFrom : M.System -> Int -> Float -> Float -> () ! Process
+viewFrom sys mode sx sy =
+  let _ = seti sys aimingI mode in
+  let _ = setf sys lastSXF sx in
+  setf sys lastSYF sy
+
+-- The drag so far: back from where it began, the way the ball will go on the green, and
+-- how hard by how far across the screen.
+drag : M.System -> () ! Process
+drag sys =
+  case M.pointerOnGround sys (turnHeight sys + ballR) of
+    Just (Vec3 x y z) ->
+      let px = getf sys pressXF - x in
+      let pz = getf sys pressZF - z in
+      let pulled = apart (onScreen sys (x, y, z)) (getf sys pressSXF, getf sys pressSYF) in
+      let _ = setf sys powerF (fmin 1.0 (pulled / fullPull)) in
+      if sqrt (px * px + pz * pz) > 0.02 then setf sys angleF (atan2 pz px) else ()
+    Nothing -> ()
+
+-- While a ball rolls, the view can be turned too.
+onLook : M.System -> () ! Process
+onLook sys =
+  if M.actionPressed sys "look" then beginView sys 3
+  else if M.actionPressed sys "aim" then beginView sys 2
+  else if geti sys aimingI >= 2 then turnView sys
+  else ()
+
+-- The view turned about the hole as far as the pointer has gone across the screen since
+-- the frame before, and tilted as far as it has gone up or down it: the ground under it
+-- goes with it. Until the button or finger holding it lets go.
+turnView : M.System -> () ! Process
+turnView sys =
+  let held = if geti sys aimingI == 3 then M.actionHeld sys "look" else M.actionHeld sys "aim" in
+  if not held then seti sys aimingI 0
+  else
+    case M.pointerOnGround sys (turnHeight sys + ballR) of
+      Just (Vec3 x y z) ->
+        case onScreen sys (x, y, z) of
+          (sx, sy) ->
+            let turn = (getf sys lastSXF - sx) * turnRate in
+            let _ = setf sys lastSXF sx in
+            let _ = setf sys yawF (getf sys yawF + turn) in
+            let _ = setf sys turnF (getf sys turnF + turn) in
+            let _ = tiltBy sys ((getf sys lastSYF - sy) * tiltRate) in
+            setf sys lastSYF sy
+      Nothing -> ()
+
+-- The camera looking further down (or less far), within bounds.
+tiltBy : M.System -> Float -> () ! Process
+tiltBy sys by =
+  let was = getf sys pitchF in
+  let now = fclamp lowest highest (was + by) in
+  let _ = setf sys pitchF now in
+  setf sys tiltF (getf sys tiltF + now - was)
+
+-- Where a point is on the screen, as the camera sees it now: across and up from the
+-- middle, in half the screen's height.
+onScreen : M.System -> (Float, Float, Float) -> (Float, Float) ! Process
+onScreen sys (x, y, z) =
+  let ex = getf sys eyeXF in
+  let ey = getf sys (eyeXF + 1) in
+  let ez = getf sys (eyeXF + 2) in
+  let fx = getf sys lookXF - ex in
+  let fy = getf sys (lookXF + 1) - ey in
+  let fz = getf sys (lookXF + 2) - ez in
+  -- Ahead, right (level) and up, as the camera is turned.
+  let fl = sqrt (fx * fx + fy * fy + fz * fz) in
+  let rx = 0.0 - fz in
+  let rz = fx in
+  let rl = sqrt (rx * rx + rz * rz) in
+  let ux = 0.0 - fx * fy in
+  let uy = fx * fx + fz * fz in
+  let uz = 0.0 - fz * fy in
+  let ul = sqrt (ux * ux + uy * uy + uz * uz) in
+  let dx = x - ex in
+  let dy = y - ey in
+  let dz = z - ez in
+  let ahead = fmax 0.001 ((dx * fx + dy * fy + dz * fz) / fl) * spread in
+  ((dx * rx + dz * rz) / rl / ahead, (dx * ux + dy * uy + dz * uz) / ul / ahead)
+
+-- Turned with keys, and Space held: how hard rises and falls while it is held, and the
+-- putt goes when it is let go.
+keys : M.System -> Float -> Int -> () ! Process
+keys sys dt p =
+  let _ = setf sys angleF (getf sys angleF + M.actionValue sys "turn" * 1.5 * dt) in
+  let _ = tiltBy sys (M.actionValue sys "tilt" * 0.9 * dt) in
+  let held = M.actionHeld sys "charge" in
+  if held then
+    (let charge = getf sys chargeF + dt / 1.3 in
+     let _ = setf sys chargeF charge in
+     let _ = seti sys chargingI 1 in
+     let f = charge - toFloat (floor (charge / 2.0) * 2) in
+     setf sys powerF (if f < 1.0 then f else 2.0 - f))
+  else if geti sys chargingI == 1 then
+    (let _ = seti sys chargingI 0 in
+     let _ = setf sys chargeF 0.0 in
+     if getf sys powerF >= 0.04 then putt sys p (getf sys angleF + sway sys) (getf sys powerF) else setf sys powerF 0.0)
+  else ()
+
+-- Playing itself: at the hole, or the way round to it, hard enough to get a little past.
+autoPutt : M.System -> Int -> () ! Process
+autoPutt sys p =
+  let at = spotOf sys p in
+  case (at, via (holeAt sys) at) of
+    ((bx, bz), (tx, tz)) ->
+      let speed = sqrt (2.0 * greenDrag * (apart (bx, bz) (tx, tz) + 0.5)) in
+      putt sys p (atan2 (tz - bz) (tx - bx)) (fclamp 0.0 1.0 ((speed - slowest) / (fastest - slowest)))
+
+putt : M.System -> Int -> Float -> Float -> () ! Process
+putt sys p angle power =
+  let speed = slowest + (fastest - slowest) * power in
+  case spotOf sys p of
+    (bx, bz) ->
+      let _ = setFrom sys p (bx, bz) in
+      let _ = setBall sys p (bx, bz, cos angle * speed, sin angle * speed) in
+      let _ = seti sys (strokesI + p) (geti sys (strokesI + p) + 1) in
+      let _ = setf sys powerF 0.0 in
+      let _ = setf sys rollF 0.0 in
+      let _ = sound sys puttI (0.4 + 0.6 * power) 1.0 in
+      begin sys rolling 0.0
+
+-- The ball rolling, in steps short enough not to pass through a wall.
+onRoll : M.System -> Float -> Float -> () ! Process
+onRoll sys dt now =
+  let p = geti sys turnI in
+  let h = holeAt sys in
+  let ball = ballOf sys p in
+  case (ball, heightOf sys p) of
+    ((x, z, vx, vz), (y, vy)) ->
+      let speed = sqrt (vx * vx + vz * vz) + F.abs vy in
+      let n = I.max 1 (I.min 32 (F.ceil (speed * dt / 0.025))) in
+      case steps h (now - dt) (dt / toFloat n) n ball (y, vy) 0.0 (0 - 1) of
+        (next@(nx, nz, nvx, nvz), rise@(ny, nvy), event, hit, bumped) ->
+          let _ = setBall sys p next in
+          let _ = setHeight sys p rise in
+          -- A bumper rings, and swells; anything else knocks.
+          let _ =
+                if bumped >= 0 then (let _ = setf sys (bumpedF + bumped) now in sound sys bumpI 1.0 (0.92 + 0.16 * F.abs (noise (floor (now * 1000.0)))))
+                else if hit > 0.35 then sound sys clackI (fmin 1.0 (hit / 4.0)) (0.9 + 0.2 * fmin 1.0 (hit / 5.0))
+                else () in
+          let rolled = getf sys rollF + dt in
+          let _ = setf sys rollF rolled in
+          case event of
+            1 -> holed sys p
+            2 -> lost sys p 2
+            3 -> lost sys p 3
+            _ -> if (nvx == 0.0 and nvz == 0.0 and nvy == 0.0 and ny <= groundAt h nx nz + 0.001) or rolled > 30.0 then stopped sys p else ()
+
+holed : M.System -> Int -> () ! Process
+holed sys p =
+  case ballOf sys p of
+    (x, z, vx, vz) ->
+      let d = dropping sys 1 x z in
+      let strokes = geti sys (strokesI + p) in
+      let _ = seti sys (inI + p) 1 in
+      let _ = seti sys (scoresI + p * holes + geti sys holeI) strokes in
+      let _ = sound sys plopI 0.8 1.0 in
+      let _ = if strokes == 1 then sound sys cheerI 0.6 1.0 else () in
+      let _ = say sys 1 1.8 in
+      begin sys pause 1.8
+
+-- In the water or off the course: back to where it was hit from, a stroke added.
+lost : M.System -> Int -> Int -> () ! Process
+lost sys p why =
+  case (ballOf sys p, fromOf sys p) of
+    ((x, z, vx, vz), (fx, fz)) ->
+      let d = dropping sys why x z in
+      let _ = setBall sys p (fx, fz, 0.0, 0.0) in
+      let _ = setHeight sys p (groundAt (holeAt sys) fx fz, 0.0) in
+      let _ = seti sys (strokesI + p) (geti sys (strokesI + p) + 1) in
+      let _ = if why == 2 then sound sys splashI 0.7 1.0 else sound sys clackI 0.5 0.7 in
+      let _ = say sys why 1.5 in
+      if geti sys (strokesI + p) >= mostStrokes then pickUp sys p else begin sys pause 1.5
+
+dropping : M.System -> Int -> Float -> Float -> () ! Process
+dropping sys kind x z =
+  let _ = seti sys dropKindI kind in
+  let _ = setf sys dropF (getf sys nowF) in
+  let _ = setf sys dropXF x in
+  setf sys dropZF z
+
+stopped : M.System -> Int -> () ! Process
+stopped sys p =
+  case ballOf sys p of
+    (x, z, vx, vz) ->
+      let _ = setBall sys p (x, z, 0.0, 0.0) in
+      if geti sys (strokesI + p) >= mostStrokes then pickUp sys p else begin sys pause 0.6
+
+-- Seven strokes and still out: the ball is picked up, and seven it is.
+pickUp : M.System -> Int -> () ! Process
+pickUp sys p =
+  let _ = seti sys (inI + p) 1 in
+  let _ = seti sys (scoresI + p * holes + geti sys holeI) mostStrokes in
+  let _ = say sys 4 1.6 in
+  begin sys pause 1.6
+
+-- The next player still out, in turn; or, with everyone in, the card.
+nextTurn : M.System -> () ! Process
+nextTurn sys =
+  let n = geti sys playersI in
+  let p = geti sys turnI in
+  let out = A.filter (\q -> geti sys (inI + q) == 0) (A.map (\k -> (p + k) % n) (A.range 1 (n + 1))) in
+  case A.first out of
+    Just q ->
+      (let _ = startTurn sys q in
+       if n > 1 and q != p then say sys 6 1.2 else ())
+    Nothing -> begin sys card (if M.signalIsTrue sys "greens.autoplay" then 1.0 else 8.0)
+
+nextHole : M.System -> () ! Process
+nextHole sys =
+  let h = geti sys holeI + 1 in
+  if h < holes then startHole sys h else finish sys
+
+-- The round is over: the winner said, and a best round alone kept.
+finish : M.System -> () ! Process
+finish sys =
+  let n = geti sys playersI in
+  let total = totalOf sys 0 in
+  let c = geti sys courseI in
+  let best = geti sys (bestsI + c) in
+  let better = n == 1 and (best == 0 or total < best) in
+  let _ = if better then (let _ = seti sys (bestsI + c) total in let _ = seti sys newBestI 1 in let w = M.writeGameText sys game (bestFile c) "${total}" in ()) else () in
+  let _ = seti sys roundsI (geti sys roundsI + 1) in
+  let _ = sound sys cheerI 0.7 1.0 in
+  begin sys final (if M.signalIsTrue sys "greens.autoplay" then 1.0 else 20.0)
+
+-- Where the best round on a course is kept: the meadow's where the one course's was.
+bestFile : Int -> String
+bestFile c = if c == 0 then "best.txt" else "best-${c}.txt"
+
+toTitle : M.System -> () ! Process
+toTitle sys =
+  let _ = seti sys holeI 0 in
+  let _ = seti sys playersI 0 in
+  let _ = say sys 0 0.0 in
+  begin sys title 1.0
+
+-- What is said, by number.
+said : M.System -> String ! Process
+said sys =
+  let p = geti sys turnI in
+  let who = if geti sys playersI > 1 then name p ++ " " else "" in
+  let h = geti sys holeI in
+  case geti sys messageI of
+    1 -> who ++ scoreWord (geti sys (strokesI + p)) (par (holeAt sys))
+    2 -> "SPLASH! +1"
+    3 -> "OUT! +1"
+    4 -> who ++ "PICKS UP"
+    5 -> "HOLE ${h + 1}: ${holeName (holeAt sys)}"
+    6 -> name p ++ " TO PLAY"
+    _ -> ""
+
+scoreWord : Int -> Int -> String
+scoreWord strokes par =
+  if strokes == 1 then "HOLE IN ONE!"
+  else if strokes <= par then
+    (case par - strokes of
+       0 -> "PAR"
+       1 -> "BIRDIE!"
+       2 -> "EAGLE!"
+       _ -> "ALBATROSS!")
+  else
+    (case strokes - par of
+       1 -> "BOGEY"
+       2 -> "DOUBLE BOGEY"
+       _ -> "+${strokes - par}")
+
+-- Who won: the lowest total, or a tie.
+winner : M.System -> String ! Process
+winner sys =
+  let n = geti sys playersI in
+  let totals = A.map (\p -> totalOf sys p) (A.range 0 n) in
+  let low = A.foldl (\m t -> I.min m t) 999 totals in
+  let lowest = A.filter (\p -> A.getOr 0 totals p == low) (A.range 0 n) in
+  if n == 1 then (if geti sys newBestI == 1 then "${low}: A NEW BEST!" else "YOU TOOK ${low}")
+  else if A.length lowest > 1 then "A TIE AT ${low}"
+  else name (A.getOr 0 lowest 0) ++ " WINS!"
+
+-- ---------------------------------------------------------------------------------------
+-- What is seen
+
+-- The balls where they are; one in the cup, or not played, out of sight.
+showBalls : M.System -> Float -> () ! Process
+showBalls sys now =
+  let phase = geti sys phaseI in
+  let n = geti sys playersI in
+  let kind = geti sys dropKindI in
+  M.forEachIn2 sys 0 (\entity which tr ->
+    let p = F.round (M.readFloat32 which 0) in
+    case (ballOf sys p, heightOf sys p) of
+      ((x, z, vx, vz), (y, vy)) ->
+        let going = p == geti sys turnI and kind != 0 and phase == pause in
+        let shown = phase != title and p < n and (geti sys (inI + p) == 0 or going) in
+        M.setTranslation tr (vec (if not shown then (0.0, 0.0 - 50.0, 0.0) else if going then goingIn sys kind (now - getf sys dropF) else (x, y + ballR, z))))
+
+-- The last ball going where it went: down into the cup, under the water, or off the bank.
+goingIn : M.System -> Int -> Float -> (Float, Float, Float) ! Process
+goingIn sys kind t =
+  let x = getf sys dropXF in
+  let z = getf sys dropZF in
+  case kind of
+    1 ->
+      -- Round the lip to the middle, then down: out of sight in under half a second.
+      (case cup (holeAt sys) of
+         (cx, cz) ->
+           let base = groundAt (holeAt sys) cx cz in
+           let k = fmin 1.0 (t / 0.22) in
+           let spin = (1.0 - k) * 0.08 in
+           let down = fclamp 0.0 1.0 ((t - 0.12) / 0.3) in
+           (x + (cx - x) * k + spin * cos (t * 40.0), base + ballR - 0.32 * down * down, z + (cz - z) * k + spin * sin (t * 40.0)))
+    2 ->
+      -- Bobbing a moment, then going under.
+      (let bob = if t < 0.35 then 0.04 * sin (t * 28.0) else 0.0 in
+       (x, ballR + bob - 0.5 * fclamp 0.0 1.0 ((t - 0.3) / 0.7), z))
+    _ -> (x, fmax (groundY + ballR) (ballR - 4.9 * t * t), z)
+
+-- The bars turning, and the flag stirring.
+showCourse : M.System -> Float -> () ! Process
+showCourse sys now =
+  let h = holeAt sys in
+  -- Not while the pieces are another hole's, the next not yet built.
+  if geti sys builtI != h then () else
+  M.forEachIn2 sys 1 (\entity piece tr ->
+    case F.round (M.readFloat32 piece 0) of
+      1 ->
+        (case A.getOr (0.0, 0.0, 0.0, 0.0) (spinners h) (F.round (M.readFloat32 piece 1)) of
+           (sx, sz, half, speed) -> M.setRotation tr (yaw (speed * now)))
+      2 ->
+        (let a = 0.25 * sin (now * 2.3) + 0.08 * sin (now * 5.1) in
+         let _ = M.setRotation tr (yaw a) in
+         M.setTranslation tr (Vec3 (M.readFloat32 piece 1 + cos a * 0.22) (M.readFloat32 piece 3 + 0.95) (M.readFloat32 piece 2 + sin a * 0.22)))
+      3 -> showBumper sys h now piece tr
+      4 ->
+        -- A streak of wind: across the ground the way it pushes, longest midway.
+        (let k = F.round (M.readFloat32 piece 1) in
+         case windWay h k of
+           (along, across, dx, dz, cx, cz) ->
+             let t = frac (now * (0.5 + 2.0 * windStrength h k) / along + M.readFloat32 piece 2) in
+             let u = (t - 0.5) * along in
+             let v = (M.readFloat32 piece 3 - 0.5) * across in
+             let _ = M.setRotation tr (yaw (atan2 dz dx)) in
+             let _ = M.setScale tr (Vec3 (0.05 + 0.8 * sin (F.pi * t)) 0.012 0.03) in
+             M.setTranslation tr (Vec3 (cx + dx * u - dz * v) 0.05 (cz + dz * u + dx * v)))
+      5 ->
+        -- The cup turned so that the camera sees into it.
+        (let cx = M.readFloat32 piece 1 in
+         let cz = M.readFloat32 piece 2 in
+         M.setRotation tr (yaw (atan2 (cz - getf sys (eyeXF + 2)) (cx - getf sys eyeXF))))
+      6 ->
+        -- An arrow drifting the way the ground pushes, small where it comes in and goes out.
+        (let k = F.round (M.readFloat32 piece 1) in
+         case (windWay h k, windCells h k) of
+           ((along, across, dx, dz, cx, cz), (alongN, acrossN)) ->
+             let step = along / toFloat alongN in
+             let u = frac ((M.readFloat32 piece 2 + now * 0.6 * windStrength h k) / toFloat alongN) * along in
+             let v = ((M.readFloat32 piece 3 + 0.5) / toFloat acrossN - 0.5) * across in
+             let size = 0.6 * fclamp 0.0 1.0 (fmin u (along - u) / (step * 0.5)) in
+             let _ = M.setRotation tr (yaw (atan2 dz dx)) in
+             let _ = M.setScale tr (Vec3 size 1.0 size) in
+             M.setTranslation tr (Vec3 (cx + dx * (u - along / 2.0) - dz * v) 0.004 (cz + dz * (u - along / 2.0) + dx * v)))
+      7 ->
+        -- A ripple: spreading from somewhere new on the water each time round.
+        (let k = F.round (M.readFloat32 piece 1) in
+         let j = F.round (M.readFloat32 piece 2) in
+         case A.getOr (0.0, 0.0, 0.0, 0.0) (water h) k of
+           (x0, z0, x1, z1) ->
+             let clock = now / 2.2 + toFloat j / toFloat ripples in
+             let round = floor clock in
+             let t = frac clock in
+             let at = \(salt : Int) (span : Float) -> 0.2 + (noise (round * 7919 + j * 131 + k * 17 + salt) + 1.0) / 2.0 * fmax 0.0 (span - 0.4) in
+             let size = 0.08 + 0.7 * t in
+             let _ = M.setScale tr (Vec3 size 1.0 size) in
+             M.setTranslation tr (vec (if t < 0.8 then (x0 + at 0 (x1 - x0), waterY + 0.003, z0 + at 5003 (z1 - z0)) else (0.0, 0.0 - 50.0, 0.0))))
+      8 ->
+        -- A glint of light on the water, drifting and swelling.
+        (let k = F.round (M.readFloat32 piece 1) in
+         let j = F.round (M.readFloat32 piece 2) in
+         case A.getOr (0.0, 0.0, 0.0, 0.0) (water h) k of
+           (x0, z0, x1, z1) ->
+             let t = frac (now * 0.12 + toFloat j * 0.381) in
+             let x = x0 + 0.15 + t * fmax 0.0 (x1 - x0 - 0.3) in
+             let z = z0 + (toFloat j + 0.5) / toFloat glints * (z1 - z0) + 0.08 * sin (now * 1.3 + toFloat j) in
+             let _ = M.setScale tr (Vec3 (0.05 + 0.35 * sin (F.pi * t)) 0.008 0.035) in
+             M.setTranslation tr (Vec3 x (waterY + 0.004) z))
+      _ -> ())
+
+-- A bumper swells when a rolling ball has hit it.
+showBumper : M.System -> Int -> Float -> M.Ptr -> M.Ptr -> () ! Process
+showBumper sys h now piece tr =
+  let i = F.round (M.readFloat32 piece 1) in
+  case A.getOr (0.0, 0.0, 0.0) (posts h) i of
+    (px, pz, r) ->
+      let swell = 1.0 + 0.5 * exp (0.0 - (now - getf sys (bumpedF + i)) * 10.0) in
+      let size = M.readFloat32 piece 2 * swell in
+      M.setScale tr (Vec3 size (M.readFloat32 piece 3) size)
+
+-- The dots along the putt being aimed, longer the harder, and the ring under the ball to
+-- play, in its player's colour.
+showDots : M.System -> Float -> () ! Process
+showDots sys now =
+  let phase = geti sys phaseI in
+  let p = geti sys turnI in
+  let a = getf sys angleF + sway sys in
+  let power = getf sys powerF in
+  let reach = 0.3 + 2.4 * fmax 0.12 power in
+  let splashing = (geti sys dropKindI == 1 or geti sys dropKindI == 2) and phase == pause in
+  let by = turnHeight sys in
+  let t = now - getf sys dropF in
+  let aimed = phase == aiming and not (M.signalIsTrue sys "greens.autoplay") in
+  let recolour = geti sys dotsForI != p + 1 in
+  let _ = seti sys dotsForI (p + 1) in
+  -- The arrow's colour, green to gold to red as the putt is harder, in steps.
+  let shade = floor (fclamp 0.0 1.0 power * 8.0) in
+  let reshade = geti sys arrowShadeI != shade + 1 in
+  let _ = seti sys arrowShadeI (shade + 1) in
+  let length = 0.15 + 2.2 * fclamp 0.0 1.0 power in
+  case (spotOf sys p, colourOf p) of
+    ((bx, bz), (r, g, b)) ->
+      M.forEachIn2 sys 2 (\entity which tr ->
+        let i = F.round (M.readFloat32 which 0) in
+        if i == dots then
+          -- A new material has no picture: the ring's is put back.
+          (let _ = if recolour then (let _ = M.setMaterial sys entity (M.rgb 0.0 0.0 0.0) (M.rgb (r * 1.5) (g * 1.5) (b * 1.5)) 1.0 0.0 in let _ = M.setTextures sys entity (imageAt sys ringI) M.noImage M.noImage in M.setAlphaCutoff sys entity 0.5) else () in
+           let size = 0.44 + 0.05 * sin (now * 5.0) in
+           let _ = M.setScale tr (Vec3 size 1.0 size) in
+           M.setTranslation tr (vec (if phase == aiming or phase == rolling then (bx, by + 0.012, bz) else (0.0, 0.0 - 50.0, 0.0))))
+        else if i > dots + 8 then
+          -- The arrow: from the ball the way it will go, longer the harder.
+          (let head = i == dots + 10 in
+           let _ = if reshade then (let _ = M.setMaterial sys entity (M.rgb 0.0 0.0 0.0) (paint (arrowShade (toFloat shade / 8.0))) 1.0 0.0 in if head then (let _ = M.setTextures sys entity (imageAt sys arrowI) M.noImage M.noImage in M.setAlphaCutoff sys entity 0.5) else ()) else () in
+           let along = if head then 0.17 + length + 0.2 else 0.17 + length / 2.0 in
+           let _ = M.setRotation tr (yaw a) in
+           let _ = M.setScale tr (vec (if head then (0.46, 1.0, 0.52) else (length, 1.0, 0.18))) in
+           M.setTranslation tr (vec (if aimed then (bx + cos a * along, by + 0.02, bz + sin a * along) else (0.0, 0.0 - 50.0, 0.0))))
+        else splash sys (i - dots - 1) splashing t tr)
+
+-- Green when soft, gold midway, red at the hardest; glowing a little.
+arrowShade : Float -> (Float, Float, Float)
+arrowShade power =
+  if power < 0.5 then (let k = power / 0.5 in (0.3 + 1.1 * k, 1.4 - 0.1 * k, 0.3 - 0.15 * k))
+  else (let k = (power - 0.5) / 0.5 in (1.4, 1.3 - 1.0 * k, 0.15))
+
+-- Where a ball went into the water, a splash: drops thrown up and out, and rings spreading.
+-- Where one went into the cup, a burst: sparks thrown up high, and rings round the cup.
+splash : M.System -> Int -> Bool -> Float -> M.Ptr -> () ! Process
+splash sys j on t tr =
+  let cupped = geti sys dropKindI == 1 in
+  case (if cupped then cup (holeAt sys) else (getf sys dropXF, getf sys dropZF)) of
+    (x, z) ->
+      let base = if cupped then groundAt (holeAt sys) x z + 0.01 else waterY in
+      let late = if cupped then t - 0.25 else t in
+      if j < 6 then
+        (let a = toFloat j * F.tau / 6.0 + 0.4 in
+         let out = (if cupped then 1.1 else 0.8) * late in
+         let y = base + (if cupped then 3.6 else 2.6) * late - 4.9 * late * late in
+         let size = if cupped then 0.06 else 0.05 in
+         let _ = M.setScale tr (Vec3 size size size) in
+         M.setTranslation tr (vec (if on and late > 0.0 and y > base then (x + cos a * out, y, z + sin a * out) else (0.0, 0.0 - 50.0, 0.0))))
+      else
+        (let since = late - toFloat (j - 6) * 0.18 in
+         let size = 0.2 + 1.1 * since in
+         let _ = M.setScale tr (Vec3 size 1.0 size) in
+         M.setTranslation tr (vec (if on and since > 0.0 and since < 0.8 then (x, base + 0.004, z) else (0.0, 0.0 - 50.0, 0.0))))
+
+-- The camera: over the course looking down at the title; else behind the ball to play,
+-- from whichever way round it has been turned, looking a quarter of the way from it to the
+-- cup (or the way round to it), from far enough back to see both above and below the bars on the screen, the ball a
+-- little below the middle (room to drag it back). It glides there, but turns at once.
+moveEye : M.System -> Float -> () ! Process
+moveEye sys dt =
+  let phase = geti sys phaseI in
+  let goals =
+        if phase == title or phase == choose then ((0.0, 14.0, 0.0), (0.0, 0.0, 0.0 - 0.02))
+        else
+          (let at = spotOf sys (geti sys turnI) in
+       -- Toward the cup, or the way round to it.
+       case (at, via (holeAt sys) at) of
+         ((bx, bz), (cx, cz)) ->
+           let mx = bx + (cx - bx) * 0.25 in
+           let mz = bz + (cz - bz) * 0.25 in
+           let back = fclamp 4.5 16.0 (2.5 + 1.2 * apart (bx, bz) (cx, cz)) in
+           let down = getf sys pitchF in
+           let flat = back * cos down in
+           let yaw = getf sys yawF in
+           let by = turnHeight sys in
+           ((mx + flat * sin yaw, by + back * sin down, mz + flat * cos yaw), (mx, by, mz)))
+  in
+  let k = 1.0 - exp (0.0 - dt * 2.5) in
+  let glide = \(at : (Float, Float, Float)) (goal : (Float, Float, Float)) -> case (at, goal) of { ((ax, ay, az), (gx, gy, gz)) -> (ax + (gx - ax) * k, ay + (gy - ay) * k, az + (gz - az) * k) } in
+  let lx0 = getf sys lookXF in
+  let ly0 = getf sys (lookXF + 1) in
+  let lz0 = getf sys (lookXF + 2) in
+  let ox = getf sys eyeXF - lx0 in
+  let oy = getf sys (eyeXF + 1) in
+  let oz = getf sys (eyeXF + 2) - lz0 in
+  let t = getf sys turnF in
+  let _ = setf sys turnF 0.0 in
+  let rx = ox * cos t + oz * sin t in
+  let rz = oz * cos t - ox * sin t in
+  -- Tilted about the point looked at, as far as it was this frame.
+  let tilt = getf sys tiltF in
+  let _ = setf sys tiltF 0.0 in
+  let flat0 = fmax 0.001 (sqrt (rx * rx + rz * rz)) in
+  let up0 = oy - ly0 in
+  let far = sqrt (flat0 * flat0 + up0 * up0) in
+  let rise = atan2 up0 flat0 + tilt in
+  let turned = (lx0 + rx / flat0 * far * cos rise, ly0 + far * sin rise, lz0 + rz / flat0 * far * cos rise) in
+  case goals of
+    (goalEye, goalLook) ->
+      case (glide turned goalEye, glide (lx0, ly0, lz0) goalLook) of
+        (eye@(ex, ey, ez), look@(lx, ly, lz)) ->
+          let _ = setf sys eyeXF ex in
+          let _ = setf sys (eyeXF + 1) ey in
+          let _ = setf sys (eyeXF + 2) ez in
+          let _ = setf sys lookXF lx in
+          let _ = setf sys (lookXF + 1) ly in
+          let _ = setf sys (lookXF + 2) lz in
+          M.forEachIn2 sys 3 (\entity marker tr ->
+            let _ = M.setTranslation tr (vec eye) in
+            M.setRotation tr (lookingAt (vec eye) (vec look)))
+
+-- ---------------------------------------------------------------------------------------
+-- The screen: words and panels hung in front of the camera, made again when they change
+
+-- A line of words: where (in screens, half the height to the top), how big a pixel is,
+-- its colour, and whether it is put by its left (0), middle (1) or right (2).
+screen : M.System -> () ! Process
+screen sys =
+  case layout sys of
+    (lines, panels) ->
+      let key = A.foldl (\k (l : (Float, Float, Float, (Float, Float, Float), String, Int)) -> case l of { (x, y, px, c, words, align) -> mix k words }) (geti sys phaseI * 7 + A.length panels) lines in
+      if key == geti sys shownI then ()
+      else
+        let _ = seti sys shownI key in
+        let gone = M.foldIn1 sys 4 (A.empty : Array M.Entity) (\acc entity t -> A.push acc entity) in
+        let _ = A.forEach (\entity -> M.despawn sys entity) gone in
+        let eye = M.foldIn2 sys 3 M.noEntity (\found entity marker tr -> entity) in
+        -- Each panel a little nearer than the one before, so that one laid on another (the
+        -- title's tiles on its backdrop) is always seen in front, never flickering with it.
+        let _ = A.forEach (\i -> case A.getOr (0.0, 0.0, 0.0, 0.0, shade) panels i of
+            (x, y, w, h, c) -> hang sys eye M.noImage (x, y) (w, h) (hudDepth + 0.04 - 0.002 * toFloat i) c) (A.range 0 (A.length panels)) in
+        A.forEach (\l -> write sys eye l) lines
+
+mix : Int -> String -> Int
+mix k words = A.foldl (\a c -> (a * 31 + C.code c) % 1000000007) ((k * 131 + 7) % 1000000007) (stringToChars words)
+
+write : M.System -> M.Entity -> (Float, Float, Float, (Float, Float, Float), String, Int) -> () ! Process
+write sys eye (x, y, size, colour, words, align) =
+  -- `size` is a pixel of a letter five high; these are seven high, as tall.
+  let pixel = size * 5.0 / 7.0 in
+  let chars = stringToChars words in
+  let wide = toFloat (A.length chars * 6 - 1) * pixel in
+  let left =
+        case align of
+          1 -> x - wide / 2.0
+          2 -> x - wide
+          _ -> x
+  in
+  let letters = M.pointer (M.kept sys glyphsAt) in
+  A.forEach (\i ->
+      let code = C.code (A.getOr (C.fromCode 32) chars i) in
+      if code <= 32 or code >= 96 then ()
+      else
+        let image = M.Image.Image (M.readInt32At letters (code - 32)) in
+        if M.imageId image == 0 then ()
+        else hang sys eye image (left + (toFloat (i * 6) + 2.5) * pixel, y - 3.5 * pixel) (7.0 * pixel, 9.0 * pixel) hudDepth colour)
+    (A.range 0 (A.length chars))
+
+-- A flat glowing picture (or a plain panel, with no picture) in front of the camera, so
+-- far away: its middle at (x, y) on the screen, so wide and high.
+hang : M.System -> M.Entity -> M.Image -> (Float, Float) -> (Float, Float) -> Float -> (Float, Float, Float) -> () ! Process
+hang sys eye image (x, y) (w, h) depth glow =
+  let k = hudScale * depth / hudDepth in
+  let entity = M.spawn sys in
+  let _ = M.insertTransform sys entity (M.keptComponent sys transformAt) (Vec3 (x * k) (y * k) (0.0 - depth)) facing (Vec3 (h * k) 1.0 (w * k)) in
+  let _ = M.setParent sys entity eye in
+  let _ = M.setMesh sys entity (meshAt sys planeI) in
+  let _ = M.setMaterial sys entity (M.rgb 0.0 0.0 0.0) (paint glow) 1.0 0.0 in
+  let _ = if M.imageId image == 0 then () else (let _ = M.setTextures sys entity image M.noImage M.noImage in M.setAlphaCutoff sys entity 0.5) in
+  let _ = unshadow sys entity in
+  M.insertFloats sys entity (M.keptComponent sys textAt) #[1.0]
+
+ink1 : (Float, Float, Float) = (1.6, 1.6, 1.5)
+dim : (Float, Float, Float) = (0.75, 0.8, 0.8)
+gold : (Float, Float, Float) = (1.9, 1.45, 0.3)
+shade : (Float, Float, Float) = (0.025, 0.035, 0.03)
+
+bright : (Float, Float, Float) -> (Float, Float, Float)
+bright (r, g, b) = (r * 1.7, g * 1.7, b * 1.7)
+
+-- What the screen shows in each phase: its lines of words, and the panels behind them.
+layout : M.System -> (Array (Float, Float, Float, (Float, Float, Float), String, Int), Array (Float, Float, Float, Float, (Float, Float, Float))) ! Process
+layout sys =
+  let phase = geti sys phaseI in
+  case phase of
+    0 -> titleScreen sys
+    6 -> chooseScreen sys
+    4 -> scorecard sys False
+    5 -> scorecard sys True
+    _ -> playScreen sys
+
+titleScreen : M.System -> (Array (Float, Float, Float, (Float, Float, Float), String, Int), Array (Float, Float, Float, Float, (Float, Float, Float))) ! Process
+titleScreen sys =
+  let lines = #[
+      (0.0, 0.72, 0.04, gold, "NINE GREENS", 1);
+      (0.0, 0.4, 0.013, dim, "MINI GOLF FOR ONE TO FOUR", 1);
+      (0.0, 0.18, 0.017, ink1, "HOW MANY PLAYERS?", 1);
+      (0.0, 0.0 - 0.55, 0.012, dim, "CLICK OR TAP ONE, OR PRESS 1 TO 4", 1)
+    ]
+  in
+  let numbers = A.map (\n -> (tileX n, tileY + 0.1, 0.04, ink1, "${n}", 1)) #[1; 2; 3; 4] in
+  let tiles = A.map (\n -> case colourOf (n - 1) of { (r, g, b) -> (tileX n, tileY, 0.36, 0.4, (r * 0.45, g * 0.45, b * 0.45)) }) #[1; 2; 3; 4] in
+  (A.append lines numbers, A.append #[(0.0, 0.0, 3.0, 1.85, shade);] tiles)
+
+-- The courses to choose from: each's name, par, and the best round played on it alone.
+chooseScreen : M.System -> (Array (Float, Float, Float, (Float, Float, Float), String, Int), Array (Float, Float, Float, Float, (Float, Float, Float))) ! Process
+chooseScreen sys =
+  let n = geti sys playersI in
+  let heading = #[
+      (0.0, 0.7, 0.026, gold, "CHOOSE A COURSE", 1);
+      (0.0, 0.46, 0.012, dim, (if n == 1 then "ONE PLAYER" else "${n} PLAYERS"), 1);
+      (0.0, 0.0 - 0.62, 0.012, dim, "CLICK OR TAP ONE, OR PRESS 1 TO 4", 1)
+    ]
+  in
+  let each = concatMap (\c ->
+      let parTotal = A.foldl (\t i -> t + par (c * holes + i)) 0 (A.range 0 holes) in
+      let best = geti sys (bestsI + c) in
+      #[(courseX c, courseY + 0.17, 0.017, ink1, courseName c, 1);
+        (courseX c, courseY - 0.03, 0.011, dim, "PAR ${parTotal}", 1);
+        (courseX c, courseY - 0.17, 0.011, gold, (if best > 0 then "BEST ${best}" else ""), 1)]) (A.range 0 courses)
+  in
+  let tiles = A.map (\c -> (courseX c, courseY, 0.66, 0.64, tileTint c)) (A.range 0 courses) in
+  (A.append heading each, A.append #[(0.0, 0.0, 3.0, 1.85, shade);] tiles)
+
+-- Each course's tile: grass, sand, sea.
+tileTint : Int -> (Float, Float, Float)
+tileTint c =
+  case c of
+    1 -> (0.42, 0.28, 0.1)
+    2 -> (0.04, 0.2, 0.42)
+    3 -> (0.2, 0.2, 0.22)
+    _ -> (0.06, 0.28, 0.08)
+
+playScreen : M.System -> (Array (Float, Float, Float, (Float, Float, Float), String, Int), Array (Float, Float, Float, Float, (Float, Float, Float))) ! Process
+playScreen sys =
+  let h = geti sys holeI in
+  let n = geti sys playersI in
+  let p = geti sys turnI in
+  let strokes = geti sys (strokesI + p) in
+  let stroke = strokes + (if geti sys phaseI == aiming then 1 else 0) in
+  let top = #[
+      (0.0 - 1.3, 0.95, 0.014, ink1, "HOLE ${h + 1} OF ${holes}", 0);
+      (0.0 - 1.3, 0.85, 0.011, dim, "PAR ${par (holeAt sys)}", 0);
+      (1.3, 0.95, 0.014, bright (colourOf p), name p, 2);
+      (1.3, 0.85, 0.011, dim, "STROKE ${stroke}", 2)
+    ]
+  in
+  -- Each player's score so far, this hole's strokes counted.
+  let scores = A.map (\q ->
+      let so = totalOf sys q + (if geti sys (inI + q) == 1 then 0 else geti sys (strokesI + q)) in
+      (toFloat q * 0.62 - 1.3, 0.0 - 0.86, 0.012, bright (colourOf q), "${name q} ${so}", 0)) (A.range 0 n)
+  in
+  let message = if getf sys sayF > 0.0 then said sys else "" in
+  let middle = #[(0.0, 0.45, 0.026, gold, message, 1);] in
+  let first = h == 0 and strokes == 0 and geti sys phaseI == aiming in
+  let hint = #[
+      (0.0, 0.3, 0.011, ink1, (if first then "HOLD THE BALL, DRAG BACK, LET GO TO PUTT" else ""), 1);
+      (0.0, 0.2, 0.01, dim, (if first then "DRAG ELSEWHERE, OR WITH THE RIGHT BUTTON, TO LOOK ROUND" else ""), 1);
+      (0.0, 0.1, 0.01, dim, (if first then "OR AIM WITH A AND D, HOLD SPACE; TILT WITH W AND S" else ""), 1);
+      (0.0, 0.0, 0.01, dim, (if first then "THE AIM SWAYS: LET GO WHEN IT IS ON LINE" else ""), 1)
+    ]
+  in
+  (A.concat #[top; scores; middle; hint], #[(0.0, 0.9, 4.0, 0.24, shade); (0.0, 0.0 - 0.87, 4.0, 0.16, shade)])
+
+column : Int -> Float
+column i = toFloat i * 0.17 - 0.55
+
+-- Strokes against par: green under it, red over it, plain at it.
+againstPar : Int -> Int -> (Float, Float, Float)
+againstPar strokes par =
+  if strokes < par then (0.35, 1.5, 0.45)
+  else if strokes > par then (1.6, 0.32, 0.28)
+  else ink1
+
+-- The card: every hole's par and every player's strokes, and the totals.
+scorecard : M.System -> Bool -> (Array (Float, Float, Float, (Float, Float, Float), String, Int), Array (Float, Float, Float, Float, (Float, Float, Float))) ! Process
+scorecard sys over =
+  let h = geti sys holeI in
+  let n = geti sys playersI in
+  let px = 0.015 in
+  let first = geti sys courseI * holes in
+  let parTotal = A.foldl (\t i -> t + par (first + i)) 0 (A.range 0 holes) in
+  let heading = A.concat #[
+      #[(0.0 - 1.3, 0.36, px, dim, "HOLE", 0);];
+      A.map (\i -> (column i, 0.36, px, dim, "${i + 1}", 1)) (A.range 0 holes);
+      #[(1.05, 0.36, px, dim, "ALL", 1);]
+    ]
+  in
+  let pars = A.concat #[
+      #[(0.0 - 1.3, 0.2, px, dim, "PAR", 0);];
+      A.map (\i -> (column i, 0.2, px, dim, "${par (first + i)}", 1)) (A.range 0 holes);
+      #[(1.05, 0.2, px, dim, "${parTotal}", 1);]
+    ]
+  in
+  -- Each player's strokes on each hole played: green under par, red over, plain at par;
+  -- and the total, against the par of the holes played so far.
+  let parSoFar = A.foldl (\t i -> t + par (first + i)) 0 (A.range 0 (h + 1)) in
+  let rows = concatMap (\p ->
+      let y = 0.0 - toFloat p * 0.17 in
+      let c = bright (colourOf p) in
+      A.concat #[
+          #[(0.0 - 1.3, y, px, c, name p, 0);];
+          A.map (\i -> (column i, y, px, againstPar (scoreOf sys p i) (par (first + i)), (if i <= h then "${scoreOf sys p i}" else ""), 1)) (A.range 0 holes);
+          #[(1.05, y, px, againstPar (totalOf sys p) parSoFar, "${totalOf sys p}", 1);]
+        ]) (A.range 0 n)
+  in
+  -- Bands behind the rows, as a table has: the holes, the pars, and every other player.
+  let bands = A.concat #[
+      #[(0.0, 0.36 - 2.5 * px, 2.86, 0.13, (0.07, 0.09, 0.08)); (0.0, 0.2 - 2.5 * px, 2.86, 0.13, (0.035, 0.05, 0.04))];
+      A.map (\p -> (0.0, 0.0 - toFloat p * 0.17 - 2.5 * px, 2.86, 0.15, (if p % 2 == 0 then (0.06, 0.075, 0.07) else (0.035, 0.045, 0.04)))) (A.range 0 n)
+    ]
+  in
+  let headline = if over then winner sys else "${courseName (geti sys courseI)}: AFTER HOLE ${h + 1}" in
+  let words = #[
+      (0.0, 0.62, (if over then 0.026 else 0.018), gold, headline, 1);
+      (0.0, 0.0 - 0.72, 0.012, dim, (if over then "CLICK OR TAP TO PLAY AGAIN" else "CLICK OR TAP TO GO ON"), 1)
+    ]
+  in
+  (A.concat #[words; heading; pars; rows], A.append #[(0.0, 0.0, 3.0, 1.8, shade);] bands)
+
+-- ---------------------------------------------------------------------------------------
+-- Signals, for watching from outside and for tests
+
+signals : M.System -> () ! Process
+signals sys =
+  let p = geti sys turnI in
+  case spotOf sys p of
+    (x, z) ->
+      let _ = M.setSignalNumber sys "greens.phase" (toFloat (geti sys phaseI)) in
+      let _ = M.setSignalNumber sys "greens.hole" (toFloat (geti sys holeI + 1)) in
+      let _ = M.setSignalNumber sys "greens.players" (toFloat (geti sys playersI)) in
+      let _ = M.setSignalNumber sys "greens.turn" (toFloat p) in
+      let _ = M.setSignalNumber sys "greens.strokes" (toFloat (geti sys (strokesI + p))) in
+      let _ = M.setSignalNumber sys "greens.rounds" (toFloat (geti sys roundsI)) in
+      let _ = M.setSignalNumber sys "greens.ball.x" x in
+      let _ = M.setSignalNumber sys "greens.ball.z" z in
+      let _ = M.setSignalNumber sys "greens.power" (if geti sys phaseI == aiming then getf sys powerF else 0.0) in
+      let _ = M.setSignalNumber sys "greens.sway" (sway sys) in
+      let _ = M.setSignalNumber sys "greens.course.playing" (toFloat (geti sys courseI)) in
+      A.forEach (\q -> M.setSignalNumber sys "greens.total.${q}" (toFloat (totalOf sys q))) (A.range 0 4)

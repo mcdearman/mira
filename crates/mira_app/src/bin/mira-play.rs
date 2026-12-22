@@ -140,7 +140,7 @@ fn no_scripts(folder: &std::path::Path) -> Option<Unplayable> {
     let mut rust = false;
     for path in entries.flatten().map(|entry| entry.path()) {
         match path.extension().and_then(|ends| ends.to_str()) {
-            Some("mw" | "hs") => return None,
+            Some("idl") => return None,
             _ if path.file_name().is_some_and(|name| name == "main.rs") => rust = true,
             _ => {}
         }
@@ -150,7 +150,7 @@ fn no_scripts(folder: &std::path::Path) -> Option<Unplayable> {
     let mut why = if rust {
         format!("{shown} is a game written in Rust, not a folder of scripts: play it with `cargo run --release --example {name}`")
     } else {
-        format!("there are no scripts (*.mw or *.hs) in {shown} yet, so the window will be empty until one is written there")
+        format!("there are no scripts (*.idl) in {shown} yet, so the window will be empty until one is written there")
     };
     let scripts = folder.with_file_name(format!("{name}_script"));
     if !name.is_empty() && scripts.is_dir() {
@@ -189,8 +189,7 @@ mod tests {
 
     #[test]
     fn a_folder_of_scripts_is_played() {
-        assert_eq!(no_scripts(&folder("meadow", &["Game.mw", "notes.txt"])), None);
-        assert_eq!(no_scripts(&folder("haskell", &["Game.hs"])), None);
+        assert_eq!(no_scripts(&folder("idyll", &["Game.idl", "notes.txt"])), None);
     }
 
     #[test]

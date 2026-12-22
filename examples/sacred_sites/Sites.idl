@@ -1,0 +1,237 @@
+-- The sacred sites of Age of Empires 4, as signals: a small game seen from above through an
+-- orthographic camera, to watch from outside while it runs.
+--
+-- > cargo run --bin mira-play -- examples/sacred_sites              # the game
+-- > cargo run --bin mira-play -- examples/sacred_sites --headless   # with no window
+-- > cargo run --bin mira-debug -- watch           # in another terminal: the signal graph, live
+-- > cargo run --bin mira-debug -- signal_set name=win_after value=20
+-- > cargo run --bin mira-play -- examples/sacred_sites --rules sites.rules   # the rules kept as text
+--
+-- Red holds both sites, and wins when its clock reaches `win_after`. The clock stops while a
+-- blue unit stands on any site red holds. Two blue scouts wander on and off the sites; no
+-- code ever sets the clock or a paused flag. See docs/SIGNALS.md.
+--
+-- On screen: the sites are slabs, red while red's clock runs and amber while a scout is on
+-- one; the bar along the bottom is the clock, filling toward `win_after`. All of it is drawn
+-- from the signals, so what you force or rewire from outside shows at once.
+
+use Mira as M
+use Mira (Stage, Term, Field, FieldKind, Rule, Vec3, Color)
+use Std.Collections.List as L
+use Std.Num.Float as F
+
+-- Which side a unit is on, or holds a site (`sites.Team`, and `sites.Site`'s holder).
+nobody : Int
+nobody = 0
+
+red : Int
+red = 1
+
+blue : Int
+blue = 2
+
+siteRadius : Float
+siteRadius = 2.0
+
+barLength : Float
+barLength = 24.0
+
+-- What the systems are kept, by place: the components, and where `sites.announced` is.
+transformAt : Int
+transformAt = 0
+
+teamAt : Int
+teamAt = 1
+
+siteAt : Int
+siteAt = 2
+
+scoutAt : Int
+scoutAt = 3
+
+barAt : Int
+barAt = 4
+
+announcedAt : Int
+announcedAt = 5
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let team = M.registerComponent p "sites.Team" 4 4 in
+  let site = M.registerComponent p "sites.Site" 4 4 in
+  -- Walks between the sites' neighbourhood and the middle of the map: the seconds one trip
+  -- out and back takes, and where it turns round.
+  let scout = M.registerComponent p "sites.Scout" 8 4 in
+  -- Marks the bar that shows red's clock.
+  let bar = M.registerComponent p "sites.ClockBar" 4 4 in
+  let _ = M.describeComponent p team #[Field.Field "team" FieldKind.I32 1 0] in
+  let _ = M.describeComponent p site #[Field.Field "holder" FieldKind.I32 1 0] in
+  let _ = M.describeComponent p scout #[Field.Field "period" FieldKind.F32 1 0, Field.Field "reach" FieldKind.F32 1 4] in
+  -- Whether red's win has been said already, so that it is said once.
+  let announced = M.state p "sites.announced" 4 4 in
+  let _ = M.keep p #[M.componentId transform, M.componentId team, M.componentId site, M.componentId scout, M.componentId bar, M.address announced] in
+  let added =
+        #[
+          M.addSystem p "setup" Stage.Startup "sites_setup" Nil,
+          M.addSystemWith p "facts" Stage.Update "sites_facts" #[#[Term.Reads team, Term.Reads transform], #[Term.Reads site, Term.Reads transform]],
+          M.addSystem p "wander" Stage.Update "sites_wander" #[Term.Reads scout, Term.Writes transform],
+          M.addSystem p "announce" Stage.Update "sites_announce" Nil,
+          -- The two reach different things: a site is never the bar.
+          M.addSystemWith p "show" Stage.Update "sites_show" #[#[Term.Reads site, Term.Writes transform], #[Term.Writes transform, Term.Having bar, Term.Lacking site]]
+        ]
+  in if L.all (\n -> n == 0) added then 0 else 0 - 3)
+
+@export
+sites_setup : (s : Int) -> (user : Int) -> () ! Process
+sites_setup s user =
+  let sys = M.system s user in
+  let transform = M.keptComponent sys transformAt in
+  let cube = M.meshCube sys 1.0 in
+  let ball = M.meshSphere sys 0.6 in
+  let ground = M.meshPlane sys 60.0 in
+
+  -- Two sites, both red's. A site is a flat slab; `sites_show` sizes and colours it.
+  let w = placeSite sys cube (neg 10.0) in
+  let e = placeSite sys cube 10.0 in
+  -- One scout visits the east site, the other both.
+  let east = placeUnit sys ball (Vec3.Vec3 0.0 0.0 0.0) blue in
+  let _ = M.insertFloats sys east (M.keptComponent sys scoutAt) #[16.0, 10.5] in
+  let both = placeUnit sys ball (Vec3.Vec3 0.0 0.0 0.0) blue in
+  let _ = M.insertFloats sys both (M.keptComponent sys scoutAt) #[23.0, neg 9.0] in
+  let guard = placeUnit sys ball (Vec3.Vec3 (neg 10.0) 0.0 0.0) red in
+
+  let field = put sys (Vec3.Vec3 0.0 (neg 0.05) 0.0) in
+  let _ = M.setMesh sys field ground in
+  let _ = M.setColor sys field (M.rgb 0.25 0.4 0.22) in
+
+  let clock = put sys (Vec3.Vec3 (neg (barLength * 0.5)) 0.3 9.0) in
+  let _ = M.insertInt32 sys clock (M.keptComponent sys barAt) 1 in
+  let _ = M.setMesh sys clock cube in
+  let _ = M.setColor sys clock (M.rgb 0.9 0.85 0.3) in
+
+  let eye = M.spawn sys in
+  let _ = M.insertTransform sys eye transform (Vec3.Vec3 0.0 30.0 26.0) (M.lookingAt (Vec3.Vec3 0.0 30.0 26.0) (Vec3.Vec3 0.0 0.0 0.0)) (Vec3.Vec3 1.0 1.0 1.0) in
+  let _ = M.setCameraOrthographic sys eye 26.0 0.1 1000.0 in
+  let sun = M.spawn sys in
+  let _ = M.insertTransform sys sun transform (Vec3.Vec3 0.0 0.0 0.0) (M.lookingAt (Vec3.Vec3 0.0 0.0 0.0) (Vec3.Vec3 (neg 0.4) (neg 1.0) (neg 0.3))) (Vec3.Vec3 1.0 1.0 1.0) in
+  let _ = M.setLight sys sun 3.0 in
+
+  -- The rules. Each is a signal worked out from others; nothing below ever sets the clock.
+  let _ = M.defineSignal sys "blue.calm" Rule.Not #["blue.contesting"] in
+  let _ = M.defineSignal sys "red.clock.running" Rule.And #["red.holds_all", "blue.calm"] in
+  let _ = M.defineSignal sys "red.lost_a_site" Rule.Not #["red.holds_all"] in
+  -- A lost site sets the clock back; so does asking for a new round.
+  let _ = M.defineTruth sys "restart" False in
+  let _ = M.defineSignal sys "red.clock.reset" Rule.Or #["red.lost_a_site", "restart"] in
+  let _ = M.defineSignal sys "red.clock" Rule.Timer #["red.clock.running", "red.clock.reset"] in
+  let _ = M.defineNumber sys "win_after" 60.0 in
+  M.defineSignal sys "red.wins" Rule.GreaterOrEqual #["red.clock", "win_after"]
+
+-- An entity at a place.
+put : M.System -> Vec3 -> M.Entity ! Process
+put sys at =
+  let entity = M.spawn sys in
+  let _ = M.insertAt sys entity (M.keptComponent sys transformAt) at in
+  entity
+
+-- A site at `x` along the middle, red's.
+placeSite : M.System -> M.Mesh -> Float -> M.Entity ! Process
+placeSite sys cube x =
+  let entity = put sys (Vec3.Vec3 x 0.0 0.0) in
+  let _ = M.insertInt32 sys entity (M.keptComponent sys siteAt) red in
+  let _ = M.setMesh sys entity cube in
+  let _ = M.setColor sys entity (M.rgb 0.7 0.1 0.1) in
+  entity
+
+-- A unit of a side, a ball of its colour.
+placeUnit : M.System -> M.Mesh -> Vec3 -> Int -> M.Entity ! Process
+placeUnit sys ball at side =
+  let entity = put sys at in
+  let _ = M.insertInt32 sys entity (M.keptComponent sys teamAt) side in
+  let _ = M.setMesh sys entity ball in
+  let _ = M.setColor sys entity (if side == red then M.rgb 0.85 0.15 0.15 else M.rgb 0.15 0.3 0.9) in
+  entity
+
+-- The facts the rules stand on, said afresh every frame from where things are: whether red
+-- holds every site, and whether a blue unit stands on one it holds.
+@export
+sites_facts : (s : Int) -> (user : Int) -> () ! Process
+sites_facts s user =
+  let sys = M.system s user in
+  let facts =
+        M.foldIn2 sys 1 (True, False) (\(so : (Bool, Bool)) site holder centre ->
+          case so of
+            (held, contested) ->
+              if M.readInt32 holder != red then (False, contested)
+              else (held, contested or onSite sys (M.translation centre)))
+  in
+  case facts of
+    (holdsAll, contesting) ->
+      let _ = M.setSignal sys "blue.contesting" contesting in
+      M.setSignal sys "red.holds_all" holdsAll
+
+-- Whether a blue unit stands within a site's reach of `centre`.
+onSite : M.System -> Vec3 -> Bool ! Process
+onSite sys centre =
+  M.foldIn2 sys 0 False (\found unit side place ->
+    found or (M.readInt32 side == blue and M.distance (M.translation place) centre < siteRadius))
+
+@export
+sites_wander : (s : Int) -> (user : Int) -> () ! Process
+sites_wander s user =
+  let sys = M.system s user in
+  let now = M.elapsedSeconds sys in
+  M.forEach2 sys (\entity scout place ->
+    let period = M.readFloat32 scout 0 in
+    let reach = M.readFloat32 scout 1 in
+    case M.translation place of
+      Vec3.Vec3 x y z -> M.setTranslation place (Vec3.Vec3 (reach * F.sin (now / period * F.tau)) y z))
+
+@export
+sites_announce : (s : Int) -> (user : Int) -> () ! Process
+sites_announce s user =
+  let sys = M.system s user in
+  let announced = M.pointer (M.kept sys announcedAt) in
+  let won = M.signalIsTrue sys "red.wins" in
+  let clock = F.round (M.signal sys "red.clock") in
+  let _ = (if won and M.readInt32 announced == 0 then M.logInfo sys "red wins, ${clock} seconds on the clock" else ()) in
+  M.writeInt32 announced (if won then 1 else 0)
+
+-- Draws the state of the rules: nothing here is kept, it is all read from the signals.
+@export
+sites_show : (s : Int) -> (user : Int) -> () ! Process
+sites_show s user =
+  let sys = M.system s user in
+  let contested = M.signalIsTrue sys "blue.contesting" in
+  let _ =
+        M.forEachIn2 sys 0 (\entity holder place ->
+          let _ = M.setScale place (Vec3.Vec3 (siteRadius * 2.0) 0.1 (siteRadius * 2.0)) in
+          M.setColor sys entity (siteColor (M.readInt32 holder) contested))
+  in
+  let clock = M.signal sys "red.clock" in
+  let winAfter = M.signal sys "win_after" in
+  let filled = if winAfter > 0.0 then within 0.0 1.0 (clock / winAfter) else 0.0 in
+  let _ =
+        M.forEachIn1 sys 1 (\entity place ->
+          case M.translation place of
+            Vec3.Vec3 x y z ->
+              let _ = M.setScale place (Vec3.Vec3 (if barLength * filled > 0.01 then barLength * filled else 0.01) 0.4 0.6) in
+              M.setTranslation place (Vec3.Vec3 (neg (barLength * 0.5) + barLength * filled * 0.5) y z))
+  in
+  let won = M.signalIsTrue sys "red.wins" in
+  let state = if won then "red wins" else if contested then "clock stopped: a scout is on a site" else "clock running" in
+  M.setWindowTitle sys "sacred sites: ${F.round clock} of ${F.round winAfter} s, ${state}"
+
+siteColor : Int -> Bool -> Color
+siteColor holder contested =
+  if holder == red then (if contested then M.rgb 0.9 0.6 0.1 else M.rgb 0.7 0.1 0.1)
+  else if holder == blue then M.rgb 0.1 0.2 0.7
+  else M.rgb 0.5 0.5 0.5
+
+within : Float -> Float -> Float -> Float
+within low high x = if x < low then low else if x > high then high else x
+
+neg : Float -> Float
+neg x = 0.0 - x

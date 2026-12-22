@@ -511,12 +511,12 @@ impl Editor {
             .into()
     }
 
-    /// The game's Meadow scripts, and the one chosen as boxes and wires.
+    /// The game's Idyll scripts, and the one chosen as boxes and wires.
     pub(super) fn script_panel(&self) -> Element<Message> {
         use mira_ui::armature::App as _;
-        let scripts = self.meadow_scripts();
+        let scripts = self.idyll_scripts();
         if scripts.is_empty() {
-            return nothing(icons::LIST_TREE, "This game has no Meadow scripts to show.");
+            return nothing(icons::LIST_TREE, "This game has no Idyll scripts to show.");
         }
         let mut bar = row().spacing(6.0);
         for path in scripts {
@@ -524,99 +524,34 @@ impl Editor {
             let chosen = self.script_read.shown.as_deref() == Some(path.as_path());
             bar = bar.push(button(name).selected(chosen).on_press(Message::ShowScript(path)));
         }
-        let mut panel = column().push(container(bar).padding(8.0));
-        // The box chosen, renamed in its script where it is meant.
-        if let Some(part) = self.script.chosen() {
-            let mut rename = row()
-                .spacing(6.0)
-                .push(
-                    text_input(format!("A new name for {}…", part.name), self.script_rename.name.clone())
-                        .on_input(Message::ScriptNewName)
-                        .on_submit(Message::RenameInScript)
-                        .width(Length::Fixed(260.0)),
-                )
-                .push(button("Rename").on_press(Message::RenameInScript));
-            if let Some(said) = &self.script_rename.said {
-                rename = rename.push(text(said.clone()));
-            }
-            panel = panel.push(container(rename).padding([0.0, 8.0]));
-        }
-        panel.push(self.script.view().map(Message::Script)).into()
+        column().push(container(bar).padding(8.0)).push(self.script.view().map(Message::Script)).into()
     }
 
-    /// Renames the box chosen in the Script panel, as typed: in its script, beside the app
-    /// (MeadowBoot takes a few seconds); said in the panel when it is done.
-    pub(super) fn rename_in_script(&mut self) {
-        let to = self.script_rename.name.trim().to_owned();
-        let (Some(part), Some(path)) = (self.script.chosen(), self.script_read.shown.clone()) else { return };
-        // By its whole path: the game may have another script of its file's name.
-        self.script_rename.said = Some(match self.game.rename_in_script(&path.display().to_string(), &part.id, &to) {
-            Ok(_) => format!("renaming {} to {to}…", part.name),
-            Err(why) => why,
-        });
-    }
-
-    /// Takes in the game's renames that have finished: the Script panel says how each of its
-    /// script's went, and a box renamed keeps its place. Says whether there is anything new.
-    pub(super) fn keep_script_renames(&mut self) -> bool {
-        let mut changed = false;
-        let finished: Vec<mira::plugin::scripts::ScriptRenamed> = self.game.script_renames().filter(|renamed| renamed.number > self.script_rename.seen).cloned().collect();
-        for renamed in finished {
-            self.script_rename.seen = renamed.number;
-            if self.script_read.shown.as_deref() != Some(renamed.script.as_path()) {
-                continue;
-            }
-            let name = mira::plugin::edit::name_of(&renamed.id);
-            self.script_rename.said = Some(match &renamed.problem {
-                None => {
-                    let (key, _) = script_names(&renamed.script);
-                    self.script.rename_part(&key, &renamed.id, &mira::plugin::edit::id_renamed(&renamed.id, &renamed.to));
-                    self.script_rename.name.clear();
-                    format!("renamed {name} to {}", renamed.to)
-                }
-                Some(problem) => format!("{name} was not renamed: {problem}"),
-            });
-            changed = true;
-        }
-        changed
-    }
-
-    /// The game's scripts that are Meadow, as their files.
-    pub(super) fn meadow_scripts(&self) -> Vec<std::path::PathBuf> {
+    /// The game's scripts that are Idyll, as their files.
+    pub(super) fn idyll_scripts(&self) -> Vec<std::path::PathBuf> {
         self.game
             .scripts()
             .map(|(path, _, _)| path.to_owned())
-            .filter(|path| path.extension().is_some_and(|kind| kind == "mw"))
+            .filter(|path| path.extension().is_some_and(|kind| kind == mira::plugin::scripts::SCRIPT_EXTENSION))
             .collect()
     }
 
-    /// Keeps the Script panel's script read as its file is: the first of the game's Meadow
+    /// Keeps the Script panel's script read as its file is: the first of the game's Idyll
     /// scripts unless another was chosen, read again (beside the app, with its boxes worked
-    /// out there too) when its file changes: its outline first, then with what its names
-    /// mean and its types. A file that can't be found is not tried again
-    /// until it can be; a reading that never ends is given up after a minute (and a study of
-    /// its types after [`LONGEST_STUDY`]). Says whether
-    /// there is something new to show.
+    /// out there too) when its file changes. A file that can't be found is not tried again
+    /// until it can be; a reading that never ends is given up after [`LONGEST_READ`]. Says
+    /// whether there is something new to show.
     pub(super) fn keep_script_read(&mut self) -> bool {
         let mut changed = false;
         if let Some((reading, until)) = &self.script_read.reading {
             match reading.try_recv() {
-                Ok((path, read, all)) => {
+                Ok((path, read)) => {
                     let (key, name) = script_names(&path);
                     match read {
                         Ok((parts, problem)) => self.script.show_parts(&key, &name, parts, problem),
                         Err(problem) => self.script.show_problem(&key, &name, problem),
                     }
-                    match all {
-                        true => self.script_read.reading = None,
-                        // The study for its types has its own while: it may wait its turn
-                        // at the script's package, and then take MeadowBoot some seconds.
-                        false => {
-                            if let Some((_, until)) = &mut self.script_read.reading {
-                                *until = std::time::Instant::now() + LONGEST_STUDY;
-                            }
-                        }
-                    }
+                    self.script_read.reading = None;
                     changed = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) if std::time::Instant::now() < *until => return false,
@@ -624,7 +559,7 @@ impl Editor {
             }
         }
         if self.script_read.shown.is_none() {
-            self.script_read.shown = self.meadow_scripts().into_iter().next();
+            self.script_read.shown = self.idyll_scripts().into_iter().next();
         }
         let Some(path) = self.script_read.shown.clone() else { return changed };
         let stamp = std::fs::metadata(&path).and_then(|file| file.modified()).ok();
@@ -636,37 +571,12 @@ impl Editor {
         let (tell, heard) = std::sync::mpsc::channel();
         self.script_read.reading = Some((heard, std::time::Instant::now() + LONGEST_READ));
         std::thread::spawn(move || {
-            // Read once: its tree and its types are of the same text.
             let read = std::fs::read_to_string(&path).map_err(|err| format!("can't read {}: {err}", path.display())).and_then(|source| {
                 let tree = mira::plugin::syntax::read_text(&path.display().to_string(), &source)?;
-                Ok((tree, source))
+                let problem = tree.errors.first().map(|error| format!("a mistake at byte {}: {}", error.span.0, error.message));
+                Ok((mira_ui::script_graph::parts_of(&tree, &source), problem))
             });
-            let (tree, source) = match read {
-                Ok(read) => read,
-                Err(problem) => {
-                    let _ = tell.send((path, Err(problem), true));
-                    return;
-                }
-            };
-            let mistake = |at: usize, message: &str| format!("a mistake at byte {at}: {message}");
-            let problem = tree.errors.first().map(|error| mistake(error.span.0, &error.message));
-            // Its outline straight away, by its names; then, once MeadowBoot has studied it
-            // (which takes a few seconds), by what each name means, with its types.
-            if tell.send((path.clone(), Ok((mira_ui::script_graph::parts_of(&tree, &source), problem.clone())), false)).is_err() {
-                return;
-            }
-            let typed = match mira::plugin::types::read_types(&path, &source) {
-                Ok(types) => {
-                    let problem = problem.or_else(|| types.errors.first().map(|error| mistake(error.span.0, &error.message)));
-                    Ok((mira_ui::script_graph::parts_typed(&tree, &types, &source), problem))
-                }
-                // Not studied (a MeadowBoot from before it could): the outline stands.
-                Err(why) => {
-                    log::debug!("the Script panel shows {} by its names: {why}", path.display());
-                    Ok((mira_ui::script_graph::parts_of(&tree, &source), problem))
-                }
-            };
-            let _ = tell.send((path, typed, true));
+            let _ = tell.send((path, read));
         });
         changed
     }
@@ -1257,14 +1167,10 @@ pub(super) fn short_path(path: &str) -> String {
     }
 }
 
-/// A script's key (its path) and its name (its file's), as the Script panel knows it.
-/// The longest the Script panel waits for a script's outline.
+/// The longest the Script panel waits for a script to be read.
 const LONGEST_READ: std::time::Duration = std::time::Duration::from_secs(60);
-/// The longest it waits, once the outline has come, for the script's types: a turn at the
-/// script's package left by an app that stopped mid-study is taken after a minute, and
-/// MeadowBoot is stopped after a minute and a half.
-pub(super) const LONGEST_STUDY: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// A script's key (its path) and its name (its file's), as the Script panel knows it.
 fn script_names(path: &std::path::Path) -> (String, String) {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     (path.display().to_string(), name)

@@ -77,7 +77,7 @@ let waving = graph.with_layer(
 );
 ```
 
-From a Meadow script it is the same as JSON:
+From an Idyll script it is the same as JSON:
 
 ```
 M.setComponentValue sys character "mira.AnimationGraph" "{\"states\": [{\"name\": \"walk\", \"clip\": \"Walk\"}, {\"name\": \"run\", \"clip\": \"Run\"}], \"transitions\": [{\"from\": \"walk\", \"to\": \"run\", \"when\": \"fast\"}]}"

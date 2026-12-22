@@ -56,19 +56,24 @@ game logs, and what a panic says, is in the phone's log: `adb logcat -s mira`.
 
 ## A game written as a script
 
-On a desktop the engine builds a game's Meadow scripts itself while it runs. A phone cannot:
+On a desktop the engine builds a game's Idyll scripts itself while it runs. A phone cannot:
 the script is built ahead of time, on a desktop or a runner, into a library the package
 carries, and the app loads it where it is.
 
 ```sh
-# MeadowBoot from Meadow's release (v0.4.0 on; mira uses meadowboot-v0.1.0-pre.9): its archive carries the phones' runtimes.
-ANDROID_NDK_HOME=... MIRA_MEADOWBOOT=.../MeadowBoot \
-    sh scripts/meadow-for.sh examples/retro_dunk/Dunk.mw aarch64-linux-android android/retro_dunk/libs/arm64-v8a
+# Idyll, and the Meadow runtimes it builds on, from their releases: Meadow's carries the phones' runtimes.
+sh scripts/install-idyll.sh "$HOME/idyll"           # says what to set: MIRA_IDYLL, MIRA_MEADOW
+ANDROID_NDK_HOME=... MIRA_IDYLL=.../idyll MIRA_MEADOW=.../meadow \
+    sh scripts/idyll-for.sh examples/retro_dunk/Dunk.idl aarch64-linux-android android/retro_dunk/libs/arm64-v8a
 CARGO_PROFILE_DEV_OPT_LEVEL=3 cargo apk build -p retro_dunk_android
 ```
 
-`scripts/meadow-for.sh` wraps the script in the package the engine would (mira's bindings
-beside it) and builds it for the target. `android/retro_dunk` is the app: the engine, with
+`scripts/idyll-for.sh` wraps the script in the package the engine would (mira's bindings
+beside it) and builds it for the target in two steps. Idyll has no way yet to build for
+another system, so it builds the script into Cut, the form Meadow's runtimes take a program
+in, and `meadow cut --runtime silo --no-run --target <triple>` builds that Cut into the
+phone's library with Silo, Meadow's native runtime. Meadow is here only as the runtime that
+Idyll's programs run on; the script is Idyll. `android/retro_dunk` is the app: the engine, with
 `app.load_bundled_plugin("libDunk.so")`, and cargo-apk's `runtime_libs` carries the
 library for each processor. The Android workflow builds RetroDunk this way, and keeps the
 package (`retro-dunk-apk`). Nine Greens (`android/nine_greens`, `libGreens.so`) is built the

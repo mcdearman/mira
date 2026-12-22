@@ -8,7 +8,7 @@
 //! cargo run -- level.json           # the app, on a scene saved from it (Save writes there)
 //! ```
 //!
-//! An argument is a folder of scripts or one script (`Chase.hs`), which the app builds and
+//! An argument is a folder of scripts or one script (`Chase.idl`), which the app builds and
 //! keeps built: save a script while the app is open and the game goes on with it. Or it is a
 //! plugin built into Cargo's output directory (`chase`), or a path to a shared library;
 //! rebuild one while the app is open and it is reloaded. The samples are
@@ -49,7 +49,7 @@ fn main() -> anyhow::Result<()> {
             game.load_scripts(plugin)?;
             continue;
         }
-        if plugin.ends_with(".hs") || plugin.ends_with(".mw") {
+        if plugin.ends_with(".idl") {
             game.load_script(plugin)?;
             continue;
         }

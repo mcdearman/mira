@@ -1,0 +1,76 @@
+-- An example mira plugin in Idyll: turns the grid of cubes in the `plugins` example about its
+-- centre, a ring at a time.
+--
+-- Build it with `plugins/swirl/build.sh`, run `cargo run --example plugins`, then change a
+-- number below and build again: the running app picks up the new code, and every cube keeps
+-- its `swirl.Orbit` (how far round it has got) across the reload.
+
+use Mira as M
+use Mira (Stage, Term, Vec3)
+use Std.Num.Float as F
+
+-- Turns per second at the centre; rings further out lag behind.
+speed : Float
+speed = 0.15
+
+-- What the systems are kept, by place: the components.
+transformAt : Int
+transformAt = 0
+
+-- Defined by the host: where a cube sits on the grid, two floats (x and z).
+cellAt : Int
+cellAt = 1
+
+-- Defined here: the angle a cube has turned through, one float. It lives in the engine, so
+-- it carries on from where it was when the plugin is reloaded.
+orbitAt : Int
+orbitAt = 2
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let cell = M.lookupComponent p "demo.Cell" in
+  let orbit = M.registerComponent p "swirl.Orbit" 4 4 in
+  if M.componentId transform == 0 or M.componentId cell == 0 then
+    let _ = M.logInfo (loading p) "swirl not loaded: no component named `demo.Cell` (run it with `cargo run --example plugins`)" in
+    0 - 1
+  else
+    let loads = M.state p "swirl.loads" 4 4 in
+    let count = M.readInt32 loads + 1 in
+    let _ = M.writeInt32 loads count in
+    let _ = M.logInfo (loading p) "swirl loaded (${count} time(s) this run)" in
+    let _ = M.keep p #[M.componentId transform, M.componentId cell, M.componentId orbit] in
+    -- Give every cell that has no orbit yet one that starts at zero.
+    let adopt = M.addSystem p "adopt" Stage.Update "swirl_adopt" #[Term.Having cell, Term.Lacking orbit] in
+    let turn = M.addSystem p "turn" Stage.Update "swirl_turn" #[Term.Writes transform, Term.Reads cell, Term.Writes orbit] in
+    if adopt == 0 and turn == 0 then 0 else 0 - 3)
+
+-- What the engine's log is called with while the plugin loads: it needs the engine's table
+-- and no run of a system.
+loading : M.Plugin -> M.System
+loading (M.Plugin.Plugin api app mine) = M.System.System api 0 mine
+
+@export
+swirl_adopt : (s : Int) -> (user : Int) -> () ! Process
+swirl_adopt s user =
+  let sys = M.system s user in
+  M.forEach0 sys (\entity -> M.insertFloat32 sys entity (M.keptComponent sys orbitAt) 0.0)
+
+@export
+swirl_turn : (s : Int) -> (user : Int) -> () ! Process
+swirl_turn s user =
+  let sys = M.system s user in
+  let dt = M.deltaSeconds sys in
+  M.forEach3 sys (\entity place cell turned ->
+    let x = M.readFloat32 cell 0 in
+    let z = M.readFloat32 cell 1 in
+    let angle = M.readFloat32 turned 0 in
+    let radius = F.sqrt (x * x + z * z) in
+    let angle' = angle + dt * speed * 2.0 * F.pi / (1.0 + radius * 0.15) in
+    let s = F.sin angle' in
+    let c = F.cos angle' in
+    let spacing = 1.3 in
+    let _ = M.writeFloat32 turned 0 angle' in
+    case M.translation place of
+      Vec3.Vec3 tx y tz -> M.setTranslation place (Vec3.Vec3 ((x * c - z * s) * spacing) y ((x * s + z * c) * spacing)))

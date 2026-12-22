@@ -1,6 +1,6 @@
 //! Nine Greens on an Android phone.
 //!
-//! The game is a Meadow script (examples/nine_greens/Greens.mw), built ahead of time into a
+//! The game is an Idyll script (examples/nine_greens/Greens.idl), built ahead of time into a
 //! library that the package carries, `libGreens.so`. This is only where Android begins it: the
 //! engine, and the game loaded where it is, as a plugin that is part of the app. What is
 //! logged, and what a panic says, goes to the phone's log: `adb logcat -s mira`.

@@ -1,6 +1,6 @@
 name: Android package
 
-# Builds Tail Lights, and RetroDunk and Nine Greens (Meadow scripts), into packages for an Android phone,
+# Builds Tail Lights, and RetroDunk and Nine Greens (Idyll scripts), into packages for an Android phone,
 # to be put on one and tried. Run by hand, or when what they are built from changes in a
 # pull request.
 on:
@@ -11,8 +11,9 @@ on:
       - 'examples/tail_lights/**'
       - 'examples/retro_dunk/**'
       - 'examples/nine_greens/**'
-      - 'bindings/meadow/**'
-      - 'scripts/meadow-for.sh'
+      - 'bindings/idyll/**'
+      - 'scripts/idyll-for.sh'
+      - 'scripts/install-idyll.sh'
       - '.github/workflows/android-apk.yml'
 
 concurrency:
@@ -83,21 +84,19 @@ jobs:
           tried-alive.txt
         if-no-files-found: warn
 
-  # RetroDunk and Nine Greens are Meadow scripts: MeadowBoot (from Meadow's release, which
-  # carries the phones' runtimes) builds each ahead of time into a library for each kind of
-  # processor, and its package carries it beside the engine.
-  meadow-game:
+  # RetroDunk and Nine Greens are Idyll scripts: Idyll builds each into Cut, and Silo (from
+  # Meadow's release, which carries the phones' runtimes) builds that ahead of time into a
+  # library for each kind of processor, which its package carries beside the engine.
+  idyll-game:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-        - { game: retro-dunk, script: examples/retro_dunk/Dunk.mw, lib: Dunk, crate: retro_dunk, id: dev.mira.retrodunk }
-        - { game: nine-greens, script: examples/nine_greens/Greens.mw, lib: Greens, crate: nine_greens, id: dev.mira.ninegreens }
+        - { game: retro-dunk, script: examples/retro_dunk/Dunk.idl, lib: Dunk, crate: retro_dunk, id: dev.mira.retrodunk }
+        - { game: nine-greens, script: examples/nine_greens/Greens.idl, lib: Greens, crate: nine_greens, id: dev.mira.ninegreens }
     name: ${{ matrix.game }}
-    env:
-      MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.9
     steps:
     - uses: actions/checkout@v4
     - name: Rust
@@ -105,19 +104,14 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: cargo-apk
       run: cargo install cargo-apk --locked
-    - name: MeadowBoot
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p 'meadow-x86_64-unknown-linux-gnu.tar.gz' -D "$RUNNER_TEMP/meadowboot"
-        tar -xzf "$RUNNER_TEMP"/meadowboot/*.tar.gz -C "$RUNNER_TEMP/meadowboot"
-        echo "MIRA_MEADOWBOOT=$(find "$RUNNER_TEMP/meadowboot" -name MeadowBoot -type f | head -n 1)" >> "$GITHUB_ENV"
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
     - name: The game, for a phone and for the emulator
       run: |
         export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
         libs=android/${{ matrix.crate }}/libs
-        sh scripts/meadow-for.sh ${{ matrix.script }} aarch64-linux-android $libs/arm64-v8a
-        sh scripts/meadow-for.sh ${{ matrix.script }} x86_64-linux-android $libs/x86_64
+        sh scripts/idyll-for.sh ${{ matrix.script }} aarch64-linux-android $libs/arm64-v8a
+        sh scripts/idyll-for.sh ${{ matrix.script }} x86_64-linux-android $libs/x86_64
         # Without the names of things, which a phone has no use for; what it exports stays.
         strip="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
         "$strip" --strip-unneeded $libs/arm64-v8a/lib${{ matrix.lib }}.so $libs/x86_64/lib${{ matrix.lib }}.so

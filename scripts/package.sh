@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packages a release build: the plugin host, and everything needed to write plugins for it
-# without building the engine (the C header, the Haskell and Rust bindings, the examples).
+# without building the engine (the C header, the Idyll and Rust bindings, the examples).
 #
 #     scripts/package.sh <version> <target>       after `cargo build --release --example host`
 set -eu
