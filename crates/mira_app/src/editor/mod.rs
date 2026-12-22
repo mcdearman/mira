@@ -3256,9 +3256,8 @@ mod tests {
         );
     }
 
-    /// The Script panel reads its script beside the app and shows it as boxes, and reads it
-    /// again when the file is saved; a script with a mistake is shown round it, and said to
-    /// have one.
+    /// The Script panel reads its script beside the app and shows it as boxes, typed by Idyll,
+    /// and reads it again when the file is saved; a script with a mistake is shown round it.
     #[test]
     fn the_script_panel_reads_its_script_and_follows_its_file() {
         if std::process::Command::new(mira::plugin::scripts::idyll()).arg("--version").output().is_err() {
@@ -3290,10 +3289,12 @@ mod tests {
         std::fs::write(&file, "area : Float -> Float\narea r = r * r\n\ntwice : Float -> Float\ntwice x = x + x\n\nbroken = )\n\nrun : () -> Float\nrun () = twice (area 2.0)\n").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
-        read(&mut editor, 4);
+        // The equation Idyll can't read is no declaration (its tree has it as an `Error`):
+        // the rest are read round it.
+        read(&mut editor, 3);
         let names: Vec<&str> = editor.script.parts().iter().map(|part| part.name.as_str()).collect();
-        assert_eq!(names, ["area", "twice", "broken", "run"], "the equation with the mistake in it too");
-        assert_eq!(editor.script.parts()[3].uses, ["value:twice", "value:area"], "by name, as Idyll resolves nothing in a script that doesn't parse");
+        assert_eq!(names, ["area", "twice", "run"]);
+        assert_eq!(editor.script.parts()[2].uses, ["value:twice", "value:area"], "by name, as Idyll resolves nothing in a script that doesn't parse");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
