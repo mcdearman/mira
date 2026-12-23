@@ -1,0 +1,1136 @@
+name: Glade on Android (Mira Live spike)
+
+# Phase 0 of Mira Live: can Idyll scripts run on a phone on Glade, Idyll's VM
+# and JIT, hosted inside the engine? Builds Glade for Android with the NDK,
+# runs a small program on the emulator with the JIT (in the shell and inside an
+# app), calls between a host and a script through Std.Ffi, and times building
+# Mira's example scripts to Cut. Only on its own branch, or by hand.
+on:
+  push:
+    branches: [claude/mira-live-glade-spike]
+  workflow_dispatch:
+
+concurrency:
+  group: glade-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # idyll-org/Glade main, 2026-12-23.
+  GLADE_REV: 0e4b5efc3e0753fbefe14d0d92ba44e3d9e4d2ca
+
+jobs:
+  # How long Mira's example scripts take to build to Cut, with the bindings
+  # package around them as scripts.rs and idyll-for.sh make it.
+  cut-timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
+    - name: Write the spike's files
+      run: |
+        SPIKE="$RUNNER_TEMP/spike"
+        mkdir -p "$SPIKE/Spike/src" "$SPIKE/host/src"
+        cat > "$SPIKE/package-script.sh" <<'SPIKE_EOF'
+        #!/bin/sh
+        # package-script.sh <mira checkout> <Script.idl> <work dir>: the package Mira's
+        # scripts.rs / idyll-for.sh make around a script (bindings beside it). Prints its path.
+        set -e
+        here=$1; script=$2; work=$3
+        stem=$(basename "$script" .idl)
+        title=$(printf '%s' "$stem" | cut -c1 | tr '[:lower:]' '[:upper:]')$(printf '%s' "$stem" | cut -c2-)
+        mkdir -p "$work/Mira/src" "$work/$title/src"
+        cp "$here/bindings/idyll/Idyll.toml" "$work/Mira/"
+        cp "$here/bindings/idyll/src/Lib.idl" "$work/Mira/src/"
+        printf '[package]\nname = "%s"\nversion = "0.1.0"\n\n[dependencies]\nMira = { path = "../Mira" }\n' "$title" >"$work/$title/Idyll.toml"
+        cp "$here/$script" "$work/$title/src/Main.idl"
+        echo "$work/$title"
+        SPIKE_EOF
+        cat > "$SPIKE/cut-timing.sh" <<'SPIKE_EOF'
+        #!/bin/bash
+        # cut-timing.sh <mira checkout> <Script.idl> <idyll> <glade>: times building a
+        # Mira script (with the bindings package) to Cut, cold and warm, debug and
+        # release, after an edit; then Cut -> Glade bytecode image (with and without
+        # Cut's inliner), which is what a run on Glade needs next.
+        here=$1; script=$2; idyll=$3; glade=$4
+        pkg=$(sh "$(dirname "$0")/package-script.sh" "$here" "$script" "$(mktemp -d)")
+        title=$(basename "$pkg")
+        t() { local s=$(date +%s.%N); "$@" >"$pkg/../log" 2>&1; local st=$?; local e=$(date +%s.%N); printf '%.2f' "$(echo "$e - $s" | bc)"; [ $st = 0 ] || { echo " FAILED:"; tail -20 "$pkg/../log"; }; }
+        for mode in debug release; do
+          flag=""; [ $mode = release ] && flag="--release"
+          rm -rf "$pkg/target" "$pkg/../Mira/target"
+          echo "CUT $title $mode cold (package + bindings, Std cached): $(t "$idyll" build $flag --emit cut "$pkg") s"
+          echo "CUT $title $mode warm (nothing changed): $(t "$idyll" build $flag --emit cut "$pkg") s"
+        done
+        echo "-- edit" >> "$pkg/src/Main.idl"
+        echo "CUT $title debug after an edit to the script: $(t "$idyll" build --emit cut "$pkg") s"
+        cut=$(find "$pkg/target/debug" -name "$title.cut" | head -1)
+        echo "CUT $title: $(wc -c <"$cut") bytes of Cut, $(grep -c '^def' "$cut") defs"
+        echo "IMAGE $title Cut -> Glade bytecode (glade emit image): $(t "$glade" emit image "$cut" -o "$pkg/../img") s"
+        echo "IMAGE $title same, IDYLL_CUT_INLINE=0: $(IDYLL_CUT_INLINE=0 t "$glade" emit image "$cut" -o "$pkg/../img") s"
+        cp "$cut" "${OUT:-.}/$title.cut" 2>/dev/null || true
+        SPIKE_EOF
+        cat > "$SPIKE/on-emulator.sh" <<'SPIKE_EOF'
+        #!/bin/bash
+        # Runs on the runner while the emulator is up: puts Glade and the spike on it,
+        # runs them in the shell's domain and then in an app's, and keeps what they said.
+        # Never fails the step: what it found is in the log.
+        d=$1   # folder with glade, glade-host-spike, *.cut, spike.apk
+        out=$2
+        mkdir -p "$out"
+        exec > >(tee "$out/emulator.txt") 2>&1
+        set -x
+        adb shell getprop ro.build.version.release
+        adb shell getprop ro.product.cpu.abi
+        adb shell uname -a
+        adb shell id
+        adb shell cat /proc/self/attr/current; echo
+        t=/data/local/tmp
+        adb push "$d/glade" "$d/glade-host-spike" "$d/Spike.cut" "$d/Dunk.cut" "$d/Greens.cut" $t/
+        adb shell chmod 755 $t/glade $t/glade-host-spike
+        adb shell "$t/glade --version"
+        set +x
+        echo "=== glade CLI on the emulator (shell domain)"
+        for how in "--backend vm" "" ; do
+          echo "--- glade run $how Spike.cut"
+          s=$(date +%s.%N); adb shell "cd $t && ./glade run $how Spike.cut"; e=$(date +%s.%N)
+          echo "wall: $(echo "$e - $s" | bc) s"
+        done
+        echo "--- glade run Spike.cut again (image cached)"
+        s=$(date +%s.%N); adb shell "cd $t && ./glade run Spike.cut"; e=$(date +%s.%N); echo "wall: $(echo "$e - $s" | bc) s"
+        echo "--- IDYLL_JIT_THRESHOLD=1 glade run -O0 Spike.cut"
+        adb shell "cd $t && IDYLL_JIT_THRESHOLD=1 ./glade run -O0 Spike.cut"
+        echo "=== the spike harness (Glade as a library), shell domain"
+        timeout 600 adb shell "cd $t && ./glade-host-spike all Spike.cut Dunk.cut Greens.cut"
+        echo "=== the spike in an app (untrusted_app domain, NativeActivity)"
+        adb install -r "$d/spike.apk"
+        adb logcat -c
+        adb shell am start -n dev.mira.gladespike/android.app.NativeActivity
+        for i in $(seq 1 60); do
+          sleep 10
+          if adb logcat -d -s gladespike:I | grep -q 'APP done'; then break; fi
+        done
+        adb logcat -d -s gladespike:I | tee "$out/app-log.txt"
+        echo "--- still running?"; adb shell pidof dev.mira.gladespike
+        echo "--- denials and crashes"
+        adb logcat -d | grep -E 'avc: denied|FATAL|Abort message|gladespike|DEBUG +:' | grep -v ' I gladespike' | tail -n 60
+        adb logcat -d > "$out/logcat-all.txt"
+        exit 0
+        SPIKE_EOF
+        cat > "$SPIKE/build-apk.sh" <<'SPIKE_EOF'
+        #!/bin/bash
+        # build-apk.sh <x86_64 libspike.so> <arm64 libspike.so> <out.apk>: a NativeActivity
+        # package with no Java, debuggable, holding the spike's library for both.
+        set -ex
+        x86=$1; arm=$2; out=$3
+        sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
+        bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
+        plat=$(ls -d "$sdk"/platforms/android-* | sort -V | tail -1)
+        w=$(mktemp -d)
+        cat > "$w/AndroidManifest.xml" <<'XML'
+        <?xml version="1.0" encoding="utf-8"?>
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.mira.gladespike" android:versionCode="1" android:versionName="1">
+          <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
+          <application android:label="Glade spike" android:hasCode="false" android:debuggable="true" android:extractNativeLibs="true">
+            <activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="orientation|keyboardHidden|screenSize">
+              <meta-data android:name="android.app.lib_name" android:value="spike"/>
+              <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent-filter>
+            </activity>
+          </application>
+        </manifest>
+        XML
+        "$bt/aapt2" link -o "$w/base.apk" --manifest "$w/AndroidManifest.xml" -I "$plat/android.jar"
+        mkdir -p "$w/root/lib/x86_64" "$w/root/lib/arm64-v8a"
+        cp "$x86" "$w/root/lib/x86_64/libspike.so"
+        cp "$arm" "$w/root/lib/arm64-v8a/libspike.so"
+        (cd "$w/root" && zip -r -0 ../base.apk lib)
+        "$bt/zipalign" -p -f 4 "$w/base.apk" "$w/aligned.apk"
+        keytool -genkeypair -keystore "$w/k.jks" -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -dname CN=spike -validity 1000
+        "$bt/apksigner" sign --ks "$w/k.jks" --ks-pass pass:android --out "$out" "$w/aligned.apk"
+        ls -l "$out"
+        SPIKE_EOF
+        cat > "$SPIKE/Spike/Idyll.toml" <<'SPIKE_EOF'
+        [package]
+        name = "Spike"
+        version = "0.1.0"
+        SPIKE_EOF
+        cat > "$SPIKE/Spike/src/Main.idl" <<'SPIKE_EOF'
+        use Std.Console (println)
+        use Std.Ffi (Ptr, Arg)
+        use Std.Ffi as Ffi
+
+        -- A hot loop, for the JIT.
+        spin : Int -> Int -> Int
+        spin n acc = if n <= 0 then acc else spin (n - 1) ((acc * 31 + n) % 1000003)
+
+        main : () -> () ! {Console, Process}
+        main () = println (spin 30000000 7)
+
+        -- The host calls this; it calls the host's C function at `fp` with x and x,
+        -- and answers what that answered plus one.
+        @export
+        spike_call : (fp : Int) -> (x : Int) -> Int ! Process
+        spike_call fp x = case Ffi.callInt (Ffi.functionAt (Ptr.Ptr fp)) (Arg.Int x :: Arg.Int x :: Nil) of
+          Ok n -> n + 1
+          Err e -> 0 - 1
+
+        @export
+        spike_double : (x : Int) -> Int
+        spike_double x = x * 2
+
+        -- Looks a function up by name in the module the runtime is in, and calls it
+        -- with x: -1 if it is not there.
+        lookup : String -> Int -> Int ! Process
+        lookup name x = case Ffi.own () of
+          Ok lib -> (case Ffi.function lib name of
+            Ok f -> (case Ffi.callInt f (Arg.Int x :: Nil) of
+              Ok n -> n
+              Err e -> 0 - 2)
+            Err e -> 0 - 1)
+          Err e -> 0 - 3
+
+        @export
+        spike_by_name_host : (x : Int) -> Int ! Process
+        spike_by_name_host x = lookup "spike_host_named" x
+
+        @export
+        spike_by_name_export : (x : Int) -> Int ! Process
+        spike_by_name_export x = lookup "spike_double" x
+
+        @export
+        spike_spin : (n : Int) -> Int
+        spike_spin n = spin n 7
+        SPIKE_EOF
+        cat > "$SPIKE/host/Cargo.toml" <<'SPIKE_EOF'
+        [package]
+        name = "glade-host-spike"
+        version = "0.1.0"
+        edition = "2024"
+
+        [lib]
+        name = "spike"
+        crate-type = ["rlib", "cdylib"]
+
+        [[bin]]
+        name = "glade-host-spike"
+        path = "src/main.rs"
+
+        [dependencies]
+        cut = { path = "@GLADE@/crates/cut" }
+        axcut = { path = "@GLADE@/crates/axcut" }
+        cut-rt = { path = "@GLADE@/crates/cut-rt" }
+        glade = { path = "@GLADE@/crates/glade" }
+        glade-bytecode = { path = "@GLADE@/crates/glade-bytecode" }
+        glade-codegen = { path = "@GLADE@/crates/glade-codegen" }
+        libc = "0.2"
+
+        [profile.release]
+        debug = false
+        SPIKE_EOF
+        cat > "$SPIKE/host/build.rs" <<'SPIKE_EOF'
+        // For the app build: the Cut files named in SPIKE_CUT_FILES (colon-separated) embedded.
+        fn main() {
+            println!("cargo:rerun-if-env-changed=SPIKE_CUT_FILES");
+            let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+            let mut s = String::from("pub static FILES: &[(&str, &str)] = &[\n");
+            if let Ok(files) = std::env::var("SPIKE_CUT_FILES") {
+                for f in files.split(':').filter(|f| !f.is_empty()) {
+                    println!("cargo:rerun-if-changed={f}");
+                    let name = std::path::Path::new(f).file_name().unwrap().to_str().unwrap();
+                    s += &format!("    ({name:?}, include_str!({f:?})),\n");
+                }
+            }
+            s += "];\n";
+            std::fs::write(out.join("embedded.rs"), s).unwrap();
+        }
+        SPIKE_EOF
+        cat > "$SPIKE/host/src/lib.rs" <<'SPIKE_EOF'
+        //! Glade hosted as a library: load Cut, compile, run on VM and JIT, and call
+        //! exports from the host with host C function pointers. Spike for Mira Live.
+        use glade::value::Value;
+
+        /// Where what the spike says goes: stdout, or Android's log from an app.
+        pub static SAY: std::sync::RwLock<Option<fn(&str)>> = std::sync::RwLock::new(None);
+        pub fn said(s: &str) {
+            match *SAY.read().unwrap() {
+                Some(f) => f(s),
+                None => println!("{s}"),
+            }
+        }
+        macro_rules! say { ($($t:tt)*) => { $crate::said(&format!($($t)*)) } }
+
+        use std::sync::OnceLock;
+        use std::time::Instant;
+
+        struct Loaded {
+            program: glade_bytecode::Program,
+            exports: Vec<(String, u32)>,
+        }
+
+        static PROGRAM: OnceLock<&'static Loaded> = OnceLock::new();
+        static NATIVE: OnceLock<&'static glade::jit::Native<'static>> = OnceLock::new();
+
+        fn load(path: &str) -> Loaded {
+            let t = Instant::now();
+            let text = std::fs::read_to_string(path).expect("read");
+            let mut p = cut::parse(&text).unwrap_or_else(|e| panic!("parse: {e}"));
+            cut::strip::program(&mut p);
+            let t_parse = t.elapsed();
+            let lowered = cut::lower::executable(&p).unwrap_or_else(|e| panic!("lower: {e}"));
+            let t_lower = t.elapsed();
+            let program = glade_codegen::compile(&lowered).unwrap_or_else(|e| panic!("codegen: {}", e.msg));
+            let t_all = t.elapsed();
+            say!(
+                "LOAD {path}: {} bytes of Cut, parse {:.1} ms, +lower {:.1} ms, +bytecode {:.1} ms = {:.1} ms; {} instructions, {} exports",
+                text.len(),
+                t_parse.as_secs_f64() * 1e3,
+                (t_lower - t_parse).as_secs_f64() * 1e3,
+                (t_all - t_lower).as_secs_f64() * 1e3,
+                t_all.as_secs_f64() * 1e3,
+                program.code.len(),
+                lowered.exports.len()
+            );
+            let exports = lowered.exports.iter().map(|e| (e.name.clone(), e.label.0)).collect();
+            Loaded { program, exports }
+        }
+
+        fn entry_of(l: &Loaded, name: &str) -> u32 {
+            let (_, def) = l.exports.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no export {name}"));
+            l.program.entries[*def as usize]
+        }
+
+        fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
+            let l = PROGRAM.get().expect("loaded");
+            let native = NATIVE.get().copied();
+            glade::sched::run_export(&l.program, native, entry_of(l, name), args).map_err(|e| e.msg)
+        }
+
+        /// The host's C function, handed to the script as a pointer. It calls back
+        /// into the script (re-entering Glade from inside a foreign call).
+        extern "C" fn host_add(a: i64, b: i64) -> i64 {
+            let doubled = match call("spike_double", vec![Value::Int(a)]) {
+                Ok(Value::Int(n)) => n,
+                other => {
+                    say!("re-entry failed: {other:?}");
+                    -1000
+                }
+            };
+            doubled + b
+        }
+
+        /// Found by name with `Ffi.own ()` + `Ffi.function`.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn spike_host_named(x: i64) -> i64 {
+            x + 100
+        }
+
+        pub fn run(args: &[String]) {
+            let mode = args.get(1).map(String::as_str).unwrap_or("help");
+            match mode {
+                // Load only: how long Cut -> bytecode takes here, and list exports.
+                "load" => {
+                    for p in &args[2..] {
+                        let l = load(p);
+                        let names: Vec<_> = l.exports.iter().map(|(n, _)| n.as_str()).collect();
+                        say!("  exports: {names:?}");
+                    }
+                }
+                // Run `main` on the VM and the JIT, timing each.
+                "main" => {
+                    let l: &'static Loaded = Box::leak(Box::new(load(&args[2])));
+                    let entry = l.program.entry.expect("an entry");
+                    let t = Instant::now();
+                    let r = glade::sched::run_native(&l.program, None, entry, u64::MAX, glade::sched::workers());
+                    say!("VM : {:?} in {:.1} ms", r.result.map(|_| ()), t.elapsed().as_secs_f64() * 1e3);
+                    let threshold = glade::jit::Native::threshold_from_env();
+                    let native = glade::jit::Native::jit(&l.program, threshold, cut_rt::OptLevel::O2);
+                    match native {
+                        Err(e) => say!("JIT: unavailable: {e}"),
+                        Ok(native) => {
+                            let t = Instant::now();
+                            let r = glade::sched::run_native(&l.program, Some(&native), entry, u64::MAX, glade::sched::workers());
+                            say!(
+                                "JIT: {:?} in {:.1} ms; blocks compiled to machine code: {} (threshold {threshold})",
+                                r.result.map(|_| ()),
+                                t.elapsed().as_secs_f64() * 1e3,
+                                native.compiled()
+                            );
+                        }
+                    }
+                }
+                // Host <-> script calls through exports and C function pointers.
+                "ffi" => {
+                    let l: &'static Loaded = Box::leak(Box::new(load(&args[2])));
+                    PROGRAM.set(l).ok();
+                    let native = glade::jit::Native::jit(&l.program, glade::jit::Native::threshold_from_env(), cut_rt::OptLevel::O2)
+                        .expect("a JIT here");
+                    let native: &'static glade::jit::Native<'static> = Box::leak(Box::new(native));
+                    NATIVE.set(native).ok();
+                    let fp = host_add as extern "C" fn(i64, i64) -> i64 as usize as i64;
+                    say!("spike_double(21) = {:?}  (want Int(42))", call("spike_double", vec![Value::Int(21)]));
+                    say!(
+                        "spike_call(host_add, 5) = {:?}  (want Int(16): script -> host C fn -> re-enters script -> +1)",
+                        call("spike_call", vec![Value::Int(fp), Value::Int(5)])
+                    );
+                    say!("spike_by_name_host(1) = {:?}  (want Int(101): dlsym of a host symbol)", call("spike_by_name_host", vec![Value::Int(1)]));
+                    say!("spike_by_name_export(1) = {:?}  (2 if an Idyll export were a C symbol; -1 = not found)", call("spike_by_name_export", vec![Value::Int(1)]));
+                    // Per-call overhead of an export call (a fresh run each time).
+                    let n = 2000;
+                    let t = Instant::now();
+                    for i in 0..n {
+                        let _ = call("spike_double", vec![Value::Int(i)]);
+                    }
+                    say!("export call overhead: {:.1} us per call ({n} calls)", t.elapsed().as_secs_f64() * 1e6 / n as f64);
+                    // Foreign calls from the script: each spike_call does one C call and one re-entry.
+                    let t = Instant::now();
+                    for i in 0..n {
+                        let _ = call("spike_call", vec![Value::Int(fp), Value::Int(i)]);
+                    }
+                    say!("script->host->script round trip: {:.1} us per call ({n} calls)", t.elapsed().as_secs_f64() * 1e6 / n as f64);
+                    let t = Instant::now();
+                    let r = call("spike_spin", vec![Value::Int(30_000_000)]);
+                    say!("spike_spin(3e7) through an export on the JIT: {r:?} in {:.1} ms; blocks compiled so far: {}", t.elapsed().as_secs_f64() * 1e3, native.compiled());
+                }
+                // The real Mira scripts: load, then call mira_plugin_abi_version (needs no engine).
+                "mira" => {
+                    for p in &args[2..] {
+                        let l: &'static Loaded = Box::leak(Box::new(load(p)));
+                        let native = glade::jit::Native::jit(&l.program, glade::jit::Native::threshold_from_env(), cut_rt::OptLevel::O2).ok();
+                        let t = Instant::now();
+                        let r = glade::sched::run_export(&l.program, native.as_ref(), entry_of(l, "mira_plugin_abi_version"), vec![]);
+                        say!("  mira_plugin_abi_version() = {:?} in {:.2} ms", r.map_err(|e| e.msg), t.elapsed().as_secs_f64() * 1e3);
+                    }
+                }
+                "probe" => probe(),
+                "all" => {
+                    probe();
+                    for m in ["main", "ffi"] {
+                        run(&[String::new(), m.to_string(), args[2].clone()]);
+                    }
+                    let mut a = vec![String::new(), "mira".to_string()];
+                    a.extend(args[3..].iter().cloned());
+                    run(&a.clone());
+                    a[1] = "noinline".to_string();
+                    run(&a);
+                }
+                // Loading with Cut's inliner off: how much of the load it is.
+                "noinline" => {
+                    // Safety: set before any other thread reads it.
+                    unsafe { std::env::set_var("IDYLL_CUT_INLINE", "0") };
+                    say!("(IDYLL_CUT_INLINE=0)");
+                    let mut a = vec![String::new(), "mira".to_string()];
+                    a.extend(args[2..].iter().cloned());
+                    run(&a);
+                    unsafe { std::env::remove_var("IDYLL_CUT_INLINE") };
+                }
+                _ => say!("usage: glade-host-spike load|main|ffi|mira FILE.cut..."),
+            }
+        }
+
+        /// The SELinux domain this runs in, and whether the two ways Glade's JIT gets
+        /// executable memory work here: a memfd mapped twice (W and X views), and an
+        /// anonymous mapping made executable with mprotect after writing.
+        pub fn probe() {
+            let domain = std::fs::read_to_string("/proc/self/attr/current").unwrap_or_else(|e| format!("? {e}"));
+            say!("PROBE domain: {}", domain.trim_end_matches('\0').trim());
+            say!("PROBE uid: {}", unsafe { libc::getuid() });
+            unsafe {
+                let len = 1 << 16;
+                #[cfg(target_arch = "x86_64")]
+                let nr: libc::c_long = 319;
+                #[cfg(target_arch = "aarch64")]
+                let nr: libc::c_long = 279;
+                let fd = libc::syscall(nr, c"probe".as_ptr(), 1u32) as i32;
+                if fd < 0 {
+                    say!("PROBE memfd_create: FAILED errno {}", std::io::Error::last_os_error());
+                } else {
+                    let t = libc::ftruncate(fd, len as i64);
+                    let w = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0);
+                    let we = std::io::Error::last_os_error();
+                    let x = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_EXEC, libc::MAP_SHARED, fd, 0);
+                    let xe = std::io::Error::last_os_error();
+                    say!("PROBE memfd dual map: ftruncate {t}, write view {}, exec view {}",
+                        if w == libc::MAP_FAILED { format!("FAILED errno {we}") } else { "ok".into() },
+                        if x == libc::MAP_FAILED { format!("FAILED errno {xe}") } else { "ok".into() });
+                    if w != libc::MAP_FAILED && x != libc::MAP_FAILED {
+                        // `mov eax, 42; ret` / `mov w0, #42; ret`
+                        #[cfg(target_arch = "x86_64")]
+                        let code: &[u8] = &[0xb8, 42, 0, 0, 0, 0xc3];
+                        #[cfg(target_arch = "aarch64")]
+                        let code: &[u8] = &[0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
+                        std::ptr::copy_nonoverlapping(code.as_ptr(), w as *mut u8, code.len());
+                        #[cfg(target_arch = "aarch64")]
+                        { unsafe extern "C" { fn __clear_cache(a: *mut libc::c_void, b: *mut libc::c_void); } }
+                        let f: extern "C" fn() -> i32 = std::mem::transmute(x);
+                        say!("PROBE memfd exec view runs: {} (want 42)", f());
+                    }
+                }
+                let p = libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+                let r = libc::mprotect(p, 4096, libc::PROT_READ | libc::PROT_EXEC);
+                say!("PROBE anon RW -> mprotect RX: {}", if r == 0 { "ok".to_string() } else { format!("FAILED errno {}", std::io::Error::last_os_error()) });
+                let r = libc::mprotect(p, 4096, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC);
+                say!("PROBE anon RWX (not used by Glade): {}", if r == 0 { "ok".to_string() } else { format!("FAILED errno {}", std::io::Error::last_os_error()) });
+            }
+            match cut_rt::ffi::open("") {
+                Ok(_) => say!("PROBE Ffi.own (): ok"),
+                Err(e) => say!("PROBE Ffi.own (): Err {e}"),
+            }
+        }
+
+        /// In an app: NativeActivity loads this library and calls this. The spike
+        /// runs on a thread of its own, on the Cut files embedded at build time
+        /// (SPIKE_CUT_DIR), and says what it found in the log, tag `gladespike`.
+        #[cfg(target_os = "android")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ANativeActivity_onCreate(_a: *mut libc::c_void, _s: *mut libc::c_void, _n: usize) {
+            #[link(name = "log")]
+            unsafe extern "C" {
+                fn __android_log_write(prio: i32, tag: *const libc::c_char, text: *const libc::c_char) -> i32;
+            }
+            fn log(s: &str) {
+                let c = std::ffi::CString::new(s.replace('\0', " ")).unwrap();
+                unsafe { __android_log_write(4, c"gladespike".as_ptr(), c.as_ptr()) };
+            }
+            *SAY.write().unwrap() = Some(log);
+            std::thread::Builder::new().stack_size(256 << 20).spawn(|| {
+                let dir = std::path::PathBuf::from("/data/data/dev.mira.gladespike/cache/spike");
+                let _ = std::fs::create_dir_all(&dir);
+                let mut paths = Vec::new();
+                for (name, text) in embedded::FILES {
+                    let p = dir.join(name);
+                    std::fs::write(&p, text).unwrap();
+                    paths.push(p.display().to_string());
+                }
+                say!("APP start, files in {}", dir.display());
+                let mut a = vec![String::new(), "all".to_string()];
+                a.extend(paths);
+                run(&a);
+                say!("APP done");
+            }).unwrap();
+        }
+
+        #[cfg(target_os = "android")]
+        mod embedded {
+            include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+        }
+        SPIKE_EOF
+        cat > "$SPIKE/host/src/main.rs" <<'SPIKE_EOF'
+        fn main() {
+            let args: Vec<String> = std::env::args().collect();
+            // Reading and lowering recurse deeply: a big stack, as glade's own main has.
+            let run = std::thread::Builder::new().stack_size(256 << 20).spawn(move || spike::run(&args)).unwrap();
+            run.join().unwrap();
+        }
+        SPIKE_EOF
+        sed -i "s#@GLADE@#$RUNNER_TEMP/Glade#" "$SPIKE/host/Cargo.toml"
+        chmod +x "$SPIKE"/*.sh
+    - name: Build the scripts to Cut, timed
+      run: |
+        SPIKE="$RUNNER_TEMP/spike"
+        idyll_dir=$(dirname "$MIRA_IDYLL")
+        nproc; lscpu | grep -E 'Model name|^CPU\(s\)'
+        echo "--- first build of anything (Std into the cache):"
+        w=$(mktemp -d); pkg=$(sh "$SPIKE/package-script.sh" "$PWD" examples/retro_dunk/Dunk.idl "$w")
+        s=$(date +%s.%N); "$MIRA_IDYLL" build --emit cut "$pkg" 2>&1 | tail -3; e=$(date +%s.%N)
+        echo "CUT Dunk debug, truly cold (Std not cached yet): $(echo "$e - $s" | bc) s"
+        for script in examples/retro_dunk/Dunk.idl examples/nine_greens/Greens.idl; do
+          bash "$SPIKE/cut-timing.sh" "$PWD" "$script" "$MIRA_IDYLL" "$idyll_dir/glade"
+        done
+
+  glade-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
+    - name: Glade, at a pinned commit
+      run: |
+        git clone https://github.com/idyll-org/Glade "$RUNNER_TEMP/Glade"
+        git -C "$RUNNER_TEMP/Glade" checkout "$GLADE_REV"
+        git -C "$RUNNER_TEMP/Glade" log -1 --format='%H %cd %s'
+    - name: Write the spike's files
+      run: |
+        SPIKE="$RUNNER_TEMP/spike"
+        mkdir -p "$SPIKE/Spike/src" "$SPIKE/host/src"
+        cat > "$SPIKE/package-script.sh" <<'SPIKE_EOF'
+        #!/bin/sh
+        # package-script.sh <mira checkout> <Script.idl> <work dir>: the package Mira's
+        # scripts.rs / idyll-for.sh make around a script (bindings beside it). Prints its path.
+        set -e
+        here=$1; script=$2; work=$3
+        stem=$(basename "$script" .idl)
+        title=$(printf '%s' "$stem" | cut -c1 | tr '[:lower:]' '[:upper:]')$(printf '%s' "$stem" | cut -c2-)
+        mkdir -p "$work/Mira/src" "$work/$title/src"
+        cp "$here/bindings/idyll/Idyll.toml" "$work/Mira/"
+        cp "$here/bindings/idyll/src/Lib.idl" "$work/Mira/src/"
+        printf '[package]\nname = "%s"\nversion = "0.1.0"\n\n[dependencies]\nMira = { path = "../Mira" }\n' "$title" >"$work/$title/Idyll.toml"
+        cp "$here/$script" "$work/$title/src/Main.idl"
+        echo "$work/$title"
+        SPIKE_EOF
+        cat > "$SPIKE/cut-timing.sh" <<'SPIKE_EOF'
+        #!/bin/bash
+        # cut-timing.sh <mira checkout> <Script.idl> <idyll> <glade>: times building a
+        # Mira script (with the bindings package) to Cut, cold and warm, debug and
+        # release, after an edit; then Cut -> Glade bytecode image (with and without
+        # Cut's inliner), which is what a run on Glade needs next.
+        here=$1; script=$2; idyll=$3; glade=$4
+        pkg=$(sh "$(dirname "$0")/package-script.sh" "$here" "$script" "$(mktemp -d)")
+        title=$(basename "$pkg")
+        t() { local s=$(date +%s.%N); "$@" >"$pkg/../log" 2>&1; local st=$?; local e=$(date +%s.%N); printf '%.2f' "$(echo "$e - $s" | bc)"; [ $st = 0 ] || { echo " FAILED:"; tail -20 "$pkg/../log"; }; }
+        for mode in debug release; do
+          flag=""; [ $mode = release ] && flag="--release"
+          rm -rf "$pkg/target" "$pkg/../Mira/target"
+          echo "CUT $title $mode cold (package + bindings, Std cached): $(t "$idyll" build $flag --emit cut "$pkg") s"
+          echo "CUT $title $mode warm (nothing changed): $(t "$idyll" build $flag --emit cut "$pkg") s"
+        done
+        echo "-- edit" >> "$pkg/src/Main.idl"
+        echo "CUT $title debug after an edit to the script: $(t "$idyll" build --emit cut "$pkg") s"
+        cut=$(find "$pkg/target/debug" -name "$title.cut" | head -1)
+        echo "CUT $title: $(wc -c <"$cut") bytes of Cut, $(grep -c '^def' "$cut") defs"
+        echo "IMAGE $title Cut -> Glade bytecode (glade emit image): $(t "$glade" emit image "$cut" -o "$pkg/../img") s"
+        echo "IMAGE $title same, IDYLL_CUT_INLINE=0: $(IDYLL_CUT_INLINE=0 t "$glade" emit image "$cut" -o "$pkg/../img") s"
+        cp "$cut" "${OUT:-.}/$title.cut" 2>/dev/null || true
+        SPIKE_EOF
+        cat > "$SPIKE/on-emulator.sh" <<'SPIKE_EOF'
+        #!/bin/bash
+        # Runs on the runner while the emulator is up: puts Glade and the spike on it,
+        # runs them in the shell's domain and then in an app's, and keeps what they said.
+        # Never fails the step: what it found is in the log.
+        d=$1   # folder with glade, glade-host-spike, *.cut, spike.apk
+        out=$2
+        mkdir -p "$out"
+        exec > >(tee "$out/emulator.txt") 2>&1
+        set -x
+        adb shell getprop ro.build.version.release
+        adb shell getprop ro.product.cpu.abi
+        adb shell uname -a
+        adb shell id
+        adb shell cat /proc/self/attr/current; echo
+        t=/data/local/tmp
+        adb push "$d/glade" "$d/glade-host-spike" "$d/Spike.cut" "$d/Dunk.cut" "$d/Greens.cut" $t/
+        adb shell chmod 755 $t/glade $t/glade-host-spike
+        adb shell "$t/glade --version"
+        set +x
+        echo "=== glade CLI on the emulator (shell domain)"
+        for how in "--backend vm" "" ; do
+          echo "--- glade run $how Spike.cut"
+          s=$(date +%s.%N); adb shell "cd $t && ./glade run $how Spike.cut"; e=$(date +%s.%N)
+          echo "wall: $(echo "$e - $s" | bc) s"
+        done
+        echo "--- glade run Spike.cut again (image cached)"
+        s=$(date +%s.%N); adb shell "cd $t && ./glade run Spike.cut"; e=$(date +%s.%N); echo "wall: $(echo "$e - $s" | bc) s"
+        echo "--- IDYLL_JIT_THRESHOLD=1 glade run -O0 Spike.cut"
+        adb shell "cd $t && IDYLL_JIT_THRESHOLD=1 ./glade run -O0 Spike.cut"
+        echo "=== the spike harness (Glade as a library), shell domain"
+        timeout 600 adb shell "cd $t && ./glade-host-spike all Spike.cut Dunk.cut Greens.cut"
+        echo "=== the spike in an app (untrusted_app domain, NativeActivity)"
+        adb install -r "$d/spike.apk"
+        adb logcat -c
+        adb shell am start -n dev.mira.gladespike/android.app.NativeActivity
+        for i in $(seq 1 60); do
+          sleep 10
+          if adb logcat -d -s gladespike:I | grep -q 'APP done'; then break; fi
+        done
+        adb logcat -d -s gladespike:I | tee "$out/app-log.txt"
+        echo "--- still running?"; adb shell pidof dev.mira.gladespike
+        echo "--- denials and crashes"
+        adb logcat -d | grep -E 'avc: denied|FATAL|Abort message|gladespike|DEBUG +:' | grep -v ' I gladespike' | tail -n 60
+        adb logcat -d > "$out/logcat-all.txt"
+        exit 0
+        SPIKE_EOF
+        cat > "$SPIKE/build-apk.sh" <<'SPIKE_EOF'
+        #!/bin/bash
+        # build-apk.sh <x86_64 libspike.so> <arm64 libspike.so> <out.apk>: a NativeActivity
+        # package with no Java, debuggable, holding the spike's library for both.
+        set -ex
+        x86=$1; arm=$2; out=$3
+        sdk=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
+        bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
+        plat=$(ls -d "$sdk"/platforms/android-* | sort -V | tail -1)
+        w=$(mktemp -d)
+        cat > "$w/AndroidManifest.xml" <<'XML'
+        <?xml version="1.0" encoding="utf-8"?>
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.mira.gladespike" android:versionCode="1" android:versionName="1">
+          <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
+          <application android:label="Glade spike" android:hasCode="false" android:debuggable="true" android:extractNativeLibs="true">
+            <activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="orientation|keyboardHidden|screenSize">
+              <meta-data android:name="android.app.lib_name" android:value="spike"/>
+              <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent-filter>
+            </activity>
+          </application>
+        </manifest>
+        XML
+        "$bt/aapt2" link -o "$w/base.apk" --manifest "$w/AndroidManifest.xml" -I "$plat/android.jar"
+        mkdir -p "$w/root/lib/x86_64" "$w/root/lib/arm64-v8a"
+        cp "$x86" "$w/root/lib/x86_64/libspike.so"
+        cp "$arm" "$w/root/lib/arm64-v8a/libspike.so"
+        (cd "$w/root" && zip -r -0 ../base.apk lib)
+        "$bt/zipalign" -p -f 4 "$w/base.apk" "$w/aligned.apk"
+        keytool -genkeypair -keystore "$w/k.jks" -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -dname CN=spike -validity 1000
+        "$bt/apksigner" sign --ks "$w/k.jks" --ks-pass pass:android --out "$out" "$w/aligned.apk"
+        ls -l "$out"
+        SPIKE_EOF
+        cat > "$SPIKE/Spike/Idyll.toml" <<'SPIKE_EOF'
+        [package]
+        name = "Spike"
+        version = "0.1.0"
+        SPIKE_EOF
+        cat > "$SPIKE/Spike/src/Main.idl" <<'SPIKE_EOF'
+        use Std.Console (println)
+        use Std.Ffi (Ptr, Arg)
+        use Std.Ffi as Ffi
+
+        -- A hot loop, for the JIT.
+        spin : Int -> Int -> Int
+        spin n acc = if n <= 0 then acc else spin (n - 1) ((acc * 31 + n) % 1000003)
+
+        main : () -> () ! {Console, Process}
+        main () = println (spin 30000000 7)
+
+        -- The host calls this; it calls the host's C function at `fp` with x and x,
+        -- and answers what that answered plus one.
+        @export
+        spike_call : (fp : Int) -> (x : Int) -> Int ! Process
+        spike_call fp x = case Ffi.callInt (Ffi.functionAt (Ptr.Ptr fp)) (Arg.Int x :: Arg.Int x :: Nil) of
+          Ok n -> n + 1
+          Err e -> 0 - 1
+
+        @export
+        spike_double : (x : Int) -> Int
+        spike_double x = x * 2
+
+        -- Looks a function up by name in the module the runtime is in, and calls it
+        -- with x: -1 if it is not there.
+        lookup : String -> Int -> Int ! Process
+        lookup name x = case Ffi.own () of
+          Ok lib -> (case Ffi.function lib name of
+            Ok f -> (case Ffi.callInt f (Arg.Int x :: Nil) of
+              Ok n -> n
+              Err e -> 0 - 2)
+            Err e -> 0 - 1)
+          Err e -> 0 - 3
+
+        @export
+        spike_by_name_host : (x : Int) -> Int ! Process
+        spike_by_name_host x = lookup "spike_host_named" x
+
+        @export
+        spike_by_name_export : (x : Int) -> Int ! Process
+        spike_by_name_export x = lookup "spike_double" x
+
+        @export
+        spike_spin : (n : Int) -> Int
+        spike_spin n = spin n 7
+        SPIKE_EOF
+        cat > "$SPIKE/host/Cargo.toml" <<'SPIKE_EOF'
+        [package]
+        name = "glade-host-spike"
+        version = "0.1.0"
+        edition = "2024"
+
+        [lib]
+        name = "spike"
+        crate-type = ["rlib", "cdylib"]
+
+        [[bin]]
+        name = "glade-host-spike"
+        path = "src/main.rs"
+
+        [dependencies]
+        cut = { path = "@GLADE@/crates/cut" }
+        axcut = { path = "@GLADE@/crates/axcut" }
+        cut-rt = { path = "@GLADE@/crates/cut-rt" }
+        glade = { path = "@GLADE@/crates/glade" }
+        glade-bytecode = { path = "@GLADE@/crates/glade-bytecode" }
+        glade-codegen = { path = "@GLADE@/crates/glade-codegen" }
+        libc = "0.2"
+
+        [profile.release]
+        debug = false
+        SPIKE_EOF
+        cat > "$SPIKE/host/build.rs" <<'SPIKE_EOF'
+        // For the app build: the Cut files named in SPIKE_CUT_FILES (colon-separated) embedded.
+        fn main() {
+            println!("cargo:rerun-if-env-changed=SPIKE_CUT_FILES");
+            let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+            let mut s = String::from("pub static FILES: &[(&str, &str)] = &[\n");
+            if let Ok(files) = std::env::var("SPIKE_CUT_FILES") {
+                for f in files.split(':').filter(|f| !f.is_empty()) {
+                    println!("cargo:rerun-if-changed={f}");
+                    let name = std::path::Path::new(f).file_name().unwrap().to_str().unwrap();
+                    s += &format!("    ({name:?}, include_str!({f:?})),\n");
+                }
+            }
+            s += "];\n";
+            std::fs::write(out.join("embedded.rs"), s).unwrap();
+        }
+        SPIKE_EOF
+        cat > "$SPIKE/host/src/lib.rs" <<'SPIKE_EOF'
+        //! Glade hosted as a library: load Cut, compile, run on VM and JIT, and call
+        //! exports from the host with host C function pointers. Spike for Mira Live.
+        use glade::value::Value;
+
+        /// Where what the spike says goes: stdout, or Android's log from an app.
+        pub static SAY: std::sync::RwLock<Option<fn(&str)>> = std::sync::RwLock::new(None);
+        pub fn said(s: &str) {
+            match *SAY.read().unwrap() {
+                Some(f) => f(s),
+                None => println!("{s}"),
+            }
+        }
+        macro_rules! say { ($($t:tt)*) => { $crate::said(&format!($($t)*)) } }
+
+        use std::sync::OnceLock;
+        use std::time::Instant;
+
+        struct Loaded {
+            program: glade_bytecode::Program,
+            exports: Vec<(String, u32)>,
+        }
+
+        static PROGRAM: OnceLock<&'static Loaded> = OnceLock::new();
+        static NATIVE: OnceLock<&'static glade::jit::Native<'static>> = OnceLock::new();
+
+        fn load(path: &str) -> Loaded {
+            let t = Instant::now();
+            let text = std::fs::read_to_string(path).expect("read");
+            let mut p = cut::parse(&text).unwrap_or_else(|e| panic!("parse: {e}"));
+            cut::strip::program(&mut p);
+            let t_parse = t.elapsed();
+            let lowered = cut::lower::executable(&p).unwrap_or_else(|e| panic!("lower: {e}"));
+            let t_lower = t.elapsed();
+            let program = glade_codegen::compile(&lowered).unwrap_or_else(|e| panic!("codegen: {}", e.msg));
+            let t_all = t.elapsed();
+            say!(
+                "LOAD {path}: {} bytes of Cut, parse {:.1} ms, +lower {:.1} ms, +bytecode {:.1} ms = {:.1} ms; {} instructions, {} exports",
+                text.len(),
+                t_parse.as_secs_f64() * 1e3,
+                (t_lower - t_parse).as_secs_f64() * 1e3,
+                (t_all - t_lower).as_secs_f64() * 1e3,
+                t_all.as_secs_f64() * 1e3,
+                program.code.len(),
+                lowered.exports.len()
+            );
+            let exports = lowered.exports.iter().map(|e| (e.name.clone(), e.label.0)).collect();
+            Loaded { program, exports }
+        }
+
+        fn entry_of(l: &Loaded, name: &str) -> u32 {
+            let (_, def) = l.exports.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no export {name}"));
+            l.program.entries[*def as usize]
+        }
+
+        fn call(name: &str, args: Vec<Value>) -> Result<Value, String> {
+            let l = PROGRAM.get().expect("loaded");
+            let native = NATIVE.get().copied();
+            glade::sched::run_export(&l.program, native, entry_of(l, name), args).map_err(|e| e.msg)
+        }
+
+        /// The host's C function, handed to the script as a pointer. It calls back
+        /// into the script (re-entering Glade from inside a foreign call).
+        extern "C" fn host_add(a: i64, b: i64) -> i64 {
+            let doubled = match call("spike_double", vec![Value::Int(a)]) {
+                Ok(Value::Int(n)) => n,
+                other => {
+                    say!("re-entry failed: {other:?}");
+                    -1000
+                }
+            };
+            doubled + b
+        }
+
+        /// Found by name with `Ffi.own ()` + `Ffi.function`.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn spike_host_named(x: i64) -> i64 {
+            x + 100
+        }
+
+        pub fn run(args: &[String]) {
+            let mode = args.get(1).map(String::as_str).unwrap_or("help");
+            match mode {
+                // Load only: how long Cut -> bytecode takes here, and list exports.
+                "load" => {
+                    for p in &args[2..] {
+                        let l = load(p);
+                        let names: Vec<_> = l.exports.iter().map(|(n, _)| n.as_str()).collect();
+                        say!("  exports: {names:?}");
+                    }
+                }
+                // Run `main` on the VM and the JIT, timing each.
+                "main" => {
+                    let l: &'static Loaded = Box::leak(Box::new(load(&args[2])));
+                    let entry = l.program.entry.expect("an entry");
+                    let t = Instant::now();
+                    let r = glade::sched::run_native(&l.program, None, entry, u64::MAX, glade::sched::workers());
+                    say!("VM : {:?} in {:.1} ms", r.result.map(|_| ()), t.elapsed().as_secs_f64() * 1e3);
+                    let threshold = glade::jit::Native::threshold_from_env();
+                    let native = glade::jit::Native::jit(&l.program, threshold, cut_rt::OptLevel::O2);
+                    match native {
+                        Err(e) => say!("JIT: unavailable: {e}"),
+                        Ok(native) => {
+                            let t = Instant::now();
+                            let r = glade::sched::run_native(&l.program, Some(&native), entry, u64::MAX, glade::sched::workers());
+                            say!(
+                                "JIT: {:?} in {:.1} ms; blocks compiled to machine code: {} (threshold {threshold})",
+                                r.result.map(|_| ()),
+                                t.elapsed().as_secs_f64() * 1e3,
+                                native.compiled()
+                            );
+                        }
+                    }
+                }
+                // Host <-> script calls through exports and C function pointers.
+                "ffi" => {
+                    let l: &'static Loaded = Box::leak(Box::new(load(&args[2])));
+                    PROGRAM.set(l).ok();
+                    let native = glade::jit::Native::jit(&l.program, glade::jit::Native::threshold_from_env(), cut_rt::OptLevel::O2)
+                        .expect("a JIT here");
+                    let native: &'static glade::jit::Native<'static> = Box::leak(Box::new(native));
+                    NATIVE.set(native).ok();
+                    let fp = host_add as extern "C" fn(i64, i64) -> i64 as usize as i64;
+                    say!("spike_double(21) = {:?}  (want Int(42))", call("spike_double", vec![Value::Int(21)]));
+                    say!(
+                        "spike_call(host_add, 5) = {:?}  (want Int(16): script -> host C fn -> re-enters script -> +1)",
+                        call("spike_call", vec![Value::Int(fp), Value::Int(5)])
+                    );
+                    say!("spike_by_name_host(1) = {:?}  (want Int(101): dlsym of a host symbol)", call("spike_by_name_host", vec![Value::Int(1)]));
+                    say!("spike_by_name_export(1) = {:?}  (2 if an Idyll export were a C symbol; -1 = not found)", call("spike_by_name_export", vec![Value::Int(1)]));
+                    // Per-call overhead of an export call (a fresh run each time).
+                    let n = 2000;
+                    let t = Instant::now();
+                    for i in 0..n {
+                        let _ = call("spike_double", vec![Value::Int(i)]);
+                    }
+                    say!("export call overhead: {:.1} us per call ({n} calls)", t.elapsed().as_secs_f64() * 1e6 / n as f64);
+                    // Foreign calls from the script: each spike_call does one C call and one re-entry.
+                    let t = Instant::now();
+                    for i in 0..n {
+                        let _ = call("spike_call", vec![Value::Int(fp), Value::Int(i)]);
+                    }
+                    say!("script->host->script round trip: {:.1} us per call ({n} calls)", t.elapsed().as_secs_f64() * 1e6 / n as f64);
+                    let t = Instant::now();
+                    let r = call("spike_spin", vec![Value::Int(30_000_000)]);
+                    say!("spike_spin(3e7) through an export on the JIT: {r:?} in {:.1} ms; blocks compiled so far: {}", t.elapsed().as_secs_f64() * 1e3, native.compiled());
+                }
+                // The real Mira scripts: load, then call mira_plugin_abi_version (needs no engine).
+                "mira" => {
+                    for p in &args[2..] {
+                        let l: &'static Loaded = Box::leak(Box::new(load(p)));
+                        let native = glade::jit::Native::jit(&l.program, glade::jit::Native::threshold_from_env(), cut_rt::OptLevel::O2).ok();
+                        let t = Instant::now();
+                        let r = glade::sched::run_export(&l.program, native.as_ref(), entry_of(l, "mira_plugin_abi_version"), vec![]);
+                        say!("  mira_plugin_abi_version() = {:?} in {:.2} ms", r.map_err(|e| e.msg), t.elapsed().as_secs_f64() * 1e3);
+                    }
+                }
+                "probe" => probe(),
+                "all" => {
+                    probe();
+                    for m in ["main", "ffi"] {
+                        run(&[String::new(), m.to_string(), args[2].clone()]);
+                    }
+                    let mut a = vec![String::new(), "mira".to_string()];
+                    a.extend(args[3..].iter().cloned());
+                    run(&a.clone());
+                    a[1] = "noinline".to_string();
+                    run(&a);
+                }
+                // Loading with Cut's inliner off: how much of the load it is.
+                "noinline" => {
+                    // Safety: set before any other thread reads it.
+                    unsafe { std::env::set_var("IDYLL_CUT_INLINE", "0") };
+                    say!("(IDYLL_CUT_INLINE=0)");
+                    let mut a = vec![String::new(), "mira".to_string()];
+                    a.extend(args[2..].iter().cloned());
+                    run(&a);
+                    unsafe { std::env::remove_var("IDYLL_CUT_INLINE") };
+                }
+                _ => say!("usage: glade-host-spike load|main|ffi|mira FILE.cut..."),
+            }
+        }
+
+        /// The SELinux domain this runs in, and whether the two ways Glade's JIT gets
+        /// executable memory work here: a memfd mapped twice (W and X views), and an
+        /// anonymous mapping made executable with mprotect after writing.
+        pub fn probe() {
+            let domain = std::fs::read_to_string("/proc/self/attr/current").unwrap_or_else(|e| format!("? {e}"));
+            say!("PROBE domain: {}", domain.trim_end_matches('\0').trim());
+            say!("PROBE uid: {}", unsafe { libc::getuid() });
+            unsafe {
+                let len = 1 << 16;
+                #[cfg(target_arch = "x86_64")]
+                let nr: libc::c_long = 319;
+                #[cfg(target_arch = "aarch64")]
+                let nr: libc::c_long = 279;
+                let fd = libc::syscall(nr, c"probe".as_ptr(), 1u32) as i32;
+                if fd < 0 {
+                    say!("PROBE memfd_create: FAILED errno {}", std::io::Error::last_os_error());
+                } else {
+                    let t = libc::ftruncate(fd, len as i64);
+                    let w = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0);
+                    let we = std::io::Error::last_os_error();
+                    let x = libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_EXEC, libc::MAP_SHARED, fd, 0);
+                    let xe = std::io::Error::last_os_error();
+                    say!("PROBE memfd dual map: ftruncate {t}, write view {}, exec view {}",
+                        if w == libc::MAP_FAILED { format!("FAILED errno {we}") } else { "ok".into() },
+                        if x == libc::MAP_FAILED { format!("FAILED errno {xe}") } else { "ok".into() });
+                    if w != libc::MAP_FAILED && x != libc::MAP_FAILED {
+                        // `mov eax, 42; ret` / `mov w0, #42; ret`
+                        #[cfg(target_arch = "x86_64")]
+                        let code: &[u8] = &[0xb8, 42, 0, 0, 0, 0xc3];
+                        #[cfg(target_arch = "aarch64")]
+                        let code: &[u8] = &[0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
+                        std::ptr::copy_nonoverlapping(code.as_ptr(), w as *mut u8, code.len());
+                        #[cfg(target_arch = "aarch64")]
+                        { unsafe extern "C" { fn __clear_cache(a: *mut libc::c_void, b: *mut libc::c_void); } }
+                        let f: extern "C" fn() -> i32 = std::mem::transmute(x);
+                        say!("PROBE memfd exec view runs: {} (want 42)", f());
+                    }
+                }
+                let p = libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+                let r = libc::mprotect(p, 4096, libc::PROT_READ | libc::PROT_EXEC);
+                say!("PROBE anon RW -> mprotect RX: {}", if r == 0 { "ok".to_string() } else { format!("FAILED errno {}", std::io::Error::last_os_error()) });
+                let r = libc::mprotect(p, 4096, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC);
+                say!("PROBE anon RWX (not used by Glade): {}", if r == 0 { "ok".to_string() } else { format!("FAILED errno {}", std::io::Error::last_os_error()) });
+            }
+            match cut_rt::ffi::open("") {
+                Ok(_) => say!("PROBE Ffi.own (): ok"),
+                Err(e) => say!("PROBE Ffi.own (): Err {e}"),
+            }
+        }
+
+        /// In an app: NativeActivity loads this library and calls this. The spike
+        /// runs on a thread of its own, on the Cut files embedded at build time
+        /// (SPIKE_CUT_DIR), and says what it found in the log, tag `gladespike`.
+        #[cfg(target_os = "android")]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ANativeActivity_onCreate(_a: *mut libc::c_void, _s: *mut libc::c_void, _n: usize) {
+            #[link(name = "log")]
+            unsafe extern "C" {
+                fn __android_log_write(prio: i32, tag: *const libc::c_char, text: *const libc::c_char) -> i32;
+            }
+            fn log(s: &str) {
+                let c = std::ffi::CString::new(s.replace('\0', " ")).unwrap();
+                unsafe { __android_log_write(4, c"gladespike".as_ptr(), c.as_ptr()) };
+            }
+            *SAY.write().unwrap() = Some(log);
+            std::thread::Builder::new().stack_size(256 << 20).spawn(|| {
+                let dir = std::path::PathBuf::from("/data/data/dev.mira.gladespike/cache/spike");
+                let _ = std::fs::create_dir_all(&dir);
+                let mut paths = Vec::new();
+                for (name, text) in embedded::FILES {
+                    let p = dir.join(name);
+                    std::fs::write(&p, text).unwrap();
+                    paths.push(p.display().to_string());
+                }
+                say!("APP start, files in {}", dir.display());
+                let mut a = vec![String::new(), "all".to_string()];
+                a.extend(paths);
+                run(&a);
+                say!("APP done");
+            }).unwrap();
+        }
+
+        #[cfg(target_os = "android")]
+        mod embedded {
+            include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+        }
+        SPIKE_EOF
+        cat > "$SPIKE/host/src/main.rs" <<'SPIKE_EOF'
+        fn main() {
+            let args: Vec<String> = std::env::args().collect();
+            // Reading and lowering recurse deeply: a big stack, as glade's own main has.
+            let run = std::thread::Builder::new().stack_size(256 << 20).spawn(move || spike::run(&args)).unwrap();
+            run.join().unwrap();
+        }
+        SPIKE_EOF
+        sed -i "s#@GLADE@#$RUNNER_TEMP/Glade#" "$SPIKE/host/Cargo.toml"
+        chmod +x "$SPIKE"/*.sh
+    - name: The programs, as Cut
+      run: |
+        SPIKE="$RUNNER_TEMP/spike"
+        mkdir -p "$SPIKE/out"
+        "$MIRA_IDYLL" build --emit cut "$SPIKE/Spike"
+        cp "$SPIKE/Spike/target/debug/cut/Spike.cut" "$SPIKE/out/"
+        for script in examples/retro_dunk/Dunk.idl examples/nine_greens/Greens.idl; do
+          pkg=$(sh "$SPIKE/package-script.sh" "$PWD" "$script" "$(mktemp -d)")
+          title=$(basename "$pkg")
+          s=$(date +%s.%N); "$MIRA_IDYLL" build --emit cut "$pkg" 2>&1 | tail -2; e=$(date +%s.%N)
+          echo "CUT $title: $(echo "$e - $s" | bc) s"
+          cp "$pkg/target/debug/cut/$title.cut" "$SPIKE/out/"
+        done
+        ls -l "$SPIKE/out"
+    - name: Baseline on the runner (x86-64 Linux)
+      run: |
+        SPIKE="$RUNNER_TEMP/spike"
+        cd "$SPIKE/host"
+        cargo build --release 2>&1 | tail -2
+        cd "$SPIKE/out"
+        "$SPIKE/host/target/release/glade-host-spike" all Spike.cut Dunk.cut Greens.cut
+    - name: Build Glade and the spike for Android
+      run: |
+        SPIKE="$RUNNER_TEMP/spike"
+        tc="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        export CC_x86_64_linux_android="$tc/x86_64-linux-android24-clang"
+        export AR_x86_64_linux_android="$tc/llvm-ar"
+        export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$tc/x86_64-linux-android24-clang"
+        export CC_aarch64_linux_android="$tc/aarch64-linux-android24-clang"
+        export AR_aarch64_linux_android="$tc/llvm-ar"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tc/aarch64-linux-android24-clang"
+        # The AOT runtime library glade embeds in a release build is not wanted here.
+        export GLADE_EMBED_RUNTIME=0
+        export SPIKE_CUT_FILES="$SPIKE/out/Spike.cut:$SPIKE/out/Dunk.cut:$SPIKE/out/Greens.cut"
+        mkdir -p "$SPIKE/android"
+        for target in x86_64-linux-android aarch64-linux-android; do
+          s=$(date +%s)
+          (cd "$RUNNER_TEMP/Glade" && cargo build --release -p glade-cli --target $target 2>&1 | tail -3)
+          (cd "$SPIKE/host" && cargo build --release --target $target 2>&1 | tail -3)
+          echo "BUILT $target in $(( $(date +%s) - s )) s"
+          cp "$RUNNER_TEMP/Glade/target/$target/release/glade" "$SPIKE/android/glade-$target"
+          cp "$SPIKE/host/target/$target/release/glade-host-spike" "$SPIKE/android/glade-host-spike-$target"
+          cp "$SPIKE/host/target/$target/release/libspike.so" "$SPIKE/android/libspike-$target.so"
+        done
+        "$tc/llvm-strip" "$SPIKE"/android/*
+        ls -l "$SPIKE/android"
+        file "$SPIKE"/android/*
+        "$tc/llvm-readelf" -d "$SPIKE/android/libspike-x86_64-linux-android.so" | grep NEEDED
+        bash "$SPIKE/build-apk.sh" "$SPIKE/android/libspike-x86_64-linux-android.so" "$SPIKE/android/libspike-aarch64-linux-android.so" "$SPIKE/android/spike.apk"
+        mkdir -p "$SPIKE/emu"
+        cp "$SPIKE/android/glade-x86_64-linux-android" "$SPIKE/emu/glade"
+        cp "$SPIKE/android/glade-host-spike-x86_64-linux-android" "$SPIKE/emu/glade-host-spike"
+        cp "$SPIKE"/out/*.cut "$SPIKE/android/spike.apk" "$SPIKE/emu/"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: glade-android-builds
+        path: ${{ runner.temp }}/spike/android
+    - name: Let the emulator use the processor directly
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - name: On the emulator
+      timeout-minutes: 30
+      continue-on-error: true
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: 34
+        arch: x86_64
+        target: google_apis
+        emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+        disable-animations: true
+        script: bash ${{ runner.temp }}/spike/on-emulator.sh ${{ runner.temp }}/spike/emu ${{ runner.temp }}/spike/emulator-out
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: glade-on-the-emulator
+        path: ${{ runner.temp }}/spike/emulator-out
+        if-no-files-found: warn
