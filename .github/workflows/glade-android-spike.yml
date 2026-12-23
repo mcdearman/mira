@@ -31,7 +31,7 @@ jobs:
     - name: Write the spike's files
       run: |
         SPIKE="$RUNNER_TEMP/spike"
-        mkdir -p "$SPIKE/Spike/src" "$SPIKE/host/src"
+        mkdir -p "$SPIKE/Spike/src" "$SPIKE/Loop/src" "$SPIKE/host/src"
         cat > "$SPIKE/package-script.sh" <<'SPIKE_EOF'
         #!/bin/sh
         # package-script.sh <mira checkout> <Script.idl> <work dir>: the package Mira's
@@ -87,20 +87,20 @@ jobs:
         adb shell id
         adb shell cat /proc/self/attr/current; echo
         t=/data/local/tmp
-        adb push "$d/glade" "$d/glade-host-spike" "$d/Spike.cut" "$d/Dunk.cut" "$d/Greens.cut" $t/
+        adb push "$d/glade" "$d/glade-host-spike" "$d/Spike.cut" "$d/Loop.cut" "$d/Dunk.cut" "$d/Greens.cut" $t/
         adb shell chmod 755 $t/glade $t/glade-host-spike
         adb shell "$t/glade --version"
         set +x
         echo "=== glade CLI on the emulator (shell domain)"
         for how in "--backend vm" "" ; do
-          echo "--- glade run $how Spike.cut"
-          s=$(date +%s.%N); adb shell "cd $t && ./glade run $how Spike.cut"; e=$(date +%s.%N)
+          echo "--- glade run $how Loop.cut"
+          s=$(date +%s.%N); adb shell "cd $t && ./glade run $how Loop.cut"; e=$(date +%s.%N)
           echo "wall: $(echo "$e - $s" | bc) s"
         done
-        echo "--- glade run Spike.cut again (image cached)"
-        s=$(date +%s.%N); adb shell "cd $t && ./glade run Spike.cut"; e=$(date +%s.%N); echo "wall: $(echo "$e - $s" | bc) s"
-        echo "--- IDYLL_JIT_THRESHOLD=1 glade run -O0 Spike.cut"
-        adb shell "cd $t && IDYLL_JIT_THRESHOLD=1 ./glade run -O0 Spike.cut"
+        echo "--- glade run Loop.cut again (image cached)"
+        s=$(date +%s.%N); adb shell "cd $t && ./glade run Loop.cut"; e=$(date +%s.%N); echo "wall: $(echo "$e - $s" | bc) s"
+        echo "--- IDYLL_JIT_THRESHOLD=1 glade run -O0 Loop.cut"
+        adb shell "cd $t && IDYLL_JIT_THRESHOLD=1 ./glade run -O0 Loop.cut"
         echo "=== the spike harness (Glade as a library), shell domain"
         timeout 600 adb shell "cd $t && ./glade-host-spike all Spike.cut Dunk.cut Greens.cut"
         echo "=== the spike in an app (untrusted_app domain, NativeActivity)"
@@ -204,6 +204,21 @@ jobs:
         @export
         spike_spin : (n : Int) -> Int
         spike_spin n = spin n 7
+        SPIKE_EOF
+        cat > "$SPIKE/Loop/Idyll.toml" <<'SPIKE_EOF'
+        [package]
+        name = "Loop"
+        version = "0.1.0"
+        SPIKE_EOF
+        cat > "$SPIKE/Loop/src/Main.idl" <<'SPIKE_EOF'
+        use Std.Console (println)
+
+        -- A hot loop, for the JIT: no exports, so `glade run` runs it.
+        spin : Int -> Int -> Int
+        spin n acc = if n <= 0 then acc else spin (n - 1) ((acc * 31 + n) % 1000003)
+
+        main : () -> () ! Console
+        main () = println (spin 30000000 7)
         SPIKE_EOF
         cat > "$SPIKE/host/Cargo.toml" <<'SPIKE_EOF'
         [package]
@@ -558,7 +573,7 @@ jobs:
     - name: Write the spike's files
       run: |
         SPIKE="$RUNNER_TEMP/spike"
-        mkdir -p "$SPIKE/Spike/src" "$SPIKE/host/src"
+        mkdir -p "$SPIKE/Spike/src" "$SPIKE/Loop/src" "$SPIKE/host/src"
         cat > "$SPIKE/package-script.sh" <<'SPIKE_EOF'
         #!/bin/sh
         # package-script.sh <mira checkout> <Script.idl> <work dir>: the package Mira's
@@ -614,20 +629,20 @@ jobs:
         adb shell id
         adb shell cat /proc/self/attr/current; echo
         t=/data/local/tmp
-        adb push "$d/glade" "$d/glade-host-spike" "$d/Spike.cut" "$d/Dunk.cut" "$d/Greens.cut" $t/
+        adb push "$d/glade" "$d/glade-host-spike" "$d/Spike.cut" "$d/Loop.cut" "$d/Dunk.cut" "$d/Greens.cut" $t/
         adb shell chmod 755 $t/glade $t/glade-host-spike
         adb shell "$t/glade --version"
         set +x
         echo "=== glade CLI on the emulator (shell domain)"
         for how in "--backend vm" "" ; do
-          echo "--- glade run $how Spike.cut"
-          s=$(date +%s.%N); adb shell "cd $t && ./glade run $how Spike.cut"; e=$(date +%s.%N)
+          echo "--- glade run $how Loop.cut"
+          s=$(date +%s.%N); adb shell "cd $t && ./glade run $how Loop.cut"; e=$(date +%s.%N)
           echo "wall: $(echo "$e - $s" | bc) s"
         done
-        echo "--- glade run Spike.cut again (image cached)"
-        s=$(date +%s.%N); adb shell "cd $t && ./glade run Spike.cut"; e=$(date +%s.%N); echo "wall: $(echo "$e - $s" | bc) s"
-        echo "--- IDYLL_JIT_THRESHOLD=1 glade run -O0 Spike.cut"
-        adb shell "cd $t && IDYLL_JIT_THRESHOLD=1 ./glade run -O0 Spike.cut"
+        echo "--- glade run Loop.cut again (image cached)"
+        s=$(date +%s.%N); adb shell "cd $t && ./glade run Loop.cut"; e=$(date +%s.%N); echo "wall: $(echo "$e - $s" | bc) s"
+        echo "--- IDYLL_JIT_THRESHOLD=1 glade run -O0 Loop.cut"
+        adb shell "cd $t && IDYLL_JIT_THRESHOLD=1 ./glade run -O0 Loop.cut"
         echo "=== the spike harness (Glade as a library), shell domain"
         timeout 600 adb shell "cd $t && ./glade-host-spike all Spike.cut Dunk.cut Greens.cut"
         echo "=== the spike in an app (untrusted_app domain, NativeActivity)"
@@ -731,6 +746,21 @@ jobs:
         @export
         spike_spin : (n : Int) -> Int
         spike_spin n = spin n 7
+        SPIKE_EOF
+        cat > "$SPIKE/Loop/Idyll.toml" <<'SPIKE_EOF'
+        [package]
+        name = "Loop"
+        version = "0.1.0"
+        SPIKE_EOF
+        cat > "$SPIKE/Loop/src/Main.idl" <<'SPIKE_EOF'
+        use Std.Console (println)
+
+        -- A hot loop, for the JIT: no exports, so `glade run` runs it.
+        spin : Int -> Int -> Int
+        spin n acc = if n <= 0 then acc else spin (n - 1) ((acc * 31 + n) % 1000003)
+
+        main : () -> () ! Console
+        main () = println (spin 30000000 7)
         SPIKE_EOF
         cat > "$SPIKE/host/Cargo.toml" <<'SPIKE_EOF'
         [package]
@@ -1061,6 +1091,8 @@ jobs:
         mkdir -p "$SPIKE/out"
         "$MIRA_IDYLL" build --emit cut "$SPIKE/Spike"
         cp "$SPIKE/Spike/target/debug/cut/Spike.cut" "$SPIKE/out/"
+        "$MIRA_IDYLL" build --emit cut "$SPIKE/Loop"
+        cp "$SPIKE/Loop/target/debug/cut/Loop.cut" "$SPIKE/out/"
         for script in examples/retro_dunk/Dunk.idl examples/nine_greens/Greens.idl; do
           pkg=$(sh "$SPIKE/package-script.sh" "$PWD" "$script" "$(mktemp -d)")
           title=$(basename "$pkg")
@@ -1108,6 +1140,8 @@ jobs:
         cp "$SPIKE/android/glade-x86_64-linux-android" "$SPIKE/emu/glade"
         cp "$SPIKE/android/glade-host-spike-x86_64-linux-android" "$SPIKE/emu/glade-host-spike"
         cp "$SPIKE"/out/*.cut "$SPIKE/android/spike.apk" "$SPIKE/emu/"
+        echo "--- glade CLI on the runner, for comparison"
+        (cd "$SPIKE/out" && time "$(dirname "$MIRA_IDYLL")/glade" run --backend vm Loop.cut && time "$(dirname "$MIRA_IDYLL")/glade" run Loop.cut)
     - uses: actions/upload-artifact@v4
       with:
         name: glade-android-builds
