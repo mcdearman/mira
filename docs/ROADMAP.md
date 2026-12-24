@@ -47,7 +47,7 @@ read and change.
 | Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes | Convex hulls, continuous collision, ragdolls, vehicles, cloth, destruction |
 | Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, root motion that moves and turns, layers on some bones or all, replacing or adding, and clips retargeted between skeletons by bone name | A map of bones for retargeting |
 | Runtime | Keys, mouse, touch and controllers bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game | Behaviour trees, a true navmesh, networking |
-| Scripts and plugins | Games written as Meadow (or Haskell) scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts; removing a plugin at runtime |
+| Scripts and plugins | Games written as Idyll scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts, past its first edit (renaming); Idyll building for phones itself; removing a plugin at runtime |
 | Agents | MCP served by the game and the engine app themselves, kept to the machine; every registered type readable and writable; screenshots, input, stepping, rewinding and the signal graph as tools; notifications as they happen; screenshots from any viewpoint; scripts read and written, scenes loaded and saved, prefabs placed; the app's own agent, which asks before touching files | Prefabs made from what is in the world; the same tools inside the engine app |
 | Platforms | Windows, macOS and Linux in CI; Android packages built on every change and run on real phones; iOS built and run in the simulator | Signed iOS builds; a phone's app life in full; desktop installers; the web |
 | Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it, and play from the scene as edited; a debug connection; image-diff tests | A material editor, a profiler's timeline |
@@ -108,12 +108,12 @@ contract is `include/mira.h`; see [PLUGINS.md](PLUGINS.md).
 - [x] Hot reload: a rebuilt plugin replaces itself in the running app, keeping component data,
       state and system order; a broken rebuild leaves the old version running
 - [x] Rust bindings (`crates/mira_plugin`) and example plugins in Rust and C
-- [x] Haskell as the default plugin language: typed bindings (`bindings/haskell`), an example
-      plugin, and hot reload that survives garbage collection. Meadow is meant to take over
-      this role when it is ready.
+- [x] Idyll as mira's scripting language, and its only one: typed bindings
+      (`bindings/idyll`), the example plugins, and hot reload. Haskell and Meadow, which held
+      this role before it, were removed (December 2026).
 - [x] Input (keys, mouse), meshes (shapes and custom), mesh and material on an entity
 - [x] More than one query per system, checked against each other like typed queries
-- [x] A generic host (`examples/host`) and a whole small game as a Haskell plugin
+- [x] A generic host (`examples/host`) and a whole small game as an Idyll plugin
       (`plugins/chase`)
 - [x] Events between plugins and from the engine, with each reader's place kept across
       reloads; cameras, lights and the window title; colliders, bodies, impulses, raycasts and
@@ -126,16 +126,16 @@ contract is `include/mira.h`; see [PLUGINS.md](PLUGINS.md).
 - [x] Ordering a plugin's systems (`system_order`); orthographic cameras
       (`set_camera_orthographic`)
 - [x] Optional terms and change filters in queries: `MIRA_MAYBE_READ`, `MIRA_MAYBE_WRITE`,
-      `MIRA_CHANGED`, `MIRA_ADDED` (and in the Rust, Haskell and Meadow bindings); see
+      `MIRA_CHANGED`, `MIRA_ADDED` (and in the Rust and Idyll bindings); see
       [PLUGINS.md](PLUGINS.md)
 - [x] Hooks from plugins: a plugin's function called as its component arrives on an entity
       or leaves one (`hook_add`, `MIRA_HOOK_ADDED`, `MIRA_HOOK_REMOVED`), let go before its
       library is; see [PLUGINS.md](PLUGINS.md)
-- [x] Hooks in the Rust, Haskell and Meadow bindings (`App::on_add`/`on_remove`, `onAdd`/
-      `onRemove`, `M.onAdd`/`M.onRemove`)
+- [x] Hooks in the Rust and Idyll bindings (`App::on_add`/`on_remove`, `M.onAdd`/
+      `M.onRemove`)
 - [ ] Removing a plugin at runtime, with its components and systems
 - [ ] A generic script host for languages that can't build a shared library themselves
-- [x] Meadow bindings, once Meadow can export C functions (`bindings/meadow`)
+- [x] Idyll bindings over Idyll's `Std.Ffi`, with typed handles (`bindings/idyll`)
 - [ ] Bindings generated from the header for at least one more compiled language (Zig)
 - [x] Hot reload for shaders and textures (see [HOT_RELOAD.md](HOT_RELOAD.md))
 - [ ] Hot reload for meshes, models and scenes (shared with Phase 1), and for the shaders that
@@ -169,10 +169,10 @@ being able to see inside.
 - [x] Rewind: snapshots of the world every few frames (reflection makes them); step back to
       one, change code or state, play forward again
 - [ ] Snapshots of only what changed; scrubbing both ways; restoring what signals have timed
-- [x] Failures across the plugin boundary: a plugin system that throws (Haskell), panics
+- [x] Failures across the plugin boundary: a plugin system that fails (Idyll), panics
       (Rust) or calls `system_fail` (C) pauses the game with its message, and reloading the
       fixed plugin resumes it
-- [ ] Haskell call stacks with the exception; catching crashes in native plugin code
+- [ ] Idyll call stacks with a failure; catching crashes in native plugin code
 
 **Exit test:** make a plugin system divide by zero while the sample game runs; the game
 freezes on that frame and shows the stack; fix the line, save, and play carries on from the
@@ -222,21 +222,16 @@ game's state, change it, and control time and code. The means is the Model Conte
 - [x] Signal rules as text, and the text and the graph kept the same: a file saved changes
       the running rules, and a rule changed in the graph rewrites its line and no other
       (see [SIGNALS.md](SIGNALS.md#rules-as-text)). The first step toward the node editor below
-- [x] The node editor's ground: a Meadow script read as a tree that gives its text back to
-      the byte, with names for its definitions that outlast an edit (`meadowboot syntax
-      --json`, MeadowBoot pre.6), and edits spliced into the text (`plugin::syntax`)
+- [x] The node editor's ground: an Idyll script read as a tree that gives its text back to
+      the byte (`idyll tree`), with names for its definitions, worked out by mira, that
+      outlast an edit, and edits spliced into the text (`plugin::syntax`)
 - [x] A script's definitions as boxes and wires in the engine app (the Script panel; see
-      [EDITOR.md](EDITOR.md))
-- [x] Wires from what MeadowBoot says each name means, and each definition's type on its
-      box (`meadowboot types --json`, `meadow-types/1`, MeadowBoot pre.7; `plugin::types`):
-      a script studied as it is built, with mira's bindings
-- [x] The first edit made in the boxes: a definition renamed where it is meant, checked by
-      MeadowBoot to change nothing else (`plugin::edit`; the Script panel, and agents'
-      `script_rename` with `script_renamed` events)
-- [x] A record's field renamed wherever it is named (read, given, updated, matched), one
-      named and bound at once (`Point { x }`) written out (`Point { z = x }`) so the variable
-      keeps its name (MeadowBoot pre.8); and a record's type renamed where a record of it is
-      built or matched too (pre.9)
+      [EDITOR.md](EDITOR.md)), the wires found by name at first
+- [x] Wires from what each name means, as Idyll's checker resolves it, and each value's type
+      on its box (`idyll names --json`, `plugin::names`)
+- [x] The first edit made in the boxes: a definition renamed where it is meant and nowhere
+      else, checked by Idyll to change nothing else, from the Script panel and by agents
+      (`script_rename`), a record's fields and types included (`idyll rename`, `plugin::edit`)
 - [ ] A node editor for scripts, as Blueprint is, that is a view of the code: an edit to
       either changes the other at once. Still to come: more edits made in the boxes (a call
       added, an argument changed), and a box's inputs and outputs from its calls' arguments
@@ -372,10 +367,10 @@ derived from other values, which the engine keeps true.
 - [ ] Sources skipped when what they read hasn't changed
 - [ ] Dependencies known to the engine: which signals read which, shown in the debug
       connection, with the current value of each (Phase 1B)
-- [x] Signals from plugins, through the C interface (set, get, define), with Rust and Haskell
+- [x] Signals from plugins, through the C interface (set, get, define), with Rust and Idyll
       bindings
-- [x] A Haskell layer in which a rule reads as an expression (`defineRule`, `sig`, `.&&.`,
-      `notS`, `timer`, …)
+- [ ] A rule written in a script as one expression, turned into nodes named after it, so
+      the whole of it shows in the graph; in Idyll a rule is defined a node at a time
 - [x] The sacred-site rule as a worked example and a test
 - [x] Signals as data, not closures: a graph of named nodes (sources read from the world;
       operations such as and, or, not, count, compare, held-for) joined by connections, which
@@ -648,27 +643,30 @@ depends on resolution rather than scene size.
 - [x] Windows in CI beside Linux and macOS: built, tested and linted on every change
 - [x] Native plugins on Windows: C and Rust plugins are built, loaded, reloaded and tested
       there (the tests compile C with clang)
-- [x] Haskell plugins on Windows: built by the same script, run from Git's `sh`; each
-      library carries its own GHC runtime there, as GHC has none to share on Windows
-- [x] Meadow scripts: mira's bindings for Meadow (`bindings/meadow`), `.mw` files built by
-      the engine with MeadowBoot, and the sound example in Meadow (`examples/meadow/sound`)
-- [x] Meadow: a system that fails is reported and the game goes on; the sacred sites and
-      the voxel world in Meadow, played by the same tests as in Haskell
-- [x] Meadow scripts with the whole interface (physics, events, images, models, system
-      order), and MeadowBoot installed in CI (Meadow's prerelease, on Linux and Windows)
+- [x] Idyll scripts: mira's bindings for Idyll (`bindings/idyll`), `.idl` files built by the
+      engine with `idyll build --release`, on Windows, macOS and Linux alike
+- [x] Idyll: a system that fails is reported and the game goes on; the sacred sites and the
+      voxel world in Idyll, played by tests
+- [x] Idyll scripts with the whole interface (physics, events, images, models, system
+      order, hooks), and Idyll installed in CI with the Meadow runtimes its programs run on
+      (their nightlies, `scripts/install-idyll.sh`, on Linux, macOS and Windows)
 - [x] What a game made from code needs, in the plugin interface: pictures and sounds made from
       pixels and samples, sprites cut out by alpha, the engine's settings (the flat look),
       input actions bound by name to keys, mouse, swipes, taps and controllers, and small
-      files kept where the system keeps a game's own (in C, Rust, Haskell and Meadow)
-- [x] Tail Lights as a Meadow script, beside the Rust one: `examples/tail_lights_script`, the
+      files kept where the system keeps a game's own (in C, Rust and Idyll)
+- [x] Tail Lights as an Idyll script, beside the Rust one: `examples/tail_lights_script`, the
       same roads, pictures, sounds and keys, played by a test (it plays itself, as `watch` does)
-- [ ] Meadow games on phones, which needs Meadow libraries built ahead of time for Android and
-      iOS
-- [x] Meadow the language the examples and the docs lead with, Haskell beside it: the games
-      are Meadow scripts (`examples/sound`, `sacred_sites`, `voxel_world`), each also in
-      Haskell (`examples/haskell`); the editor's tests, the hosted game and the signal graph
-      example play the Meadow sacred sites; CI runs the Meadow scripts on Linux, macOS and
-      Windows (MeadowBoot from Meadow's meadowboot-v0.1.0-pre.9)
+- [ ] Idyll games on phones, built ahead of time for Android and iOS
+      (`scripts/idyll-for.sh`): the Android workflow builds RetroDunk and Nine Greens this way
+      and the iOS workflow RetroDunk. Idyll cannot build for another system itself yet, so it
+      builds a script into Cut and Meadow's Silo, the runtime Idyll's programs run on, builds
+      that for the phone (`meadow cut --target`); waiting on Idyll's tooling to do it alone
+- [x] Idyll the one scripting language, which the examples and the docs are written in: the
+      games are Idyll scripts (`examples/sound`, `sacred_sites`, `voxel_world`, `retro_dunk`,
+      `nine_greens`, `tail_lights_script`), and so are the example plugins (`plugins/swirl`,
+      `plugins/chase`); the editor's tests, the hosted game and the signal graph example play
+      the Idyll sacred sites; CI runs the Idyll scripts on Linux, macOS and Windows (Idyll's
+      nightly, with `MIRA_REQUIRE_IDYLL=1`, so that a missing Idyll fails the tests)
 - [x] Scripts built by the engine itself, so that no shell is needed on any system: a game
       is a folder of scripts, built, loaded, and built again when one is saved
       (`mira-play <folder>`; see [PLUGINS.md](PLUGINS.md))
@@ -676,8 +674,8 @@ depends on resolution rather than scene size.
       interface lacks for them added (sound, named actions, touch, particles, lights, voxels,
       finding a way, saved games, the interface, flat pictures)
 - [x] A game of scripts packaged to give to someone: built once, with no compiler needed
-      where it is played (`mira-play <folder> --package <out>`; Meadow everywhere, Haskell
-      on Windows; see [PLUGINS.md](PLUGINS.md#giving-the-game-to-someone))
+      where it is played (`mira-play <folder> --package <out>`; see
+      [PLUGINS.md](PLUGINS.md#giving-the-game-to-someone))
 - [x] The engine is built for Android on every change (see [ANDROID.md](ANDROID.md)); a
       game there is told its activity, and keeps its saved games among the app's own files
 - [x] A game packaged for Android: Tail Lights as an `.apk`, built by a workflow

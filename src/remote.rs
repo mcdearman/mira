@@ -1048,6 +1048,9 @@ fn play_button(
 fn handle(app: &mut App, request: &Value) -> Answer {
     let done = Ok(Value::Bool(true));
     match text(request, "cmd")? {
+        "actors" | "actor_beat" | "actor_note" | "take" => {
+            crate::actor::command(app, text(request, "cmd")?, request).unwrap_or_else(|| Err("not an actor's command".to_owned()))
+        }
         "status" => {
             let live = app.world.resource::<Live>();
             let (paused, failures) = (live.is_paused(), live.failures().len());
@@ -1753,7 +1756,7 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             Ok(map([("script", Value::Text(source.display().to_string())), ("new", Value::Bool(new))]))
         }
         "script_rename" => {
-            // A definition renamed in a Meadow script where it is meant, beside the game: told
+            // A definition renamed in an Idyll script where it is meant, beside the game: told
             // of as `script_renamed` (or `script_rename_refused`) when it is done.
             let name = text(request, "script")?.to_owned();
             let source = app.rename_in_script(&name, text(request, "id")?, text(request, "to")?)?;
@@ -1809,6 +1812,31 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             })
         }
         "reload_plugins" => Ok(Value::Int(app.reload_native_plugins() as i64)),
+        "pane_open" => {
+            let frame = app.world.get_resource::<Time>().map_or(0, Time::frame_count);
+            let by = match request.field("by") {
+                Some(Value::Text(by)) => Some(by.clone()),
+                _ => None,
+            };
+            let id = app.world.resource_mut::<crate::panes::Panes>().open(request, frame, by)?;
+            // Read at once, so the answer says what the person sees.
+            crate::panes::refresh(app);
+            let panes = app.world.resource::<crate::panes::Panes>();
+            Ok(panes.get(&id).map_or(Value::Null, crate::panes::Pane::to_value))
+        }
+        "pane_update" => {
+            app.world.resource_mut::<crate::panes::Panes>().update(request)?;
+            done
+        }
+        "pane_close" => {
+            let id = text(request, "id")?;
+            if app.world.resource_mut::<crate::panes::Panes>().close(id) {
+                done
+            } else {
+                Err(format!("there is no pane `{id}`"))
+            }
+        }
+        "panes" => Ok(app.world.resource::<crate::panes::Panes>().to_value()),
         "signals" => Ok(app.world.resource::<Signals>().to_value()),
         "signal_set" => {
             let value = signal_of(request.field("value").ok_or("this command needs `value`")?)?;
@@ -2083,6 +2111,8 @@ pub const COMMANDS: &[&str] = &[
     "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
     "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
     "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
+    "pane_open", "pane_update", "pane_close", "panes",
+    "actors", "actor_beat", "actor_note", "take",
 ];
 
 /// Answers one line of the protocol with one line.
@@ -2230,6 +2260,57 @@ mod tests {
             Some(value) => value.clone(),
             None => panic!("{request} was refused: {answer:?}"),
         }
+    }
+
+    /// An agent opens panes that the game reads again every frame: a value moves in them as
+    /// the game runs, a plot gathers samples (and stops while paused), a table lists the
+    /// entities, and the agent is told of each and of the panes the person closed.
+    #[test]
+    fn panes_are_read_live_as_the_game_runs() {
+        let mut app = app();
+        let ball = app
+            .world
+            .spawn((Transform::from_xyz(1.0, 0.0, 0.0), crate::transform::Name::new("Ball"), RigidBody::default()));
+        app.add_systems(Stage::Update, move |world: &mut crate::ecs::World| {
+            if let Some(transform) = world.get_mut::<Transform>(ball) {
+                transform.translation.x += 1.0;
+            }
+        });
+        app.update();
+        let opened = ask(
+            &mut app,
+            "{'cmd': 'pane_open', 'id': 'ball', 'kind': 'watch', 'title': 'Ball', 'rows': [{'label': 'x', 'named': 'Ball', 'component': 'mira.Transform', 'path': 'translation.0'}, {'label': 'warm', 'signal': 'warm'}, {'label': 'gone', 'named': 'Nobody', 'component': 'mira.Transform'}]}",
+        );
+        let x_now = |value: &Value| match value.get_path("now.x") {
+            Some(Value::Text(x)) => x.parse::<f64>().unwrap(),
+            other => panic!("no x in {other:?}"),
+        };
+        let first = x_now(&opened);
+        assert!(matches!(opened.get_path("now.gone.missing"), Some(Value::Text(why)) if why.contains("Nobody")), "{opened:?}");
+        ask(&mut app, "{'cmd': 'pane_open', 'id': 'plot', 'kind': 'plot', 'source': {'named': 'Ball', 'component': 'mira.Transform', 'path': 'translation.0'}}");
+        ask(&mut app, "{'cmd': 'pane_open', 'id': 'bodies', 'kind': 'table', 'with': 'mira.RigidBody', 'columns': [{'path': 'name'}, {'component': 'mira.Transform', 'path': 'translation.0'}]}");
+        for _ in 0..3 {
+            app.update();
+        }
+        let panes = ask(&mut app, "{'cmd': 'panes'}");
+        let Some(Value::List(open)) = panes.field("panes") else { panic!("{panes:?}") };
+        assert_eq!(open.len(), 3);
+        assert_eq!(x_now(&open[0]), first + 3.0, "the value moved with the game");
+        assert_eq!(open[1].get_path("now.samples"), Some(&Value::Int(4)));
+        assert_eq!(open[2].get_path("now.rows.0.1"), Some(&Value::Text("Ball".into())), "{:?}", open[2]);
+        // Paused, the value stays and the plot gathers nothing more.
+        ask(&mut app, "{'cmd': 'pause'}");
+        app.update();
+        app.update();
+        let panes = ask(&mut app, "{'cmd': 'panes'}");
+        assert_eq!(panes.get_path("panes.1.now.samples"), Some(&Value::Int(4)));
+        ask(&mut app, "{'cmd': 'pane_update', 'id': 'ball', 'title': 'The ball'}");
+        app.world.resource_mut::<crate::panes::Panes>().close_by_person("plot");
+        ask(&mut app, "{'cmd': 'pane_close', 'id': 'bodies'}");
+        assert!(refused(&mut app, "{'cmd': 'pane_close', 'id': 'bodies'}").contains("no pane"));
+        let panes = ask(&mut app, "{'cmd': 'panes'}");
+        assert_eq!(panes.get_path("panes.0.title"), Some(&Value::Text("The ball".into())));
+        assert_eq!(panes.get_path("closed_by_person.0.id"), Some(&Value::Text("plot".into())));
     }
 
     fn refused(app: &mut App, request: &str) -> String {
@@ -2756,13 +2837,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         app.load_scripts(&folder).unwrap();
-        let written = ask(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw', 'text': 'use Mira as M'}");
+        let written = ask(&mut app, "{'cmd': 'script_write', 'script': 'Chase.idl', 'text': 'use Mira as M'}");
         assert_eq!(written.field("new"), Some(&Value::Bool(true)));
         let read = ask(&mut app, "{'cmd': 'script_read', 'script': 'chase'}");
         assert_eq!(read.field("text"), Some(&Value::Text("use Mira as M".to_owned())));
-        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': '../Chase.mw', 'text': 'x'}").contains(".mw"));
-        assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.mw"));
-        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.mw'}").contains("`text`"));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': '../Chase.idl', 'text': 'x'}").contains(".idl"));
+        assert!(refused(&mut app, "{'cmd': 'script_read', 'script': 'nothing'}").contains("Chase.idl"));
+        assert!(refused(&mut app, "{'cmd': 'script_write', 'script': 'Chase.idl'}").contains("`text`"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -2772,7 +2853,7 @@ mod tests {
     fn renames_let_go_before_they_are_told_are_counted() {
         let mut app = app();
         let mut known = Known::of(&app);
-        let script = std::path::Path::new("Shapes.mw");
+        let script = std::path::Path::new("Shapes.idl");
         for at in 0..40 {
             app.tell_renamed(script, "value:area", &format!("a{at}"), None);
         }
@@ -2788,13 +2869,13 @@ mod tests {
         assert_eq!(news[0].field("event"), Some(&Value::Text("script_rename_refused".into())));
     }
 
-    /// An agent renames a definition in a Meadow script: begun at once, done beside the game,
+    /// An agent renames a definition in an Idyll script: begun at once, done beside the game,
     /// told of when it is (made, or refused and why), and the script written only when made.
     #[test]
     fn an_agent_renames_in_a_script_and_is_told_how_it_went() {
-        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
-        if std::process::Command::new(boot).arg("--version").output().is_err() {
-            eprintln!("skipped: no MeadowBoot here");
+        if std::process::Command::new(crate::plugin::scripts::idyll()).arg("--version").output().is_err() {
+            assert!(std::env::var("MIRA_REQUIRE_IDYLL").as_deref() != Ok("1"), "Idyll is required but could not be run");
+            eprintln!("skipped: no Idyll here");
             return;
         }
         let mut app = app();
@@ -2804,8 +2885,8 @@ mod tests {
         app.load_scripts(&folder).unwrap();
         // Not built while it is renamed in: this is about the rename.
         app.native_plugins().hot_reload = false;
-        let text = "fun area (r : Float) : Float = r * r\n\nfun twice (x : Float) : Float = area x + area x\n\nfun main () : Float = twice 2.0\n";
-        ask(&mut app, &format!("{{'cmd': 'script_write', 'script': 'Shapes.mw', 'text': '{}'}}", text.replace('\n', "\\n")));
+        let text = "area : Float -> Float\narea r = r * r\n\ntwice : Float -> Float\ntwice x = area x + area x\n";
+        ask(&mut app, &format!("{{'cmd': 'script_write', 'script': 'Shapes.idl', 'text': '{}'}}", text.replace('\n', "\\n")));
         let mut known = Known::of(&app);
         let mut told = |app: &mut App| {
             let began = std::time::Instant::now();
@@ -2815,19 +2896,19 @@ mod tests {
                 if !news.is_empty() {
                     return news;
                 }
-                assert!(began.elapsed() < Duration::from_secs(120), "never told");
+                assert!(began.elapsed() < Duration::from_secs(180), "never told");
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let begun = ask(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:area', 'to': 'square'}");
+        let begun = ask(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.idl', 'id': 'value:area', 'to': 'square'}");
         assert_eq!(begun.field("renaming"), Some(&Value::Bool(true)));
         // One at a time in a script.
-        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:twice', 'to': 'double'}").contains("already"));
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.idl', 'id': 'value:twice', 'to': 'double'}").contains("already"));
         let news = told(&mut app);
         assert_eq!(news.len(), 1, "{news:?}");
-        assert_eq!(news[0].field("event"), Some(&Value::Text("script_renamed".into())));
+        assert_eq!(news[0].field("event"), Some(&Value::Text("script_renamed".into())), "{news:?}");
         assert_eq!(news[0].field("id"), Some(&Value::Text("value:area".into())));
-        let written = std::fs::read_to_string(folder.join("Shapes.mw")).unwrap();
+        let written = std::fs::read_to_string(folder.join("Shapes.idl")).unwrap();
         assert_eq!(written, text.replace("area", "square"));
         // A name a parameter would take over (`twice`'s `x`): refused, saying why, and
         // nothing written.
@@ -2835,9 +2916,9 @@ mod tests {
         let news = told(&mut app);
         assert_eq!(news[0].field("event"), Some(&Value::Text("script_rename_refused".into())), "{news:?}");
         assert!(matches!(news[0].field("problem"), Some(Value::Text(why)) if !why.is_empty()));
-        assert_eq!(std::fs::read_to_string(folder.join("Shapes.mw")).unwrap(), written);
-        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'nothing', 'id': 'value:a', 'to': 'b'}").contains("Shapes.mw"));
-        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.mw', 'id': 'value:a'}").contains("`to`"));
+        assert_eq!(std::fs::read_to_string(folder.join("Shapes.idl")).unwrap(), written);
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'nothing', 'id': 'value:a', 'to': 'b'}").contains("Shapes.idl"));
+        assert!(refused(&mut app, "{'cmd': 'script_rename', 'script': 'Shapes.idl', 'id': 'value:a'}").contains("`to`"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

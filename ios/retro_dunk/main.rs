@@ -1,6 +1,6 @@
 //! RetroDunk on an iPhone.
 //!
-//! The game is a Meadow script (examples/retro_dunk/Dunk.mw), built ahead of time into a
+//! The game is an Idyll script (examples/retro_dunk/Dunk.idl), built ahead of time into a
 //! static library and linked into this program, since iOS lets an app open no library of
 //! its own. This is only where iOS begins it: the engine, and the game started from the
 //! entry points linked in.

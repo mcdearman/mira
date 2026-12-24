@@ -15,10 +15,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The Haskell plugin tests must run here, not skip.
-  MIRA_REQUIRE_GHC: 1
-  # The MeadowBoot the Meadow scripts are built with (see the jobs).
-  MEADOWBOOT_RELEASE: meadowboot-v0.1.0-pre.9
+  # Idyll is mira's scripting language: its scripts' tests must run here, not skip. Idyll
+  # and the Meadow runtimes it builds with come from their nightly releases
+  # (scripts/install-idyll.sh).
+  MIRA_REQUIRE_IDYLL: 1
 
 jobs:
   check:
@@ -38,8 +38,10 @@ jobs:
       run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
     - uses: Swatinem/rust-cache@v2
     # The runner's Command Line Tools have a linker that cannot read their own SDK (macOS 27's
-    # lists an architecture it does not know), so GHC cannot link a plugin with them. Xcode's
-    # tools are a matched set: everything here is built with the newest Xcode instead.
+    # lists an architecture it does not know), so a script's library cannot be linked with
+    # them. Xcode's tools are a matched set: everything here is built with the newest Xcode
+    # instead, and the Command Line Tools' SDK path, which some tools name whatever the above
+    # say, is made Xcode's SDK too.
     - name: Xcode
       if: runner.os == 'macOS'
       run: |
@@ -48,71 +50,25 @@ jobs:
         echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
         sdk="$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
         echo "SDKROOT=$sdk" >> "$GITHUB_ENV"
-        # GHC's own packages name the Command Line Tools' SDK by its path, whatever the above
-        # say: that path is made Xcode's SDK too.
-        ls -l /Library/Developer/CommandLineTools/SDKs/
         sudo ln -sfn "$sdk" /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
-    # Haskell is mira's other scripting language; its bindings are tested by building and
-    # hot-reloading real plugins.
-    - uses: haskell-actions/setup@v2
-      with:
-        ghc-version: '9.12.2'
-        enable-stack: false
-    - name: GHC's C toolchain
-      if: runner.os == 'macOS'
-      run: ghc --info | grep -iE 'sysroot|C compiler|ld command|linker' || true
-    # check.sh lints the Haskell when hlint is there. One platform is enough for a linter.
-    - uses: haskell-actions/hlint-setup@v2
-      if: runner.os == 'Linux'
-      with:
-        version: '3.10'
-    # Meadow is mira's scripting language. Its scripts are built with MeadowBoot, from
-    # Meadow's release (the archive for this runner's system), and their tests must run
-    # here, not skip.
-    - name: MeadowBoot
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        case "$(uname -s)-$(uname -m)" in
-          Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
-          Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
-          Darwin-arm64) target=aarch64-apple-darwin ;;
-          Darwin-x86_64) target=x86_64-apple-darwin ;;
-          *) echo "no MeadowBoot for $(uname -s)-$(uname -m)"; exit 1 ;;
-        esac
-        gh release download "$MEADOWBOOT_RELEASE" -R meadow-lang/meadow -p "meadow-$target.tar.gz" -D "$RUNNER_TEMP/meadowboot"
-        tar -xzf "$RUNNER_TEMP"/meadowboot/*.tar.gz -C "$RUNNER_TEMP/meadowboot"
-        echo "MIRA_MEADOWBOOT=$(find "$RUNNER_TEMP/meadowboot" -name MeadowBoot -type f | head -n 1)" >> "$GITHUB_ENV"
-        echo "MIRA_REQUIRE_MEADOWBOOT=1" >> "$GITHUB_ENV"
+    # Idyll, which builds the scripts, and the Meadow runtimes it builds them with.
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
     - name: Full suite
       run: scripts/check.sh
 
   windows:
     # Windows is built, tested and linted on every change, as Linux and macOS are. The
-    # plugin tests compile C with clang here, which the runner has, and build Haskell
-    # plugins with the same script as elsewhere, run by Git's `sh`.
+    # plugin tests compile C with clang here, which the runner has, and build Idyll scripts.
     runs-on: windows-latest
     steps:
     - uses: actions/checkout@v4
     - name: Rust
       run: rustup update stable && rustup default stable && rustup component add clippy
     - uses: Swatinem/rust-cache@v2
-    - uses: haskell-actions/setup@v2
-      with:
-        ghc-version: '9.12.2'
-        enable-stack: false
-    - name: MeadowBoot
-      shell: pwsh
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        $into = Join-Path $env:RUNNER_TEMP meadowboot
-        gh release download $env:MEADOWBOOT_RELEASE -R meadow-lang/meadow -p 'meadow-x86_64-pc-windows-msvc.zip' -D $into
-        if ($LASTEXITCODE -ne 0) { exit 1 }
-        Expand-Archive (Get-ChildItem $into -Filter *.zip).FullName -DestinationPath $into
-        $boot = (Get-ChildItem $into -Recurse -Filter MeadowBoot.exe | Select-Object -First 1).FullName
-        "MIRA_MEADOWBOOT=$boot" >> $env:GITHUB_ENV
-        "MIRA_REQUIRE_MEADOWBOOT=1" >> $env:GITHUB_ENV
+    - name: Idyll
+      shell: bash
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
     - name: Build
       run: cargo build --workspace --all-targets
     - name: Test

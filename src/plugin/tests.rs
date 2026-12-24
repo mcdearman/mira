@@ -275,83 +275,97 @@ MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
 }
 "#;
 
-/// The scene plugin in Meadow, with mira's bindings: and besides, a mesh made from its
+/// The scene plugin in Idyll, with mira's bindings: and besides, a mesh made from its
 /// vertices and a material, on the ground, and its systems put in order.
-const MEADOW_SCENE: &str = r#"
+const IDYLL_SCENE: &str = r#"
 use Mira as M
+use Mira (Stage, Term, Vec3, Vertex, Color, Shape, Motion, Key, Contact, RayHit)
 use Std.Num.Float as F
 
--- What is kept: the transform, test.Report (the contacts, the speed, the ray and the ticks
--- sent), where the ball is kept, and the two events.
+-- What is kept: the transform, test.Report (the contacts, the speed, the ray and the
+-- ticks sent), where the ball is kept, and the two events.
 @export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p ->
-    let transform = M.lookupComponent p "mira.Transform" in
-    let report = M.registerComponent p "test.Report" 16 4 in
-    let ball = M.state p "test.ball" 8 8 in
-    let tick = M.registerEvent p "test.Tick" 4 in
-    let contact = M.contactEvent p in
-    if tick == 0 or contact == 0 then 0 - 2
-    -- The same name with another size would make the two sides misread each other.
-    else if M.registerEvent p "test.Tick" 64 != 0 then 0 - 3
-    else
-      let u = M.keep p [transform, report, M.address ball, tick, contact] in
-      let added = [M.addSystem p "setup" M.startup "scene_setup" [], M.addSystem p "observe" M.update "scene_observe" [M.writes report], M.addSystem p "later" M.update "scene_later" []] in
-      if added == [0, 0, 0] and M.runAfter p "later" "observe" == 0 and M.runBefore p "nothing" "observe" != 0 then 0 else 0 - 4)
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let report = M.registerComponent p "test.Report" 16 4 in
+  let ball = M.state p "test.ball" 8 8 in
+  let tick = M.registerEvent p "test.Tick" 4 in
+  let contact = M.contactEvent p in
+  if M.eventId tick == 0 or M.eventId contact == 0 then 0 - 2
+  -- The same name with another size would make the two sides misread each other.
+  else if M.eventId (M.registerEvent p "test.Tick" 64) != 0 then 0 - 3
+  else
+    let _ = M.keep p #[M.componentId transform, M.componentId report, M.address ball, M.eventId tick, M.eventId contact] in
+    let setup = M.addSystem p "setup" Stage.Startup "scene_setup" Nil in
+    let observe = M.addSystem p "observe" Stage.Update "scene_observe" #[Term.Writes report] in
+    let later = M.addSystem p "later" Stage.Update "scene_later" Nil in
+    if setup == 0 and observe == 0 and later == 0 and M.runAfter p "later" "observe" == 0 and M.runBefore p "nothing" "observe" != 0 then 0 else 0 - 4)
+
+origin : Vec3
+origin = Vec3.Vec3 0.0 0.0 0.0
 
 @export
-fun scene_setup (s : Int) (user : Int) : () ! Process =
+scene_setup : (s : Int) -> (user : Int) -> () ! Process
+scene_setup s user =
   let sys = M.system s user in
-  let transform = M.kept sys 0 in
+  let transform = M.keptComponent sys 0 in
   let camera = M.spawn sys in
-  let u1 = M.insertAt sys camera transform (0.0, 0.0, 0.0) in
-  let u2 = M.setCameraWith sys camera 1.0 0.5 True in
+  let _ = M.insertAt sys camera transform origin in
+  let _ = M.setCameraWith sys camera 1.0 0.5 True in
   let sun = M.spawn sys in
-  let u3 = M.insertAt sys sun transform (0.0, 0.0, 0.0) in
-  let u4 = M.setLightWith sys sun (1.0, 0.5, 0.25) 4.0 False in
-  let u5 = M.setAmbient sys (0.1, 0.2, 0.3) 0.7 in
-  let u6 = M.setWindowTitle sys "no window here; must not crash" in
+  let _ = M.insertAt sys sun transform origin in
+  let _ = M.setLightWith sys sun (M.rgb 1.0 0.5 0.25) 4.0 False in
+  let _ = M.setAmbient sys (M.rgb 0.1 0.2 0.3) 0.7 in
+  let _ = M.setWindowTitle sys "no window here; must not crash" in
 
   let ground = M.spawn sys in
-  let u7 = M.insertAt sys ground transform (0.0, 0.0, 0.0) in
-  let u8 = M.setCollider sys ground M.colliderGround (0.0, 0.0, 0.0) 0.5 0.0 False in
-  let triangle = M.meshCreate sys [((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0)), ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0)), ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (0.0, 1.0))] [0, 2, 1] in
-  let u9 = M.setMesh sys ground triangle in
-  let u10 = M.setMaterial sys ground (0.2, 0.4, 0.6, 1.0) (0.0, 0.5, 0.0) 0.3 1.0 in
+  let _ = M.insertAt sys ground transform origin in
+  let _ = M.setCollider sys ground Shape.Ground 0.5 0.0 False in
+  let up = Vec3.Vec3 0.0 1.0 0.0 in
+  let corners = #[Vertex.Vertex origin up 0.0 0.0, Vertex.Vertex (Vec3.Vec3 1.0 0.0 0.0) up 1.0 0.0, Vertex.Vertex (Vec3.Vec3 0.0 0.0 1.0) up 0.0 1.0] in
+  let _ = M.setMesh sys ground (M.meshCreate sys corners #[0, 2, 1]) in
+  let _ = M.setMaterial sys ground (Color.Color 0.2 0.4 0.6 1.0) (M.rgb 0.0 0.5 0.0) 0.3 1.0 in
 
   let ball = M.spawn sys in
-  let u11 = M.writeInt64 (M.pointer (M.kept sys 2)) ball in
-  let u12 = M.insertAt sys ball transform (0.0, 5.0, 0.0) in
-  let u13 = M.insertFloats sys ball (M.kept sys 1) [0.0, 0.0, 0.0, 0.0] in
-  let u14 = M.setCollider sys ball M.colliderSphere (0.5, 0.0, 0.0) 0.5 0.0 False in
-  M.setBody sys ball M.bodyDynamic 2.0 (0.0, 0.0, 0.0) False
+  let _ = M.writeEntity (M.pointer (M.kept sys 2)) ball in
+  let _ = M.insertAt sys ball transform (Vec3.Vec3 0.0 5.0 0.0) in
+  let _ = M.insertFloats sys ball (M.keptComponent sys 1) #[0.0, 0.0, 0.0, 0.0] in
+  let _ = M.setCollider sys ball (Shape.Sphere 0.5) 0.5 0.0 False in
+  M.setBody sys ball Motion.Dynamic 2.0 origin False
+
+-- Whether a contact touched the ball.
+touching : M.Entity -> Contact -> Bool
+touching ball (Contact.Contact a b point normal impulse) = M.entityId a == M.entityId ball or M.entityId b == M.entityId ball
+
+-- How fast the ball falls, or -1 if it has no body.
+falling : Maybe Vec3 -> Float
+falling (Just (Vec3.Vec3 x y z)) = F.abs y
+falling Nothing = 0.0 - 1.0
+
+-- How far down the ray the ball is, or -1 if the ray met something else.
+reached : M.Entity -> Maybe RayHit -> Float
+reached ball (Just (RayHit.RayHit hit point normal distance)) = if M.entityId hit == M.entityId ball then distance else 0.0 - 1.0
+reached ball Nothing = 0.0 - 1.0
 
 @export
-fun scene_observe (s : Int) (user : Int) : () ! Process =
+scene_observe : (s : Int) -> (user : Int) -> () ! Process
+scene_observe s user =
   let sys = M.system s user in
-  let ball = M.readInt64 (M.pointer (M.kept sys 2)) in
+  let ball = M.readEntity (M.pointer (M.kept sys 2)) in
   M.forEach1 sys (\e report ->
     let sent = M.readInt32At report 3 in
-    let u1 = M.sendInts sys (M.kept sys 3) [sent] in
-    let u2 = M.writeInt32At report 3 (sent + 1) in
-    let touches =
-      M.foldEvents sys (M.kept sys 4) M.contactSize 0 (\n v ->
-        match M.readContact v with
-        | M.Contact a b point normal impulse -> if a == ball or b == ball then n + 1 else n)
-    in
-    let u3 = M.writeInt32At report 0 (M.readInt32At report 0 + touches) in
-    let speed = (match M.velocity sys e with | Just (x, y, z) -> F.abs y | None -> -1.0) in
-    let u4 = M.writeFloat32 report 1 speed in
-    let ray =
-      (match M.raycast sys (0.0, 10.0, 0.0) (0.0, -3.0, 0.0) 100.0 with
-       | Just (M.RayHit hit point normal distance) -> if hit == ball then distance else -1.0
-       | None -> -1.0)
-    in
-    let u5 = M.writeFloat32 report 2 ray in
-    if M.keyPressed sys M.keyEnter then M.applyImpulse sys e (0.0, 20.0, 0.0) else ())
+    let _ = M.sendInts sys (M.keptEvent sys 3) #[sent] in
+    let _ = M.writeInt32At report 3 (sent + 1) in
+    let touches = M.foldEvents sys (M.keptEvent sys 4) M.contactSize 0 (\n v -> if touching ball (M.readContact v) then n + 1 else n) in
+    let _ = M.writeInt32At report 0 (M.readInt32At report 0 + touches) in
+    let _ = M.writeFloat32 report 1 (falling (M.velocity sys e)) in
+    let _ = M.writeFloat32 report 2 (reached ball (M.raycast sys (Vec3.Vec3 0.0 10.0 0.0) (Vec3.Vec3 0.0 (0.0 - 3.0) 0.0) 100.0)) in
+    if M.keyPressed sys Key.Enter then M.applyImpulse sys e (Vec3.Vec3 0.0 20.0 0.0) else ())
 
 @export
-fun scene_later (s : Int) (user : Int) : () ! Process = ()
+scene_later : (s : Int) -> (user : Int) -> () ! Process
+scene_later s user = ()
 "#;
 
 /// A separate plugin that knows nothing of the first but the name and size of its event.
@@ -1365,17 +1379,17 @@ fn a_plugin_can_own_the_scene_use_physics_and_talk_to_another_plugin() {
     });
 }
 
-/// The same, with the scene plugin in Meadow; and the mesh and material it gives the ground.
+/// The same, with the scene plugin in Idyll; and the mesh and material it gives the ground.
 #[test]
-fn a_meadow_plugin_can_own_the_scene_use_physics_and_talk_to_another_plugin() {
+fn an_idyll_plugin_can_own_the_scene_use_physics_and_talk_to_another_plugin() {
     use crate::{assets::Assets, render::{Material, Mesh, Mesh3d}};
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-scene");
+    let workspace = Workspace::new("idyll-scene");
     let scripts = workspace.dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("Scene.mw"), MEADOW_SCENE).unwrap();
+    std::fs::write(scripts.join("Scene.idl"), IDYLL_SCENE).unwrap();
     let mut app = play_the_scene(&workspace, |app| {
         app.init_resource::<Assets<Mesh>>();
         app.load_scripts(&scripts).unwrap();
@@ -1680,132 +1694,6 @@ fn a_described_plugin_component_can_be_inspected_saved_and_loaded() {
     assert!(parts.iter().all(|part| !app.world.contains_entity(*part)));
 }
 
-/// A Haskell plugin: moves every entity with a transform `STEP` along X each frame and counts
-/// the frames in a component of its own. Each run also allocates and forces a major garbage
-/// collection, so that a collector still holding on to a replaced version would be caught.
-const HASKELL: &str = r#"
-{-# LANGUAGE ForeignFunctionInterface #-}
-module Stepper where
-
-import Control.Concurrent (rtsSupportsBoundThreads)
-import Control.Monad (unless)
-import Data.Int (Int32)
-import Foreign (Ptr)
-import Foreign.C.Types (CInt (..))
-import System.Mem (performMajorGC)
-import Mira
-
-foreign import ccall unsafe "mira_hs_nonmoving_gc" nonmovingGC :: IO CInt
-
-foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
-
-pluginMain :: Ptr () -> IO CInt
-pluginMain = plugin $ \app -> do
-  -- The old generation must be collected without long pauses: the non-moving collector,
-  -- marking concurrently, which needs the threaded runtime.
-  nonmoving <- nonmovingGC
-  unless (nonmoving /= 0) $ ioError (userError "the non-moving collector is off")
-  unless rtsSupportsBoundThreads $ ioError (userError "not the threaded runtime")
-  transform <- lookupComponent app "mira.Transform"
-  frames <- registerComponent app "hs.Frames" :: IO (Component Int32)
-  addSystem app "adopt" Update (with transform <* without frames) $ \sys entity () ->
-    insert sys entity frames 0
-  addSystem app "step" Update ((,) <$> write transform <*> write frames) $ \_ _ (place, count) -> do
-    modifyRef place $ \t -> t {translation = translation t + V3 STEP 0 0}
-    modifyRef count (+ 1)
-  runAfter app "step" "adopt"
-  addSystem_ app "rules" Update $ \sys -> do
-    setSignal sys "hs.ready" True
-    defineSignal sys "hs.idle" SignalNot ["hs.ready"]
-    defineSignal sys "hs.settled" (SignalHeldFor 0) ["hs.ready"]
-    ready <- signalIsTrue sys "hs.ready"
-    missing <- signal sys "hs.nothing"
-    setSignalNumber sys "hs.seen" (if ready && missing == Nothing then 7 else 0)
-    -- A rule as an expression; its parts become signals of their own.
-    defineRule sys "hs.go" $
-      (sig "hs.ready" .&&. notS (sig "hs.idle") .&&. truth True)
-        .||. (sig "hs.seen" + 1 .>. number 100)
-    defineRule sys "hs.clock" (timer (sig "hs.go"))
-    defineRule sys "hs.alias" (sig "hs.go")
-    defineRule sys "hs.pick" (selectS (heldFor 0 (sig "hs.go")) (sig "hs.seen" + 3) 0)
-    defineRule sys "hs.two" (countS [sig "hs.ready", sig "hs.idle", sig "hs.go"] .==. 2)
-  addSystem_ app "churn" Update $ \_ -> do
-    let total = sum (map fromIntegral [1 .. 20000 :: Int]) :: Double
-    total `seq` performMajorGC
-"#;
-
-/// Whether the Haskell tests can run. Without GHC they are skipped, loudly; where the suite
-/// must be complete (CI sets `MIRA_REQUIRE_GHC=1`) a missing GHC fails them instead.
-fn have_ghc() -> bool {
-    if Command::new("ghc").arg("--version").output().is_ok() {
-        return true;
-    }
-    assert!(
-        std::env::var("MIRA_REQUIRE_GHC").as_deref() != Ok("1"),
-        "GHC is required (MIRA_REQUIRE_GHC=1) but not installed"
-    );
-    eprintln!("skipped: GHC is not installed, so the Haskell plugins were not tested");
-    false
-}
-
-/// Runs the script that builds a Haskell plugin. Windows cannot run a shell script itself,
-/// so there it is handed to `sh` (Git's), with the paths written the way that reads them.
-fn haskell_build(name: &str, source: &Path, out: &Path) -> std::process::Output {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bindings/haskell/build-plugin.sh");
-    let written = |path: &Path| path.to_string_lossy().replace('\\', "/");
-    let mut build = if cfg!(windows) {
-        let mut sh = Command::new("sh");
-        sh.arg(written(&script));
-        sh
-    } else {
-        Command::new(&script)
-    };
-    build.arg(name).arg(written(source)).arg(written(out)).output().expect("the Haskell build script could not be run (on Windows it needs `sh`, which Git brings)")
-}
-
-fn build_haskell(workspace: &Workspace, step: &str) -> PathBuf {
-    let source = workspace.dir.join("Stepper.hs");
-    std::fs::write(&source, HASKELL.replace("STEP", step)).unwrap();
-    let output = haskell_build("stepper", &source, &workspace.dir);
-    assert!(
-        output.status.success(),
-        "building the Haskell plugin failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    workspace.library("stepper")
-}
-
-/// A Haskell plugin with queries that take a component where it is (`maybeRead`) and only
-/// what was added since the system last ran (`added`): the entity at X 1 is tagged 7, the one
-/// at X 2 never; `look` writes each one's tag into Y, or -1 for none; `fresh` counts in Z each
-/// time it finds a tag added since it last ran.
-const HASKELL_MAYBE: &str = r#"
-{-# LANGUAGE ForeignFunctionInterface #-}
-module Maybes where
-
-import Control.Monad (when)
-import Data.Int (Int32)
-import Foreign (Ptr)
-import Foreign.C.Types (CInt (..))
-import Mira
-
-foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
-
-pluginMain :: Ptr () -> IO CInt
-pluginMain = plugin $ \app -> do
-  transform <- lookupComponent app "mira.Transform"
-  tags <- registerComponent app "hs.Tag" :: IO (Component Int32)
-  addSystem app "tagger" PreUpdate (readC transform <* without tags) $ \sys entity t ->
-    case translation t of
-      V3 x _ _ -> when (x == 1) $ insert sys entity tags 7
-  addSystem app "look" Update ((,) <$> write transform <*> maybeRead tags) $ \_ _ (place, tag) ->
-    modifyRef place $ \t -> case translation t of
-      V3 x _ z -> t {translation = V3 x (maybe (-1) fromIntegral tag) z}
-  addSystem app "fresh" Update (write transform <* added tags) $ \_ _ place ->
-    modifyRef place $ \t -> case translation t of
-      V3 x y z -> t {translation = V3 x y (z + 1)}
-"#;
-
 /// Makes sounds, plays one, gives one to an entity, and says what it found, as signals.
 const NOISY: &str = r#"
 static MiraComponent transform_c;
@@ -1975,82 +1863,103 @@ fn a_plugin_makes_pictures_and_sounds_sets_the_look_binds_actions_and_keeps_a_fi
     });
 }
 
-/// The same, written in Meadow with mira's bindings.
-const MEADOW_MAKER: &str = r#"
+/// The same, written in Idyll with mira's bindings.
+const IDYLL_MAKER: &str = r#"
 use Mira as M
+use Mira (Stage, Vec3)
+use Std.Collections.List as L
 
-def game : String = "mira plugin test meadow maker"
+game : String
+game = "mira plugin test idyll maker"
 
-fun say (sys : M.System) (name : String) (so : Bool) : () ! Process = M.setSignalNumber sys name (if so then 1.0 else 0.0)
-
-@export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p ->
-    let transform = M.lookupComponent p "mira.Transform" in
-    let presses = M.state p "maker.presses" 4 4 in
-    let u = M.keep p [transform, M.address presses] in
-    -- The flat look, and fingers that a mouse can stand for.
-    let looks = [M.setting p "view_mode" M.viewUnlit, M.setting p "ray_tracing" 0.0, M.setting p "bloom" 0.0, M.setting p "taa" 0.0, M.setting p "mouse_as_finger" 1.0] in
-    let wrong = [M.setting p "no_such_setting" 1.0, M.setting p "view_mode" 9.0, M.bindAction p "up" "NoSuchKey"] in
-    let bound = [M.bindAction p "up" "KeyW", M.bindAction p "up" "SwipeUp", M.bindAction p "up" "Tap", M.bindAxis p "across" "KeyA" "KeyD"] in
-    let added = [M.addSystem p "setup" M.startup "maker_setup" [], M.addSystem p "play" M.update "maker_play" []] in
-    if looks != [0, 0, 0, 0, 0] then 0 - 2
-    else if wrong != [0 - 1, 0 - 1, 0 - 1] then 0 - 3
-    else if bound != [0, 0, 0, 0] then 0 - 4
-    else if added == [0, 0] then 0 else 0 - 1)
+say : M.System -> String -> Bool -> () ! Process
+say sys name so = M.setSignalNumber sys name (if so then 1.0 else 0.0)
 
 @export
-fun maker_setup (s : Int) (user : Int) : () ! Process =
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let presses = M.state p "maker.presses" 4 4 in
+  let _ = M.keep p #[M.componentId transform, M.address presses] in
+  -- The flat look, and fingers that a mouse can stand for.
+  let looks = #[M.setting p "view_mode" M.viewUnlit, M.setting p "ray_tracing" 0.0, M.setting p "bloom" 0.0, M.setting p "taa" 0.0, M.setting p "mouse_as_finger" 1.0] in
+  let wrong = #[M.setting p "no_such_setting" 1.0, M.setting p "view_mode" 9.0, M.bindAction p "up" "NoSuchKey"] in
+  let bound = #[M.bindAction p "up" "KeyW", M.bindAction p "up" "SwipeUp", M.bindAction p "up" "Tap", M.bindAxis p "across" "KeyA" "KeyD"] in
+  let added = #[M.addSystem p "setup" Stage.Startup "maker_setup" Nil, M.addSystem p "play" Stage.Update "maker_play" Nil] in
+  if L.any (\n -> n != 0) looks then 0 - 2
+  else if L.any (\n -> n != 0 - 1) wrong then 0 - 3
+  else if L.any (\n -> n != 0) bound then 0 - 4
+  else if L.all (\n -> n == 0) added then 0 else 0 - 1)
+
+-- A tenth of a second of a rising saw.
+saw : Int -> List Float
+saw i = if i < 4800 then (toFloat (i % 100) / 50.0 - 1.0) :: saw (i + 1) else Nil
+
+-- Whether a file read is the text written.
+readBack : Maybe String -> Bool
+readBack (Just text) = text == "road 3 260"
+readBack Nothing = False
+
+isNothing : Maybe String -> Bool
+isNothing (Just text) = False
+isNothing Nothing = True
+
+@export
+maker_setup : (s : Int) -> (user : Int) -> () ! Process
+maker_setup s user =
   let sys = M.system s user in
   -- Red, green, a clear blue, and a half-seen white.
-  let pixels = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 0, 255, 255, 255, 128] in
+  let pixels = #[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 0, 255, 255, 255, 128] in
   let tile = M.createImage sys "maker.tile" 2 2 pixels M.imagePixelated in
-  let u1 = say sys "maker.same_image" (tile != 0 and tile == M.createImage sys "maker.tile" 2 2 pixels M.imagePixelated) in
-  let u2 = say sys "maker.no_pixels" (M.createImage sys "maker.none" 0 0 [] 0 == 0) in
+  let _ = say sys "maker.same_image" (M.imageId tile != 0 and M.imageId tile == M.imageId (M.createImage sys "maker.tile" 2 2 pixels M.imagePixelated)) in
+  let _ = say sys "maker.no_pixels" (M.imageId (M.createImage sys "maker.none" 0 0 Nil 0) == 0) in
   let sprite = M.spawn sys in
-  let u3 = M.insertAt sys sprite (M.kept sys 0) (0.0, 0.0, 0.0) in
-  let u4 = M.setMesh sys sprite (M.meshPlane sys 1.0) in
-  let u5 = M.setTextures sys sprite tile 0 0 in
-  let u6 = M.setAlphaCutoff sys sprite 0.5 in
-  -- A tenth of a second of a rising saw.
-  let samples = map (\i -> toFloat (i % 100) / 50.0 - 1.0) (range 0 4800) in
+  let _ = M.insertAt sys sprite (M.keptComponent sys 0) (Vec3.Vec3 0.0 0.0 0.0) in
+  let _ = M.setMesh sys sprite (M.meshPlane sys 1.0) in
+  let _ = M.setTextures sys sprite tile M.noImage M.noImage in
+  let _ = M.setAlphaCutoff sys sprite 0.5 in
+  let samples = saw 0 in
   let buzz = M.createSound sys "maker.buzz" 48000 1 samples in
-  let u7 = say sys "maker.same_sound" (buzz != 0 and buzz == M.createSound sys "maker.buzz" 48000 1 samples) in
-  let u8 = say sys "maker.three_channels" (M.createSound sys "maker.odd" 48000 3 samples == 0) in
-  let u9 = say sys "maker.playing" (M.soundPlaying sys (M.playSoundWith sys buzz 0.5 0.0 1.0 True)) in
-  let u10 = say sys "maker.wrote" (M.writeGameText sys game "best.txt" "road 3 260") in
-  let same = (match M.readGameText sys game "best.txt" with | Just text -> text == "road 3 260" | None -> False) in
-  let u11 = M.setSignalNumber sys "maker.read_length" (if same then 10.0 else 0.0) in
-  let u12 = say sys "maker.read_start" same in
-  let u13 = say sys "maker.missing" (match M.readGameText sys game "nothing.txt" with | Just t -> False | None -> True) in
-  say sys "maker.kept_in" (not (M.writeGameText sys game "../out.txt" "road 3 260"))
+  let _ = say sys "maker.same_sound" (M.soundId buzz != 0 and M.soundId buzz == M.soundId (M.createSound sys "maker.buzz" 48000 1 samples)) in
+  let _ = say sys "maker.three_channels" (M.soundId (M.createSound sys "maker.odd" 48000 3 samples) == 0) in
+  let _ = say sys "maker.playing" (M.soundPlaying sys (M.playSoundWith sys buzz 0.5 0.0 1.0 True)) in
+  let _ = say sys "maker.wrote" (M.writeGameText sys game "best.txt" "road 3 260") in
+  let same = readBack (M.readGameText sys game "best.txt") in
+  let _ = M.setSignalNumber sys "maker.read_length" (if same then 10.0 else 0.0) in
+  let _ = say sys "maker.read_start" same in
+  let _ = say sys "maker.missing" (isNothing (M.readGameText sys game "nothing.txt")) in
+  say sys "maker.kept_in" (if M.writeGameText sys game "../out.txt" "road 3 260" then False else True)
 
 @export
-fun maker_play (s : Int) (user : Int) : () ! Process =
+maker_play : (s : Int) -> (user : Int) -> () ! Process
+maker_play s user =
   let sys = M.system s user in
   let presses = M.pointer (M.kept sys 1) in
-  let u1 = (if M.actionPressed sys "up" then M.writeInt32 presses (M.readInt32 presses + 1) else ()) in
-  let u2 = M.setSignalNumber sys "maker.presses" (toFloat (M.readInt32 presses)) in
-  let u3 = say sys "maker.up_held" (M.actionHeld sys "up") in
-  let u4 = M.setSignalNumber sys "maker.across" (M.actionValue sys "across") in
-  match M.pointerOnGround sys 0.5 with
-  | Just (x, y, z) ->
-    let u5 = say sys "maker.pointer" True in
-    let u6 = M.setSignalNumber sys "maker.pointer_x" x in
-    M.setSignalNumber sys "maker.pointer_z" z
-  | None -> say sys "maker.pointer" False
+  let _ = (if M.actionPressed sys "up" then M.writeInt32 presses (M.readInt32 presses + 1) else ()) in
+  let _ = M.setSignalNumber sys "maker.presses" (toFloat (M.readInt32 presses)) in
+  let _ = say sys "maker.up_held" (M.actionHeld sys "up") in
+  let _ = M.setSignalNumber sys "maker.across" (M.actionValue sys "across") in
+  pointed sys (M.pointerOnGround sys 0.5)
+
+-- Where the pointer is on the ground, if it is.
+pointed : M.System -> Maybe Vec3 -> () ! Process
+pointed sys (Just (Vec3.Vec3 x y z)) =
+  let _ = say sys "maker.pointer" True in
+  let _ = M.setSignalNumber sys "maker.pointer_x" x in
+  M.setSignalNumber sys "maker.pointer_z" z
+pointed sys Nothing = say sys "maker.pointer" False
 "#;
 
 #[test]
-fn a_meadow_script_makes_pictures_and_sounds_sets_the_look_binds_actions_and_keeps_a_file() {
-    if !have_meadowboot() {
+fn an_idyll_script_makes_pictures_and_sounds_sets_the_look_binds_actions_and_keeps_a_file() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-maker");
+    let workspace = Workspace::new("idyll-maker");
     let scripts = workspace.dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("Maker.mw"), MEADOW_MAKER).unwrap();
-    play_the_maker("mira plugin test meadow maker", |app| {
+    std::fs::write(scripts.join("Maker.idl"), IDYLL_MAKER).unwrap();
+    play_the_maker("mira plugin test idyll maker", |app| {
         app.load_scripts(&scripts).unwrap();
         assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
     });
@@ -2129,78 +2038,91 @@ fn play_the_maker(game: &str, load: impl FnOnce(&mut App)) {
     assert_eq!(met, (1.0, 1.5, -2.0 + 9.5 / 2.0 * 0.5));
     let _ = std::fs::remove_dir_all(&kept);
 }
-/// What a Meadow script does with files and sounds, through mira's bindings: an image on a
+/// What an Idyll script does with files and sounds, through mira's bindings: an image on a
 /// cube, a model and a prefab, one entity found by itself, sounds loaded, played, stopped.
 /// What it found it says as signals.
-const MEADOW_FILES: &str = r#"
+const IDYLL_FILES: &str = r#"
 use Mira as M
+use Mira (Stage, Term, Vec3, Key)
 
--- What is kept: the transform, then where the model and the note are kept.
+-- What is kept: the transform, then where the model, the note and the frames are kept.
 @export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p ->
-    let transform = M.lookupComponent p "mira.Transform" in
-    let hen = M.state p "files.hen" 8 8 in
-    let note = M.state p "files.note" 8 8 in
-    let frames = M.state p "files.frames" 4 4 in
-    let u = M.keep p [transform, M.address hen, M.address note, M.address frames] in
-    let added = [M.addSystem p "setup" M.startup "files_setup" [], M.addSystemWith p "later" M.update "files_later" [[], [M.reads transform]]] in
-    if added == [0, 0] then 0 else 0 - 4)
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let hen = M.state p "files.hen" 8 8 in
+  let note = M.state p "files.note" 8 8 in
+  let frames = M.state p "files.frames" 4 4 in
+  let _ = M.keep p #[M.componentId transform, M.address hen, M.address note, M.address frames] in
+  let setup = M.addSystem p "setup" Stage.Startup "files_setup" Nil in
+  let later = M.addSystemWith p "later" Stage.Update "files_later" #[Nil, #[Term.Reads transform]] in
+  if setup == 0 and later == 0 then 0 else 0 - 4)
 
-fun say (sys : M.System) (name : String) (so : Bool) : () ! Process = M.setSignalNumber sys name (if so then 1.0 else 0.0)
+say : M.System -> String -> Bool -> () ! Process
+say sys name so = M.setSignalNumber sys name (if so then 1.0 else 0.0)
+
+ones : Vec3
+ones = Vec3.Vec3 1.0 1.0 1.0
 
 @export
-fun files_setup (s : Int) (user : Int) : () ! Process =
+files_setup : (s : Int) -> (user : Int) -> () ! Process
+files_setup s user =
   let sys = M.system s user in
-  let transform = M.kept sys 0 in
+  let transform = M.keptComponent sys 0 in
   let sword = M.spawn sys in
-  let u1 = M.insertAt sys sword transform (0.0, 0.0, 0.0) in
-  let u2 = M.setMesh sys sword (M.meshCube sys 1.0) in
+  let _ = M.insertAt sys sword transform (Vec3.Vec3 0.0 0.0 0.0) in
+  let _ = M.setMesh sys sword (M.meshCube sys 1.0) in
   let tile = M.imageLoad sys "tile.png" in
-  let u3 = say sys "files.one_image" (tile != 0 and tile == M.imageLoad sys "tile.png") in
-  let u4 = M.setTextures sys sword tile 0 0 in
-  let hen = M.spawnModel sys "hen.glb" (5.0, 0.0, 0.0) M.unturned (1.0, 1.0, 1.0) in
-  let u5 = M.writeInt64 (M.pointer (M.kept sys 1)) hen in
-  let camp = M.spawnPrefab sys "camp.json" (5.0, 0.0, 0.0) M.unturned (1.0, 1.0, 1.0) in
-  let u6 = say sys "files.missing_sound" (M.soundLoad sys "no/such/sound.wav" == 0) in
+  let _ = say sys "files.one_image" (M.imageId tile != 0 and M.imageId tile == M.imageId (M.imageLoad sys "tile.png")) in
+  let _ = M.setTextures sys sword tile M.noImage M.noImage in
+  let hen = M.spawnModel sys "hen.glb" (Vec3.Vec3 5.0 0.0 0.0) M.unturned ones in
+  let _ = M.writeEntity (M.pointer (M.kept sys 1)) hen in
+  let _ = M.spawnPrefab sys "camp.json" (Vec3.Vec3 5.0 0.0 0.0) M.unturned ones in
+  let _ = say sys "files.missing_sound" (M.soundId (M.soundLoad sys "no/such/sound.wav") == 0) in
   let tone = M.soundTone sys 440.0 0.5 in
   let note = M.playSoundWith sys tone 0.5 0.0 1.0 True in
-  let u7 = M.writeInt64 (M.pointer (M.kept sys 2)) note in
-  let u8 = say sys "files.began" (M.soundPlaying sys note) in
+  let _ = M.writeInt64 (M.pointer (M.kept sys 2)) (M.voiceId note) in
+  let _ = say sys "files.began" (M.soundPlaying sys note) in
   M.setMasterVolume sys 0.25
 
+-- Where the model is across, once it is there.
+henAt : M.System -> Maybe M.Ptr -> () ! Process
+henAt sys (Just place) = M.setSignalNumber sys "files.hen_x" (M.readFloat32 place 0)
+henAt sys Nothing = ()
+
 @export
-fun files_later (s : Int) (user : Int) : () ! Process =
+files_later : (s : Int) -> (user : Int) -> () ! Process
+files_later s user =
   let sys = M.system s user in
   let frames = M.pointer (M.kept sys 3) in
   let n = M.readInt32 frames + 1 in
-  let u1 = M.writeInt32 frames n in
-  let note = M.readInt64 (M.pointer (M.kept sys 2)) in
-  let u2 = (if n == 3 then M.stopSound sys note else ()) in
-  let u3 = say sys "files.playing" (M.soundPlaying sys note) in
+  let _ = M.writeInt32 frames n in
+  let note = M.Voice.Voice (M.readInt64 (M.pointer (M.kept sys 2))) in
+  let _ = (if n == 3 then M.stopSound sys note else ()) in
+  let _ = say sys "files.playing" (M.soundPlaying sys note) in
   -- The model, found by itself in the system's second query, once it is there.
-  let hen = M.readInt64 (M.pointer (M.kept sys 1)) in
-  let u4 = (match M.getIn1 sys 1 hen with | Just place -> M.setSignalNumber sys "files.hen_x" (M.readFloat32 place 0) | None -> ()) in
-  if M.keyPressed sys M.keyBackspace then M.despawnTree sys hen else ()
+  let hen = M.readEntity (M.pointer (M.kept sys 1)) in
+  let _ = henAt sys (M.getIn1 sys 1 hen) in
+  if M.keyPressed sys Key.Backspace then M.despawnTree sys hen else ()
 "#;
 
 #[test]
-fn a_meadow_script_loads_files_finds_an_entity_and_plays_and_stops_sounds() {
+fn an_idyll_script_loads_files_finds_an_entity_and_plays_and_stops_sounds() {
     use crate::{
         audio::{Audio, SilentAudioPlugin},
         input::{ButtonInput, KeyCode},
         render::{Material, Mesh3d},
         transform::Parent,
     };
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-files");
+    let workspace = Workspace::new("idyll-files");
     let mut app = app_with_assets(&workspace);
     app.add_plugins(SilentAudioPlugin);
     let scripts = workspace.dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("Files.mw"), MEADOW_FILES).unwrap();
+    std::fs::write(scripts.join("Files.idl"), IDYLL_FILES).unwrap();
     app.load_scripts(&scripts).unwrap();
     assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
     let said = |app: &App, what: &str| app.world.resource::<crate::signal::Signals>().number(what);
@@ -2234,63 +2156,69 @@ fn a_meadow_script_loads_files_finds_an_entity_and_plays_and_stops_sounds() {
     assert_eq!(hen_parts(&mut app), 0, "the model and its parts are gone");
 }
 
-/// The counter (docs/BINDINGS.md) as a Meadow script, written with mira's Meadow bindings.
-const MEADOW_COUNTER: &str = r#"
--- mira's counter plugin (docs/BINDINGS.md), written with mira's Meadow bindings.
+/// The counter (docs/BINDINGS.md) as an Idyll script, written with mira's Idyll bindings.
+const IDYLL_COUNTER: &str = r#"
+-- mira's counter plugin (docs/BINDINGS.md), written with mira's Idyll bindings.
 
 use Mira as M
+use Mira (Stage, Term, Vec3)
 
-def step : Float = STEP
+step : Float
+step = STEP
 
 @export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p ->
-    let transform = M.lookupComponent p "mira.Transform" in
-    let counter = M.registerComponent p "test.Counter" 4 4 in
-    let loads = M.state p "test.loads" 4 4 in
-    let u1 = M.writeInt32 loads (M.readInt32 loads + 1) in
-    let u2 = M.keep p [transform, counter, M.address loads] in
-    let boot = M.addSystem p "boot" M.startup "counter_boot" [] in
-    let adopt = M.addSystem p "adopt" M.update "counter_adopt" [M.having transform, M.lacking counter] in
-    let stepping = M.addSystem p "step" M.update "counter_step" [M.writes transform, M.writes counter] in
-    if transform == 0 then 0 - 2 else if boot + adopt + stepping == 0 then 0 else 0 - 3)
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let counter = M.registerComponent p "test.Counter" 4 4 in
+  let loads = M.state p "test.loads" 4 4 in
+  let _ = M.writeInt32 loads (M.readInt32 loads + 1) in
+  let _ = M.keep p #[M.componentId transform, M.componentId counter, M.address loads] in
+  let boot = M.addSystem p "boot" Stage.Startup "counter_boot" Nil in
+  let adopt = M.addSystem p "adopt" Stage.Update "counter_adopt" #[Term.Having transform, Term.Lacking counter] in
+  let stepping = M.addSystem p "step" Stage.Update "counter_step" #[Term.Writes transform, Term.Writes counter] in
+  if M.componentId transform == 0 then 0 - 2 else if boot + adopt + stepping == 0 then 0 else 0 - 3)
 
 -- An entity with a counter of 100.
 @export
-fun counter_boot (s : Int) (user : Int) : () ! Process =
+counter_boot : (s : Int) -> (user : Int) -> () ! Process
+counter_boot s user =
   let sys = M.system s user in
-  M.insertInt32 sys (M.spawn sys) (M.kept sys 1) 100
+  M.insertInt32 sys (M.spawn sys) (M.keptComponent sys 1) 100
 
 -- Each entity with a transform and no counter is given one of 0.
 @export
-fun counter_adopt (s : Int) (user : Int) : () ! Process =
+counter_adopt : (s : Int) -> (user : Int) -> () ! Process
+counter_adopt s user =
   let sys = M.system s user in
-  M.forEach0 sys (\e -> M.insertInt32 sys e (M.kept sys 1) 0)
+  M.forEach0 sys (\e -> M.insertInt32 sys e (M.keptComponent sys 1) 0)
 
 -- Each moves `step` along x, is put at the number of loads on z, and counts one more.
 @export
-fun counter_step (s : Int) (user : Int) : () ! Process =
+counter_step : (s : Int) -> (user : Int) -> () ! Process
+counter_step s user =
   let sys = M.system s user in
   let loads = M.readInt32 (M.pointer (M.kept sys 2)) in
   M.forEach2 sys (\e t c ->
-    let (x, y, z) = M.translation t in
-    let u1 = M.setTranslation t (x + step, y, toFloat loads) in
+    let _ = M.setTranslation t (stepped (M.translation t) loads) in
     M.writeInt32 c (M.readInt32 c + 1))
+
+-- `step` further along x, at the number of loads on z.
+stepped : Vec3 -> Int -> Vec3
+stepped (Vec3.Vec3 x y z) loads = Vec3.Vec3 (x + step) y (toFloat loads)
 "#;
 
-/// Whether Meadow scripts can be built here: MeadowBoot is found, as the engine looks for it.
-/// Without it the Meadow tests are skipped, loudly.
 /// A game of scripts packaged to give away: its script built once into the package with its
 /// files and the program, and played from the package with nothing built.
 #[test]
 fn a_game_of_scripts_is_packaged_and_played_from_the_package() {
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     let workspace = Workspace::new("package");
     let game = workspace.dir.join("tiny_game");
     std::fs::create_dir_all(game.join("levels")).unwrap();
-    std::fs::write(game.join("Counter.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    std::fs::write(game.join("Counter.idl"), IDYLL_COUNTER.replace("STEP", "1.0")).unwrap();
     std::fs::write(game.join("levels").join("one.txt"), "the first level").unwrap();
     let player = workspace.dir.join("player.bin");
     std::fs::write(&player, "the program that plays it").unwrap();
@@ -2301,7 +2229,7 @@ fn a_game_of_scripts_is_packaged_and_played_from_the_package() {
     assert_eq!(packaged.manifest.plugins, [library_file_name("counter")]);
     assert_eq!(packaged.files, 1);
     assert_eq!(std::fs::read_to_string(out.join("levels").join("one.txt")).unwrap(), "the first level");
-    assert!(!out.join("Counter.mw").exists(), "the scripts stay behind");
+    assert!(!out.join("Counter.idl").exists(), "the scripts stay behind");
     assert!(packaged.program.starts_with(&out) && packaged.program.exists());
     let manifest = crate::package::Manifest::read(&std::fs::read_to_string(out.join(crate::package::MANIFEST)).unwrap()).unwrap();
     assert_eq!(manifest, packaged.manifest);
@@ -2322,22 +2250,28 @@ fn a_game_of_scripts_is_packaged_and_played_from_the_package() {
 /// scripts: the others are loaded and the game goes on.
 #[test]
 fn a_script_that_will_not_load_is_a_problem_not_an_error() {
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     let workspace = Workspace::new("unloadable");
-    std::fs::write(workspace.dir.join("Counter.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
-    std::fs::write(workspace.dir.join("counter.hs"), "module Counter where
-").unwrap();
-    std::fs::write(workspace.dir.join("Lone.mw"), "use Mira as M
+    std::fs::write(workspace.dir.join("Counter.idl"), IDYLL_COUNTER.replace("STEP", "1.0")).unwrap();
+    std::fs::write(workspace.dir.join("Lone.idl"), "use Mira as M
 
-fun nothing (x : Int) : Int = x
+nothing : Int -> Int
+nothing x = x
 ").unwrap();
+    // A second script called `counter`, where file names are told apart by their case (where
+    // they are not, `counter.idl` is `Counter.idl`, and is not written over).
+    if !workspace.dir.join("counter.idl").exists() {
+        std::fs::write(workspace.dir.join("counter.idl"), "-- another counter
+").unwrap();
+    }
+    let scripts = std::fs::read_dir(&workspace.dir).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|ends| ends == "idl")).count();
     let mut app = app();
     app.load_scripts(&workspace.dir).expect("the folder is read");
     let problems: Vec<String> = app.script_problems().map(|(script, _)| script.file_name().unwrap().to_string_lossy().into_owned()).collect();
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(problems.iter().any(|name| name == "Lone.mw"), "{problems:?}");
+    assert_eq!(problems.len(), scripts - 1, "{problems:?}");
+    assert!(problems.iter().any(|name| name == "Lone.idl"), "{problems:?}");
     assert_eq!(app.native_plugins().loaded().map(|(name, _)| name.to_owned()).collect::<Vec<_>>(), ["counter"]);
 }
 
@@ -2345,11 +2279,11 @@ fun nothing (x : Int) : Int = x
 /// package is named plainly.
 #[test]
 fn a_script_named_with_a_dash_builds() {
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     let workspace = Workspace::new("dashed");
-    std::fs::write(workspace.dir.join("two-words.mw"), MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    std::fs::write(workspace.dir.join("two-words.idl"), IDYLL_COUNTER.replace("STEP", "1.0")).unwrap();
     let mut app = app();
     let entity = app.world.spawn(Transform::IDENTITY);
     app.load_scripts(&workspace.dir).unwrap();
@@ -2358,30 +2292,29 @@ fn a_script_named_with_a_dash_builds() {
     assert_eq!(position(&app, entity).x, 1.0);
 }
 
-fn have_meadowboot() -> bool {
-    let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| PathBuf::from("meadowboot"), PathBuf::from);
-    if Command::new(boot).arg("--version").output().is_ok() {
+/// Whether Idyll scripts can be built here: Idyll is found, as the engine looks for it
+/// (`MIRA_IDYLL`, or `idyll` on the path). Without it the script tests are skipped, loudly;
+/// with `MIRA_REQUIRE_IDYLL=1` they fail instead.
+fn have_idyll() -> bool {
+    if Command::new(super::scripts::idyll()).arg("--version").output().is_ok_and(|output| output.status.success()) {
         return true;
     }
-    assert!(
-        std::env::var("MIRA_REQUIRE_MEADOWBOOT").as_deref() != Ok("1"),
-        "MeadowBoot is required (MIRA_REQUIRE_MEADOWBOOT=1) but could not be run"
-    );
-    eprintln!("skipped: MeadowBoot is not here (MIRA_MEADOWBOOT, or meadowboot on the path), so the Meadow scripts were not tested");
+    assert!(std::env::var("MIRA_REQUIRE_IDYLL").as_deref() != Ok("1"), "Idyll is required (MIRA_REQUIRE_IDYLL=1) but could not be run");
+    eprintln!("skipped: Idyll is not here (MIRA_IDYLL, or idyll on the path), so the scripts were not tested");
     false
 }
 
 #[test]
-fn a_meadow_script_is_built_loaded_and_kept_built() {
-    if !have_meadowboot() {
+fn a_script_is_built_loaded_and_kept_built() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-scripts");
-    let source = workspace.dir.join("Counter.mw");
+    let workspace = Workspace::new("idyll-scripts");
+    let source = workspace.dir.join("Counter.idl");
     let mut later = 0;
     let mut save = |step: &str| {
         later += 2;
-        std::fs::write(&source, MEADOW_COUNTER.replace("STEP", step)).unwrap();
+        std::fs::write(&source, IDYLL_COUNTER.replace("STEP", step)).unwrap();
         let file = std::fs::File::options().write(true).open(&source).unwrap();
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(later)).unwrap();
     };
@@ -2436,26 +2369,26 @@ fn an_agent_writes_the_games_scripts() {
     let mut app = app();
     app.load_scripts(&workspace.dir).unwrap();
     // A file made since the game began is someone's own, not one of its scripts.
-    std::fs::write(workspace.dir.join("Notes.mw"), "someone's own").unwrap();
-    for refused in ["../Away.mw", "sub/Away.mw", "Away.txt", "Away", "Away.x.mw", "CON.mw", ".mw", "Notes.mw"] {
+    std::fs::write(workspace.dir.join("Notes.idl"), "someone's own").unwrap();
+    for refused in ["../Away.idl", "sub/Away.idl", "Away.txt", "Away", "Away.x.idl", "CON.idl", ".idl", "Notes.idl"] {
         assert!(app.write_script(refused, "x").is_err(), "{refused} was let through");
     }
-    assert!(!workspace.dir.parent().unwrap().join("Away.mw").exists());
-    assert_eq!(std::fs::read_to_string(workspace.dir.join("Notes.mw")).unwrap(), "someone's own");
-    assert!(app.write_script("Big.mw", &"x".repeat(5 << 20)).is_err(), "too long");
-    assert!(app.script_text("Chase.mw").unwrap_err().contains("none"));
+    assert!(!workspace.dir.parent().unwrap().join("Away.idl").exists());
+    assert_eq!(std::fs::read_to_string(workspace.dir.join("Notes.idl")).unwrap(), "someone's own");
+    assert!(app.write_script("Big.idl", &"x".repeat(5 << 20)).is_err(), "too long");
+    assert!(app.script_text("Chase.idl").unwrap_err().contains("none"));
 
-    let (made, new) = app.write_script("Counter.mw", &MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    let (made, new) = app.write_script("Counter.idl", &IDYLL_COUNTER.replace("STEP", "1.0")).unwrap();
     assert!(new);
-    assert_eq!(made, workspace.dir.join("Counter.mw"));
-    assert_eq!(app.script_text("counter").unwrap().1, MEADOW_COUNTER.replace("STEP", "1.0"));
-    assert_eq!(app.script_text("Counter.mw").unwrap().0, made);
-    assert!(!workspace.dir.join("Counter.mw.writing").exists());
-    assert!(app.script_text("Notes.mw").is_err(), "not a script the game keeps built");
-    let (again, new) = app.write_script("counter", &MEADOW_COUNTER.replace("STEP", "2.0")).unwrap();
+    assert_eq!(made, workspace.dir.join("Counter.idl"));
+    assert_eq!(app.script_text("counter").unwrap().1, IDYLL_COUNTER.replace("STEP", "1.0"));
+    assert_eq!(app.script_text("Counter.idl").unwrap().0, made);
+    assert!(!workspace.dir.join("Counter.idl.writing").exists());
+    assert!(app.script_text("Notes.idl").is_err(), "not a script the game keeps built");
+    let (again, new) = app.write_script("counter", &IDYLL_COUNTER.replace("STEP", "2.0")).unwrap();
     assert_eq!((again, new), (made.clone(), false));
 
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     let entity = app.world.spawn(Transform::IDENTITY);
@@ -2470,7 +2403,7 @@ fn an_agent_writes_the_games_scripts() {
 
 /// A new script may not take a name another script or a plugin has: its plugin would be
 /// built over that one's library, or never loaded. Its kind is spelt as the engine finds
-/// scripts (`.mw`, `.hs`), and what is written never goes through a link or over a file of
+/// scripts (`.idl`), and what is written never goes through a link or over a file of
 /// someone else's beside it.
 #[test]
 fn a_new_script_keeps_to_a_name_of_its_own() {
@@ -2479,24 +2412,29 @@ fn a_new_script_keeps_to_a_name_of_its_own() {
     app.load_scripts(&workspace.dir).unwrap();
     let counter = workspace.compile("counter", COUNTER, &["ABI=MIRA_ABI_VERSION", "STEP=1.0f"]);
     app.load_native_plugin(&counter).unwrap();
-    assert!(app.write_script("Counter.mw", "x").unwrap_err().contains("already"), "a plugin's name");
-    app.write_script("Chase.mw", "x").unwrap();
-    assert!(app.write_script("chase.hs", "x").unwrap_err().contains("already"), "a script's plugin's name");
-    assert!(!workspace.dir.join("chase.hs").exists() && !workspace.dir.join("Counter.mw").exists());
-    assert!(app.write_script("Up.MW", "x").is_err(), "found by the engine only as `.mw`");
+    assert!(app.write_script("Counter.idl", "x").unwrap_err().contains("already"), "a plugin's name");
+    app.write_script("Chase.idl", "x").unwrap();
+    // Where file names are told apart by their case, `chase.idl` would be a second script called
+    // `chase`; where they are not, it is the file that is there already.
+    let refused = app.write_script("chase.idl", "x").unwrap_err();
+    let one_name = workspace.dir.join("CHASE.IDL").exists();
+    assert!(refused.contains("already") || (one_name && refused.contains("not one of the game's scripts")), "a script's plugin's name: {refused}");
+    assert_eq!(std::fs::read_to_string(workspace.dir.join("Chase.idl")).unwrap(), "x");
+    assert!(!workspace.dir.join("Counter.idl").exists());
+    assert!(app.write_script("Up.IDL", "x").is_err(), "found by the engine only as `.idl`");
     // Someone's file where a write once went beside the script is left as it is.
-    std::fs::write(workspace.dir.join("Chase.mw.writing"), "someone's").unwrap();
-    app.write_script("Chase.mw", "again").unwrap();
-    assert_eq!(std::fs::read_to_string(workspace.dir.join("Chase.mw.writing")).unwrap(), "someone's");
-    assert_eq!(std::fs::read_to_string(workspace.dir.join("Chase.mw")).unwrap(), "again");
+    std::fs::write(workspace.dir.join("Chase.idl.writing"), "someone's").unwrap();
+    app.write_script("Chase.idl", "again").unwrap();
+    assert_eq!(std::fs::read_to_string(workspace.dir.join("Chase.idl.writing")).unwrap(), "someone's");
+    assert_eq!(std::fs::read_to_string(workspace.dir.join("Chase.idl")).unwrap(), "again");
     #[cfg(unix)]
     {
         // A script that has become a link is not written through.
         let outside = workspace.dir.join("outside.txt");
         std::fs::write(&outside, "mine").unwrap();
-        std::fs::remove_file(workspace.dir.join("Chase.mw")).unwrap();
-        std::os::unix::fs::symlink(&outside, workspace.dir.join("Chase.mw")).unwrap();
-        assert!(app.write_script("Chase.mw", "through").unwrap_err().contains("link"));
+        std::fs::remove_file(workspace.dir.join("Chase.idl")).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.dir.join("Chase.idl")).unwrap();
+        assert!(app.write_script("Chase.idl", "through").unwrap_err().contains("link"));
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine");
     }
 }
@@ -2505,33 +2443,35 @@ fn a_new_script_keeps_to_a_name_of_its_own() {
 #[test]
 fn a_new_script_needs_one_folder_of_scripts() {
     let mut app = app();
-    assert!(app.write_script("Chase.mw", "x").unwrap_err().contains("no folder"));
+    assert!(app.write_script("Chase.idl", "x").unwrap_err().contains("no folder"));
     let (one, two) = (Workspace::new("folder-one"), Workspace::new("folder-two"));
     app.load_scripts(&one.dir).unwrap().load_scripts(&two.dir).unwrap();
-    assert!(app.write_script("Chase.mw", "x").unwrap_err().contains("more than one"));
-    assert!(!one.dir.join("Chase.mw").exists() && !two.dir.join("Chase.mw").exists());
+    assert!(app.write_script("Chase.idl", "x").unwrap_err().contains("more than one"));
+    assert!(!one.dir.join("Chase.idl").exists() && !two.dir.join("Chase.idl").exists());
 }
 
-/// A Meadow system that fails is told of as any system that fails is, with its message, and
+/// An Idyll system that fails is told of as any system that fails is, with its message, and
 /// the game is not ended by it.
 #[test]
-fn a_meadow_system_that_fails_is_told_of_and_the_game_goes_on() {
+fn a_script_system_that_fails_is_told_of_and_the_game_goes_on() {
     use crate::live::Live;
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-fails");
+    let workspace = Workspace::new("idyll-fails");
     std::fs::write(
-        workspace.dir.join("Gives.mw"),
+        workspace.dir.join("Gives.idl"),
         r#"
 use Mira as M
+use Mira (Stage)
 
 @export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p -> M.addSystem p "up" M.update "gives_up" [])
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p -> M.addSystem p "up" Stage.Update "gives_up" Nil)
 
 @export
-fun gives_up (s : Int) (user : Int) : () ! Process =
+gives_up : (s : Int) -> (user : Int) -> () ! Process
+gives_up s user =
   let sys = M.system s user in
   -- Nought, from the clock, so that nothing knows it is nought before the game runs.
   let nought = floor (M.elapsedSeconds sys * 0.0) in
@@ -2552,22 +2492,22 @@ fun gives_up (s : Int) (user : Int) : () ! Process =
     app.update();
 }
 
-/// The sound example in Meadow plays as the Haskell one does: its scene, the hum from the
-/// ball, the scale a note at a time, and the ball going round.
+/// The sound example plays from its script: its scene, the hum from the ball, the scale a
+/// note at a time, and the ball going round.
 #[test]
-fn the_meadow_sound_example_plays_from_its_script() {
+fn the_sound_example_plays_from_its_script() {
     use crate::{
         assets::Assets,
         audio::{Audio, AudioListener, AudioSource, SilentAudioPlugin},
         render::{Camera, Mesh, Mesh3d},
         time::Time,
     };
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-sound");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sound/Sound.mw");
-    std::fs::copy(script, workspace.dir.join("Sound.mw")).unwrap();
+    let workspace = Workspace::new("sound-example");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sound/Sound.idl");
+    std::fs::copy(script, workspace.dir.join("Sound.idl")).unwrap();
     let mut app = app();
     app.add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>();
     app.load_scripts(&workspace.dir).unwrap();
@@ -2602,111 +2542,11 @@ fn frames_until(app: &mut App, what: &str, mut so: impl FnMut(&mut App) -> bool)
     }
 }
 
-#[test]
-fn a_folder_of_scripts_is_built_loaded_and_kept_built() {
-    if !have_ghc() {
-        return;
-    }
-    let workspace = Workspace::new("scripts");
-    let source = workspace.dir.join("Stepper.hs");
-    // Saved at a time surely later than the last: two saves can fall in one tick of a file
-    // system's clock.
-    let mut later = 0;
-    let mut save = |step: &str| {
-        later += 2;
-        std::fs::write(&source, HASKELL.replace("STEP", step)).unwrap();
-        let file = std::fs::File::options().write(true).open(&source).unwrap();
-        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(later)).unwrap();
-    };
-    save("1");
-    std::fs::write(workspace.dir.join("notes.txt"), "not a script").unwrap();
-
-    // The folder is all there is: no build script is run, and nothing but the source is in it.
-    let mut app = app();
-    let entity = app.world.spawn(Transform::IDENTITY);
-    app.load_scripts(&workspace.dir).unwrap();
-    assert_eq!(app.native_plugins().loaded().map(|(name, _)| name.to_owned()).collect::<Vec<_>>(), ["stepper"]);
-    assert!(workspace.dir.join(".mira/build").join(library_file_name("stepper")).exists());
-    for _ in 0..5 {
-        app.update();
-    }
-    assert_eq!(position(&app, entity).x, 5.0);
-
-    // Saved with a mistake in it: the game is told what the compiler said, and goes on
-    // with the script as it last built.
-    save("a_number_that_is_not_there");
-    frames_until(&mut app, "the mistake to be told of", |app| app.script_problems().next().is_some());
-    let (told_of, said) = app.script_problems().next().map(|(path, said)| (path.to_owned(), said.to_owned())).unwrap();
-    assert!(told_of == source && said.contains("Stepper.hs"), "{said}");
-    let before = position(&app, entity).x;
-    app.update();
-    assert_eq!(position(&app, entity).x, before + 1.0);
-
-    // Saved right, and different: built behind the game and taken up while it runs.
-    save("10");
-    let mut last = position(&app, entity).x;
-    frames_until(&mut app, "the new script to be taken up", |app| {
-        let (now, was) = (position(app, entity).x, last);
-        last = now;
-        now - was == 10.0
-    });
-    assert!(app.script_problems().next().is_none());
-}
-
-/// The sound example is a script and nothing else: built from a copy of its folder, it sets
-/// its scene, hums from the ball, and plays its scale a note at a time.
-#[test]
-fn the_sound_example_plays_from_its_script() {
-    use crate::{
-        assets::Assets,
-        audio::{Audio, AudioListener, AudioSource, SilentAudioPlugin},
-        render::{Camera, Mesh, Mesh3d},
-        time::Time,
-    };
-    if !have_ghc() {
-        return;
-    }
-    let workspace = Workspace::new("sound-example");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/haskell/sound/Sound.hs");
-    std::fs::copy(script, workspace.dir.join("Sound.hs")).unwrap();
-
-    let mut app = app();
-    app.add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>();
-    app.load_scripts(&workspace.dir).unwrap();
-    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
-    // A tenth of a second a frame: the scale's eight notes are due within three seconds.
-    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(100)));
-    app.update();
-    app.update();
-    assert_eq!(app.world.query::<&Mesh3d>().iter().count(), 2, "the ball and the ground");
-    assert_eq!(app.world.query::<(&Camera, &AudioListener)>().iter().count(), 1);
-    let (hummer, _) = app.world.query::<(Entity, &AudioSource)>().single();
-    let began = position(&app, hummer);
-    // The hum alone at first, and then the notes as they come due, each over before the next.
-    assert_eq!(app.world.resource::<Audio>().playing(), 1);
-    let mut most = 0;
-    for _ in 0..30 {
-        app.update();
-        most = most.max(app.world.resource::<Audio>().playing());
-    }
-    assert_eq!(most, 2, "the hum and a note");
-    assert_ne!(position(&app, hummer), began, "the ball goes round");
-}
-
-/// The sacred sites are a script: its rules are signals, its facts are sources it states
-/// itself, and red's clock runs only while no scout is on a site.
+/// The sacred sites, played from their script.
 #[test]
 fn the_sacred_sites_play_from_their_script() {
-    if have_ghc() {
-        play_the_sacred_sites("examples/haskell/sacred_sites/Sites.hs", "sites-example");
-    }
-}
-
-/// The same game, from the Meadow script, played the same.
-#[test]
-fn the_sacred_sites_play_from_their_meadow_script() {
-    if have_meadowboot() {
-        play_the_sacred_sites("examples/sacred_sites/Sites.mw", "meadow-sites-example");
+    if have_idyll() {
+        play_the_sacred_sites("examples/sacred_sites/Sites.idl", "sites-example");
     }
 }
 
@@ -2756,20 +2596,11 @@ fn play_the_sacred_sites(script: &str, workspace: &str) {
     assert!(app.world.resource::<Signals>().is_true("red.wins"), "half a minute on the clock in two: {last}");
 }
 
-/// The voxel world is a script: it asks for voxels, the world is made around its camera, its
-/// cubes turn, and a ball it throws falls, bounces and comes to rest on the ground.
+/// The voxel world, played from its script.
 #[test]
 fn the_voxel_world_plays_from_its_script() {
-    if have_ghc() {
-        play_the_voxel_world("examples/haskell/voxel_world/World.hs", "voxel-example");
-    }
-}
-
-/// The same world, from the Meadow script, played the same.
-#[test]
-fn the_voxel_world_plays_from_its_meadow_script() {
-    if have_meadowboot() {
-        play_the_voxel_world("examples/voxel_world/World.mw", "meadow-voxel-example");
+    if have_idyll() {
+        play_the_voxel_world("examples/voxel_world/World.idl", "voxel-example");
     }
 }
 
@@ -2827,279 +2658,6 @@ fn play_the_voxel_world(script: &str, workspace: &str) {
         app.update();
     }
     assert!(app.world.get::<Transform>(thrown).is_none(), "the ball is cleared away");
-}
-
-#[test]
-fn a_haskell_plugin_runs_and_reloads_repeatedly() {
-    if !have_ghc() {
-        return;
-    }
-    let workspace = Workspace::new("haskell");
-    let library = build_haskell(&workspace, "1");
-
-    let mut app = app();
-    let entity = app.world.spawn(Transform::IDENTITY);
-    app.load_native_plugin(&library).unwrap();
-    for _ in 0..5 {
-        app.update();
-    }
-    assert_eq!(position(&app, entity).x, 5.0);
-    // Signals: facts the plugin sets, a rule it defines, and its reading them back.
-    let signals = app.world.resource::<crate::signal::Signals>();
-    assert!(signals.is_true("hs.ready") && !signals.is_true("hs.idle"));
-    assert!(signals.is_true("hs.settled"));
-    assert_eq!(signals.number("hs.seen"), 7.0);
-    assert!(signals.is_true("hs.go") && signals.is_true("hs.alias") && signals.is_true("hs.two"));
-    assert_eq!(signals.number("hs.pick"), 10.0);
-    assert!(signals.number("hs.clock") > 0.0);
-    let graph = signals.graph();
-    let go = graph.iter().find(|node| node.name == "hs.go").unwrap();
-    assert_eq!(
-        (go.kind.as_str(), go.inputs.as_slice()),
-        ("or", &["hs.go#1".to_owned(), "hs.go#4".to_owned()][..])
-    );
-    let and = graph.iter().find(|node| node.name == "hs.go#1").unwrap();
-    assert_eq!(
-        and.inputs,
-        ["hs.ready", "hs.go#2", "hs.go#3"],
-        "a chain of `and` is one node"
-    );
-    assert!(graph.iter().all(|node| node.problem.is_none()), "{graph:?}");
-
-    // Reload several times, running frames (and collections) on each new version while the
-    // old ones are still mapped but no longer called.
-    let mut expected = 5.0;
-    for (round, step) in [10.0, 100.0, 1000.0].into_iter().enumerate() {
-        build_haskell(&workspace, &format!("{step}"));
-        assert_eq!(app.reload_native_plugins(), 1);
-        for _ in 0..20 {
-            app.update();
-        }
-        expected += 20.0 * step;
-        assert_eq!(
-            position(&app, entity).x,
-            expected,
-            "after reload {}",
-            round + 1
-        );
-    }
-
-    let frames = app.world.named_component_id("hs.Frames").unwrap();
-    let key = app.world.named_component(frames).unwrap().key;
-    // SAFETY: nothing else is using the world, and the component is one 32-bit integer.
-    let count = unsafe {
-        *app.world
-            .erased_storage(key)
-            .unwrap()
-            .value_ptr(entity)
-            .unwrap()
-            .cast::<i32>()
-    };
-    assert_eq!(count, 65, "the frame count carried across every reload");
-    assert_eq!(
-        app.native_plugins().loaded().collect::<Vec<_>>(),
-        [("stepper", 4)]
-    );
-
-    // A version that throws: the game pauses with the exception, and a fixed version
-    // carries on from where it stopped.
-    use crate::live::Live;
-    app.world.resource_mut::<Live>().catch_failures = true;
-    build_haskell(&workspace, "(error \"the step went missing\")");
-    assert_eq!(app.reload_native_plugins(), 1);
-    for _ in 0..3 {
-        app.update();
-    }
-    let live = app.world.resource::<Live>();
-    assert!(live.is_paused());
-    assert_eq!(live.failures().len(), 1, "{:?}", live.failures());
-    let failure = &live.failures()[0];
-    assert!(
-        failure.system.starts_with("stepper::"),
-        "{}",
-        failure.system
-    );
-    assert!(
-        failure.message.contains("the step went missing"),
-        "{}",
-        failure.message
-    );
-    assert_eq!(position(&app, entity).x, expected);
-    build_haskell(&workspace, "1");
-    assert_eq!(app.reload_native_plugins(), 1);
-    app.update();
-    assert!(!app.world.resource::<Live>().is_paused());
-    assert_eq!(position(&app, entity).x, expected + 1.0);
-}
-
-/// The example game, which is written entirely as a Haskell plugin: the scene, drawing, input,
-/// two queries, physics, spawning and despawning, through the bindings a plugin author would
-/// use. Its score is shown by a separate plugin in Rust that only knows the name of an event.
-#[test]
-fn the_haskell_game_plays() {
-    use crate::{
-        assets::Assets,
-        input::{ButtonInput, InputPlugin, KeyCode},
-        physics::{PhysicsPlugin, RigidBody},
-        render::{Camera, DirectionalLight, Material, Mesh, Mesh3d},
-        time::Time,
-    };
-    use std::time::Duration;
-
-    if !have_ghc() {
-        return;
-    }
-    let workspace = Workspace::new("chase");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = haskell_build("chase", &root.join("plugins/chase/Chase.hs"), &workspace.dir);
-    assert!(
-        output.status.success(),
-        "building the game failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let mut app = app();
-    app.add_plugins(InputPlugin)
-        .add_plugins(PhysicsPlugin)
-        .init_resource::<Assets<Mesh>>();
-    app.load_native_plugin(workspace.library("chase")).unwrap();
-    app.load_native_plugin(build_rust_plugin("scoreboard"))
-        .unwrap();
-    // A fixed sixtieth of a second per frame, so the test doesn't depend on how fast it runs.
-    app.world
-        .resource_mut::<Time>()
-        .set_fixed_step(Some(Duration::from_secs_f64(1.0 / 60.0)));
-    let frame = |app: &mut App| app.update();
-    frame(&mut app);
-    frame(&mut app);
-
-    let drawn = |app: &mut App| app.world.query::<(&Mesh3d, &Material)>().count();
-    assert_eq!(
-        drawn(&mut app),
-        18,
-        "the field, the player, ten pickups and six crates"
-    );
-    assert_eq!(
-        app.world.query::<&Camera>().count(),
-        1,
-        "the game brings its own camera"
-    );
-    assert_eq!(app.world.query::<&DirectionalLight>().count(), 1);
-    assert_eq!(
-        app.world.query::<&RigidBody>().count(),
-        7,
-        "the player and the crates"
-    );
-    let ids = |app: &App, name: &str| {
-        let id = app.world.named_component_id(name).unwrap();
-        let key = app.world.named_component(id).unwrap().key;
-        app.world.erased_storage(key).unwrap().entities().to_vec()
-    };
-    let player = ids(&app, "chase.Player")[0];
-    let start = position(&app, player);
-
-    // Steering.
-    app.world
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::KeyD);
-    for _ in 0..12 {
-        frame(&mut app);
-    }
-    app.world
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .release(KeyCode::KeyD);
-    let moved = position(&app, player);
-    assert!(
-        moved.x > start.x + 0.5 && moved.z == start.z,
-        "{start} -> {moved}"
-    );
-
-    // Collecting: put the player on a pickup. It goes, and another appears elsewhere.
-    let pickups = ids(&app, "chase.Pickup");
-    let target = pickups[3];
-    let spot = position(&app, target);
-    app.world.get_mut::<Transform>(player).unwrap().translation = Vec3::new(spot.x, 0.5, spot.z);
-    frame(&mut app);
-    frame(&mut app);
-    assert!(
-        !app.world.contains_entity(target),
-        "the pickup was collected"
-    );
-    assert_eq!(
-        ids(&app, "chase.Pickup").len(),
-        pickups.len(),
-        "and replaced"
-    );
-    assert_eq!(drawn(&mut app), 18);
-
-    // The game announced it as an event, which anyone who knows the name can read: the
-    // scoreboard plugin did, and so can the engine.
-    let events = app.world.resource::<crate::plugin::PluginEvents>();
-    let collected = events.id("chase.Collected").unwrap();
-    let reader = events.reader("the test");
-    let latest = events.next(reader, collected).unwrap();
-    // At least this one; steering may have run the player over another on the way.
-    assert!(i32::from_ne_bytes(latest.try_into().unwrap()) >= 1);
-
-    // Physics the game set up but doesn't drive: after a while every crate is at rest on the
-    // ground, wherever it was dropped or pushed.
-    for _ in 0..120 {
-        frame(&mut app);
-    }
-    let crates: Vec<f32> = app
-        .world
-        .query::<(&Transform, &RigidBody)>()
-        .iter()
-        .filter(|(_, body)| body.kind == crate::physics::BodyKind::Dynamic)
-        .map(|(transform, _)| transform.translation.y)
-        .collect();
-    assert_eq!(crates.len(), 6);
-    assert!(crates.iter().all(|y| (y - 0.5).abs() < 0.1), "{crates:?}");
-}
-
-/// Two apps on two threads load Haskell plugins at the same instant. Both plugins share one
-/// GHC runtime, which can't be started from two threads at once, so the loader has to take
-/// them one at a time. (In CI this race once made the suite fail on Linux and crash on macOS.)
-#[test]
-fn two_haskell_plugins_can_load_at_the_same_moment() {
-    if !have_ghc() {
-        return;
-    }
-    let workspace = Workspace::new("together");
-    let libraries: Vec<PathBuf> = ["one", "two"]
-        .iter()
-        .map(|name| {
-            let source = workspace.dir.join(format!("{name}.hs"));
-            let module = HASKELL
-                .replace("STEP", "1")
-                .replace("hs.Frames", &format!("{name}.Frames"));
-            std::fs::write(&source, module).unwrap();
-            let output = haskell_build(name, &source, &workspace.dir);
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            workspace.library(name)
-        })
-        .collect();
-
-    let start = std::sync::Barrier::new(libraries.len());
-    std::thread::scope(|scope| {
-        for library in &libraries {
-            let start = &start;
-            scope.spawn(move || {
-                let mut app = app();
-                let entity = app.world.spawn(Transform::IDENTITY);
-                start.wait();
-                app.load_native_plugin(library).unwrap();
-                for _ in 0..10 {
-                    app.update();
-                }
-                assert_eq!(position(&app, entity).x, 10.0);
-            });
-        }
-    });
 }
 
 /// A plugin linked into the program, as a static library is in an iOS app: written here in
@@ -3228,30 +2786,41 @@ fn pointers_kept_past_their_call_are_refused() {
     assert_eq!(unsafe { (API.delta_seconds)(kept_app.cast()) }, 0.0);
 }
 
-/// The Meadow bindings' check of the engine's table reaches as far as the furthest function
-/// they call: a check that stopped short would let them call past the end of an older table.
+/// The Idyll bindings' check of the engine's table reaches exactly as far as the furthest
+/// function they call (a check that stopped short would let them call past the end of an older
+/// table), within the engine's own; and every function of the table up to there is one they
+/// call, but those they leave to others.
 #[test]
-fn the_meadow_bindings_check_the_whole_table_they_use() {
-    let bindings = include_str!("../../bindings/meadow/src/Lib.mw");
-    let furthest = bindings
-        .split(|c: char| !(c.is_alphanumeric() || c == ' ' || c == '(' || c == ')'))
-        .filter_map(|part| {
-            let part = part.trim();
-            let rest = ["slot api ", "call sys ", "callUnit sys ", "callPtr sys ", "callFloat sys ", "callInt sys "]
-                .iter()
-                .find_map(|start| part.strip_prefix(start))?;
-            rest.split_whitespace().next()?.parse::<usize>().ok()
-        })
-        .max()
-        .expect("the bindings call the engine");
+fn the_idyll_bindings_check_the_whole_table_they_use() {
+    let bindings = include_str!("../../bindings/idyll/src/Lib.idl");
+    // Each way the bindings call a slot of the table, and how its number is written after it:
+    // a number, or `i` where the way is defined.
+    let ways = ["slot api ", "slot (apiOf sys) ", "call sys ", "callUnit sys ", "callApp p "];
+    let mut called = std::collections::BTreeSet::new();
+    for way in ways {
+        for (at, _) in bindings.match_indices(way) {
+            let number = bindings[at + way.len()..].split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+            match number.parse::<usize>() {
+                Ok(slot) => {
+                    called.insert(slot);
+                }
+                Err(_) => assert_eq!(number, "i", "a slot called by something other than its number: {}", &bindings[at..(at + 60).min(bindings.len())]),
+            }
+        }
+    }
+    let furthest = *called.last().expect("the bindings call the engine");
     let checked: usize = bindings
         .lines()
-        .find_map(|line| line.strip_prefix("fun lastSlot () = "))
+        .find_map(|line| line.strip_prefix("lastSlot = "))
         .and_then(|n| n.trim().parse().ok())
         .expect("the bindings say how far they reach");
-    assert!(checked >= furthest, "lastSlot is {checked}, and the bindings call slot {furthest}");
+    assert_eq!(checked, furthest, "lastSlot is {checked}, and the furthest slot the bindings call is {furthest}");
     // And that far is within the engine's own table.
     assert!(8 + 8 * (checked + 1) <= std::mem::size_of::<mira_plugin::sys::MiraApi>());
+    // Every slot up to there is called: `query_get` (8) only, of query 0, is left for
+    // `query_get_in`, which reaches any query.
+    let left: Vec<usize> = (0..=checked).filter(|slot| !called.contains(slot)).collect();
+    assert_eq!(left, [8], "slots of the table the bindings do not call");
 }
 
 /// The Rust bindings refuse an engine whose table of functions is shorter than theirs, rather
@@ -3476,41 +3045,47 @@ fn a_plugin_sets_and_reads_components_by_name_as_data() {
     assert_eq!(value.get_path("translation.1").and_then(crate::reflect::Value::as_f64), Some(2.0), "{read}");
 }
 
-/// A Meadow script gives an entity an animation graph, as data, and reads it back.
+/// An Idyll script gives an entity an animation graph, as data, and reads it back.
 #[test]
-fn a_meadow_script_gives_an_entity_an_animation_graph() {
-    if !have_meadowboot() {
+fn an_idyll_script_gives_an_entity_an_animation_graph() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-graph");
+    let workspace = Workspace::new("idyll-graph");
     std::fs::write(
-        workspace.dir.join("Graph.mw"),
+        workspace.dir.join("Graph.idl"),
         r#"
 use Mira as M
+use Mira (Stage)
 use Std.String as S
 
 @export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p ->
-    let s = M.addSystem p "give" M.startup "graph_give" [] in
-    let r = M.addSystem p "read" M.update "graph_read" [] in
-    if s + r == 0 then 0 else 0 - 1)
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let given = M.addSystem p "give" Stage.Startup "graph_give" Nil in
+  let read = M.addSystem p "read" Stage.Update "graph_read" Nil in
+  if given + read == 0 then 0 else 0 - 1)
 
 @export
-fun graph_give (s : Int) (user : Int) : () ! Process =
+graph_give : (s : Int) -> (user : Int) -> () ! Process
+graph_give s user =
   let sys = M.system s user in
   let e = M.spawn sys in
-  let u = M.setSignalNumber sys "graph.entity" (toFloat e) in
+  let _ = M.setSignalNumber sys "graph.entity" (toFloat (M.entityId e)) in
   let ok = M.setComponentValue sys e "mira.AnimationGraph" "{\"states\": [{\"name\": \"walk\", \"clip\": \"Walk\"}, {\"name\": \"run\", \"clip\": \"Run\"}], \"transitions\": [{\"from\": \"walk\", \"to\": \"run\", \"when\": \"fast\"}], \"state\": \"walk\"}" in
   M.setSignalNumber sys "graph.given" (if ok then 1.0 else 0.0)
 
+-- How long the graph read back is.
+readLength : Maybe String -> Float
+readLength (Just text) = toFloat (S.charLength text)
+readLength Nothing = 0.0
+
 @export
-fun graph_read (s : Int) (user : Int) : () ! Process =
+graph_read : (s : Int) -> (user : Int) -> () ! Process
+graph_read s user =
   let sys = M.system s user in
-  let e = floor (M.signal sys "graph.entity") in
-  match M.componentValue sys e "mira.AnimationGraph" with
-  | Just text -> M.setSignalNumber sys "graph.read" (toFloat (len (S.chars text)))
-  | None -> M.setSignalNumber sys "graph.read" 0.0
+  let e = M.Entity.Entity (floor (M.signal sys "graph.entity")) in
+  M.setSignalNumber sys "graph.read" (readLength (M.componentValue sys e "mira.AnimationGraph"))
 "#,
     )
     .unwrap();
@@ -3606,8 +3181,8 @@ fn retro_dunk(name: &str) -> (Workspace, App) {
         time::Time,
     };
     let workspace = Workspace::new(name);
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/retro_dunk/Dunk.mw");
-    std::fs::copy(script, workspace.dir.join("Dunk.mw")).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/retro_dunk/Dunk.idl");
+    std::fs::copy(script, workspace.dir.join("Dunk.idl")).unwrap();
     let mut app = app();
     app.add_plugins(InputPlugin).add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
     app.load_scripts(&workspace.dir).unwrap();
@@ -3637,7 +3212,7 @@ static DUNK_RECORD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 fn retro_dunk_reads_back_its_record() {
     use crate::{save::SaveGames, signal::Signals};
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     struct PutBack(PathBuf, Option<Vec<u8>>);
@@ -3662,20 +3237,20 @@ fn retro_dunk_reads_back_its_record() {
     assert_eq!((signals.number("dunk.wins"), signals.number("dunk.losses")), (7.0, 3.0));
 }
 
-/// A Meadow script built again with nothing changed is found up to date, and its library is
+/// A script built again with nothing changed is found up to date, and its library is
 /// the one there from before: loading a game a second time used to fail to build.
 #[test]
-fn a_meadow_script_unchanged_builds_again() {
-    if !have_meadowboot() {
+fn a_script_unchanged_builds_again() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-again");
-    let source = workspace.dir.join("Counter.mw");
-    std::fs::write(&source, MEADOW_COUNTER.replace("STEP", "1.0")).unwrap();
+    let workspace = Workspace::new("idyll-again");
+    let source = workspace.dir.join("Counter.idl");
+    std::fs::write(&source, IDYLL_COUNTER.replace("STEP", "1.0")).unwrap();
     let out = workspace.dir.join(".mira").join("build");
-    let first = super::scripts::build_meadow("counter", &source, &out).expect("built");
+    let first = super::scripts::build_idyll("counter", &source, &out).expect("built");
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    let again = super::scripts::build_meadow("counter", &source, &out).expect("built again, unchanged");
+    let again = super::scripts::build_idyll("counter", &source, &out).expect("built again, unchanged");
     assert_eq!(first, again);
     assert!(again.exists());
 }
@@ -3685,7 +3260,7 @@ fn a_meadow_script_unchanged_builds_again() {
 #[test]
 fn retro_dunk_plays_a_game_from_its_script() {
     use crate::{save::SaveGames, signal::Signals};
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     // The game keeps its record where a player's is kept: what was there is put back after.
@@ -3740,7 +3315,7 @@ fn retro_dunk_is_aimed_with_the_mouse() {
         render::PointerSight,
         signal::Signals,
     };
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     let (_workspace, mut app) = retro_dunk("retro-dunk-aim");
@@ -3791,8 +3366,8 @@ fn tail_lights(name: &str) -> (Workspace, App) {
         time::Time,
     };
     let workspace = Workspace::new(name);
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/tail_lights_script/TailLights.mw");
-    std::fs::copy(script, workspace.dir.join("TailLights.mw")).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/tail_lights_script/TailLights.idl");
+    std::fs::copy(script, workspace.dir.join("TailLights.idl")).unwrap();
     let mut app = app();
     app.add_plugins(InputPlugin).add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
     app.load_scripts(&workspace.dir).unwrap();
@@ -3812,7 +3387,7 @@ fn tail_lights_is_played_from_its_script() {
         save::SaveGames,
         signal::Signals,
     };
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     // The game keeps its best where a player's is kept: what was there is put back after.
@@ -3907,8 +3482,8 @@ fn nine_greens(name: &str) -> (Workspace, App) {
         time::Time,
     };
     let workspace = Workspace::new(name);
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/nine_greens/Greens.mw");
-    std::fs::copy(script, workspace.dir.join("Greens.mw")).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/nine_greens/Greens.idl");
+    std::fs::copy(script, workspace.dir.join("Greens.idl")).unwrap();
     let mut app = app();
     app.add_plugins(InputPlugin).add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
     app.load_scripts(&workspace.dir).unwrap();
@@ -3943,7 +3518,7 @@ fn nine_greens_plays_a_round_of_the_cliffs() {
 
 fn nine_greens_plays_a_round(course: u8) {
     use crate::signal::Signals;
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     let (_workspace, mut app) = nine_greens(&format!("nine-greens-{course}"));
@@ -3994,7 +3569,7 @@ fn nine_greens_is_putted_with_the_mouse() {
         signal::Signals,
         transform::Transform,
     };
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
     let (_workspace, mut app) = nine_greens("nine-greens-putt");
@@ -4162,31 +3737,6 @@ fn a_plugin_queries_what_may_be_there_and_what_is_new() {
     assert_eq!(new, [2.0, 2.0, 2.0, 0.0], "added or changed");
 }
 
-/// The Haskell bindings take a component where it is (`maybeRead`, a `Maybe`) and only what
-/// is new (`added`).
-#[test]
-fn a_haskell_plugin_queries_what_may_be_there_and_what_is_new() {
-    if !have_ghc() {
-        return;
-    }
-    let workspace = Workspace::new("hs-maybe");
-    let source = workspace.dir.join("Maybes.hs");
-    std::fs::write(&source, HASKELL_MAYBE).unwrap();
-    let output = haskell_build("maybes", &source, &workspace.dir);
-    assert!(output.status.success(), "building the Haskell plugin failed:
-{}", String::from_utf8_lossy(&output.stderr));
-    let mut app = app();
-    let tagged = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
-    let bare = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
-    app.load_native_plugin(workspace.library("maybes")).unwrap();
-    for _ in 0..4 {
-        app.update();
-    }
-    let (tagged, bare) = (position(&app, tagged), position(&app, bare));
-    assert_eq!((tagged.y, bare.y), (7.0, -1.0), "a tag where there is one, and none");
-    assert_eq!((tagged.z, bare.z), (1.0, 0.0), "added once, and never");
-}
-
 /// A plugin's hooks are called the moment its component arrives on an entity and is about to
 /// leave one (despawned); built again, only the new version's are called, and never the old
 /// one's once it is gone.
@@ -4326,113 +3876,49 @@ fn the_rust_bindings_hear_a_component_arrive_and_leave() {
     assert_eq!(app.world.resource::<Signals>().get("rshook.left"), Some(Signal::Number(1.0)), "told of its leaving");
 }
 
-/// A Haskell plugin with hooks on its tag (`onAdd`, `onRemove`), counting in signals.
-const HASKELL_HOOKS: &str = r#"
-{-# LANGUAGE ForeignFunctionInterface #-}
-module Hooks where
-
-import Data.Int (Int32)
-import Foreign (Ptr)
-import Foreign.C.Types (CInt (..))
-import Mira
-
-foreign export ccall "mira_hs_main" pluginMain :: Ptr () -> IO CInt
-
-pluginMain :: Ptr () -> IO CInt
-pluginMain = plugin $ \app -> do
-  transform <- lookupComponent app "mira.Transform" :: IO (Component Transform)
-  tags <- registerComponent app "hshook.Tag" :: IO (Component Int32)
-  onAdd app tags $ \sys _ -> bump sys "hshook.arrived"
-  onRemove app tags $ \sys _ -> bump sys "hshook.left"
-  addSystem app "tagger" Update (readC transform <* without tags) $ \sys entity _ ->
-    insert sys entity tags 7
-  where
-    bump sys name = signal sys name >>= setSignalNumber sys name . maybe 1 (+ 1)
-"#;
-
-/// The Haskell bindings' hooks are called the moment the tag arrives and leaves; built again
-/// and reloaded, only the new version's are (the old one's let go before their stable
-/// pointers are freed).
-#[test]
-fn a_haskell_plugin_hears_its_component_arrive_and_leave() {
-    use crate::signal::{Signal, Signals};
-    if !have_ghc() {
-        return;
-    }
-    let workspace = Workspace::new("hs-hooks");
-    let source = workspace.dir.join("Hooks.hs");
-    let build = |text: &str| {
-        std::fs::write(&source, text).unwrap();
-        let output = haskell_build("hooks", &source, &workspace.dir);
-        assert!(output.status.success(), "building the Haskell plugin failed:\n{}", String::from_utf8_lossy(&output.stderr));
-    };
-    build(HASKELL_HOOKS);
-    let mut app = app();
-    let first = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
-    app.load_native_plugin(workspace.library("hooks")).unwrap();
-    for _ in 0..3 {
-        app.update();
-    }
-    let signal = |app: &App, name: &str| app.world.resource::<Signals>().get(name);
-    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
-    // Another, frames later (a signal read in a frame is as it was when the frame began, so
-    // two hooks counting in one frame would both count from the same number).
-    let second = app.world.spawn(Transform::from_xyz(2.0, 0.0, 0.0));
-    for _ in 0..3 {
-        app.update();
-    }
-    assert_eq!(signal(&app, "hshook.arrived"), Some(Signal::Number(2.0)), "and of the next one's");
-    app.world.despawn(first);
-    app.update();
-    assert_eq!(signal(&app, "hshook.left"), Some(Signal::Number(1.0)), "told of its leaving");
-    // Built again, saying so in another signal: the old version's hook is never called.
-    build(&HASKELL_HOOKS.replace("\"hshook.left\"", "\"hshook.later\""));
-    assert_eq!(app.reload_native_plugins(), 1);
-    app.update();
-    app.world.despawn(second);
-    app.update();
-    assert_eq!(signal(&app, "hshook.later"), Some(Signal::Number(1.0)), "the new version's hook");
-    assert_eq!(signal(&app, "hshook.left"), Some(Signal::Number(1.0)), "and not the old one's");
-}
-
-/// The Meadow bindings' hooks (`onAdd`, `onRemove`) are called the moment the tag arrives and
+/// The Idyll bindings' hooks (`onAdd`, `onRemove`) are called the moment the tag arrives and
 /// leaves; one naming a function the script doesn't export is refused.
 #[test]
-fn a_meadow_script_hears_its_component_arrive_and_leave() {
+fn an_idyll_script_hears_its_component_arrive_and_leave() {
     use crate::signal::{Signal, Signals};
-    if !have_meadowboot() {
+    if !have_idyll() {
         return;
     }
-    let workspace = Workspace::new("meadow-hooks");
+    let workspace = Workspace::new("idyll-hooks");
     std::fs::write(
-        workspace.dir.join("Hooks.mw"),
+        workspace.dir.join("Hooks.idl"),
         r#"
 use Mira as M
+use Mira (Stage, Term)
 
 @export
-fun mira_plugin_load (api : Int) (app : Int) : Int32 ! Process =
-  M.load api app (\p ->
-    let transform = M.lookupComponent p "mira.Transform" in
-    let tag = M.registerComponent p "mwhook.Tag" 4 4 in
-    let u = M.keep p [tag] in
-    let added = M.onAdd p tag "arrived" in
-    let removed = M.onRemove p tag "leaving" in
-    let missing = M.onAdd p tag "no_such_function" in
-    if added != 0 or removed != 0 or missing == 0 then 1
-    else M.addSystem p "tagger" M.update "tagger" [M.reads transform, M.lacking tag])
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform" in
+  let tag = M.registerComponent p "idlhook.Tag" 4 4 in
+  let _ = M.keep p #[M.componentId tag] in
+  let added = M.onAdd p tag "arrived" in
+  let removed = M.onRemove p tag "leaving" in
+  let missing = M.onAdd p tag "no_such_function" in
+  if added != 0 or removed != 0 or missing == 0 then 1
+  else M.addSystem p "tagger" Stage.Update "tagger" #[Term.Reads transform, Term.Lacking tag])
 
 @export
-fun tagger (s : Int) (user : Int) : () ! Process =
+tagger : (s : Int) -> (user : Int) -> () ! Process
+tagger s user =
   let sys = M.system s user in
-  M.forEach sys 1 (\entity parts -> M.insertInt32 sys entity (M.kept sys 0) 7)
+  M.forEach sys 1 (\entity parts -> M.insertInt32 sys entity (M.keptComponent sys 0) 7)
 
-fun bump (sys : M.System) (name : String) : () ! Process = M.setSignalNumber sys name (M.signal sys name + 1.0)
-
-@export
-fun arrived (s : Int) (entity : Int) (user : Int) : () ! Process = bump (M.system s user) "mwhook.arrived"
+bump : M.System -> String -> () ! Process
+bump sys name = M.setSignalNumber sys name (M.signal sys name + 1.0)
 
 @export
-fun leaving (s : Int) (entity : Int) (user : Int) : () ! Process = bump (M.system s user) "mwhook.left"
+arrived : (s : Int) -> (entity : Int) -> (user : Int) -> () ! Process
+arrived s entity user = bump (M.system s user) "idlhook.arrived"
+
+@export
+leaving : (s : Int) -> (entity : Int) -> (user : Int) -> () ! Process
+leaving s entity user = bump (M.system s user) "idlhook.left"
 "#,
     )
     .unwrap();
@@ -4443,10 +3929,10 @@ fun leaving (s : Int) (entity : Int) (user : Int) : () ! Process = bump (M.syste
     for _ in 0..3 {
         app.update();
     }
-    assert_eq!(app.world.resource::<Signals>().get("mwhook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
+    assert_eq!(app.world.resource::<Signals>().get("idlhook.arrived"), Some(Signal::Number(1.0)), "told of its tag's arrival, once");
     app.world.despawn(entity);
     app.update();
-    assert_eq!(app.world.resource::<Signals>().get("mwhook.left"), Some(Signal::Number(1.0)), "told of its leaving");
+    assert_eq!(app.world.resource::<Signals>().get("idlhook.left"), Some(Signal::Number(1.0)), "told of its leaving");
 }
 
 /// A plugin that saves the game, lists its saves, finds a way, and loads the game again.

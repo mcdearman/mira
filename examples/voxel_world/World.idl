@@ -1,0 +1,316 @@
+-- A world of blocks to fly about in, break and build: the voxel terrain, made and streamed
+-- around you, with a ring of spinning cubes above it and balls to throw at it.
+--
+-- > cargo run --bin mira-play -- examples/voxel_world
+--
+-- Click to take the mouse, and look about with it. WASD to fly, Space and Shift to rise and
+-- fall, Control to go faster. Left click breaks the block you look at, right click puts one
+-- against it; 1 to 4 choose stone, dirt, grass or sand. F throws a ball. Escape lets the
+-- mouse go, and a second Escape ends the game.
+
+use Mira as M
+use Mira (Stage, Term, Vec3, Quat, Cell, Key, MouseButton, VoxelHit)
+use Std.Bool (not)
+use Std.Collections.List as L
+use Std.Num.Float as F
+
+-- How far a block can be reached, in metres.
+reach : Float
+reach = 8.0
+
+-- The blocks 1 to 4 choose.
+choices : List (Key, String)
+choices = #[(Key.Digit 1, "stone"), (Key.Digit 2, "dirt"), (Key.Digit 3, "grass"), (Key.Digit 4, "sand")]
+
+-- What the systems are kept, by place: the components, then where the state blocks are.
+transformAt : Int
+transformAt = 0
+
+spinAt : Int
+spinAt = 1
+
+flyerAt : Int
+flyerAt = 2
+
+ballAt : Int
+ballAt = 3
+
+-- The ball's mesh, the block being placed, and the frames and seconds the title has counted.
+ballMeshAt : Int
+ballMeshAt = 4
+
+chosenAt : Int
+chosenAt = 5
+
+countedAt : Int
+countedAt = 6
+
+sinceAt : Int
+sinceAt = 7
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let voxels = M.require p "voxels" in
+  let transform = M.lookupComponent p "mira.Transform" in
+  -- Turns about an axis (three floats), so many radians a second (one more).
+  let spin = M.registerComponent p "world.Spin" 16 4 in
+  -- The camera you fly: how fast, how much the mouse turns it, and where it is looking
+  -- (across and up, in radians).
+  let flyer = M.registerComponent p "world.Flyer" 16 4 in
+  -- A thrown ball: how it is moving (three floats), how big it is, how much of a bounce it
+  -- keeps, and the seconds it has left.
+  let ball = M.registerComponent p "world.Ball" 24 4 in
+  let ballMesh = M.state p "world.ball" 4 4 in
+  let chosen = M.state p "world.chosen" 4 4 in
+  let counted = M.state p "world.counted" 4 4 in
+  let since = M.state p "world.since" 4 4 in
+  let _ = M.keep p #[M.componentId transform, M.componentId spin, M.componentId flyer, M.componentId ball, M.address ballMesh, M.address chosen, M.address counted, M.address since] in
+  let added =
+        #[
+          M.addSystem p "setup" Stage.Startup "world_setup" Nil,
+          M.addSystem p "spin" Stage.Update "world_spin" #[Term.Reads spin, Term.Writes transform],
+          M.addSystem p "fly" Stage.Update "world_fly" #[Term.Writes flyer, Term.Writes transform],
+          M.addSystem p "bounce" Stage.FixedUpdate "world_bounce" #[Term.Writes ball, Term.Writes transform],
+          M.addSystem p "title" Stage.Update "world_title" Nil
+        ]
+  in if voxels == 0 and L.all (\n -> n == 0) added then 0 else 0 - 3)
+
+-- A state block, by its place in what is kept.
+keptPtr : M.System -> Int -> M.Ptr ! Process
+keptPtr sys at = M.pointer (M.kept sys at)
+
+@export
+world_setup : (s : Int) -> (user : Int) -> () ! Process
+world_setup s user =
+  let sys = M.system s user in
+  let transform = M.keptComponent sys transformAt in
+  let cube = M.meshCube sys 1.0 in
+  let _ = M.writeInt32 (keptPtr sys ballMeshAt) (M.meshId (M.meshSphere sys 0.5)) in
+  let _ = M.writeInt32 (keptPtr sys chosenAt) (M.blockId (orAir (M.voxelBlock sys "stone"))) in
+
+  -- A ring of spinning cubes going round a point above the hills, each placed relative to it.
+  let pivot = M.spawn sys in
+  let _ = M.insertAt sys pivot transform (Vec3.Vec3 28.0 84.0 (neg 28.0)) in
+  let _ = M.insertFloats sys pivot (M.keptComponent sys spinAt) #[0.0, 1.0, 0.0, 0.3] in
+  let _ = L.map (\i -> piece sys cube pivot (toFloat i / 12.0 * F.tau)) (L.range 0 12) in
+
+  let sun = M.spawn sys in
+  let _ = M.insertTransform sys sun transform (Vec3.Vec3 0.0 0.0 0.0) (M.lookingAt (Vec3.Vec3 0.0 0.0 0.0) (Vec3.Vec3 (neg 0.5) (neg 1.0) (neg 0.3))) (Vec3.Vec3 1.0 1.0 1.0) in
+  let _ = M.setLight sys sun 3.0 in
+  let _ = M.setAmbient sys (M.rgb 1.0 1.0 1.0) 0.45 in
+
+  -- You, looking out over the land: the camera, which the world is made around.
+  case towards (Vec3.Vec3 1.0 (neg 0.35) (neg 1.0)) of
+    (yaw, pitch) ->
+      let eye = M.spawn sys in
+      let _ = M.insertTransform sys eye transform (Vec3.Vec3 0.0 95.0 0.0) (turned yaw pitch) (Vec3.Vec3 1.0 1.0 1.0) in
+      let _ = M.insertFloats sys eye (M.keptComponent sys flyerAt) #[12.0, 0.002, yaw, pitch] in
+      let _ = M.setCamera sys eye in
+      M.setChunkViewer sys eye
+
+-- The block found, or air.
+orAir : Maybe M.Block -> M.Block
+orAir (Just b) = b
+orAir Nothing = M.air
+
+-- One cube of the ring, `angle` round it.
+piece : M.System -> M.Mesh -> M.Entity -> Float -> () ! Process
+piece sys cube pivot angle =
+  let entity = M.spawn sys in
+  let _ = M.insertAt sys entity (M.keptComponent sys transformAt) (Vec3.Vec3 (F.cos angle * 10.0) 0.0 (F.sin angle * 10.0)) in
+  let _ = M.insertFloats sys entity (M.keptComponent sys spinAt) (spinning (M.unit (Vec3.Vec3 (F.cos angle) 1.0 (F.sin angle))) 1.5) in
+  let _ = M.setMesh sys entity cube in
+  let _ = M.setColor sys entity (M.rgb (0.5 + F.cos angle * 0.4) 0.5 (0.5 + F.sin angle * 0.4)) in
+  M.setParent sys entity pivot
+
+-- A `world.Spin`: about `axis`, so many radians a second.
+spinning : Vec3 -> Float -> List Float
+spinning (Vec3.Vec3 ax ay az) speed = #[ax, ay, az, speed]
+
+@export
+world_spin : (s : Int) -> (user : Int) -> () ! Process
+world_spin s user =
+  let sys = M.system s user in
+  let dt = M.deltaSeconds sys in
+  M.forEach2 sys (\entity spinning place ->
+    let axis = Vec3.Vec3 (M.readFloat32 spinning 0) (M.readFloat32 spinning 1) (M.readFloat32 spinning 2) in
+    M.setRotation place (M.times (M.rotation place) (M.around axis (M.readFloat32 spinning 3 * dt))))
+
+@export
+world_fly : (s : Int) -> (user : Int) -> () ! Process
+world_fly s user =
+  let sys = M.system s user in
+  let grabbed = M.cursorGrabbed sys in
+  let _ = (if M.keyPressed sys Key.Escape then (if grabbed then M.setCursorGrabbed sys False else M.quit sys) else ()) in
+  let _ = (if not grabbed and M.mousePressed sys MouseButton.LeftButton then M.setCursorGrabbed sys True else ()) in
+  M.forEach2 sys (\entity me place -> fly sys grabbed me place)
+
+fly : M.System -> Bool -> M.Ptr -> M.Ptr -> () ! Process
+fly sys grabbed me place =
+  -- Turning with the mouse, while it is held.
+  let speed = M.readFloat32 me 0 in
+  let turning = M.readFloat32 me 1 in
+  case (if grabbed then M.mouseMotion sys else (0.0, 0.0)) of
+    (dx, dy) ->
+      let yaw = M.readFloat32 me 2 - dx * turning in
+      let pitch = within (neg 1.54) 1.54 (M.readFloat32 me 3 - dy * turning) in
+      let _ = M.writeFloat32 me 2 yaw in
+      let _ = M.writeFloat32 me 3 pitch in
+      let facing = turned yaw pitch in
+      let forward = M.rotating facing (Vec3.Vec3 0.0 0.0 (neg 1.0)) in
+      let right = M.rotating facing (Vec3.Vec3 1.0 0.0 0.0) in
+      let way =
+            L.foldl (\sum (held : (Key, Vec3)) -> case held of (key, v) -> if M.keyDown sys key then M.plus sum v else sum) (Vec3.Vec3 0.0 0.0 0.0)
+              #[(Key.W, forward), (Key.S, M.scaled (neg 1.0) forward), (Key.D, right), (Key.A, M.scaled (neg 1.0) right), (Key.Space, Vec3.Vec3 0.0 1.0 0.0), (Key.ShiftLeft, Vec3.Vec3 0.0 (neg 1.0) 0.0)]
+      in
+      let boost = if M.keyDown sys Key.ControlLeft then 5.0 else 1.0 in
+      let here = M.translation place in
+      let moved = if M.length way == 0.0 then here else M.plus here (M.scaled (speed * boost * M.deltaSeconds sys) (M.unit way)) in
+      let _ = M.setTranslation place moved in
+      let _ = M.setRotation place facing in
+
+      -- Breaking and building, at what is looked at.
+      let breaking = grabbed and M.mousePressed sys MouseButton.LeftButton in
+      let placing = grabbed and M.mousePressed sys MouseButton.RightButton in
+      let _ = (if breaking or placing then build sys moved forward breaking else ()) in
+      let _ = L.map (\choice -> choose sys choice) choices in
+      if M.keyPressed sys Key.F then throw sys (M.plus moved forward) forward else ()
+
+-- Breaks the block looked at, or puts the chosen one against the face looked at.
+build : M.System -> Vec3 -> Vec3 -> Bool -> () ! Process
+build sys from forward breaking =
+  case M.voxelRaycast sys from forward reach of
+    Just (VoxelHit.VoxelHit block face d kind) ->
+      if breaking then M.setVoxel sys block M.air
+      else if noFace face then ()
+      else M.setVoxel sys (beside block face) (M.Block.Block (M.readInt32 (keptPtr sys chosenAt)))
+    Nothing -> ()
+
+-- Whether a hit was on no face, from inside the block.
+noFace : Cell -> Bool
+noFace (Cell.Cell x y z) = x == 0 and y == 0 and z == 0
+
+-- Chooses a block, if its key was pressed.
+choose : M.System -> (Key, String) -> () ! Process
+choose sys (key, name) =
+  if M.keyPressed sys key then
+    (case M.voxelBlock sys name of
+       Just b -> M.writeInt32 (keptPtr sys chosenAt) (M.blockId b)
+       Nothing -> ())
+  else ()
+
+-- A ball, thrown from `at` the way of `forward`.
+throw : M.System -> Vec3 -> Vec3 -> () ! Process
+throw sys at forward =
+  let thrown = M.spawn sys in
+  let _ = M.insertTransform sys thrown (M.keptComponent sys transformAt) at M.unturned (Vec3.Vec3 0.6 0.6 0.6) in
+  let _ = M.insertFloats sys thrown (M.keptComponent sys ballAt) (flying (M.scaled 30.0 forward) #[0.3, 0.6, 15.0]) in
+  let _ = M.setMesh sys thrown (M.Mesh.Mesh (M.readInt32 (keptPtr sys ballMeshAt))) in
+  M.setColor sys thrown (M.rgb 1.0 0.77 0.24)
+
+-- A `world.Ball`: how it is moving, then the rest.
+flying : Vec3 -> List Float -> List Float
+flying (Vec3.Vec3 vx vy vz) rest = vx :: vy :: vz :: rest
+
+-- Balls fall and bounce off the blocks, an axis at a time: if the leading edge would end up
+-- in a solid block, that axis bounces instead.
+@export
+world_bounce : (s : Int) -> (user : Int) -> () ! Process
+world_bounce s user =
+  let sys = M.system s user in
+  let dt = M.deltaSeconds sys in
+  M.forEach2 sys (\entity thrown place ->
+    let left = M.readFloat32 thrown 5 - dt in
+    if not (left > 0.0) then M.despawn sys entity
+    else
+      let size = M.readFloat32 thrown 3 in
+      let keep = M.readFloat32 thrown 4 in
+      let fallen = M.plus (Vec3.Vec3 (M.readFloat32 thrown 0) (M.readFloat32 thrown 1) (M.readFloat32 thrown 2)) (Vec3.Vec3 0.0 (neg (20.0 * dt)) 0.0) in
+      case L.foldl (\so axis -> step sys dt size keep so axis) (M.translation place, fallen) #[0, 1, 2] of
+        (there, Vec3.Vec3 ax ay az) ->
+          let _ = M.writeFloat32 thrown 0 ax in
+          let _ = M.writeFloat32 thrown 1 ay in
+          let _ = M.writeFloat32 thrown 2 az in
+          let _ = M.writeFloat32 thrown 5 left in
+          M.setTranslation place there)
+
+-- One axis of a ball's move: where it gets to, and how it is moving after.
+step : M.System -> Float -> Float -> Float -> (Vec3, Vec3) -> Int -> (Vec3, Vec3) ! Process
+step sys dt size keep (position, velocity) axis =
+  let moving = component axis velocity * dt in
+  let probe = setComponent axis (component axis position + moving + size * sign moving) position in
+  if M.voxelSolid sys (cell probe) then (position, bounced axis keep velocity)
+  else (setComponent axis (component axis position + moving) position, velocity)
+
+-- What happens to a ball's speed along an axis when it meets a block that way: back, and less
+-- of it; meeting the ground, it also rolls less and comes to rest.
+bounced : Int -> Float -> Vec3 -> Vec3
+bounced axis keep v =
+  if axis == 1 then
+    (case v of
+       Vec3.Vec3 x y z ->
+         let up = neg y * keep in
+         Vec3.Vec3 (x * 0.9) (if F.abs up < 1.0 then 0.0 else up) (z * 0.9))
+  else setComponent axis (neg (component axis v) * keep) v
+
+@export
+world_title : (s : Int) -> (user : Int) -> () ! Process
+world_title s user =
+  let sys = M.system s user in
+  let counted = keptPtr sys countedAt in
+  let since = keptPtr sys sinceAt in
+  let frames = M.readInt32 counted + 1 in
+  let elapsed = M.readFloat32 since 0 + M.deltaSeconds sys in
+  if elapsed < 0.5 then
+    (let _ = M.writeInt32 counted frames in
+     M.writeFloat32 since 0 elapsed)
+  else
+    let now = M.readInt32 (keptPtr sys chosenAt) in
+    let name = L.foldl (\found (choice : (Key, String)) -> case choice of (key, n) -> if isBlock sys n now then n else found) "?" choices in
+    let fps = F.round (toFloat frames / elapsed) in
+    let _ = M.setWindowTitle sys "mira: ${fps} fps; placing ${name} (1-4); click: break and place, F: a ball" in
+    let _ = M.writeInt32 counted 0 in
+    M.writeFloat32 since 0 0.0
+
+-- Whether the block of that name is this kind.
+isBlock : M.System -> String -> Int -> Bool ! Process
+isBlock sys name kind =
+  case M.voxelBlock sys name of
+    Just b -> M.blockId b == kind
+    Nothing -> False
+
+-- Looking in a direction: the yaw and pitch that face it.
+towards : Vec3 -> (Float, Float)
+towards direction =
+  case M.unit direction of
+    Vec3.Vec3 x y z -> (F.atan2 (neg x) (neg z), F.atan2 y (F.sqrt (1.0 - y * y)))
+
+-- The rotation of a flyer: turned about the vertical, then tipped up or down.
+turned : Float -> Float -> Quat
+turned yaw pitch = M.times (M.around (Vec3.Vec3 0.0 1.0 0.0) yaw) (M.around (Vec3.Vec3 1.0 0.0 0.0) pitch)
+
+component : Int -> Vec3 -> Float
+component 0 (Vec3.Vec3 x y z) = x
+component 1 (Vec3.Vec3 x y z) = y
+component _ (Vec3.Vec3 x y z) = z
+
+setComponent : Int -> Float -> Vec3 -> Vec3
+setComponent 0 value (Vec3.Vec3 x y z) = Vec3.Vec3 value y z
+setComponent 1 value (Vec3.Vec3 x y z) = Vec3.Vec3 x value z
+setComponent _ value (Vec3.Vec3 x y z) = Vec3.Vec3 x y value
+
+cell : Vec3 -> Cell
+cell (Vec3.Vec3 x y z) = Cell.Cell (floor x) (floor y) (floor z)
+
+beside : Cell -> Cell -> Cell
+beside (Cell.Cell ax ay az) (Cell.Cell bx by bz) = Cell.Cell (ax + bx) (ay + by) (az + bz)
+
+sign : Float -> Float
+sign x = if x > 0.0 then 1.0 else if x < 0.0 then neg 1.0 else 0.0
+
+within : Float -> Float -> Float -> Float
+within low high x = if x < low then low else if x > high then high else x
+
+neg : Float -> Float
+neg x = 0.0 - x

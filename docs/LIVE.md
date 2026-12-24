@@ -51,7 +51,7 @@ fn show_failures(live: Res<Live>) {
 What a caught failure can't promise: the system stopped half way, so what it was changing may
 be half changed, and its commands for that frame are lost.
 
-Plugins are part of this. An exception in a Haskell system, a panic in a Rust plugin's system,
+Plugins are part of this. An Idyll system that fails, a panic in a Rust plugin's system,
 or a C system calling `system_fail`, pauses the game the same way, and saving the fixed plugin
 resumes it; see [PLUGINS.md](PLUGINS.md#failures).
 
@@ -180,8 +180,7 @@ level were let go from the log, which keeps the last 2000, before they could be 
 script stops building or loading (`script_problem`, with what the compiler said) or does
 again (`script_fixed`); and whenever a rename in a script asked for with `script_rename`
 finishes (`script_renamed`, or `script_rename_refused` with why, both with `script`, `id` and
-`to`; the game keeps the last 32, and a client that fell further behind is told how many it
-missed, `script_renames_skipped`). Requests on the same connection are still answered, in among the
+`to`; with how many a watcher fell too far behind to be told of, `script_renames_skipped`). Requests on the same connection are still answered, in among the
 news. `{"cmd": "watch", "on": false}` stops it.
 `mira-debug events` prints them as they come:
 

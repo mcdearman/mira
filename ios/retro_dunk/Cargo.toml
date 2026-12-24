@@ -1,5 +1,5 @@
-# RetroDunk as an iPhone app: the engine, with the game linked into the program, a Meadow
-# script built ahead of time into a static library (scripts/meadow-for.sh) that iOS lets an
+# RetroDunk as an iPhone app: the engine, with the game linked into the program, an Idyll
+# script built ahead of time into a static library (scripts/idyll-for.sh) that iOS lets an
 # app carry, where it lets no library be opened. Packaged by ios/package.sh.
 [package]
 name = "retro_dunk_ios"

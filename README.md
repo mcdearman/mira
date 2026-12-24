@@ -19,21 +19,90 @@ cargo run -- chase scoreboard     # the app, on a game made of plugins
 
 The game is in one panel; around it are its entities as a tree, an inspector that edits the
 chosen one, its signals, and a conversation with an agent. See [docs/EDITOR.md](docs/EDITOR.md).
-Everything else here is an example. Most are games written as scripts in Meadow, mira's
-scripting language, played with the player, which builds them. It needs MeadowBoot, from
-Meadow's [release](https://github.com/meadow-lang/meadow/releases/tag/meadowboot-v0.1.0-pre.9)
-for Windows, Linux and macOS, and clang (see [docs/PLUGINS.md](docs/PLUGINS.md)):
+## Mira Live: play while an agent works
+
+`mira-live` is a simpler window for playing a game while you prompt an agent: the game fills
+it, a strip pauses, steps and goes back two seconds, a line at the bottom asks the agent
+(Claude Code, run on your machine with the game's tools), and the agent opens **live panes**
+beside the game (values, a plot over time, a table, a note, a map that follows you) that the
+game itself keeps up to date as you play. See [docs/LIVE_DESKTOP.md](docs/LIVE_DESKTOP.md).
+`mira-live --rehearsal` is a room with two actors, each played by an agent, to direct with
+notes as on a set and record in takes: see [docs/FILM.md](docs/FILM.md).
+
+### Installing
+
+You need [Claude Code](https://github.com/anthropics/claude-code) installed and signed in
+once (run `claude` in a terminal) for the line at the bottom; Mira Live finds it at
+`~/.local/bin/claude`, else `claude` on your path, else where `MIRA_AGENT` says. Without it
+the game, the strip and the panes still work, and any other agent can connect (the plug
+button shows how).
+
+**Download a release.** Each [release](../../releases/latest) has Mira built for every
+platform, made once the full suite has passed on that commit (see [Releasing](#releasing)).
+`<version>` below is the release's, such as `v0.1.0`.
+
+- **Mac (Apple silicon):** `mira-live-<version>-macos-apple-silicon.zip` is Mira Live as an
+  app. It isn't notarized, so the first time take it out of quarantine, in Terminal:
+
+  ```sh
+  cd ~/Downloads
+  unzip mira-live-*-macos-apple-silicon.zip      # Safari may have unzipped it already
+  xattr -dr com.apple.quarantine "Mira Live.app"
+  mv "Mira Live.app" /Applications/ && open -a "Mira Live"
+  ```
+
+- **Windows:** `mira-<version>-windows-x86_64.zip`: unzip it and run `bin\mira-live.exe`.
+  Windows may warn about an unknown publisher: More info, then Run anyway.
+- **Linux:** `mira-<version>-linux-x86_64.tar.gz` (or `-linux-aarch64` for ARM): unpack it
+  and run `bin/mira-live`. It runs on Ubuntu 22.04, Debian 12 and anything newer, and
+  needs Vulkan drivers (Mesa's `mesa-vulkan-drivers` on Debian and Ubuntu) and ALSA.
+
+The `mira-<version>-<platform>` packages (there is one for the Mac too) hold every program:
+`mira` (the engine app), `mira-live`, `mira-play`, `mira-mcp`, `mira-debug`,
+`mira-plugin-check` and the plugin host `mira-host`, with the rehearsal's actors and what
+writing a plugin needs. `SHA256SUMS` lists each file's checksum. Builds of every pull request
+and of master between releases are kept on the
+[Mira Live desktop](../../actions/workflows/mira-live-desktop.yml) workflow's runs, as
+Artifacts (signed in to GitHub).
+
+**Or build it** with [Rust](https://rustup.rs) (stable). On Linux, first
+`sudo apt-get install libasound2-dev libudev-dev` (or your system's ALSA and udev headers);
+on Windows, the Visual Studio C++ build tools that rustup asks for; on a Mac, Xcode's
+command line tools (`xcode-select --install`). Then:
+
+```sh
+git clone https://github.com/mcdearman/mira && cd mira
+cargo install --locked --path crates/mira_app --bin mira-live
+mira-live                         # the starter scene: WASD to walk, the mouse to look
+mira-live examples/retro_dunk     # a game written as scripts (needs Idyll, below)
+```
+
+`cargo install` puts `mira-live` in `~/.cargo/bin`; to try it without installing, use
+`cargo run --release -p mira_app --bin mira-live` from the clone. Ask "show me where I am"
+to see the agent open panes, then walk about.
+
+**Reaching it from elsewhere.** Mira Live serves the game's tools on this machine only. A
+phone, or an agent in the cloud, will reach it through `mira-relay` running on your
+desktop, which comes with the phone work ([docs/LIVE_PHONE.md](docs/LIVE_PHONE.md) once
+that lands); panes pass through it as they are.
+
+## Examples
+
+Everything else here is an example. Most are games written as scripts in
+[Idyll](https://github.com/meadow-lang/idyll), mira's scripting language, played with the
+player, which builds them. It needs Idyll; the Meadow runtimes that Idyll's programs are
+built and run on (Glade and Silo: Meadow is here only as that runtime, not as a language a
+game is written in); and clang, which Silo links with. Idyll's README installs Idyll and
+Meadow together with meadowup, and `scripts/install-idyll.sh` fetches the nightly of each
+(see [docs/PLUGINS.md](docs/PLUGINS.md)):
 
 ```
 cargo run --release --bin mira-play -- examples/voxel_world
 ```
 
-Each game is also written in Haskell, under `examples/haskell`, played the same way with GHC
-(`mira-play -- examples/haskell/voxel_world`).
-
 In the voxel world, click to capture the mouse, then: WASD / Space / Shift to fly (Ctrl to go fast), left click to
 break a block, right click to place one (1-4 picks which), F to throw a ball, Esc to release
-the mouse and again to quit. The whole game is [`examples/voxel_world/World.mw`](examples/voxel_world/World.mw).
+the mouse and again to quit. The whole game is [`examples/voxel_world/World.idl`](examples/voxel_world/World.idl).
 
 ```
 cargo run --release --bin mira-play -- examples/retro_dunk
@@ -44,7 +113,7 @@ Bowl: you play your possessions and theirs are played out for you; first to 21, 
 record kept. WASD to move, hold Space and let go at the top of the meter to shoot, E to
 pass; or hold the left mouse button, aim at the rim or a teammate, and let go. Everything in
 it, the court, the players and the sounds, is made in its script,
-[`examples/retro_dunk/Dunk.mw`](examples/retro_dunk/Dunk.mw).
+[`examples/retro_dunk/Dunk.idl`](examples/retro_dunk/Dunk.idl).
 
 ```
 cargo run --release --bin mira-play -- examples/nine_greens
@@ -59,7 +128,7 @@ with A and D and hold Space.
 Dragged anywhere else, or with the right button, the view turns and tilts. The aim sways
 while it is held, more the harder the putt, so let go when it is on line.
 The lowest total wins, and the best round played alone on each course is kept. The holes, letters and sounds
-are all made in [`examples/nine_greens/Greens.mw`](examples/nine_greens/Greens.mw).
+are all made in [`examples/nine_greens/Greens.idl`](examples/nine_greens/Greens.idl).
 
 ## Demos
 
@@ -76,8 +145,8 @@ in `examples/tail_lights/art.rs`, and every sound, the tune with them, is made t
 nothing. A small game made from the engine's parts: keys bound by name, sounds heard from
 where they are, and a folder of the game's own for what it keeps.
 
-The same game is a Meadow script too, every picture and sound in it made in the script:
-[`examples/tail_lights_script/TailLights.mw`](examples/tail_lights_script/TailLights.mw),
+The same game is an Idyll script too, every picture and sound in it made in the script:
+[`examples/tail_lights_script/TailLights.idl`](examples/tail_lights_script/TailLights.idl),
 played with `cargo run --bin mira-play -- examples/tail_lights_script`. It keeps its best in
 the same place as the Rust one, and the signal `tail.watch` has it play itself.
 
@@ -133,10 +202,10 @@ plugins/swirl/build.sh && cargo build -p wave && plugins/pulse/build.sh
 cargo run --example plugins
 ```
 
-Then edit `plugins/swirl/Swirl.hs` (Haskell), `plugins/wave/src/lib.rs`
+Then edit `plugins/swirl/Swirl.idl` (Idyll), `plugins/wave/src/lib.rs`
 (Rust) or `plugins/pulse/pulse.c` (C) and rebuild it. Each plugin is optional.
 
-A plugin can be the whole game. `plugins/chase` is a small one in Haskell (WASD to steer,
+A plugin can be the whole game. `plugins/chase` is a small one in Idyll (WASD to steer,
 collect the spheres, push the crates), with its own camera, lighting and physics. A separate
 Rust plugin shows the score from an event the game sends. The host only opens a window:
 
@@ -216,3 +285,16 @@ paused (`MIRA_PAUSED=1`), steps it to a set frame, and compares the picture, mad
 the one in `tests/frames`; a frame that differs leaves `<name>.new.png` and `<name>.diff.png`
 there. After a change that was meant to change the picture, store new frames with
 `MIRA_UPDATE_FRAMES=1`. The comparison is `mira::render::frame_diff`, for a game's own tests.
+
+## Releasing
+
+A release is cut by raising `version` in the top `Cargo.toml` and merging that to master.
+[release.yml](.github/workflows/release.yml) sees a version with no `v<version>` tag, runs
+the full suite (`ci.yml`) on that commit, and once it has passed builds Mira for macOS on
+Apple silicon, Windows (x86_64) and Linux (x86_64 and aarch64), then makes the GitHub
+release, tag and all, with the packages and their `SHA256SUMS` attached. A failure anywhere
+publishes nothing; the next push to master tries again. When GitHub has no Mac runner free
+and cancels a job, [release-retry.yml](.github/workflows/release-retry.yml) starts it again,
+up to three times. Pushing a `v*` tag by hand releases
+that commit the same way, and Run workflow on the Release workflow builds the packages
+without publishing them.

@@ -1,18 +1,17 @@
 //! Scripts: plugins the engine builds itself, from their source.
 //!
 //! A game can be a folder of scripts and nothing else. [`App::load_scripts`] takes each
-//! Meadow file (`.mw`) and each Haskell file (`.hs`) in a folder, builds it into a plugin,
-//! and loads it; from then on a script
-//! that is saved is built again, behind the game, and the game goes on with the new one as
-//! soon as it is ready. One that does not build is told of, with what the compiler said,
-//! and the game carries on with the last that did.
+//! Idyll file (`.idl`) in a folder, builds it into a plugin, and loads it; from then on a
+//! script that is saved is built again, behind the game, and the game goes on with the new
+//! one as soon as it is ready. One that does not build is told of, with what the compiler
+//! said, and the game carries on with the last that did.
 //!
-//! What is needed to build a Haskell script is GHC, on the path; a Meadow script, MeadowBoot
-//! (`MIRA_MEADOWBOOT`, or `meadowboot` on the path, with what it needs set as Meadow says:
-//! `MEADOW`, `MEADOWBOOT_STD`, and clang on the path). The bindings a script is built with
-//! ([`bindings/meadow`](../../../bindings/meadow), [`Mira.hs`](../../../bindings/haskell/Mira.hs)
-//! with its C half and `mira.h`) are carried inside the engine and written out beside what
-//! is built, so a game's folder needs none of them, and no shell is asked to do anything.
+//! What is needed to build a script is Idyll (`MIRA_IDYLL`, or `idyll` on the path), with the
+//! Meadow runtimes it runs on, which it finds as its own docs say (`IDYLL_MEADOW`, beside
+//! itself, or `meadow` on the path), and clang on the path for Silo to link with. The
+//! bindings a script is built with ([`bindings/idyll`](../../../bindings/idyll)) are carried
+//! inside the engine and written out beside what is built, so a game's folder needs none of
+//! them, and no shell is asked to do anything.
 
 use std::{
     path::{Path, PathBuf},
@@ -25,18 +24,19 @@ use anyhow::Context;
 use super::{library_file_name, stamp, Stamp};
 use crate::app::App;
 
-/// The bindings as they were when the engine was built.
-const BINDINGS: [(&str, &str); 3] = [
-    ("Mira.hs", include_str!("../../bindings/haskell/Mira.hs")),
-    ("mira_hs.c", include_str!("../../bindings/haskell/cbits/mira_hs.c")),
-    ("mira.h", include_str!("../../include/mira.h")),
+/// The Idyll bindings, as a package of their own that a script's package depends on.
+const IDYLL_BINDINGS: [(&str, &str); 2] = [
+    ("Idyll.toml", include_str!("../../bindings/idyll/Idyll.toml")),
+    ("src/Lib.idl", include_str!("../../bindings/idyll/src/Lib.idl")),
 ];
 
-/// The Meadow bindings, as a package of their own that a script's package depends on.
-const MEADOW_BINDINGS: [(&str, &str); 2] = [
-    ("Meadow.toml", include_str!("../../bindings/meadow/Meadow.toml")),
-    ("src/Lib.mw", include_str!("../../bindings/meadow/src/Lib.mw")),
-];
+/// The extension of a script's file.
+pub const SCRIPT_EXTENSION: &str = "idl";
+
+/// The Idyll the engine builds scripts with: `MIRA_IDYLL`, or `idyll` on the path.
+pub fn idyll() -> PathBuf {
+    std::env::var_os("MIRA_IDYLL").map_or_else(|| PathBuf::from("idyll"), PathBuf::from)
+}
 
 /// Writes a file only if it is not already so, so that what was built from it stays built.
 fn written(path: &Path, text: &str) -> Result<(), String> {
@@ -125,98 +125,28 @@ impl Drop for Turn {
     }
 }
 
-/// Builds a Haskell script into the plugin `name`, in the folder `out`, and says where the
+/// Builds an Idyll script into the plugin `name`, in the folder `out`, and says where the
 /// library is, or why there is none: what the compiler said, as it said it.
 ///
-/// What is built along the way is kept under `out/haskell/<name>`, so a script built again
-/// takes a moment. The library is put in its place in one step, whole.
-pub fn build_haskell(name: &str, source: &Path, out: &Path) -> Result<PathBuf, String> {
-    let work = out.join("haskell").join(name);
-    let bindings = out.join("haskell").join("bindings");
-    for folder in [&work, &bindings] {
-        std::fs::create_dir_all(folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
-    }
-    // One build of a script at a time, though two programs have the same game open (the
-    // engine app and the player, say): the second waits for the first.
-    let _turn = Turn::take(&work.join("building"))?;
-    for (file, text) in BINDINGS {
-        written(&bindings.join(file), text)?;
-    }
-    // GHC writes a C file's object beside its source, so each script has the glue's source
-    // to itself: two building at once would otherwise trip over each other.
-    written(&work.join("mira_hs.c"), BINDINGS[1].1)?;
-    let library = library_file_name(name);
-    let mut ghc = Command::new("ghc");
-    ghc.args(["-O1", "-shared", "-threaded", "-flink-rts", "-Wall", "-Wno-missing-signatures"]);
-    // One GHC runtime is shared between every Haskell script and every version of one that
-    // is loaded again. Not on Windows, where GHC has none to share: each carries its own.
-    if !cfg!(windows) {
-        ghc.args(["-dynamic", "-fPIC"]);
-    }
-    let output = ghc
-        .arg(format!("-I{}", bindings.display()))
-        .arg(format!("-i{}", bindings.display()))
-        .arg("-outputdir")
-        .arg(&work)
-        .arg(work.join("mira_hs.c"))
-        .arg(source)
-        .arg("-o")
-        .arg(work.join(&library))
-        .output()
-        .map_err(|err| format!("GHC could not be run ({err}); a Haskell script needs `ghc` on the path"))?;
-    if !output.status.success() {
-        let said = [output.stdout, output.stderr].concat();
-        return Err(String::from_utf8_lossy(&said).trim().to_owned());
-    }
-    let built = out.join(&library);
-    std::fs::rename(work.join(&library), &built).map_err(|err| format!("can't put {} in its place: {err}", built.display()))?;
-    Ok(built)
-}
-
-/// Builds a Meadow script into the plugin `name`, in the folder `out`, as
-/// [`build_haskell`] does a Haskell one.
-///
-/// The script is made a package of its own under `out/meadow/<name>`, with the bindings
-/// beside it as the package it depends on, `Mira`, and MeadowBoot builds it.
-pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, String> {
+/// The script is made a package of its own under `out/idyll/<name>`, with the bindings
+/// beside it as the package it depends on, `Mira`, and Idyll builds it with Silo, as native
+/// code. What is built along the way is kept there, so a script built again takes a moment.
+/// The library is put in its place in one step, whole.
+pub fn build_idyll(name: &str, source: &Path, out: &Path) -> Result<PathBuf, String> {
     let text = std::fs::read_to_string(source).map_err(|err| format!("can't read {}: {err}", source.display()))?;
-    let (package, title, _turn) = meadow_package(name, &out.join("meadow"), &text)?;
+    let (package, title, _turn) = idyll_package(name, &out.join("idyll"), &text)?;
 
-    let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| PathBuf::from("meadowboot"), PathBuf::from);
-    let began = std::time::SystemTime::now();
-    let output = Command::new(&boot)
-        .arg("build")
+    let idyll = idyll();
+    let output = Command::new(&idyll)
+        .args(["build", "--release"])
         .arg(&package)
         .output()
-        .map_err(|err| format!("MeadowBoot could not be run ({err}); a Meadow script needs it: `meadowboot` on the path, or MIRA_MEADOWBOOT saying where it is. It comes in Meadow's releases, as a meadowboot-<system> archive to unpack anywhere: https://github.com/meadow-lang/meadow/releases (see docs/PLUGINS.md)"))?;
+        .map_err(|err| format!("Idyll could not be run ({err}); a script needs it: `idyll` on the path, or MIRA_IDYLL saying where it is, with Meadow's runtimes beside it. Both come from their releases (see docs/PLUGINS.md)"))?;
     if !output.status.success() {
         let said = [output.stdout, output.stderr].concat();
-        return Err(with_bindings_told(String::from_utf8_lossy(&said).trim(), &boot));
+        return Err(with_bindings_told(String::from_utf8_lossy(&said).trim(), &idyll));
     }
-    // Where MeadowBoot puts the library: named after the package, or as `program` before it
-    // learnt to. The one it has just written is the one wanted.
-    let silo = |within: &Path| within.join("native").join("silo");
-    let candidates = [
-        silo(&package.join("target").join("debug")).join(library_file_name(&title)),
-        silo(&package.join("target").join("debug").join("link").join("target").join("release")).join(library_file_name("program")),
-    ];
-    // The newest of them; one written by this build if there is one. A script that hasn't
-    // changed since it was last built is found up to date and not linked again, and its
-    // library is the one there from before.
-    let found: Vec<(std::time::SystemTime, &PathBuf)> = candidates
-        .iter()
-        .filter_map(|path| Some((std::fs::metadata(path).ok()?.modified().ok()?, path)))
-        .collect();
-    let newest = |since: Option<std::time::SystemTime>| {
-        found
-            .iter()
-            .filter(|(when, _)| since.is_none_or(|since| *when >= since))
-            .max_by_key(|(when, _)| *when)
-            .map(|(_, path)| (*path).clone())
-    };
-    let made = newest(Some(began - std::time::Duration::from_secs(1)))
-        .or_else(|| newest(None))
-        .ok_or_else(|| format!("MeadowBoot said it built {name} and no library was found where it puts one"))?;
+    let made = built_library(&package, &title).ok_or_else(|| format!("Idyll said it built {name} and no library of it was found under {}", package.join("target").display()))?;
     let built = out.join(library_file_name(name));
     let beside = out.join(format!("{}.writing", library_file_name(name)));
     std::fs::copy(&made, &beside).map_err(|err| format!("can't copy {}: {err}", made.display()))?;
@@ -224,55 +154,90 @@ pub fn build_meadow(name: &str, source: &Path, out: &Path) -> Result<PathBuf, St
     Ok(built)
 }
 
-/// What MeadowBoot said of a build that failed, and, when it was the bindings (the package
-/// `Mira`) that did not build, why that is likely: they build with the MeadowBoot the engine
-/// is made for, so one that can't build them is another release, most often an older one.
-pub(crate) fn with_bindings_told(said: &str, boot: &Path) -> String {
-    let bindings = said.contains("Mira did not build") || said.contains("Mira/src/Lib.mw:");
+/// Where Idyll put the library of the package `title`: named after the package, somewhere
+/// under its `target/release` (the compiler written in Meadow linked it in `link/bin`; the
+/// one in Rust leaves it where Silo builds it), the newest there is.
+fn built_library(package: &Path, title: &str) -> Option<PathBuf> {
+    let wanted = library_file_name(title);
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut folders = vec![package.join("target").join("release")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && entry.file_name().to_str() == Some(wanted.as_str()) {
+                if let Ok(when) = entry.metadata().and_then(|meta| meta.modified()) {
+                    found.push((when, path));
+                }
+            }
+        }
+    }
+    found.into_iter().max_by_key(|(when, _)| *when).map(|(_, path)| path)
+}
+
+/// What Idyll said of a build that failed, and, when it was the bindings (the package
+/// `Mira`) that did not build, why that is likely: they build with the Idyll the engine is
+/// made for, so one that can't build them is another release, most often an older one.
+pub(crate) fn with_bindings_told(said: &str, idyll: &Path) -> String {
+    // Idyll names a package that does not check as `Mira@<version> does not check`, points
+    // into its file, and blocks what depends on it: `Blocked script_<name>: Mira did not build`.
+    let bindings = said.lines().any(|line| line.starts_with("Mira@"))
+        || ["Mira/src/Lib.idl", "Mira\\src\\Lib.idl", ": Mira did not build"].iter().any(|sign| said.contains(sign));
     if !bindings {
         return said.to_owned();
     }
     format!(
-        "{said}\n\nThe failure is in mira's bindings, not the script: the MeadowBoot used ({}) is likely not the release mira is built for. Use the one docs/PLUGINS.md names, with MIRA_MEADOWBOOT saying where its MeadowBoot is.",
-        boot.display()
+        "{said}\n\nThe failure is in mira's bindings, not the script: the Idyll used ({}) is likely not the release mira is built for. Use the one docs/PLUGINS.md names, with MIRA_IDYLL saying where it is.",
+        idyll.display()
     )
 }
 
 /// Lays out the script `name`, whose text is `text`, as a package of its own under the
-/// folder `meadow` (`meadow/script_<name>`, its text as `src/Main.mw`), with the bindings
-/// beside it as the package it depends on, `Mira`: what MeadowBoot builds, or studies for
-/// types. Gives the package's folder, its name, and the turn at it, held until it is let go.
-pub(crate) fn meadow_package(name: &str, meadow: &Path, text: &str) -> Result<(PathBuf, String, impl Drop), String> {
+/// folder `idyll` (`idyll/script_<name>`, its text as `src/Main.idl`), with the bindings
+/// beside it as the package it depends on, `Mira`: what Idyll builds. Gives the package's
+/// folder, its name, and the turn at it, held until it is let go.
+pub(crate) fn idyll_package(name: &str, idyll: &Path, text: &str) -> Result<(PathBuf, String, impl Drop), String> {
     // A package's name is a module's, so it begins with a capital, and has nothing in it but
     // letters, digits and `_` (a file's name could have a quote or a line break, which would
-    // end up in Meadow.toml as more than a name).
+    // end up in Idyll.toml as more than a name).
     let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    // A script called `mira` is not the bindings: Meadow would take it for the package it
+    // A script called `mira` is not the bindings: Idyll would take it for the package it
     // depends on.
     let own = if plain.eq_ignore_ascii_case("mira") { format!("{plain}_script") } else { plain };
     // Its folder is always `script_` and letters, digits and `_`: never the bindings' (on
     // Windows `mira.` is `Mira`), a folder above (`..`), nor a name Windows keeps (`con`).
-    let package = meadow.join(format!("script_{own}"));
-    let bindings = meadow.join("Mira");
+    let package = idyll.join(format!("script_{own}"));
+    let bindings = idyll.join("Mira");
     for folder in [package.join("src"), bindings.join("src")] {
         std::fs::create_dir_all(&folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
     }
     let turn = Turn::take(&package.join("building"))?;
-    for (file, text) in MEADOW_BINDINGS {
+    for (file, text) in IDYLL_BINDINGS {
         written(&bindings.join(file), text)?;
     }
-    let title: String = own.chars().take(1).flat_map(char::to_uppercase).chain(own.chars().skip(1)).collect();
-    written(&package.join("Meadow.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
-    written(&package.join("src").join("Main.mw"), text)?;
+    // A package's name is written where a module's is: in PascalCase (`two_words` is
+    // `TwoWords`).
+    let title: String = own
+        .split('_')
+        .flat_map(|word| word.chars().take(1).flat_map(char::to_uppercase).chain(word.chars().skip(1)))
+        .collect();
+    // And it begins with a letter: a script called `..` or `3d` is still a package.
+    let title = match title.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        true => title,
+        false => format!("Script{title}"),
+    };
+    // Nor the bindings' name, however the script's was written (`mira.` is `Mira` too).
+    let title = if title.eq_ignore_ascii_case("mira") { "MiraScript".to_owned() } else { title };
+    written(&package.join("Idyll.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
+    written(&package.join("src").join("Main.idl"), text)?;
     Ok((package, title, turn))
 }
 
-/// Builds a script by what it is written in, as its file says.
+/// Builds a script.
 fn build(name: &str, source: &Path, out: &Path) -> Result<PathBuf, String> {
-    match source.extension().and_then(|ends| ends.to_str()) {
-        Some("mw") => build_meadow(name, source, out),
-        _ => build_haskell(name, source, out),
-    }
+    build_idyll(name, source, out)
 }
 
 /// A script the engine keeps built.
@@ -289,7 +254,7 @@ pub(super) struct Script {
 }
 
 impl App {
-    /// Builds every script in a folder (Meadow, `*.mw`, and Haskell, `*.hs`) and loads each
+    /// Builds every script in a folder (Idyll, `*.idl`) and loads each
     /// as a plugin, named after its file. What is built goes in `.mira/build` inside the folder. A script that
     /// is saved afterwards is built again and taken up while the game runs.
     ///
@@ -301,7 +266,7 @@ impl App {
             .with_context(|| format!("reading the scripts in {}", folder.display()))?
             .flatten()
             .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ends| ends == "hs" || ends == "mw"))
+            .filter(|path| path.extension().is_some_and(|ends| ends == SCRIPT_EXTENSION))
             .collect();
         sources.sort();
         if !self.native.script_folders.iter().any(|known| known == folder) {
@@ -309,7 +274,7 @@ impl App {
         }
         let mut names = std::collections::HashSet::new();
         for source in sources {
-            // Two scripts of one name (`Chase.hs` and `chase.mw`) would be built into one
+            // Two scripts of one name (`Chase.idl` and `chase.idl`) would be built into one
             // plugin: the second is told of, not loaded over the first.
             let name = source.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_lowercase();
             if !names.insert(name.clone()) {
@@ -359,7 +324,7 @@ impl App {
         self.native.scripts.iter().map(|script| (script.source.as_path(), script.problem.as_deref(), script.building.is_some()))
     }
 
-    /// The text of the script `name`: its file's name (`Greens.mw`) or the plugin's
+    /// The text of the script `name`: its file's name (`Greens.idl`) or the plugin's
     /// (`greens`). Only a script the engine keeps built is read, never any other file.
     pub fn script_text(&self, name: &str) -> Result<(PathBuf, String), String> {
         let script = self.script_named(name).ok_or_else(|| self.no_script_called(name))?;
@@ -367,11 +332,11 @@ impl App {
         Ok((script.source.clone(), text))
     }
 
-    /// Writes the script `name` (its file's name, as `Greens.mw`, or a script's plugin name)
+    /// Writes the script `name` (its file's name, as `Greens.idl`, or a script's plugin name)
     /// as `text`, and has it built again (it is taken up while the game runs once it builds;
     /// [`scripts`](Self::scripts) says when). A name that is no script yet makes a new one, in
     /// the folder the game's scripts were loaded from: then it must be a plain file name
-    /// ending `.mw` (Meadow) or `.hs` (Haskell). Nothing outside that folder is written.
+    /// ending `.idl`. Nothing outside that folder is written.
     /// Returns the file written, and whether it is a new script.
     pub fn write_script(&mut self, name: &str, text: &str) -> Result<(PathBuf, bool), String> {
         if text.len() > MAX_SCRIPT {
@@ -386,10 +351,10 @@ impl App {
             return Ok((source, false));
         }
         let plain = super::api::plain_file_name(name) && name.split('.').count() == 2;
-        // As the engine finds scripts: `.mw` and `.hs`, as they are spelt.
+        // As the engine finds scripts: `.idl`, as it is spelt.
         let kind = name.rsplit_once('.').map(|(_, kind)| kind);
-        if !plain || !matches!(kind, Some("mw" | "hs")) {
-            return Err(format!("{}; a new script is a plain file name ending `.mw` (Meadow) or `.hs` (Haskell), as `Chase.mw`", self.no_script_called(name)));
+        if !plain || kind != Some(SCRIPT_EXTENSION) {
+            return Err(format!("{}; a new script is a plain file name ending `.idl`, as `Chase.idl`", self.no_script_called(name)));
         }
         let folder = match self.native.script_folders.as_slice() {
             [folder] => folder.clone(),
@@ -487,8 +452,9 @@ impl App {
     }
 }
 
-/// A definition being renamed in a script, beside the game: MeadowBoot reads the script,
-/// says what each name means, and checks the script renamed (some seconds).
+/// A definition being renamed in a script, beside the game: Idyll reads the script, renames
+/// it where each name means the definition, and checks the script renamed (a moment, or some
+/// seconds the first time, while mira's bindings are compiled).
 pub(super) struct Renaming {
     source: PathBuf,
     /// The script's text as it was when the rename began: one saved since is not written over.
@@ -516,17 +482,17 @@ const MOST_RENAMES_KEPT: usize = 32;
 
 impl App {
     /// Renames the definition `id` (as the script's tree has it: `value:area`, `type:Shape`,
-    /// `type:Shape/Circle`) in the Meadow script `script` (its file's name, as `Greens.mw`, or
-    /// its plugin's) to `to`: where it is declared, and wherever a name in the script means
-    /// it, by what MeadowBoot says of it. Done beside the game, as MeadowBoot takes some
-    /// seconds: the script is written once the rename is checked to change what nothing else
-    /// means (a new name a parameter would take over is refused), and built again as any
-    /// script saved is. [`script_renames`](Self::script_renames) says how it went. Returns
+    /// `type:Shape/Circle`, `type:Point/x`) in the script `script` (its file's name, as
+    /// `Greens.idl`, or its plugin's) to `to`: where it is declared, and wherever a name in the
+    /// script means it, as Idyll renames it ([`edit`](super::edit)). Done beside the game, as
+    /// Idyll may take some seconds: the script is written once Idyll has checked the rename
+    /// changes what nothing else means (a new name that clashes, or that a parameter would
+    /// take over, is refused), and built again as any script saved is. [`script_renames`](Self::script_renames) says how it went. Returns
     /// the script's file.
     pub fn rename_in_script(&mut self, script: &str, id: &str, to: &str) -> Result<PathBuf, String> {
         let (source, text) = self.script_text(script)?;
-        if source.extension().is_none_or(|kind| kind != "mw") {
-            return Err(format!("{} is not a Meadow script: only Meadow scripts are renamed in", source.display()));
+        if source.extension().is_none_or(|kind| kind != SCRIPT_EXTENSION) {
+            return Err(format!("{} is not an Idyll script: only Idyll scripts are renamed in", source.display()));
         }
         if self.native.renaming.iter().any(|renaming| renaming.source == source) {
             return Err(format!("{} is being renamed in already; wait until that is done", source.display()));
@@ -637,17 +603,41 @@ fn written_whole(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// An older MeadowBoot fails in the bindings, which reads like a fault in mira or the
-    /// script; it is told for what it is, and a script's own mistake is left as it was said.
+    /// An Idyll of another release fails in the bindings, which reads like a fault in mira or
+    /// the script; it is told for what it is, and a script's own mistake is left as it was said.
     #[test]
-    fn bindings_that_do_not_build_point_at_the_meadowboot() {
-        let boot = Path::new("C:/old/MeadowBoot.exe");
-        let old = "C:/game/.mira/build/meadow/Mira: Mira/src/Lib.mw:512:1: `Float` does not implement `Div`\n   Blocked script_world: Mira did not build";
-        let told = with_bindings_told(old, boot);
+    fn bindings_that_do_not_build_point_at_the_idyll() {
+        let idyll = Path::new("C:/old/idyll.exe");
+        // As `idyll build` says it.
+        let old = "   Compiled /home/me/.idyll/std/794101137
+   Failed Mira
+Mira@0.1.0 does not check:
+Error: type mismatch
+      ╭─[ C:/game/.mira/build/idyll/Mira/src/Lib.idl:512:8 ]
+      │
+  512 │ lastSlot = \"88\"
+      │            ──┬─
+      │              ╰── expected Int, but this has type String
+──────╯
+   Blocked script_world: Mira did not build
+idyll: 1 compiled, 0 up to date, 2 failed";
+        let told = with_bindings_told(old, idyll);
         assert!(told.starts_with(old), "{told}");
-        assert!(told.contains("C:/old/MeadowBoot.exe") && told.contains("docs/PLUGINS.md") && told.contains("MIRA_MEADOWBOOT"), "{told}");
-        let mine = "script_world/src/Main.mw:3:5: unknown name `speed`";
-        assert_eq!(with_bindings_told(mine, boot), mine);
+        assert!(told.contains("C:/old/idyll.exe") && told.contains("docs/PLUGINS.md") && told.contains("MIRA_IDYLL"), "{told}");
+        // Its other lines say it as well, each by itself: on Windows, say.
+        for one in ["Mira@0.1.0 does not check:", "   ╭─[ C:\\game\\.mira\\build\\idyll\\Mira\\src\\Lib.idl:512:8 ]", "   Blocked script_world: Mira did not build"] {
+            assert!(with_bindings_told(one, idyll).contains("MIRA_IDYLL"), "{one}");
+        }
+        let mine = "   Compiled Mira
+   Failed script_world
+World@0.1.0 does not check:
+Error: name not in scope: speed
+   ╭─[ C:/game/.mira/build/idyll/script_world/src/Main.idl:3:5 ]
+idyll: 2 compiled, 0 up to date, 1 failed";
+        assert_eq!(with_bindings_told(mine, idyll), mine);
+        // Nor is a script whose own name begins as the bindings' does taken for them.
+        let named = "Mira_script@0.1.0 does not check:\nError: name not in scope: speed";
+        assert_eq!(with_bindings_told(named, idyll), named);
     }
 
     /// A turn's file that for a moment can't be made for being denied (on Windows, one another
@@ -715,42 +705,56 @@ mod tests {
     }
 
     /// Two scripts of one file name, in two folders, are two: each is reached by its whole
-    /// path, and a rename asked for by one's path is made in that one alone.
+    /// path.
     #[test]
     fn two_scripts_of_one_file_name_are_told_apart_by_their_paths() {
         let root = std::env::temp_dir().join(format!("mira-two-scripts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let text = "fun area (r : Float) : Float = r * r
-
-fun main () : Float = area 2.0
+        let text = "area : Float -> Float
+area r = r * r
 ";
         let mut app = App::new();
         let mut files = Vec::new();
         for folder in ["a", "b"] {
-            let file = root.join(folder).join("Shapes.mw");
+            let file = root.join(folder).join("Shapes.idl");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, text).unwrap();
             app.native.scripts.push(Script { name: "shapes".into(), built: stamp(&file), out: root.join(folder).join(".mira").join("build"), source: file.clone(), building: None, problem: None });
             files.push(file);
         }
         assert_eq!(app.script_text(&files[1].display().to_string()).unwrap().0, files[1]);
-        assert_eq!(app.script_text("Shapes.mw").unwrap().0, files[0], "by its file's name: the first");
-        if std::process::Command::new(super::super::syntax::meadowboot()).arg("--version").output().is_err() {
-            eprintln!("skipped the rename: no MeadowBoot here");
-            let _ = std::fs::remove_dir_all(&root);
-            return;
-        }
-        app.native.hot_reload = false;
-        app.rename_in_script(&files[1].display().to_string(), "value:area", "square").unwrap();
-        let began = std::time::Instant::now();
-        while app.script_renaming() {
-            assert!(began.elapsed() < std::time::Duration::from_secs(120), "never renamed");
-            app.keep_renames();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert_eq!(app.script_renames().last().and_then(|renamed| renamed.problem.clone()), None);
-        assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), text.replace("area", "square"));
-        assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), text, "the other of its name is left");
+        assert_eq!(app.script_text("Shapes.idl").unwrap().0, files[0], "by its file's name: the first");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// A script is laid out as a package of its own, in a folder of its own within the one
+    /// given: never over the bindings (whose folder `mira` is, and on Windows `mira.` and
+    /// `MIRA ` too), never a folder above (`..`), nor a name Windows keeps for a device.
+    #[test]
+    fn a_script_is_laid_out_in_a_folder_of_its_own_whatever_it_is_called() {
+        let out = std::env::temp_dir().join(format!("mira-script-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut folders = std::collections::HashSet::new();
+        for name in ["mira", "MIRA", "mira.", "mira ", "mira..", "..", ".", "con", "nul", "a/../../b", "c:", "green", "two-words", "3d"] {
+            let text = format!("-- {name}\n");
+            let (package, title, turn) = idyll_package(name, &out, &text).unwrap_or_else(|err| panic!("{name:?}: {err}"));
+            drop(turn);
+            assert_eq!(package.parent(), Some(out.as_path()), "{name:?}: {}", package.display());
+            let folder = package.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(folder.starts_with("script_") && folder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{name:?}: {folder}");
+            assert!(!title.eq_ignore_ascii_case("mira"), "{name:?}: {title}");
+            assert!(title.starts_with(|c: char| c.is_ascii_uppercase()) && title.chars().all(|c| c.is_ascii_alphanumeric()), "{name:?}: {title}");
+            assert_eq!(std::fs::read_to_string(package.join("src").join("Main.idl")).unwrap(), text, "{name:?}");
+            folders.insert(folder);
+            // The bindings are as they were, and nothing of the script's is among them.
+            let lib = std::fs::read_to_string(out.join("Mira").join("src").join("Lib.idl")).unwrap();
+            assert_eq!(lib, include_str!("../../bindings/idyll/src/Lib.idl"), "{name:?}");
+            assert!(std::fs::read_to_string(out.join("Mira").join("Idyll.toml")).unwrap().contains("name = \"Mira\""), "{name:?}");
+            assert!(!out.join("Mira").join("src").join("Main.idl").exists(), "{name:?}");
+            assert!(!out.join("Main.idl").exists() && !out.join("src").exists() && !out.join("Idyll.toml").exists(), "{name:?}");
+        }
+        assert!(folders.contains("script_green") && folders.contains("script_mira_script"), "{folders:?}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
 }

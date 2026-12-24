@@ -28,8 +28,8 @@ mod events;
 mod hooks;
 pub mod scripts;
 pub mod edit;
+pub mod names;
 pub mod syntax;
-pub mod types;
 mod system;
 
 pub use events::PluginEvents;
@@ -73,7 +73,7 @@ const STAGES: [Stage; 7] = [
 type LoadFn = unsafe extern "C" fn(*const MiraApi, *mut MiraApp) -> i32;
 
 /// One plugin loads at a time, in the whole process. A plugin's load may start a language
-/// runtime that every plugin in that language shares (GHC's, for one), and such a runtime
+/// runtime that every plugin in that language shares, and such a runtime
 /// can't be started from two threads at once: the second caller is told it is already
 /// running while the first is still starting it. Apps load their plugins one after another
 /// anyway; this is for several apps in one process, as in the tests.

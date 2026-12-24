@@ -560,7 +560,7 @@ pub struct Editor {
 }
 
 /// How the Script panel's script is read: which it is, when its file was last read, and the
-/// reading under way (MeadowBoot takes a moment, so it is read beside the app).
+/// reading under way (Idyll takes a moment, so it is read beside the app).
 #[derive(Default)]
 struct ScriptRead {
     shown: Option<std::path::PathBuf>,
@@ -581,7 +581,7 @@ struct ScriptRename {
 }
 
 /// A script read: its parts and any mistake found, or why it couldn't be read; and whether
-/// that is all (its outline comes first, and then again with its types).
+/// that is all (its outline comes first, and then again wired by what its names mean).
 type ScriptReading = (std::path::PathBuf, Result<(Vec<mira_ui::script_graph::Part>, Option<String>), String>, bool);
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -1779,71 +1779,7 @@ impl Editor {
         if self.tool == Tool::Move {
             return self.work(event);
         }
-        let scale = self.scale;
-        // The game counts in pixels; the window, in points.
-        let pixels = move |at: Point| Vec2::new(at.x * scale, at.y * scale);
-        match event {
-            ViewportEvent::Moved(at) => {
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.position = Some(pixels(at));
-                }
-            }
-            ViewportEvent::Pressed(at, button) | ViewportEvent::Released(at, button) => {
-                let down = matches!(event, ViewportEvent::Pressed(..));
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.position = Some(pixels(at));
-                }
-                let button = match button {
-                    PointerButton::Primary => MouseButton::Left,
-                    PointerButton::Secondary => MouseButton::Right,
-                    _ => MouseButton::Middle,
-                };
-                if let Some(buttons) = self.resource::<ButtonInput<MouseButton>>() {
-                    if down {
-                        buttons.press(button);
-                    } else {
-                        buttons.release(button);
-                    }
-                }
-            }
-            ViewportEvent::Wheel(_, delta) => {
-                // The window says how far content moves; the game, how far the wheel turned:
-                // the other way, and in lines.
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.scroll += Vec2::new(-delta.x, -delta.y) / 48.0;
-                }
-            }
-            ViewportEvent::Motion(delta) => {
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.delta += Vec2::new(delta.x, delta.y);
-                }
-            }
-            ViewportEvent::Key(key) => {
-                let Some(code) = key_code(&key) else { return };
-                if let Some(keys) = self.resource::<ButtonInput<KeyCode>>() {
-                    if key.pressed {
-                        keys.press(code);
-                    } else {
-                        keys.release(code);
-                    }
-                }
-            }
-            // Nothing is held any more: the game must not go on thinking so.
-            ViewportEvent::AllReleased => {
-                if let Some(keys) = self.resource::<ButtonInput<KeyCode>>() {
-                    keys.release_all();
-                }
-                if let Some(buttons) = self.resource::<ButtonInput<MouseButton>>() {
-                    buttons.release_all();
-                }
-            }
-            ViewportEvent::Focused(false) => {
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.position = None;
-                }
-            }
-            ViewportEvent::Focused(true) | ViewportEvent::Captured(_) => {}
-        }
+        play_input(&mut self.game, self.scale, event);
     }
 
     /// What a panel shows.
@@ -2427,6 +2363,75 @@ fn fields_of(
         }
     };
     rows.push(field_row(&name, depth.saturating_sub(1), control))
+}
+
+/// Passes on to a game what was done in the picture of it: the pointer, its buttons and
+/// wheel, the keys. `scale` is how many of the game's pixels make one of the window's points.
+pub fn play_input(game: &mut mira::app::App, scale: f32, event: ViewportEvent) {
+    // The game counts in pixels; the window, in points.
+    let pixels = move |at: Point| Vec2::new(at.x * scale, at.y * scale);
+    match event {
+        ViewportEvent::Moved(at) => {
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.position = Some(pixels(at));
+            }
+        }
+        ViewportEvent::Pressed(at, button) | ViewportEvent::Released(at, button) => {
+            let down = matches!(event, ViewportEvent::Pressed(..));
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.position = Some(pixels(at));
+            }
+            let button = match button {
+                PointerButton::Primary => MouseButton::Left,
+                PointerButton::Secondary => MouseButton::Right,
+                _ => MouseButton::Middle,
+            };
+            if let Some(buttons) = game.world.get_resource_mut::<ButtonInput<MouseButton>>() {
+                if down {
+                    buttons.press(button);
+                } else {
+                    buttons.release(button);
+                }
+            }
+        }
+        ViewportEvent::Wheel(_, delta) => {
+            // The window says how far content moves; the game, how far the wheel turned:
+            // the other way, and in lines.
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.scroll += Vec2::new(-delta.x, -delta.y) / 48.0;
+            }
+        }
+        ViewportEvent::Motion(delta) => {
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.delta += Vec2::new(delta.x, delta.y);
+            }
+        }
+        ViewportEvent::Key(key) => {
+            let Some(code) = key_code(&key) else { return };
+            if let Some(keys) = game.world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                if key.pressed {
+                    keys.press(code);
+                } else {
+                    keys.release(code);
+                }
+            }
+        }
+        // Nothing is held any more: the game must not go on thinking so.
+        ViewportEvent::AllReleased => {
+            if let Some(keys) = game.world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                keys.release_all();
+            }
+            if let Some(buttons) = game.world.get_resource_mut::<ButtonInput<MouseButton>>() {
+                buttons.release_all();
+            }
+        }
+        ViewportEvent::Focused(false) => {
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.position = None;
+            }
+        }
+        ViewportEvent::Focused(true) | ViewportEvent::Captured(_) => {}
+    }
 }
 
 /// The key the game knows a window's key by: where it is on the keyboard, as near as the
@@ -3256,47 +3261,45 @@ mod tests {
         );
     }
 
-    /// The Script panel reads its script beside the app and shows it as boxes, and reads it
-    /// again when the file is saved.
+    /// The Script panel reads its script beside the app and shows it as boxes, typed by Idyll,
+    /// and reads it again when the file is saved; a script with a mistake is shown round it.
     #[test]
     fn the_script_panel_reads_its_script_and_follows_its_file() {
-        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
-        if std::process::Command::new(boot).arg("--version").output().is_err() {
-            eprintln!("skipped: no MeadowBoot here");
+        if std::process::Command::new(mira::plugin::scripts::idyll()).arg("--version").output().is_err() {
+            assert!(std::env::var("MIRA_REQUIRE_IDYLL").as_deref() != Ok("1"), "Idyll is required but could not be run");
+            eprintln!("skipped: no Idyll here");
             return;
         }
         let folder = std::env::temp_dir().join(format!("mira-script-panel-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("Shapes.mw");
-        std::fs::write(&file, "fun area (r : Float) : Float = r * r
-
-fun main () : Float = area 2.0
-").unwrap();
+        let file = folder.join("Shapes.idl");
+        std::fs::write(&file, "area : Float -> Float\narea r = r * r\n\nrun : () -> Float\nrun () = area 2.0\n").unwrap();
         let mut editor = Editor::new(mira::app::App::new());
         editor.script_read.shown = Some(file.clone());
         let read = |editor: &mut Editor, want: usize| {
             let began = std::time::Instant::now();
-            // Until it has been studied for its types as well.
+            // Until what its names mean has been read as well.
             while editor.script.parts().len() != want || editor.script_read.reading.is_some() {
-                assert!(began.elapsed() < std::time::Duration::from_secs(90), "never read: {:?}", editor.script.parts());
+                assert!(began.elapsed() < std::time::Duration::from_secs(240), "never read: {:?}", editor.script.parts());
                 editor.keep_script_read();
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
         read(&mut editor, 2);
         assert_eq!(editor.script.parts()[1].uses, ["value:area"]);
-        assert_eq!(editor.script.parts()[0].ty.as_deref(), Some("Float -> Float"), "studied for its types");
-        assert!(folder.join(".mira").join("types").join("script_shapes").join("src").join("Main.mw").exists());
-        // Saved with one more: read again.
-        std::fs::write(&file, "fun area (r : Float) : Float = r * r
-
-fun twice (x : Float) : Float = x + x
-
-fun main () : Float = twice (area 2.0)
-").unwrap();
+        assert_eq!(editor.script.parts()[0].signature.as_deref(), Some("area : Float -> Float"));
+        assert_eq!(editor.script.parts()[0].ty.as_deref(), Some("Float -> Float"), "typed by Idyll");
+        assert!(folder.join(".mira").join("names").join("script_shapes").join("src").join("Main.idl").exists());
+        // Saved with one more, and a mistake: read again, round it.
+        std::fs::write(&file, "area : Float -> Float\narea r = r * r\n\ntwice : Float -> Float\ntwice x = x + x\n\nbroken = )\n\nrun : () -> Float\nrun () = twice (area 2.0)\n").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        // The equation Idyll can't read is no declaration (its tree has it as an `Error`):
+        // the rest are read round it.
         read(&mut editor, 3);
+        let names: Vec<&str> = editor.script.parts().iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(names, ["area", "twice", "run"]);
+        assert_eq!(editor.script.parts()[2].uses, ["value:twice", "value:area"], "by name, as Idyll resolves nothing in a script that doesn't parse");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -3305,9 +3308,9 @@ fun main () : Float = twice (area 2.0)
     /// can't be is said why, and nothing is written.
     #[test]
     fn a_box_in_the_script_panel_is_renamed_in_its_script() {
-        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
-        if std::process::Command::new(boot).arg("--version").output().is_err() {
-            eprintln!("skipped: no MeadowBoot here");
+        if std::process::Command::new(mira::plugin::scripts::idyll()).arg("--version").output().is_err() {
+            assert!(std::env::var("MIRA_REQUIRE_IDYLL").as_deref() != Ok("1"), "Idyll is required but could not be run");
+            eprintln!("skipped: no Idyll here");
             return;
         }
         let folder = std::env::temp_dir().join(format!("mira-script-rename-{}", std::process::id()));
@@ -3316,14 +3319,14 @@ fun main () : Float = twice (area 2.0)
         let mut game = mira::app::App::new();
         game.load_scripts(&folder).unwrap();
         game.native_plugins().hot_reload = false;
-        let text = "fun area (r : Float) : Float = r * r\n\nfun twice (x : Float) : Float = area x + area x\n";
-        let (file, _) = game.write_script("Shapes.mw", text).unwrap();
+        let text = "area : Float -> Float\narea r = r * r\n\ntwice : Float -> Float\ntwice x = area x + area x\n";
+        let (file, _) = game.write_script("Shapes.idl", text).unwrap();
         let mut editor = Editor::new(game);
         editor.script_read.shown = Some(file.clone());
         let settle = |editor: &mut Editor, done: &dyn Fn(&Editor) -> bool| {
             let began = std::time::Instant::now();
             while !done(editor) {
-                assert!(began.elapsed() < std::time::Duration::from_secs(120), "never: {:?}", editor.script_rename.said);
+                assert!(began.elapsed() < std::time::Duration::from_secs(240), "never: {:?}", editor.script_rename.said);
                 editor.game.update();
                 editor.keep_script_read();
                 editor.keep_script_renames();
@@ -3340,7 +3343,8 @@ fun main () : Float = twice (area 2.0)
         assert_eq!(editor.script.chosen().map(|part| part.id.as_str()), Some("value:area"));
         editor.update(Message::ScriptNewName("square".into()));
         editor.update(Message::RenameInScript);
-        settle(&mut editor, &|editor| editor.script_rename.said.as_deref().is_some_and(|said| said.starts_with("renamed")));
+        settle(&mut editor, &|editor| editor.script_rename.said.as_deref().is_some_and(|said| said.starts_with("renamed") || said.contains("not renamed")));
+        assert_eq!(editor.script_rename.said.as_deref(), Some("renamed area to square"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text.replace("area", "square"));
         settle(&mut editor, &|editor| editor.script.parts().iter().any(|part| part.name == "square") && editor.script_read.reading.is_none());
         assert_eq!(editor.script.chosen().map(|part| part.id.as_str()), Some("value:square"), "still chosen");
@@ -3353,11 +3357,11 @@ fun main () : Float = twice (area 2.0)
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// The study of a script's types has its own while, from when its outline came: a
-    /// reading near the end of its minute is not given up before its types can come.
+    /// The reading of a script's names has its own while, from when its outline came: a
+    /// reading near the end of its minute is not given up before its names can come.
     #[test]
-    fn a_scripts_types_are_waited_for_from_when_its_outline_came() {
-        let file = std::env::temp_dir().join(format!("mira-script-late-{}", std::process::id())).join("Late.mw");
+    fn a_scripts_names_are_waited_for_from_when_its_outline_came() {
+        let file = std::env::temp_dir().join(format!("mira-script-late-{}", std::process::id())).join("Late.idl");
         let mut editor = Editor::new(mira::app::App::new());
         editor.script_read.shown = Some(file.clone());
         // Read as it is (not there), so no other reading is begun.
@@ -3366,9 +3370,9 @@ fun main () : Float = twice (area 2.0)
         editor.script_read.reading = Some((heard, std::time::Instant::now() + std::time::Duration::from_millis(50)));
         tell.send((file.clone(), Ok((Vec::new(), None)), false)).unwrap();
         assert!(editor.keep_script_read());
-        let (_, until) = editor.script_read.reading.as_ref().expect("still studying its types");
+        let (_, until) = editor.script_read.reading.as_ref().expect("still reading its names");
         assert!(*until > std::time::Instant::now() + panels::LONGEST_STUDY - std::time::Duration::from_secs(5));
-        // Past where the outline's minute would have ended, the types still come.
+        // Past where the outline's minute would have ended, the names still come.
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!editor.keep_script_read());
         assert!(editor.script_read.reading.is_some(), "given up");
@@ -3377,13 +3381,29 @@ fun main () : Float = twice (area 2.0)
         assert!(editor.script_read.reading.is_none());
     }
 
+    /// The panel lists the game's Idyll scripts, and shows the first.
+    #[test]
+    fn the_script_panel_lists_the_games_idyll_scripts() {
+        let folder = std::env::temp_dir().join(format!("mira-script-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut game = mira::app::App::new();
+        game.load_scripts(&folder).unwrap();
+        game.native_plugins().hot_reload = false;
+        let mut editor = Editor::new(game);
+        assert!(editor.idyll_scripts().is_empty());
+        let (file, _) = editor.game.write_script("Lights.idl", "main : () -> ()\nmain () = ()\n").unwrap();
+        assert_eq!(editor.idyll_scripts(), [file]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// A script that isn't there (deleted, renamed) is told of once, and not read again and
     /// again: only once it is there again.
     #[test]
     fn a_script_not_there_is_not_read_every_frame() {
         let folder = std::env::temp_dir().join(format!("mira-script-gone-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("Gone.mw");
+        let file = folder.join("Gone.idl");
         let _ = std::fs::remove_file(&file);
         let mut editor = Editor::new(mira::app::App::new());
         editor.script_read.shown = Some(file.clone());

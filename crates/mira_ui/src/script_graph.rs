@@ -1,16 +1,21 @@
-//! A Meadow script seen as boxes and wires: a box for each definition at the top of the script
-//! (its functions and values, and its types), and a wire from each to every definition it
-//! uses, read from the script's own tree (`mira::plugin::syntax`), so that what is drawn is
-//! what the text says. The first step of the node editor in mira's `docs/ROADMAP.md`.
+//! An Idyll script seen as boxes and wires: a box for each definition at the top of the
+//! script (its functions and values, its types, effects and traits, and its instances), and a
+//! wire from each to every definition it uses, read from the script's own tree
+//! (`mira::plugin::syntax`), so that what is drawn is what the text says. The first step of
+//! the node editor in mira's `docs/ROADMAP.md`.
 //!
 //! - Boxes are laid out by what they use: what is used on the left, what uses it to the right.
 //! - Drag a box to move it; drag the title to move the whole panel.
 //! - Click a box to choose it: its wires light, and its text is shown under the boxes.
 //!
-//! A definition's uses are what MeadowBoot says the names written in it mean, once it has
-//! studied the script for its types ([`parts_typed`], `mira::plugin::types`); before then,
-//! or without a MeadowBoot that can, they are found by name ([`parts_of`]: a lower-case name
-//! is a value's, an upper-case one a type's or one of its constructors').
+//! A definition's uses are what Idyll says the names written in it mean, once it has read the
+//! script for its names and types ([`parts_typed`], `mira::plugin::names`), and its box says
+//! its type as the checker worked it out. Before then, or without an Idyll that can, they are
+//! found by name ([`parts_of`]): a lower-case name is a value's (or an effect's operation, or
+//! a trait's method), an upper-case one a type's or one of its constructors', a name under a
+//! type (`Shape.Circle`) that type's, and an operator the definition of it; a name a
+//! definition binds itself is its own, and another module's (`Ffi.call`) is none of the
+//! script's.
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,8 +24,8 @@ use armature::{
     Rect, Size, Status, TextLayout, TextStyle, Widget,
 };
 use mira::plugin::{
-    syntax::{Node, SyntaxTree},
-    types::TypeMap,
+    names::{plain_type, NameMap},
+    syntax::{line_declares, Node, SyntaxTree},
 };
 
 /// One definition at the top of a script.
@@ -30,16 +35,20 @@ pub struct Part {
     pub id: String,
     /// What it is called.
     pub name: String,
-    /// `value` or `type`.
+    /// `value`, `type`, `effect`, `trait` or `instance`.
     pub kind: String,
     /// The ids of the other definitions it uses, in the order they are first used.
     pub uses: Vec<String>,
-    /// Its first line, as written: what its box says under its name.
+    /// Its first line, as written: what its box says under its name, when it has no
+    /// signature.
     pub first_line: String,
     /// Its text, as written.
     pub text: String,
-    /// Its type, where it is known (`Int -> Float`): what its box says under its name, in
-    /// place of its first line.
+    /// Its signature, as written (`area : Shape -> Float`), where it has one: its box says
+    /// its type in place of its first line.
+    pub signature: Option<String>,
+    /// Its type, as Idyll's checker worked it out (`Shape -> Float`), where it is known: what
+    /// its box says, before its signature.
     pub ty: Option<String>,
 }
 
@@ -48,60 +57,88 @@ const MOST_LINES: usize = 14;
 /// The most definitions drawn: a script with more is drawn up to there.
 pub const MOST_PARTS: usize = 400;
 
+/// The kinds of declaration drawn as boxes.
+const DRAWN: [&str; 5] = ["value", "type", "effect", "trait", "instance"];
+
 /// The definitions at the top of a script, each with the others it uses, from its tree and
 /// its text.
 ///
-/// A name is a use of a definition when it is that definition's name, isn't qualified with a
-/// module (`Ffi.callUnit` is another module's), and isn't bound in the part itself (as a
-/// parameter, by a `let`, a lambda or a pattern): a name a part binds is its own wherever it
-/// is used in the part.
+/// A name is a use of a definition when it is that definition's name (or one of its
+/// constructors', operations' or methods'), isn't another module's (`Ffi.call`), and isn't
+/// bound in the part itself (as a parameter or a pattern of an equation, by a `let`, a
+/// `where`, a lambda, a `case`'s alternative, a handler's clause or a binder of a type): a
+/// name a part binds is its own wherever it is used in the part.
 pub fn parts_of(tree: &SyntaxTree, source: &str) -> Vec<Part> {
     let nodes = declared(tree);
-    // Who is called what: types by their names first, then by their constructors' (a type
-    // named as another's constructor is still itself), and values by theirs.
+    // Who is called what: types (and effects and traits) by their names first, then by their
+    // constructors' (a type named as another's constructor is still itself); values by
+    // theirs first, then effects' operations and traits' methods by theirs.
     let mut values: HashMap<String, String> = HashMap::new();
     let mut types: HashMap<String, String> = HashMap::new();
     for (id, _) in &nodes {
         let (kind, name) = id.split_once(':').unwrap_or(("", id));
-        let table = if kind == "value" { &mut values } else { &mut types };
-        table.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone());
+        match kind {
+            // A type given a name as a value (`Pair = (Int, Int)`) is used where a type is.
+            "value" if plain_name(name).starts_with(char::is_uppercase) => types.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone()),
+            "value" => values.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone()),
+            "type" | "effect" | "trait" => types.entry(plain_name(name).to_owned()).or_insert_with(|| id.clone()),
+            _ => continue,
+        };
+    }
+    // A module's own (`value:Inner.f`) by its name alone too, where that is no other's.
+    for (id, _) in &nodes {
+        if let Some(("value", name)) = id.split_once(':') {
+            if let Some((_, short)) = plain_name(name).rsplit_once('.') {
+                values.entry(short.to_owned()).or_insert_with(|| id.clone());
+            }
+        }
     }
     for (id, found) in &nodes {
-        if id.starts_with("type:") {
-            for constructor in found.iter().flat_map(|node| constructors(node)) {
-                types.entry(constructor).or_insert_with(|| id.clone());
-            }
+        for member in found.iter().flat_map(|node| members(node)) {
+            let table = if member.starts_with(|c: char| c.is_lowercase() || c == '_') { &mut values } else { &mut types };
+            table.entry(member).or_insert_with(|| id.clone());
         }
     }
     nodes
         .iter()
         .map(|(id, found)| {
-            let names: Vec<Named> = found.iter().flat_map(|node| named(node)).collect();
-            let bound: HashSet<&str> = names.iter().filter(|name| name.bound).map(|name| name.text).collect();
+            let mut bound = HashSet::new();
+            for node in found {
+                binders(node, &mut bound);
+            }
             let mut uses = Vec::new();
             let mut seen = HashSet::new();
-            for name in names.iter().filter(|name| !name.bound && !name.qualified && !bound.contains(name.text)) {
-                let used = match name.kind {
-                    "LowerIdent" => values.get(name.text),
-                    _ => types.get(name.text),
-                };
-                if let Some(used) = used.filter(|used| *used != id) {
-                    if seen.insert(used.clone()) {
-                        uses.push(used.clone());
+            for node in found {
+                for name in named(node) {
+                    let used = match name.kind {
+                        Kind::Lower if bound.contains(name.text) => None,
+                        Kind::Lower => values.get(name.text),
+                        Kind::Upper => types.get(name.text),
+                        // `Shape.Circle`, `Log.log`: under a type of the script's (or another
+                        // module's, `Ffi.call`, and none of its).
+                        Kind::Qualified => name.text.split('.').next().and_then(|head| types.get(head)).or_else(|| values.get(name.text)),
+                        Kind::Operator => values.get(&format!("({})", name.text)).or_else(|| types.get(&format!("({})", name.text))),
+                    };
+                    if let Some(used) = used.filter(|used| *used != id) {
+                        if seen.insert(used.clone()) {
+                            uses.push(used.clone());
+                        }
                     }
                 }
             }
-            part(id, found, uses, None, source)
+            part(id, found, uses, source)
         })
         .collect()
 }
 
-/// The definitions at the top of a script, each with the others it uses, as MeadowBoot
-/// studied it for its types (`mira::plugin::types`): a part uses each definition a name
-/// written in it means (a constructor or a field of a type is a use of the type), and says
-/// its type. Worked out by name, as [`parts_of`] does, when the types are of other text.
-pub fn parts_typed(tree: &SyntaxTree, types: &TypeMap, source: &str) -> Vec<Part> {
-    if !types.is_of(source) {
+/// The definitions at the top of a script, each with the others it uses, as Idyll read it for
+/// its names (`mira::plugin::names`): a part uses each definition a name written in it means
+/// (a constructor or a field of a type is a use of the type, an operation of an effect, a
+/// method of a trait), and says its type. Worked out by name, as [`parts_of`] does, when the
+/// names are of other text, or Idyll resolved none (a script that does not parse).
+pub fn parts_typed(tree: &SyntaxTree, names: &NameMap, source: &str) -> Vec<Part> {
+    // A script that does not parse has no names resolved at all.
+    if !names.is_of(source) || !tree.is_of(source) || names.definitions.is_empty() {
         return parts_of(tree, source);
     }
     let nodes = declared(tree);
@@ -111,18 +148,16 @@ pub fn parts_typed(tree: &SyntaxTree, types: &TypeMap, source: &str) -> Vec<Part
     places.sort_unstable();
     let mut uses: Vec<Vec<String>> = vec![Vec::new(); nodes.len()];
     let mut seen: HashSet<(usize, usize)> = HashSet::new();
-    for reference in types.references.iter().filter(|reference| reference.module.is_none()) {
+    for reference in &names.references {
+        let Some(meant) = names.declaration_meant(reference) else { continue };
         let (start, end) = reference.span;
         let Some(&((_, until), user)) = places.get(places.partition_point(|((from, _), _)| *from <= start).wrapping_sub(1)) else { continue };
         if end > until {
             continue;
         }
-        // A type's constructor or field (`type:Shape/Circle`) is a use of the type, when it
-        // isn't a part of its own.
-        let used = index.get(reference.id.as_str()).or_else(|| {
-            let (owner, _) = reference.id.strip_prefix("type:")?.split_once('/')?;
-            index.get(format!("type:{owner}").as_str())
-        });
+        // A member of a declaration (`type:Shape/Circle`, `effect:Log/log`) is a use of the
+        // declaration, when it isn't a part of its own.
+        let used = index.get(meant).or_else(|| index.get(meant.rsplit_once('/')?.0));
         if let Some(&used) = used.filter(|used| **used != user) {
             if seen.insert((user, used)) {
                 uses[user].push(nodes[used].0.clone());
@@ -132,11 +167,18 @@ pub fn parts_typed(tree: &SyntaxTree, types: &TypeMap, source: &str) -> Vec<Part
     nodes
         .iter()
         .zip(uses)
-        .map(|((id, found), uses)| part(id, found, uses, types.declaration(id).and_then(|decl| decl.ty.clone()), source))
+        .map(|((id, found), uses)| {
+            let mut part = part(id, found, uses, source);
+            // A value's type: a type's would only say it is one (`Type`).
+            if part.kind == "value" {
+                part.ty = names.declaration(id).and_then(|definition| definition.ty.as_deref()).map(plain_type);
+            }
+            part
+        })
         .collect()
 }
 
-/// Every node of each declaration at the top (its signature and its definition), by its id,
+/// Every node of each declaration at the top (its signature and its equations), by its id,
 /// in the order they are written; up to [`MOST_PARTS`] of them.
 fn declared(tree: &SyntaxTree) -> Vec<(String, Vec<&Node>)> {
     let mut nodes: Vec<(String, Vec<&Node>)> = Vec::new();
@@ -146,7 +188,7 @@ fn declared(tree: &SyntaxTree) -> Vec<(String, Vec<&Node>)> {
         match &node.id {
             Some(id) => {
                 let Some((kind, _)) = id.split_once(':') else { continue };
-                if !matches!(kind, "value" | "type") {
+                if !DRAWN.contains(&kind) {
                     continue;
                 }
                 match known.get(id.as_str()) {
@@ -164,48 +206,159 @@ fn declared(tree: &SyntaxTree) -> Vec<(String, Vec<&Node>)> {
     nodes
 }
 
-/// A part, from its id, its nodes, what it uses and its type.
-fn part(id: &str, found: &[&Node], uses: Vec<String>, ty: Option<String>, source: &str) -> Part {
+/// A part, from its id, its nodes and what it uses.
+fn part(id: &str, found: &[&Node], uses: Vec<String>, source: &str) -> Part {
     let (kind, name) = id.split_once(':').unwrap_or(("", id));
-    // Shown as its definition (where it has a signature as well).
-    let shown = found.iter().find(|node| node.role.as_deref() != Some("signature")).or(found.first()).copied();
-    let text = shown.and_then(|node| source.get(node.span.0..node.span.1)).unwrap_or_default().to_owned();
-    let first_line = cut_short(text.lines().next().unwrap_or_default().trim(), MOST_LINE_CHARS);
-    Part { id: id.to_owned(), name: plain_name(name).to_owned(), kind: kind.to_owned(), uses, first_line, text, ty }
+    let text_of = |node: &Node| source.get(node.span.0..node.span.1).unwrap_or_default().to_owned();
+    // Shown as its definition, its equations together (where it has a signature as well).
+    let equations: Vec<&&Node> = found.iter().filter(|node| node.role.as_deref() != Some("signature")).collect();
+    let text = match (equations.first(), equations.last()) {
+        (Some(first), Some(last)) => source.get(first.span.0..last.span.1.max(first.span.0)).unwrap_or_default().to_owned(),
+        _ => found.first().map(|node| text_of(node)).unwrap_or_default(),
+    };
+    let signature = found.iter().find(|node| node.role.as_deref() == Some("signature")).map(|node| text_of(node));
+    // Its first line past its attributes (`@pub`).
+    let first_line = text.lines().map(str::trim).find(|line| !line.starts_with('@')).or_else(|| text.lines().next()).unwrap_or_default();
+    let first_line = cut_short(first_line.trim(), MOST_LINE_CHARS);
+    Part { id: id.to_owned(), name: plain_name(name).to_owned(), kind: kind.to_owned(), uses, first_line, text, signature, ty: None }
 }
 
-/// A name written in a declaration, and how.
-struct Named<'a> {
-    text: &'a str,
-    /// `LowerIdent` or `UpperIdent`.
-    kind: &'static str,
-    /// Bound there: a parameter, or by a `let`, a lambda or a pattern (only ever a lower-case
-    /// name).
-    bound: bool,
-    /// Another module's (`Ffi.callUnit`).
-    qualified: bool,
-}
-
-/// The names written under a node, in order, each with whether it is bound there or qualified.
-fn named(node: &Node) -> Vec<Named<'_>> {
+/// The names of what a declaration has under it with ids of their own (`type:Shape/Circle`,
+/// `effect:Log/log`, `trait:Show/show`): its constructors, operations and methods. A record's
+/// fields are not among them: a field's name is no use of its record.
+fn members(node: &Node) -> Vec<String> {
     let mut found = Vec::new();
-    let mut stack = vec![(node, false, false)];
-    while let Some((node, bound, qualified)) = stack.pop() {
-        let bound = bound || matches!(node.kind.as_str(), "Param" | "Pat");
-        let qualified = qualified || node.kind == "QualHead";
-        let kind = match node.kind.as_str() {
-            "LowerIdent" => Some("LowerIdent"),
-            "UpperIdent" => Some("UpperIdent"),
-            _ => None,
-        };
-        if let (Some(kind), Some(text), false) = (kind, &node.text, node.trivia) {
-            // Only a lower-case name is bound by a pattern or a parameter: an upper-case one
-            // there is a type (`x : Inner`) or a constructor matched (`Circle r`), and used.
-            found.push(Named { text, kind, bound: bound && kind == "LowerIdent", qualified });
+    let mut stack: Vec<&Node> = node.children.iter().collect();
+    while let Some(node) = stack.pop() {
+        if let Some(id) = &node.id {
+            if node.kind != "FieldDecl" {
+                if let Some((_, name)) = id.rsplit_once('/') {
+                    found.push(plain_name(name).to_owned());
+                }
+            }
         }
-        stack.extend(node.children.iter().rev().map(|child| (child, bound, qualified)));
+        stack.extend(node.children.iter());
     }
     found
+}
+
+/// How a name is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// `area`: a value's, a parameter's, an operation's or a method's.
+    Lower,
+    /// `Shape`, `Circle`: a type's, or a constructor's.
+    Upper,
+    /// `Shape.Circle`, `Ffi.call`: under a type, or another module's.
+    Qualified,
+    /// `<+>`, `::`, `` `div` ``: an operator, written without its parentheses or backticks.
+    Operator,
+}
+
+/// A name written in a declaration.
+struct Named<'a> {
+    text: &'a str,
+    kind: Kind,
+}
+
+/// The names written under a node, in order: but not an attribute's, a field's (`p.x`,
+/// `{ p | x = 1 }`, `P { x = a }`, `record P = { x : Int }`), or the name a declaration
+/// gives what it declares.
+fn named(node: &Node) -> Vec<Named<'_>> {
+    let mut found = Vec::new();
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        match node.kind.as_str() {
+            "AttrLine" | "OpAttr" | "UseDecl" | "FixityDecl" => continue,
+            // A field's name, then perhaps its value (whose names are uses).
+            "FieldDecl" | "EqField" | "FieldVal" | "DotA" => {
+                let name = node.children.iter().position(|child| matches!(child.kind.as_str(), "LowerIdent" | "Name"));
+                stack.extend(node.children.iter().enumerate().rev().filter(|(at, _)| Some(*at) != name).map(|(_, child)| child));
+                continue;
+            }
+            "BracedItem" if node.children.iter().any(|child| child.kind == "FieldValue") => {
+                stack.extend(node.children.iter().rev().filter(|child| child.kind == "FieldValue"));
+                continue;
+            }
+            _ => {}
+        }
+        if let (Some(text), false) = (node.text.as_deref(), node.trivia) {
+            let kind = match node.kind.as_str() {
+                "LowerIdent" => Some(Kind::Lower),
+                "UpperIdent" => Some(Kind::Upper),
+                "QualUpper" | "QualLower" => Some(Kind::Qualified),
+                "OpIdent" | "ConOpIdent" => Some(Kind::Operator),
+                "BacktickIdent" => Some(Kind::Lower),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                found.push(Named { text: text.trim_matches('`'), kind });
+            }
+        }
+        stack.extend(node.children.iter().rev());
+    }
+    found
+}
+
+/// Adds to `bound` the lower-case names bound under a node: the parameters and patterns of
+/// each equation (and the names a `let` or a `where` defines), a lambda's binders, a `case`'s
+/// patterns, a handler's clauses' parameters, and the names a type binds (`(x : Int) -> …`,
+/// `{a : Type} -> …`).
+fn binders<'a>(node: &'a Node, bound: &mut HashSet<&'a str>) {
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        stack.extend(node.children.iter());
+        let mut bind = |under: &'a Node| lower_names(under, bound);
+        match node.kind.as_str() {
+            "Line" if line_declares(node).is_some_and(|(_, role)| role == "definition") || node.children.iter().any(|child| matches!(child.kind.as_str(), "Plain" | "Guards")) => {
+                if let Some(lhs) = node.children.iter().find(|child| !child.trivia) {
+                    // Its left-hand side: but not a signature's type written in it
+                    // (`one : Int = 1`), whose names are uses.
+                    for part in lhs.children.iter().filter(|child| child.kind != "Annot") {
+                        bind(part);
+                    }
+                }
+            }
+            "Lam" => {
+                for binder in node.children.iter().take_while(|child| child.kind != "RArrow") {
+                    bind(binder);
+                }
+            }
+            "Alt" => {
+                if let Some(pattern) = node.children.iter().find(|child| !child.trivia) {
+                    bind(pattern);
+                }
+            }
+            "ClauseParam" => bind(node),
+            // `(x : a) -> b`, `{a : Type} -> b`: what is before the arrow binds, when it is
+            // binders.
+            "Op" if node.children.iter().any(|child| matches!(child.kind.as_str(), "Arrow" | "Constraint")) => {
+                let atoms = node.children.iter().filter(|child| child.kind == "Chain").flat_map(|chain| chain.children.iter()).flat_map(|app| app.children.iter());
+                for atom in atoms.filter(|atom| matches!(atom.kind.as_str(), "Paren" | "Braced")) {
+                    let annotated = atom.children.iter().flat_map(|child| std::iter::once(child).chain(child.children.iter())).filter(|op| op.kind == "Op" && op.children.iter().any(|child| child.kind == "Annot"));
+                    for op in annotated {
+                        for chain in op.children.iter().filter(|child| child.kind == "Chain") {
+                            bind(chain);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Adds to `bound` the lower-case names written under a node.
+fn lower_names<'a>(node: &'a Node, bound: &mut HashSet<&'a str>) {
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        if node.kind == "LowerIdent" {
+            if let Some(text) = &node.text {
+                bound.insert(text);
+            }
+        }
+        stack.extend(node.children.iter());
+    }
 }
 
 /// The most characters of a definition's first line its box shows.
@@ -219,20 +372,28 @@ fn cut_short(text: &str, most: usize) -> String {
     }
 }
 
-/// What a part's box says under its name: its type where it is known, or its first line.
+/// What a part's box says under its name: its type, as the checker worked it out or else as
+/// its signature writes it, where it is known; or its first line.
 fn box_line(part: &Part) -> String {
-    match &part.ty {
+    let written = || part.signature.as_deref().and_then(|signature| signature.split_once(" : ").or_else(|| signature.split_once(':'))).map(|(_, ty)| ty.split_whitespace().collect::<Vec<_>>().join(" "));
+    let ty = part.ty.clone().or_else(written);
+    match ty {
         Some(ty) => cut_short(&format!(": {ty}"), MOST_LINE_CHARS),
         None => part.first_line.clone(),
     }
 }
 
-/// What is shown of a part chosen: its name and type where it is known, then its text, up
-/// to [`MOST_LINES`] lines.
+/// What is shown of a part chosen: its signature where it has one (or its type as the checker
+/// worked it out, where that is known), then its text, up to [`MOST_LINES`] lines.
 fn read_out(part: &Part) -> String {
-    let typed = part.ty.as_ref().map(|ty| format!("{} : {ty}", part.name));
-    let mut text: Vec<&str> = typed.iter().map(String::as_str).chain(part.text.lines().take(MOST_LINES)).collect();
-    if part.text.lines().count() > MOST_LINES {
+    let typed = match (&part.signature, &part.ty) {
+        (None, Some(ty)) => Some(format!("{} : {ty}", part.name)),
+        _ => None,
+    };
+    let said = part.signature.as_deref().or(typed.as_deref());
+    let mut text: Vec<&str> = said.into_iter().flat_map(str::lines).chain(part.text.lines()).collect();
+    if text.len() > MOST_LINES {
+        text.truncate(MOST_LINES);
         text.push("…");
     }
     text.join("\n")
@@ -241,36 +402,6 @@ fn read_out(part: &Part) -> String {
 /// A name as written, without the `#n` that tells apart two of the same name.
 fn plain_name(name: &str) -> &str {
     name.split('#').next().unwrap_or(name)
-}
-
-/// The leaves under a node, in order.
-fn leaves(node: &Node) -> Vec<&Node> {
-    let mut found = Vec::new();
-    let mut stack = vec![node];
-    while let Some(node) = stack.pop() {
-        if node.children.is_empty() {
-            found.push(node);
-        }
-        stack.extend(node.children.iter().rev());
-    }
-    found
-}
-
-/// The constructors a type declares: each name that comes straight after its `=` or a `|`.
-fn constructors(node: &Node) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut after_bar = false;
-    for leaf in leaves(node).into_iter().filter(|leaf| !leaf.trivia) {
-        match (leaf.kind.as_str(), &leaf.text) {
-            ("Eq" | "Bar", _) => after_bar = true,
-            ("UpperIdent", Some(name)) if after_bar => {
-                found.push(name.clone());
-                after_bar = false;
-            }
-            _ => after_bar = false,
-        }
-    }
-    found
 }
 
 /// A script's definitions shown as boxes and wires: an Armature app, as the signal graph is.
@@ -600,7 +731,7 @@ impl Board {
             let b = self.plan.boxes[at];
             let edge = if chosen == Some(at) { (2.0, CHOSEN) } else { (1.0, Color::WHITE.with_alpha(0.18)) };
             cx.scene.fill(b, 8.0, Color::hex(0x1b1e24), Some(edge));
-            let accent = if part.kind == "type" { KIND } else { VALUE };
+            let accent = if part.kind == "value" { VALUE } else { KIND };
             cx.scene.fill(Rect::new(b.x, b.y + 8.0, 3.0, b.h - 16.0), 1.5, accent, None);
             if let Some(name) = self.names.get(at) {
                 cx.scene.text(name, Point::new(b.x + 10.0, b.y + 6.0), Color::WHITE.with_alpha(0.92));
@@ -704,32 +835,18 @@ impl Widget<Message> for Board {
 mod tests {
     use super::*;
 
-    /// A tree as MeadowBoot gives it, for `type Shape = Circle Float | Square Float`, `area`
-    /// using `Shape`'s constructors, and `main` using `area` and `Circle`.
+    /// The script `Shapes.idl` (`data Shape = Circle Float | Square Float`, `area` using
+    /// `Shape`, and `main` using `area` and `Circle`), as `idyll tree` reads it.
+    const SHAPES: &str = "use Shape.*\n\ndata Shape = Circle Float | Square Float\n\narea : Shape -> Float\narea s = 1.0\n\nmain : () -> Float\nmain () = area (Circle 2.0)\n";
+
     fn shapes() -> (SyntaxTree, String) {
-        let source = "type Shape = Circle Float | Square Float\nfun area (s : Shape) : Float = 1.0\nfun main () : Float = area (Circle 2.0)\n";
-        let leaf = |kind: &str, text: &str, at: &mut usize| {
-            let node = Node { kind: kind.into(), span: (*at, *at + text.len()), text: Some(text.into()), trivia: kind == "ws", id: None, role: None, children: Vec::new() };
-            *at += text.len();
-            node
-        };
-        let mut at = 0;
-        let decl = |id: &str, role: Option<&str>, tokens: &[(&str, &str)], at: &mut usize| {
-            let start = *at;
-            let children: Vec<Node> = tokens.iter().map(|(kind, text)| leaf(kind, text, at)).collect();
-            Node { kind: "Decl".into(), span: (start, *at), text: None, trivia: false, id: Some(id.into()), role: role.map(Into::into), children }
-        };
-        let shape = decl("type:Shape", None, &[("Type", "type"), ("ws", " "), ("UpperIdent", "Shape"), ("ws", " "), ("Eq", "="), ("ws", " "), ("UpperIdent", "Circle"), ("ws", " "), ("UpperIdent", "Float"), ("ws", " "), ("Bar", "|"), ("ws", " "), ("UpperIdent", "Square"), ("ws", " "), ("UpperIdent", "Float"), ("ws", "\n")], &mut at);
-        let area = decl("value:area", Some("definition"), &[("Fun", "fun"), ("ws", " "), ("LowerIdent", "area"), ("ws", " "), ("LParen", "("), ("LowerIdent", "s"), ("ws", " "), ("Colon", ":"), ("ws", " "), ("UpperIdent", "Shape"), ("RParen", ")"), ("ws", " "), ("Colon", ":"), ("ws", " "), ("UpperIdent", "Float"), ("ws", " "), ("Eq", "="), ("ws", " "), ("Real", "1.0"), ("ws", "\n")], &mut at);
-        let main = decl("value:main", Some("definition"), &[("Fun", "fun"), ("ws", " "), ("LowerIdent", "main"), ("ws", " "), ("LParen", "("), ("RParen", ")"), ("ws", " "), ("Colon", ":"), ("ws", " "), ("UpperIdent", "Float"), ("ws", " "), ("Eq", "="), ("ws", " "), ("LowerIdent", "area"), ("ws", " "), ("LParen", "("), ("UpperIdent", "Circle"), ("ws", " "), ("Real", "2.0"), ("RParen", ")"), ("ws", "\n")], &mut at);
-        assert_eq!(at, source.len());
-        let tree = SyntaxTree { file: "Shapes.mw".into(), bytes: source.len(), errors: Vec::new(), tree: Node { kind: "File".into(), span: (0, source.len()), text: None, trivia: false, id: None, role: None, children: vec![shape, area, main] } };
-        assert!(tree.is_of(source));
-        (tree, source.to_owned())
+        let tree = SyntaxTree::from_tree_text("Shapes.idl", include_str!("script_graph/shapes.tree")).unwrap();
+        assert!(tree.is_of(SHAPES));
+        (tree, SHAPES.to_owned())
     }
 
     /// Each definition is a part, using the others it names: a type by its name or its
-    /// constructors', a value by its name; not itself, and each once.
+    /// constructors', a value by its name; not itself, and each once. A `use` is no part.
     #[test]
     fn a_script_is_parts_and_what_each_uses() {
         let (tree, source) = shapes();
@@ -739,53 +856,12 @@ mod tests {
         assert!(parts[0].uses.is_empty(), "{:?}", parts[0].uses);
         assert_eq!(parts[1].uses, ["type:Shape"]);
         assert_eq!(parts[2].uses, ["value:area", "type:Shape"], "its constructor `Circle` is Shape's");
-        assert_eq!(parts[2].first_line, "fun main () : Float = area …", "one line in its box");
+        assert_eq!(parts[2].first_line, "main () = area (Circle 2.0)");
+        assert_eq!(parts[2].signature.as_deref(), Some("main : () -> Float"));
+        assert_eq!(box_line(&parts[1]), ": Shape -> Float", "its type, as its signature writes it");
+        assert_eq!(box_line(&parts[0]), "data Shape = Circle Float |…", "no signature: its first line, cut short");
+        assert_eq!(read_out(&parts[2]), "main : () -> Float\nmain () = area (Circle 2.0)");
         assert_eq!(cut_short("ñandú", 3), "ñan…");
-    }
-
-    /// A name at `text`'s `nth` place in `source`, meaning `id` (of `module`).
-    fn named_at(source: &str, text: &str, nth: usize, id: &str, module: Option<&str>) -> mira::plugin::types::Reference {
-        let at = source.match_indices(text).nth(nth).unwrap_or_else(|| panic!("no {text} #{nth}")).0;
-        mira::plugin::types::Reference { span: (at, at + text.len()), id: id.into(), module: module.map(Into::into), ty: None }
-    }
-
-    /// With its types, a part uses what the names in it mean: a constructor is its type's,
-    /// a part's own name is no use of itself, another module's name is none of the script's,
-    /// and a name in no part (or reaching past one) is no part's.
-    #[test]
-    fn with_its_types_a_part_uses_what_its_names_mean() {
-        use mira::plugin::types::{TypeMap, TypedDeclaration};
-        let (tree, source) = shapes();
-        let typed = |id: &str, ty: Option<&str>| TypedDeclaration { id: id.into(), role: None, span: (0, 0), ty: ty.map(Into::into), params: Vec::new(), result: None };
-        let mut types = TypeMap {
-            file: "Shapes.mw".into(),
-            bytes: source.len(),
-            declarations: vec![typed("type:Shape", None), typed("value:area", Some("Shape -> Float")), typed("value:main", Some("() -> Float"))],
-            references: vec![
-                named_at(&source, "Shape", 1, "type:Shape", None),
-                named_at(&source, "Float", 2, "type:Float", Some("Std.Num.Float")),
-                // `area` named in its own definition: no use of itself.
-                named_at(&source, "area", 0, "value:area", None),
-                named_at(&source, "area", 1, "value:area", None),
-                named_at(&source, "Circle", 1, "type:Shape/Circle", None),
-            ],
-            ..TypeMap::default()
-        };
-        let parts = parts_typed(&tree, &types, &source);
-        assert!(parts[0].uses.is_empty(), "{:?}", parts[0].uses);
-        assert_eq!(parts[1].uses, ["type:Shape"]);
-        assert_eq!(parts[2].uses, ["value:area", "type:Shape"]);
-        assert_eq!((parts[0].ty.as_deref(), parts[1].ty.as_deref()), (None, Some("Shape -> Float")));
-        assert_eq!(box_line(&parts[1]), ": Shape -> Float");
-        assert_eq!(box_line(&parts[0]), parts[0].first_line, "no type: its first line");
-        assert!(read_out(&parts[2]).starts_with("main : () -> Float\nfun main"), "{}", read_out(&parts[2]));
-        // A name past the end of a part, or between parts, is no part's.
-        let end = source.find("\nfun main").unwrap();
-        types.references = vec![mira::plugin::types::Reference { span: (end - 3, end + 5), id: "type:Shape".into(), module: None, ty: None }];
-        assert!(parts_typed(&tree, &types, &source).iter().all(|part| part.uses.is_empty()));
-        // Types of other text than the script's: worked out by name.
-        types.bytes += 1;
-        assert_eq!(parts_typed(&tree, &types, &source), parts_of(&tree, &source));
     }
 
     /// What is used stands left of what uses it; a box dragged stays where it was put.
@@ -806,7 +882,7 @@ mod tests {
     fn a_box_is_chosen_by_a_click_and_moved_by_a_drag() {
         let (tree, source) = shapes();
         let mut graph = ScriptGraph::default();
-        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
+        graph.show("Shapes.idl", "Shapes.idl", &tree, &source);
         let click = |graph: &mut ScriptGraph, id: &str, to: Point| {
             graph.update(Message::Pointer(Point::new(100.0, 100.0)));
             graph.update(Message::Hold(HeldAt::Part { id: id.into(), grip: Point::new(4.0, 4.0) }));
@@ -821,146 +897,90 @@ mod tests {
         assert!(graph.chosen().is_none(), "moved, not chosen");
         assert!(graph.placed.contains_key("value:main"));
         // Shown again (the script saved), it keeps where its boxes were put.
-        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
+        graph.show("Shapes.idl", "Shapes.idl", &tree, &source);
         assert!(graph.placed.contains_key("value:main"));
     }
 
-    /// Every script mira has, read by the real MeadowBoot, is parts that use one another, each
-    /// part's uses being parts of the same script.
+    /// A script that couldn't be read starts the next afresh; and a script is known by its
+    /// key, not its name, so two of one name keep their own places.
     #[test]
-    fn the_scripts_mira_has_are_parts_that_use_one_another() {
-        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
-        if std::process::Command::new(boot).arg("--version").output().is_err() {
-            eprintln!("skipped: no MeadowBoot here");
-            return;
+    fn a_script_that_failed_or_another_of_its_name_starts_afresh() {
+        let (tree, source) = shapes();
+        let mut graph = ScriptGraph::default();
+        graph.show("a/Main.idl", "Main.idl", &tree, &source);
+        graph.placed.insert("value:main".into(), Point::new(500.0, 500.0));
+        graph.chosen = Some("value:main".into());
+        graph.show_problem("b/Main.idl", "Main.idl", "Idyll didn't read it".into());
+        graph.show("b/Main.idl", "Main.idl", &tree, &source);
+        assert!(graph.placed.is_empty() && graph.chosen.is_none());
+        graph.placed.insert("value:main".into(), Point::new(500.0, 500.0));
+        graph.show("a/Main.idl", "Main.idl", &tree, &source);
+        assert!(graph.placed.is_empty(), "another script of the same name");
+    }
+
+    /// What Idyll says of the names in `SHAPES`: `Shape` and its constructors, `area` and
+    /// `main`, and the names that mean them.
+    fn shapes_named() -> NameMap {
+        use mira::plugin::names::{Definition, Meaning, Reference};
+        let at = |text: &str, nth: usize| {
+            let start = SHAPES.match_indices(text).nth(nth).unwrap_or_else(|| panic!("no {text} #{nth}")).0;
+            (start, start + text.len())
+        };
+        let top = |name: &str, kind: &str, span, declaration: &str, ty: Option<&str>| Definition {
+            name: name.into(),
+            kind: kind.into(),
+            span,
+            declaration: Some(declaration.into()),
+            ty: ty.map(Into::into),
+            local: false,
+        };
+        NameMap {
+            file: "src/Main.idl".into(),
+            definitions: vec![
+                top("Shape", "type", at("Shape", 1), "type:Shape", Some("Type")),
+                top("Circle", "constructor", at("Circle", 0), "type:Shape/Circle", Some("(_ : [1] Float) -> Shape")),
+                top("Square", "constructor", at("Square", 0), "type:Shape/Square", Some("(_ : [1] Float) -> Shape")),
+                top("area", "value", at("area", 1), "value:area", Some("(_ : [0..1] Shape) -> Float")),
+                Definition { name: "s".into(), kind: "parameter".into(), span: at(" s ", 0), declaration: None, ty: Some("Shape".into()), local: true },
+                top("main", "value", at("main", 1), "value:main", Some("(_ : [1] ()) -> Float")),
+            ],
+            references: vec![
+                Reference { span: at("Shape", 0), means: Meaning::Own(0) },
+                Reference { span: at("Shape", 2), means: Meaning::Own(0) },
+                Reference { span: at("Float", 2), means: Meaning::External { module: "Prelude".into(), name: "Float".into(), kind: "type".into(), ty: None } },
+                Reference { span: at("area", 2), means: Meaning::Own(3) },
+                Reference { span: at("Circle", 1), means: Meaning::Own(1) },
+            ],
+            errors: Vec::new(),
         }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for script in ["examples/nine_greens/Greens.mw", "examples/tail_lights_script/TailLights.mw", "bindings/meadow/src/Lib.mw"] {
-            let path = root.join(script);
-            let source = std::fs::read_to_string(&path).unwrap();
-            let tree = mira::plugin::syntax::read_script(&path).unwrap();
-            let parts = parts_of(&tree, &source);
-            assert!(parts.len() > 5, "{script}: {}", parts.len());
-            let ids: HashSet<&str> = parts.iter().map(|part| part.id.as_str()).collect();
-            assert!(parts.iter().all(|part| part.uses.iter().all(|used| ids.contains(used.as_str()))), "{script}");
-            assert!(parts.iter().any(|part| !part.uses.is_empty()), "{script}: nothing uses anything");
-        }
     }
 
-    fn have_meadowboot() -> bool {
-        let boot = std::env::var_os("MIRA_MEADOWBOOT").map_or_else(|| std::path::PathBuf::from("meadowboot"), std::path::PathBuf::from);
-        let there = std::process::Command::new(boot).arg("--version").output().is_ok();
-        if !there {
-            eprintln!("skipped: no MeadowBoot here");
-        }
-        there
-    }
-
-    /// The parts of a script written here, read by the real MeadowBoot.
-    fn parts_written(text: &str) -> Vec<Part> {
-        let tree = mira::plugin::syntax::read_text("Written.mw", text).unwrap();
-        assert!(tree.errors.is_empty(), "{:?}", tree.errors);
-        parts_of(&tree, text)
-    }
-
-    /// The parts of a script written here, read and studied for its types by the real
-    /// MeadowBoot.
-    fn parts_typed_written(text: &str) -> Vec<Part> {
-        let tree = mira::plugin::syntax::read_text("Written.mw", text).unwrap();
-        assert!(tree.errors.is_empty(), "{:?}", tree.errors);
-        let out = std::env::temp_dir().join(format!("mira-ui-types-{}", std::process::id()));
-        let types = mira::plugin::types::types_of_text("written", text, &out).unwrap();
-        assert!(types.errors.is_empty(), "{:?}", types.errors);
-        parts_typed(&tree, &types, text)
-    }
-
-    /// Studied for its types, a script's parts use what MeadowBoot says their names mean:
-    /// a constructor named with its type (`Shape.Circle`) is a use of the type; names bound
-    /// in a part are still its own; and each part says its type.
+    /// Typed, a part uses what the names written in it mean (a constructor its type), not
+    /// what is written alike; a `use` that names a type is no part's use; and a value's box
+    /// says its type as the checker worked it out.
     #[test]
-    fn studied_for_types_a_part_uses_what_meadowboot_says_its_names_mean() {
-        if !have_meadowboot() {
-            return;
-        }
-        let text = concat!(
-            "data Shape = Circle Float | Square Float\n\n",
-            "fun area (r : Float) : Float = r * r\n\n",
-            "fun f (area : Float) : Float = area + 1.0\n\n",
-            "fun pick (x : Float) : Float = match Shape.Circle x with\n  | Shape.Circle r -> area r\n  | Shape.Square r -> r\n\n",
-            "fun main () : Float = f (pick 2.0)\n",
-        );
-        let parts = parts_typed_written(text);
-        assert!(uses(&parts, "f").is_empty(), "{:?}", uses(&parts, "f"));
-        assert_eq!(uses(&parts, "pick"), ["type:Shape", "value:area"]);
-        assert_eq!(uses(&parts, "main"), ["value:f", "value:pick"]);
-        let pick = parts.iter().find(|part| part.name == "pick").unwrap();
-        assert_eq!(pick.ty.as_deref(), Some("Float -> Float"));
-    }
-
-    /// Every example script mira has, studied for its types, is parts that use one another
-    /// and say their types.
-    #[test]
-    fn the_example_scripts_studied_for_types_are_parts_that_use_one_another() {
-        if !have_meadowboot() {
-            return;
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for script in ["examples/nine_greens/Greens.mw", "examples/sound/Sound.mw"] {
-            let path = root.join(script);
-            let source = std::fs::read_to_string(&path).unwrap();
-            let tree = mira::plugin::syntax::read_text(script, &source).unwrap();
-            let out = std::env::temp_dir().join(format!("mira-ui-examples-{}", std::process::id()));
-            let types = mira::plugin::types::types_of_text(path.file_stem().unwrap().to_str().unwrap(), &source, &out).unwrap();
-            let parts = parts_typed(&tree, &types, &source);
-            let ids: HashSet<&str> = parts.iter().map(|part| part.id.as_str()).collect();
-            assert!(parts.iter().all(|part| part.uses.iter().all(|used| ids.contains(used.as_str()))), "{script}");
-            assert!(parts.iter().any(|part| !part.uses.is_empty()), "{script}: nothing uses anything");
-            assert!(parts.iter().filter(|part| part.kind == "value").all(|part| part.ty.is_some()), "{script}: a value with no type");
-        }
-    }
-
-    fn uses<'a>(parts: &'a [Part], name: &str) -> &'a [String] {
-        &parts.iter().find(|part| part.name == name).unwrap_or_else(|| panic!("no {name}")).uses
-    }
-
-    /// A name a part binds itself (a parameter, a `let`, a lambda's or a pattern's) is its
-    /// own, not a use of a definition of that name; nor is another module's (`Ffi.call`).
-    #[test]
-    fn names_a_part_binds_and_other_modules_are_not_uses() {
-        if !have_meadowboot() {
-            return;
-        }
-        let parts = parts_written(concat!(
-            "fun area (r : Float) : Float = r * r\n\n",
-            "fun drag (x : Float) : Float = x\n\n",
-            "fun f (area : Float) : Float = area + 1.0\n\n",
-            "fun g (x : Float) : Float =\n  let drag = x * 2.0 in\n  let h = \\y -> y + drag in\n  match x with\n  | area -> h area\n\n",
-            "fun k (x : Float) : Float = Other.area x\n\n",
-            "fun main () : Float = f (area 2.0)\n",
-        ));
-        assert!(uses(&parts, "f").is_empty(), "{:?}", uses(&parts, "f"));
-        assert!(uses(&parts, "g").is_empty(), "{:?}", uses(&parts, "g"));
-        assert!(uses(&parts, "k").is_empty(), "{:?}", uses(&parts, "k"));
-        assert_eq!(uses(&parts, "main"), ["value:f", "value:area"]);
-    }
-
-    /// A type named as another's constructor is itself; and a type named only in a
-    /// signature is used.
-    #[test]
-    fn types_are_used_by_their_own_names_and_in_signatures() {
-        if !have_meadowboot() {
-            return;
-        }
-        let parts = parts_written(concat!(
-            "type Wrapper = Inner Int\n\n",
-            "type Inner = Inside Int\n\n",
-            "fun w (x : Inner) : Int = 1\n\n",
-            "type Shape = Circle Float\n\n",
-            "fun area : Shape -> Float\n",
-            "fun area s = 1.0\n",
-        ));
-        assert_eq!(uses(&parts, "w"), ["type:Inner"]);
-        assert_eq!(uses(&parts, "area"), ["type:Shape"]);
+    fn a_script_typed_is_wired_by_what_its_names_mean() {
+        let (tree, source) = shapes();
+        let named = shapes_named();
+        assert!(named.is_of(&source));
+        let parts = parts_typed(&tree, &named, &source);
+        let ids: Vec<&str> = parts.iter().map(|part| part.id.as_str()).collect();
+        assert_eq!(ids, ["type:Shape", "value:area", "value:main"]);
+        assert!(parts[0].uses.is_empty());
+        assert_eq!(parts[1].uses, ["type:Shape"]);
+        assert_eq!(parts[2].uses, ["value:area", "type:Shape"], "`Circle` means Shape's constructor");
+        assert_eq!(parts[1].ty.as_deref(), Some("Shape -> Float"));
+        assert_eq!(parts[0].ty, None, "a type's type says nothing");
+        assert_eq!(box_line(&parts[1]), ": Shape -> Float");
+        assert_eq!(box_line(&parts[2]), ": () -> Float");
+        // Names of other text: worked out by name instead.
+        let mut far = named.clone();
+        far.references.push(mira::plugin::names::Reference { span: (source.len() + 5, source.len() + 6), means: mira::plugin::names::Meaning::Own(0) });
+        assert_eq!(parts_typed(&tree, &far, &source), parts_of(&tree, &source));
+        // A part with no signature says its type when chosen.
+        let mut unsigned = parts[1].clone();
+        unsigned.signature = None;
+        assert!(read_out(&unsigned).starts_with("area : Shape -> Float\n"), "{}", read_out(&unsigned));
     }
 
     /// A part renamed keeps where it was put and stays chosen, under its new id, once the
@@ -970,12 +990,12 @@ mod tests {
     fn a_part_renamed_keeps_its_place_and_its_wires() {
         let (tree, source) = shapes();
         let mut graph = ScriptGraph::default();
-        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
+        graph.show("Shapes.idl", "Shapes.idl", &tree, &source);
         graph.placed.insert("value:area".into(), Point::new(40.0, 50.0));
         graph.chosen = Some("value:area".into());
-        graph.rename_part("Other.mw", "value:area", "value:size");
+        graph.rename_part("Other.idl", "value:area", "value:size");
         assert!(graph.placed.contains_key("value:area"), "another script's rename");
-        graph.rename_part("Shapes.mw", "value:area", "value:size");
+        graph.rename_part("Shapes.idl", "value:area", "value:size");
         assert_eq!(graph.placed.get("value:size"), Some(&Point::new(40.0, 50.0)));
         assert!(!graph.placed.contains_key("value:area"));
         assert_eq!(graph.chosen().map(|part| part.name.as_str()), Some("size"));
@@ -995,26 +1015,223 @@ mod tests {
         }
         // ("size" is as long as "area": the spans still hold.)
         assert!(tree.is_of(&renamed));
-        graph.show("Shapes.mw", "Shapes.mw", &tree, &renamed);
+        graph.show("Shapes.idl", "Shapes.idl", &tree, &renamed);
         assert_eq!(graph.chosen().map(|part| part.id.as_str()), Some("value:size"));
         assert!(graph.placed.contains_key("value:size"));
     }
 
-    /// A script that couldn't be read starts the next afresh; and a script is known by its
-    /// key, not its name, so two of one name keep their own places.
+    /// Whether there is an Idyll to run; told, and failed, if one is required and isn't.
+    fn have_idyll() -> bool {
+        if std::process::Command::new(mira::plugin::scripts::idyll()).arg("--version").output().is_ok() {
+            return true;
+        }
+        assert!(std::env::var("MIRA_REQUIRE_IDYLL").as_deref() != Ok("1"), "Idyll is required but could not be run");
+        eprintln!("skipped: no Idyll here");
+        false
+    }
+
+    /// The tree the parts above are worked out from is the one the real Idyll reads.
     #[test]
-    fn a_script_that_failed_or_another_of_its_name_starts_afresh() {
+    fn the_shapes_tree_is_what_idyll_reads() {
+        if !have_idyll() {
+            return;
+        }
         let (tree, source) = shapes();
-        let mut graph = ScriptGraph::default();
-        graph.show("a/Main.mw", "Main.mw", &tree, &source);
-        graph.placed.insert("value:main".into(), Point::new(500.0, 500.0));
-        graph.chosen = Some("value:main".into());
-        graph.show_problem("b/Main.mw", "Main.mw", "MeadowBoot didn't read it".into());
-        graph.show("b/Main.mw", "Main.mw", &tree, &source);
-        assert!(graph.placed.is_empty() && graph.chosen.is_none());
-        graph.placed.insert("value:main".into(), Point::new(500.0, 500.0));
-        graph.show("a/Main.mw", "Main.mw", &tree, &source);
-        assert!(graph.placed.is_empty(), "another script of the same name");
+        let read = mira::plugin::syntax::read_text("Shapes.idl", &source).unwrap();
+        assert_eq!(read.tree, tree.tree, "run `idyll tree` on SHAPES into script_graph/shapes.tree again");
+    }
+
+    /// The parts of a script written here, read by the real Idyll.
+    fn parts_written(text: &str) -> Vec<Part> {
+        let tree = mira::plugin::syntax::read_text("Written.idl", text).unwrap();
+        assert!(tree.errors.is_empty(), "{:?}", tree.errors);
+        parts_of(&tree, text)
+    }
+
+    fn uses<'a>(parts: &'a [Part], name: &str) -> &'a [String] {
+        &parts.iter().find(|part| part.name == name).unwrap_or_else(|| panic!("no {name}")).uses
+    }
+
+    /// The Idyll mira has (its bindings, and a script written as games write them), read by
+    /// the real Idyll, is parts that use one another, each part's uses being parts of the
+    /// same script.
+    #[test]
+    fn the_scripts_mira_has_are_parts_that_use_one_another() {
+        if !have_idyll() {
+            return;
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bindings = std::fs::read_to_string(root.join("bindings/idyll/src/Lib.idl")).unwrap();
+        let game = concat!(
+            "use Mira as M\n\n",
+            "-- How far the light has gone.\n",
+            "data Light = Light Float\n\n",
+            "step : Light -> Float -> Light\n",
+            "step (Light.Light at) dt = Light.Light (at + dt)\n\n",
+            "@export\n",
+            "mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process\n",
+            "mira_plugin_load api app = M.load api app (\\p -> shine (step (Light.Light 0.0) 1.0))\n\n",
+            "shine : Light -> ()\n",
+            "shine (Light.Light at) = ()\n",
+        );
+        for (script, source) in [("bindings/idyll/src/Lib.idl", bindings.as_str()), ("Lights.idl", game)] {
+            let tree = mira::plugin::syntax::read_text(script, source).unwrap();
+            assert!(tree.errors.is_empty(), "{script}: {:?}", tree.errors);
+            let parts = parts_of(&tree, source);
+            assert!(parts.len() > 3, "{script}: {}", parts.len());
+            let ids: HashSet<&str> = parts.iter().map(|part| part.id.as_str()).collect();
+            assert!(parts.iter().all(|part| part.uses.iter().all(|used| ids.contains(used.as_str()))), "{script}");
+            assert!(parts.iter().any(|part| !part.uses.is_empty()), "{script}: nothing uses anything");
+        }
+        let parts = parts_written(game);
+        assert_eq!(uses(&parts, "step"), ["type:Light"]);
+        assert_eq!(uses(&parts, "mira_plugin_load"), ["value:shine", "value:step", "type:Light"], "`M.load` is another module's");
+    }
+
+    /// A name a part binds itself (a parameter, a pattern, a `let`'s, a `where`'s, a
+    /// lambda's, a `case`'s, a handler clause's or a type's binder) is its own, not a use of
+    /// a definition of that name; nor is another module's (`Other.area`), or a field's.
+    #[test]
+    fn names_a_part_binds_and_other_modules_are_not_uses() {
+        if !have_idyll() {
+            return;
+        }
+        let parts = parts_written(concat!(
+            "record Point = { x : Float, y : Float }\n\n",
+            "area : Float -> Float\n",
+            "area r = r * r\n\n",
+            "drag : Float -> Float\n",
+            "drag x = x\n\n",
+            "x : Float\n",
+            "x = 1.0\n\n",
+            "f : Float -> Float\n",
+            "f area = area + 1.0\n\n",
+            "g : Float -> Float\n",
+            "g x =\n  let drag = x * 2.0\n      h = \\area -> area + drag\n  in case x of\n    area -> h area\n\n",
+            "w : Float -> Float\n",
+            "w r = drag2 r\n  where\n    drag2 area = area\n\n",
+            "k : (area : Float) -> Float\n",
+            "k a = Other.area a\n\n",
+            "p : Point -> Float\n",
+            "p q = q.x + (Point { x = 1.0, y = 2.0 }).y\n\n",
+            "main : () -> Float\n",
+            "main () = f (area x)\n",
+        ));
+        for own in ["f", "g", "w", "k"] {
+            assert!(uses(&parts, own).is_empty(), "{own}: {:?}", uses(&parts, own));
+        }
+        assert_eq!(uses(&parts, "p"), ["type:Point"], "a field is no use of the value `x`");
+        assert_eq!(uses(&parts, "main"), ["value:f", "value:area", "value:x"]);
+    }
+
+    /// The parts of a script written here, read by the real Idyll for its names, laid out in
+    /// a folder of the test's own.
+    fn parts_typed_written(name: &str, text: &str) -> Vec<Part> {
+        let tree = mira::plugin::syntax::read_text("Written.idl", text).unwrap();
+        let out = std::env::temp_dir().join(format!("mira-graph-names-{}", std::process::id()));
+        let named = mira::plugin::names::names_of_text(name, text, &out).unwrap();
+        assert!(named.errors.is_empty(), "{:?}", named.errors);
+        parts_typed(&tree, &named, text)
+    }
+
+    /// Read by the real Idyll for what its names mean, a script is wired as its names say:
+    /// a parameter, a `let`, a lambda's or a `case`'s of a definition's name is no use of it,
+    /// nor is another module's; a field is its record's; and each value is typed.
+    #[test]
+    fn the_real_idyll_wires_a_script_by_what_its_names_mean() {
+        if !have_idyll() {
+            return;
+        }
+        let parts = parts_typed_written(
+            "bound",
+            concat!(
+                "record Point = { x : Float, y : Float }\n\n",
+                "area : Float -> Float\n",
+                "area r = r * r\n\n",
+                "drag : Float -> Float\n",
+                "drag x = x\n\n",
+                "x : Float\n",
+                "x = 1.0\n\n",
+                "f : Float -> Float\n",
+                "f area = area + 1.0\n\n",
+                "g : Float -> Float\n",
+                "g x =\n  let drag = x * 2.0 in\n  let h = \\area -> area + drag in\n  case x of\n    area -> h area\n\n",
+                "p : Point -> Float\n",
+                "p q = q.x + (Point { x = 1.0, y = 2.0 }).y\n\n",
+                "go : () -> Float\n",
+                "go () = f (area x)\n",
+            ),
+        );
+        for own in ["f", "g"] {
+            assert!(uses(&parts, own).is_empty(), "{own}: {:?}", uses(&parts, own));
+        }
+        assert_eq!(uses(&parts, "p"), ["type:Point"], "a field is its record's, no use of the value `x`");
+        assert_eq!(uses(&parts, "go"), ["value:f", "value:area", "value:x"]);
+        let area = parts.iter().find(|part| part.name == "area").unwrap();
+        assert_eq!(area.ty.as_deref(), Some("Float -> Float"));
+        assert!(parts.iter().filter(|part| part.kind == "value").all(|part| part.ty.is_some()), "{parts:?}");
+    }
+
+    /// Every script mira's examples have, typed by the real Idyll with mira's bindings: wired
+    /// among its own parts, as by name where the two agree on what a name is.
+    #[test]
+    fn the_example_scripts_are_typed_and_wired() {
+        if !have_idyll() {
+            return;
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let out = std::env::temp_dir().join(format!("mira-graph-examples-{}", std::process::id()));
+        for script in ["examples/nine_greens/Greens.idl", "examples/sound/Sound.idl"] {
+            let source = std::fs::read_to_string(root.join(script)).unwrap();
+            let tree = mira::plugin::syntax::read_text(script, &source).unwrap();
+            let name = std::path::Path::new(script).file_stem().unwrap().to_str().unwrap().to_lowercase();
+            let named = mira::plugin::names::names_of_text(&name, &source, &out).unwrap();
+            let parts = parts_typed(&tree, &named, &source);
+            let ids: HashSet<&str> = parts.iter().map(|part| part.id.as_str()).collect();
+            assert!(parts.iter().all(|part| part.uses.iter().all(|used| ids.contains(used.as_str()))), "{script}");
+            assert!(parts.iter().any(|part| !part.uses.is_empty()), "{script}: nothing uses anything");
+            assert!(parts.iter().any(|part| part.ty.is_some()), "{script}: nothing typed");
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A type is used by its name, in a signature too, and by its constructors', bare or
+    /// under it (`Shape.Circle`); an effect by its operations, a trait by its methods; and
+    /// an operator by its definition. A type named as another's constructor is itself.
+    #[test]
+    fn types_effects_traits_and_operators_are_used_by_their_names() {
+        if !have_idyll() {
+            return;
+        }
+        let parts = parts_written(concat!(
+            "data Wrapper = Inner Int\n\n",
+            "data Inner = Inside Int\n\n",
+            "w : Inner -> Int\n",
+            "w x = 1\n\n",
+            "data Shape = Circle Float | Square Float\n\n",
+            "area : Shape -> Float\n",
+            "area s = case s of\n  Shape.Circle r -> r\n  Shape.Square w -> w\n\n",
+            "effect Log where\n  log : String -> ()\n\n",
+            "say : () -> () ! Log\n",
+            "say () = log \"hi\"\n\n",
+            "trait Show a where\n  show : a -> String\n\n",
+            "instance Show Int where\n  show n = \"n\"\n\n",
+            "shown : Int -> String\n",
+            "shown n = show n\n\n",
+            "infixl 6 <+>\n",
+            "(<+>) : Int -> Int -> Int\n",
+            "a <+> b = a\n\n",
+            "both : Int\n",
+            "both = 1 <+> 2\n",
+        ));
+        assert_eq!(uses(&parts, "w"), ["type:Inner"]);
+        assert_eq!(uses(&parts, "area"), ["type:Shape"]);
+        assert_eq!(uses(&parts, "say"), ["effect:Log"]);
+        assert_eq!(uses(&parts, "shown"), ["trait:Show"]);
+        assert_eq!(uses(&parts, "Show Int"), ["trait:Show"]);
+        assert_eq!(uses(&parts, "both"), ["value:(<+>)"]);
+        let kinds: Vec<&str> = parts.iter().map(|part| part.kind.as_str()).collect();
+        assert_eq!(kinds, ["type", "type", "value", "type", "value", "effect", "value", "trait", "instance", "value", "value", "value"]);
     }
 
     /// However long a chain of parts, each stands right of what it uses.
@@ -1028,6 +1245,7 @@ mod tests {
                 uses: if at + 1 < 500 { vec![format!("value:p{}", at + 1)] } else { Vec::new() },
                 first_line: String::new(),
                 text: String::new(),
+                signature: None,
                 ty: None,
             })
             .collect();
@@ -1074,7 +1292,7 @@ mod tests {
         }
         let (tree, source) = shapes();
         let mut graph = ScriptGraph::default();
-        graph.show("Shapes.mw", "Shapes.mw", &tree, &source);
+        graph.show("Shapes.idl", "Shapes.idl", &tree, &source);
         let Ok(mut window) = armature::testing::Harness::new(Wrap { graph, bar: 0 }, Size::new(1100.0, 700.0)) else {
             eprintln!("skipped: no graphics card");
             return;

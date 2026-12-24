@@ -81,6 +81,14 @@ pub struct ClaudeCode {
     /// The conversation so far, by the name Claude Code gave it.
     session: Arc<Mutex<Option<String>>>,
     running: Arc<Mutex<Option<Child>>>,
+    /// Told to it with every question, after Claude Code's own instructions: what the window
+    /// it works for is and how to help the person at it.
+    instructions: Option<String>,
+    /// The game's tools it may use, by name (`mira_actor_beat`), if not all those that only
+    /// look at or play the game; the rest of the game's tools are refused it.
+    tools_only: Option<Vec<String>>,
+    /// The model to run, if not Claude Code's own choice.
+    model: Option<String>,
 }
 
 impl ClaudeCode {
@@ -99,7 +107,37 @@ impl ClaudeCode {
             token: token.into(),
             session: Arc::default(),
             running: Arc::default(),
+            instructions: None,
+            tools_only: None,
+            model: None,
         }
+    }
+
+    /// Lets it use only these of the game's tools (by name, as `mira_actor_beat`), and none
+    /// of the others: for an agent that plays one part, as an actor does.
+    pub fn with_only_tools(mut self, tools: &[&str]) -> Self {
+        self.tools_only = Some(tools.iter().map(|tool| (*tool).to_owned()).collect());
+        self
+    }
+
+    /// Runs this program in place of Claude Code: one that answers as `claude -p` does.
+    pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.program = program.into();
+        self
+    }
+
+    /// Runs this model (Claude Code's `--model`), as a smaller, quicker one for an actor.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        let model = model.into();
+        self.model = (!model.trim().is_empty()).then_some(model);
+        self
+    }
+
+    /// Tells it, with every question, what the window it works for is and how to help the
+    /// person at it (given to Claude Code as `--append-system-prompt`).
+    pub fn with_instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
     }
 
     /// What `claude` is run with for one question.
@@ -110,11 +148,21 @@ impl ClaudeCode {
             self.tools,
             format!("Bearer {}", self.token),
         );
-        let unasked: Vec<String> = mira::mcp::tools_used_unasked(false)
-            .iter()
-            .map(|tool| format!("mcp__mira__{tool}"))
-            .collect();
+        let unasked: Vec<String> = match &self.tools_only {
+            Some(only) => only.iter().map(|tool| format!("mcp__mira__{tool}")).collect(),
+            None => mira::mcp::tools_used_unasked(false).iter().map(|tool| format!("mcp__mira__{tool}")).collect(),
+        };
         let unasked = unasked.join(",");
+        // With only some of the game's tools, the rest are refused outright, not asked about.
+        let refused: Option<String> = self.tools_only.as_ref().map(|only| {
+            let mut refused: Vec<String> = mira::mcp::tool_names(false)
+                .into_iter()
+                .filter(|tool| !only.iter().any(|kept| kept == tool))
+                .map(|tool| format!("mcp__mira__{tool}"))
+                .collect();
+            refused.extend(["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"].map(str::to_owned));
+            refused.join(",")
+        });
         let mut arguments: Vec<String> = [
             "-p",
             asked,
@@ -134,6 +182,15 @@ impl ClaudeCode {
         ]
         .map(str::to_owned)
         .into();
+        if let Some(refused) = refused {
+            arguments.extend(["--disallowedTools".to_owned(), refused]);
+        }
+        if let Some(model) = &self.model {
+            arguments.extend(["--model".to_owned(), model.clone()]);
+        }
+        if let Some(instructions) = &self.instructions {
+            arguments.extend(["--append-system-prompt".to_owned(), instructions.clone()]);
+        }
         if let Some(session) = session {
             arguments.extend(["--resume".to_owned(), session.to_owned()]);
         }
@@ -535,6 +592,25 @@ mod tests {
         ] {
             assert!(!allowed.contains(&tool), "{tool} is allowed unasked");
         }
+    }
+
+    /// An agent that plays one part (an actor) is given only its few tools, and every other
+    /// tool of the game, and the shell and the files, is refused it outright.
+    #[test]
+    fn an_agent_given_only_some_tools_is_refused_the_rest() {
+        let arguments = ClaudeCode::new("http://127.0.0.1:1/mcp", "t")
+            .with_only_tools(&["mira_actors", "mira_actor_beat"])
+            .with_model("haiku")
+            .arguments("Marcus, slower", None);
+        let after = |flag: &str| arguments[arguments.iter().position(|arg| arg == flag).unwrap() + 1].clone();
+        assert_eq!(after("--allowedTools"), "mcp__mira__mira_actors,mcp__mira__mira_actor_beat");
+        let refused = after("--disallowedTools");
+        let refused: Vec<&str> = refused.split(',').collect();
+        for tool in ["mcp__mira__mira_set", "mcp__mira__mira_script_write", "mcp__mira__mira_actor_note", "Bash", "Write", "Edit"] {
+            assert!(refused.contains(&tool), "{tool} is not refused");
+        }
+        assert!(!refused.contains(&"mcp__mira__mira_actor_beat"));
+        assert_eq!(after("--model"), "haiku");
     }
 
     /// A stand-in for the agent's program: a script that says what the real one would.

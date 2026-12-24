@@ -29,10 +29,12 @@ its side in it.
 
 ## A game written as a script
 
-iOS lets an app open no library of its own, so a Meadow script is built ahead of time into
-a static library and linked into the program: `scripts/meadow-for.sh` with the target
-`aarch64-apple-ios` (or `aarch64-apple-ios-sim`) and MeadowBoot from Meadow's Apple-silicon
-release archive, which carries the iPhone's runtimes. `ios/retro_dunk` is the app: its
+iOS lets an app open no library of its own, so an Idyll script is built ahead of time into
+a static library and linked into the program: `scripts/idyll-for.sh` with the target
+`aarch64-apple-ios` (or `aarch64-apple-ios-sim`), as for [Android](ANDROID.md#a-game-written-as-a-script):
+Idyll builds the script into Cut, and Meadow's Silo, the native runtime Idyll's programs run
+on, builds that into `libDunk.a`. The Meadow it needs is from Meadow's Apple-silicon
+release archive, which carries the iPhone's runtimes (`scripts/install-idyll.sh` fetches it). `ios/retro_dunk` is the app: its
 build script links `libDunk.a` from the folder `RETRO_DUNK_LIB` names, and it starts the
 game with `app.load_linked_plugin("Dunk", LinkedPlugin { ... })`, from the entry points
 linked in. The iOS workflow builds RetroDunk this way and tries it on the simulator.

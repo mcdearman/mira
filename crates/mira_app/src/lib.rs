@@ -3,4 +3,6 @@
 //! and so that the app can be tested.
 
 pub mod editor;
+pub mod live;
+pub mod rehearsal;
 pub mod starter;

@@ -2,6 +2,7 @@
 extern crate self as mira;
 
 pub mod actions;
+pub mod actor;
 pub mod app;
 pub mod asset_cache;
 pub mod audio;
@@ -18,6 +19,7 @@ pub mod mcp;
 pub mod mcp_http;
 pub mod nav;
 pub mod package;
+pub mod panes;
 pub mod private_temp;
 pub mod physics;
 pub mod plugin;

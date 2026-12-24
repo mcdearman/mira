@@ -88,25 +88,37 @@ prints the same.
 
 ## After the counter
 
-The counter passes in Meadow too, written by hand over `Std.Ffi` and again with mira's
-Meadow bindings ([`bindings/meadow`](../bindings/meadow)): the second is about forty lines,
-and the example games ([`examples/sound`](../examples/sound),
-[`examples/sacred_sites`](../examples/sacred_sites), [`examples/voxel_world`](../examples/voxel_world))
-are written with the same bindings.
+The reference binding is Idyll's, mira's scripting language:
+[`bindings/idyll`](../bindings/idyll), a package named `Mira` written over Idyll's
+`Std.Ffi`, which calls the table and nothing else. The counter passes in Idyll too
+(`IDYLL_COUNTER` in [`src/plugin/tests.rs`](../src/plugin/tests.rs), about fifty lines with
+these bindings), and steps, counts and reloads as the C one does. The example games
+([`examples/sound`](../examples/sound), [`examples/sacred_sites`](../examples/sacred_sites),
+[`examples/voxel_world`](../examples/voxel_world), [`examples/retro_dunk`](../examples/retro_dunk),
+[`examples/nine_greens`](../examples/nine_greens),
+[`examples/tail_lights_script`](../examples/tail_lights_script)) and the example plugins
+[`plugins/chase`](../plugins/chase) and [`plugins/swirl`](../plugins/swirl) are written with
+the same bindings.
 
-The rest of the table follows the same patterns. [`Mira.hs`](../bindings/haskell/Mira.hs)
-is a whole binding, for Haskell, written over the C glue in
-[`cbits/mira_hs.c`](../bindings/haskell/cbits/mira_hs.c); its examples are
-[`examples/haskell`](../examples/haskell), the same games.
-For the engine to build a language's scripts itself, as it does Haskell's
+The rest of the table follows the same patterns, and
+[`Lib.idl`](../bindings/idyll/src/Lib.idl) is a whole binding to read beside the header: a
+call for each slot, the slot's number written where it is called, and handles given types
+of their own (`Component`, `Entity`, `Mesh`, `Sound` and the rest) where the header has
+numbers. As it loads it refuses an engine whose table stops short of the furthest slot it
+calls, and a test keeps that slot's number right. For the engine to build a language's scripts itself, as it does Idyll's
 (`App::load_scripts`), it needs one command that turns a source file into a library at a
-path it names, with a non-zero exit and readable errors when it cannot.
+path it names, with a non-zero exit and readable errors when it cannot: for Idyll that is
+`idyll build --release`, run on a package the engine makes around the script, with the
+bindings beside it ([`src/plugin/scripts.rs`](../src/plugin/scripts.rs)).
 
 ## On phones
 
 A phone builds nothing while the game runs, so a language's plugins reach one built ahead of
-time, on a desktop or a runner, as Meadow's do (`scripts/meadow-for.sh`; [ANDROID.md](ANDROID.md),
-[IOS.md](IOS.md)). For a language to be played on phones as it is on a desktop, its toolchain
+time, on a desktop or a runner, as Idyll's are (`scripts/idyll-for.sh`; [ANDROID.md](ANDROID.md),
+[IOS.md](IOS.md)). Idyll cannot yet build for another machine itself, so the script goes
+through two commands: Idyll builds it into Cut, and Meadow's Silo, the native runtime
+Idyll's programs run on, builds that Cut for the phone (`meadow cut --runtime silo --no-run
+--target <triple>`). For a language to be played on phones as it is on a desktop, its toolchain
 needs, beside what the counter needs:
 
 - **Building for another machine**: one command that builds a plugin, with mira's bindings
@@ -129,5 +141,5 @@ needs, beside what the counter needs:
   variables or files beside the program, and must not stop the app when its own threads are
   paused.
 - **A test**: the counter (or the game it is written for) built for each target in CI, as
-  the Android and iOS workflows build RetroDunk from Meadow, and played on the iOS
+  the Android and iOS workflows build RetroDunk from Idyll, and played on the iOS
   simulator.
