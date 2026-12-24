@@ -54,8 +54,8 @@ platform, made once the full suite has passed on that commit (see [Releasing](#r
 - **Windows:** `mira-<version>-windows-x86_64.zip`: unzip it and run `bin\mira-live.exe`.
   Windows may warn about an unknown publisher: More info, then Run anyway.
 - **Linux:** `mira-<version>-linux-x86_64.tar.gz` (or `-linux-aarch64` for ARM): unpack it
-  and run `bin/mira-live`. It needs Vulkan drivers (Mesa's `mesa-vulkan-drivers` on Debian
-  and Ubuntu) and ALSA.
+  and run `bin/mira-live`. It runs on Ubuntu 22.04, Debian 12 and anything newer, and
+  needs Vulkan drivers (Mesa's `mesa-vulkan-drivers` on Debian and Ubuntu) and ALSA.
 
 The `mira-<version>-<platform>` packages (there is one for the Mac too) hold every program:
 `mira` (the engine app), `mira-live`, `mira-play`, `mira-mcp`, `mira-debug`,
