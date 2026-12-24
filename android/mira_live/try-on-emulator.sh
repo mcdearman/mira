@@ -14,7 +14,12 @@ MIRA_RELAY_PHONE_TOKEN=phone-ci MIRA_RELAY_AGENT_TOKEN=agent-ci "$relay" --liste
 relaying=$!
 adb install "$apk" || exit 0
 # The emulator reaches this machine at 10.0.2.2.
-printf 'url=ws://10.0.2.2:7890/phone\ntoken=phone-ci\ndevice=Emulator\n' | adb shell run-as $name sh -c 'mkdir -p files && cat > files/link.conf'
+# Through /data/local/tmp, which the app's own user can read: run-as passes no input on.
+printf 'url=ws://10.0.2.2:7890/phone\ntoken=phone-ci\ndevice=Emulator\n' >tried/link.conf
+adb push tried/link.conf /data/local/tmp/link.conf
+adb shell chmod 644 /data/local/tmp/link.conf
+adb shell run-as $name mkdir -p files
+adb shell run-as $name cp /data/local/tmp/link.conf files/link.conf
 echo "--- link.conf: $(adb shell run-as $name cat files/link.conf | tr '\n' ' ')"
 adb logcat -c
 adb logcat >tried/log.txt 2>&1 &
@@ -36,5 +41,5 @@ for f in tried/*.png; do
     if [ -s "$f" ]; then echo "PICTURE-BEGIN $f"; base64 -w 0 "$f"; echo; echo "PICTURE-END $f"; else echo "$f: empty"; fi
 done
 echo "--- what it said"
-grep -E " mira *:|FATAL|Fatal signal|panicked|Abort message" tried/log.txt | grep -v "Downlevel\|    " | tail -n 80
+grep -E " mira *:|NativeActivity|dev.mira.live|FATAL|Fatal signal|panicked|Abort message" tried/log.txt | grep -v "Downlevel\|    " | tail -n 80
 exit 0

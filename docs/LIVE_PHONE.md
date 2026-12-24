@@ -57,8 +57,10 @@ On a debug package adb can write it:
 ```sh
 CARGO_PROFILE_DEV_OPT_LEVEL=3 cargo apk build -p mira_live --target aarch64-linux-android
 adb install target/debug/apk/mira-live.apk
-printf 'url=wss://relay.example/phone\ntoken=...\ndevice=Pixel 8\n' |
-    adb shell run-as dev.mira.live sh -c 'mkdir -p files && cat > files/link.conf'
+printf 'url=wss://relay.example/phone\ntoken=...\ndevice=Pixel 8\n' >link.conf
+adb push link.conf /data/local/tmp/link.conf && adb shell chmod 644 /data/local/tmp/link.conf
+adb shell run-as dev.mira.live mkdir -p files
+adb shell run-as dev.mira.live cp /data/local/tmp/link.conf files/link.conf
 ```
 
 Any game links the same way: `App::link_mcp(url, token, device)`, or `MIRA_LINK`,

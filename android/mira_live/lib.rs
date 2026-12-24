@@ -6,8 +6,10 @@
 //! `token=` and `device=`. With adb, on a debug package:
 //!
 //! ```sh
-//! printf 'url=wss://relay.example/phone\ntoken=<the phone token>\ndevice=Pixel\n' |
-//!     adb shell run-as dev.mira.live sh -c 'cat > files/link.conf'
+//! printf 'url=wss://relay.example/phone\ntoken=<the phone token>\ndevice=Pixel\n' >link.conf
+//! adb push link.conf /data/local/tmp/link.conf && adb shell chmod 644 /data/local/tmp/link.conf
+//! adb shell run-as dev.mira.live mkdir -p files
+//! adb shell run-as dev.mira.live cp /data/local/tmp/link.conf files/link.conf
 //! ```
 //!
 //! See docs/LIVE_PHONE.md.
@@ -27,6 +29,7 @@ fn android_main(activity: mira::window::AndroidApp) {
 
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("mira"));
     std::panic::set_hook(Box::new(|panic| log::error!("{panic}")));
+    log::info!("Mira Live starting");
     let files = activity.internal_data_path();
     mira::window::started_in(activity);
     let run = || -> anyhow::Result<()> {
@@ -36,8 +39,10 @@ fn android_main(activity: mira::window::AndroidApp) {
             .add_plugins(starter::StarterPlugin)
             .add_systems(Stage::Startup, starter::scene)
             .add_plugins(controls::plugin());
+        log::info!("the game is built");
         match files.as_deref().map(link_conf::read) {
             Some(Ok(Some(conf))) => {
+                log::info!("linking to the relay at {}", conf.url);
                 if let Err(err) = game.link_mcp(&conf.url, &conf.token, &conf.device) {
                     log::error!("can't link to the relay: {err}");
                 }
