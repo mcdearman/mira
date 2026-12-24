@@ -82,6 +82,25 @@ jobs:
         codesign --force --deep --sign - "$app"
         cp target/release/mira-live dist/mira-live
         (cd dist && ditto -c -k --keepParent "Mira Live.app" "mira-live-${{ matrix.target }}.zip")
+    # Played once on the Mac runner too, with the demo as the agent: whether it opens a
+    # window, draws, and answers its tools there. The runner's graphics are a virtual
+    # machine's, so this says that it runs, not how fast.
+    - name: Played on macOS
+      if: runner.os == 'macOS'
+      timeout-minutes: 6
+      run: |
+        MIRA_AGENT="$PWD/scripts/live-stand-in-agent.py" RUST_LOG=info target/release/mira-live > live.log 2>&1 &
+        pid=$!
+        mkdir -p shots
+        SHOOT="screencapture -x {}" python3 scripts/live-desktop-demo.py live.log --shots shots
+        kill $pid || true
+        tail -n 40 live.log
+    - uses: actions/upload-artifact@v4
+      if: runner.os == 'macOS' && always()
+      with:
+        name: mira-live-macos-pictures
+        path: shots/*.png
+        if-no-files-found: ignore
     - name: Package (Windows)
       if: runner.os == 'Windows'
       shell: bash
