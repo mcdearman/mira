@@ -178,6 +178,8 @@ Flat games and pixel art: [docs/FLAT.md](docs/FLAT.md).
 
 AI agents driving a running game over MCP: [docs/MCP.md](docs/MCP.md).
 
+A model drawn from fixed cameras many times a second, with no window: [docs/BATCH.md](docs/BATCH.md).
+
 Interface inside the game, on Armature: [docs/UI.md](docs/UI.md).
 
 Where the engine is headed: [docs/ROADMAP.md](docs/ROADMAP.md).
