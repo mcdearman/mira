@@ -102,28 +102,28 @@ jobs:
           dist/*.zip
           dist/*.tar.gz
         if-no-files-found: error
-    - uses: actions/upload-artifact@v4
-      if: runner.os == 'Linux'
-      with:
-        name: mira-live-linux-binary
-        path: dist/mira-live
 
   played:
     # Mira Live on a virtual display, drawn by Mesa's software Vulkan, with an agent's part
     # played over MCP: the pictures show panes opened and moving while the game runs.
-    needs: build
+    # Built here rather than waiting on the other platforms' builds (a Mac runner can be
+    # a long time coming).
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-    - uses: actions/download-artifact@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
       with:
-        name: mira-live-linux-binary
-        path: bin
+        key: mira-live
     - name: A display and a graphics card, both pretended
-      run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libasound2t64 libxkbcommon-x11-0 imagemagick x11-utils xdotool
+      run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev xvfb mesa-vulkan-drivers libasound2t64 libxkbcommon-x11-0 imagemagick x11-utils xdotool
+    - name: Build
+      run: |
+        cargo build --release -p mira_app --bin mira-live
+        mkdir -p bin && cp target/release/mira-live bin/
     - name: Play
       run: |
-        chmod +x bin/mira-live
         export DISPLAY=:99
         Xvfb :99 -screen 0 1360x820x24 &
         sleep 2

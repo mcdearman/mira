@@ -19,6 +19,68 @@ cargo run -- chase scoreboard     # the app, on a game made of plugins
 
 The game is in one panel; around it are its entities as a tree, an inspector that edits the
 chosen one, its signals, and a conversation with an agent. See [docs/EDITOR.md](docs/EDITOR.md).
+## Mira Live: play while an agent works
+
+`mira-live` is a simpler window for playing a game while you prompt an agent: the game fills
+it, a strip pauses, steps and goes back two seconds, a line at the bottom asks the agent
+(Claude Code, run on your machine with the game's tools), and the agent opens **live panes**
+beside the game (values, a plot over time, a table, a note, a map that follows you) that the
+game itself keeps up to date as you play. See [docs/LIVE_DESKTOP.md](docs/LIVE_DESKTOP.md).
+
+### Installing
+
+You need [Claude Code](https://github.com/anthropics/claude-code) installed and signed in
+once (run `claude` in a terminal) for the line at the bottom; Mira Live finds it at
+`~/.local/bin/claude`, else `claude` on your path, else where `MIRA_AGENT` says. Without it
+the game, the strip and the panes still work, and any other agent can connect (the plug
+button shows how).
+
+**Download a build.** Every pull request that touches the engine, and every change to
+master, builds Mira Live for each platform: open the latest run of the
+[Mira Live desktop](../../actions/workflows/mira-live-desktop.yml) workflow and download
+the file for yours from its Artifacts (signed in to GitHub).
+
+- **Mac (Apple silicon):** `mira-live-macos-apple-silicon`. It isn't notarized, so the
+  first time take it out of quarantine:
+
+  GitHub wraps the download in a zip of its own: unzip that (Safari does it for you), then
+  the `mira-live-macos-apple-silicon.zip` inside it, in Terminal:
+
+  ```sh
+  cd ~/Downloads
+  unzip mira-live-macos-apple-silicon.zip
+  xattr -dr com.apple.quarantine "Mira Live.app"
+  mv "Mira Live.app" /Applications/ && open -a "Mira Live"
+  ```
+
+- **Windows:** `mira-live-windows-x86_64`: unzip it and run `mira-live.exe`. Windows may
+  warn about an unknown publisher: More info, then Run anyway.
+- **Linux (x86_64):** `mira-live-linux-x86_64`: unpack it and run `./mira-live`. It needs
+  Vulkan drivers (Mesa's `mesa-vulkan-drivers` on Debian and Ubuntu) and ALSA.
+
+**Or build it** with [Rust](https://rustup.rs) (stable). On Linux, first
+`sudo apt-get install libasound2-dev libudev-dev` (or your system's ALSA and udev headers);
+on Windows, the Visual Studio C++ build tools that rustup asks for; on a Mac, Xcode's
+command line tools (`xcode-select --install`). Then:
+
+```sh
+git clone https://github.com/mcdearman/mira && cd mira
+cargo install --locked --path crates/mira_app --bin mira-live
+mira-live                         # the starter scene: WASD to walk, the mouse to look
+mira-live examples/retro_dunk     # a game written as scripts (needs Idyll, below)
+```
+
+`cargo install` puts `mira-live` in `~/.cargo/bin`; to try it without installing, use
+`cargo run --release -p mira_app --bin mira-live` from the clone. Ask "show me where I am"
+to see the agent open panes, then walk about.
+
+**Reaching it from elsewhere.** Mira Live serves the game's tools on this machine only. A
+phone, or an agent in the cloud, will reach it through `mira-relay` running on your
+desktop, which comes with the phone work ([docs/LIVE_PHONE.md](docs/LIVE_PHONE.md) once
+that lands); panes pass through it as they are.
+
+## Examples
+
 Everything else here is an example. Most are games written as scripts in
 [Idyll](https://github.com/meadow-lang/idyll), mira's scripting language, played with the
 player, which builds them. It needs Idyll; the Meadow runtimes that Idyll's programs are
