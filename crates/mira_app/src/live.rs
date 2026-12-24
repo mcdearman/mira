@@ -520,7 +520,9 @@ impl App for LiveClient {
                     self.note(Speaker::Note, "Nothing kept to go back to yet.");
                 }
             }
-            Message::Writing(action) => self.writing.apply(action),
+            Message::Writing(action) => {
+                self.writing.apply(action);
+            }
             Message::Ask => {
                 let asked = self.writing.text().trim().to_owned();
                 if asked.is_empty() || self.working {
@@ -579,7 +581,9 @@ impl App for LiveClient {
                 self.note(Speaker::Note, said);
                 self.transcript = true;
             }
-            Message::Desktop(message) => self.desktop.update(message),
+            Message::Desktop(message) => {
+                self.desktop.update(message);
+            }
         }
     }
 

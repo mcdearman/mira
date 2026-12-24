@@ -927,7 +927,7 @@ pub(crate) fn refresh(app: &mut App) {
                     _ => VecDeque::new(),
                 };
                 // A paused game adds nothing: the line stops where the game did.
-                let held = game.paused && samples.len() > 0;
+                let held = game.paused && !samples.is_empty();
                 if let (Ok(value), false) = (&latest, held) {
                     if samples.len() >= pane.history {
                         samples.pop_front();
