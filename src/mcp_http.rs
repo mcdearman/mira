@@ -31,6 +31,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod link;
+pub use link::{LinkState, Linked};
+pub(crate) use link::McpLink;
+
 use crate::{
     app::App,
     mcp::{handle_message, screenshot_through_file, speaks, Game},
@@ -234,6 +238,9 @@ pub(crate) struct McpEndpoint {
     journal: Arc<Journal>,
     /// Whether a client must send a token.
     guarded: bool,
+    /// Where a [link to a relay](App::link_mcp) puts what it hears, as a connection does.
+    asks_from_link: mpsc::Sender<Asked>,
+    streams_from_link: mpsc::Sender<Stream>,
 }
 
 /// A stream of what happens, as the game holds it: where to send each event, and whether the
@@ -284,6 +291,7 @@ impl McpEndpoint {
         };
         let guarded = rules.token.is_some();
         let stopping = stop.clone();
+        let (asks_from_link, streams_from_link) = (send.clone(), open.clone());
         std::thread::Builder::new()
             .name("mira-mcp-http".to_owned())
             .spawn(move || listen(listener, send, open, stopping, rules))?;
@@ -296,6 +304,8 @@ impl McpEndpoint {
             least,
             journal,
             guarded,
+            asks_from_link,
+            streams_from_link,
         })
     }
 }

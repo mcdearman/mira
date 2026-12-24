@@ -336,6 +336,8 @@ impl ApplicationHandler for Runner {
                 return;
             }
         };
+        let size = handle.inner_size();
+        log::info!("the window is up, {}x{}", size.width, size.height);
         event_loop.listen_device_events(DeviceEvents::WhenFocused);
         self.app.world.insert_resource(Window {
             handle: handle.clone(),

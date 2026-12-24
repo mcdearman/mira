@@ -13,6 +13,10 @@ use std::path::PathBuf;
 /// The folder `name` in the temporary folder, made if it isn't there, and checked to be this
 /// user's alone. An error if it is someone else's, or can't be made so.
 pub fn private_temp(name: &str) -> std::io::Result<PathBuf> {
+    // An Android app may write only in its own folder: the system's temporary folder isn't its.
+    #[cfg(target_os = "android")]
+    let dir = crate::window::android_files().map_or_else(std::env::temp_dir, |files| files.join("tmp")).join(name);
+    #[cfg(not(target_os = "android"))]
     let dir = std::env::temp_dir().join(name);
     std::fs::create_dir_all(&dir)?;
     keep_private(&dir)?;

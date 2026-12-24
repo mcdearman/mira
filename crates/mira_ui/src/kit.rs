@@ -1298,6 +1298,12 @@ impl<M: 'static> Widget<M> for Scroll<M> {
                     pos: Point::new(f32::MIN, f32::MIN),
                 },
             ),
+            // A finger that scrolled the rows instead of pressing one: let the press go away
+            // from everything, so nothing is clicked.
+            ScrollStep::Abandon => {
+                self.child[0].event(cx, &Event::PointerReleased { pos: Point::new(f32::MIN, f32::MIN), button: PointerButton::Primary });
+                Status::Captured
+            }
         }
     }
 }

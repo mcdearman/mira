@@ -7,8 +7,8 @@ edition = "2021"
 [dependencies]
 mira = { path = "../.." }
 # Pinned to the revision that can draw over a host's frame and say which events it took.
-armature = { git = "https://github.com/mcdearman/armature", rev = "f11a2322c8bdaea1809ee4f82250800963706045" }
-armature-render = { git = "https://github.com/mcdearman/armature", rev = "f11a2322c8bdaea1809ee4f82250800963706045" }
+armature = { git = "https://github.com/mcdearman/armature", rev = "9ca3fb23b02eb7947a5fc63ce4a226fc62670299" }
+armature-render = { git = "https://github.com/mcdearman/armature", rev = "9ca3fb23b02eb7947a5fc63ce4a226fc62670299" }
 wgpu = "30.0.1"
 winit = "0.30.12"
 anyhow = "1"

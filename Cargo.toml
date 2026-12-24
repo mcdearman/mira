@@ -6,7 +6,7 @@ edition = "2021"
 [workspace]
 # Bare `cargo run` is the engine app; `cargo run --example <name>` finds the engine's examples.
 default-members = [".", "crates/mira_app"]
-members = ["crates/mira_app", "crates/mira_ecs", "crates/mira_plugin", "crates/mira_derive", "crates/mira_ui", "plugins/wave", "plugins/scoreboard", "android/tail_lights", "android/retro_dunk", "android/nine_greens", "ios/retro_dunk"]
+members = ["crates/mira_app", "crates/mira_relay", "android/mira_live", "crates/mira_ecs", "crates/mira_plugin", "crates/mira_derive", "crates/mira_ui", "plugins/wave", "plugins/scoreboard", "android/tail_lights", "android/retro_dunk", "android/nine_greens", "ios/retro_dunk"]
 
 [dependencies]
 mira_plugin = { path = "crates/mira_plugin" }
@@ -27,6 +27,10 @@ log = "0.4"
 pollster = "0.3"
 wgpu = "30.0.1"
 winit = "0.30.12"
+# The link out to a relay, for a game on a phone (src/mcp_http/link.rs): a WebSocket, over TLS
+# with the web's root certificates, on ring (which builds with the NDK's C compiler).
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
 # Game controllers, where there are any to plug in; and compressing pictures into BC7
 # blocks, which a desktop's graphics read and a phone's do not.

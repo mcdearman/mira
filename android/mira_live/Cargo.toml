@@ -1,0 +1,42 @@
+# Mira Live: a game on an Android phone, linked out to a relay so that an agent elsewhere can
+# look at it and change it while it is played. See docs/LIVE_PHONE.md. Built into a package
+# by `cargo apk`; the controls over the game build anywhere, for tests.
+[package]
+name = "mira_live"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "lib.rs"
+
+[dependencies]
+mira = { path = "../.." }
+mira_ui = { path = "../../crates/mira_ui" }
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+anyhow = "1"
+android_logger = "0.14"
+
+[package.metadata.android]
+package = "dev.mira.live"
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+apk_name = "mira-live"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 34
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.application]
+label = "Mira Live"
+# Without an action bar, which a native activity never draws.
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+
+[package.metadata.android.application.activity]
+orientation = "landscape"
+config_changes = "orientation|screenSize|screenLayout|keyboardHidden"

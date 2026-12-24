@@ -297,7 +297,7 @@ fn draw<A: App + 'static>(world: &mut World, target: &wgpu::TextureView) {
     let size = Size::new(width as f32 / scale, height as f32 / scale);
     if !world.contains_resource::<UiHost<A>>() {
         let app = make();
-        let renderer = Renderer::new(device, queue, app.fonts());
+        let renderer = Renderer::new(device, queue, with_phone_fonts(app.fonts()));
         let mut ui = Ui::new(app, size, Scheme::Dark);
         // The game draws every frame anyway, so there is nobody to wake.
         ui.start(Arc::new(|| {}));
@@ -336,6 +336,30 @@ fn draw<A: App + 'static>(world: &mut World, target: &wgpu::TextureView) {
 }
 
 /// The default fonts: the system's.
+///
+/// On Android the font database finds none of the system's by itself, and text can't be
+/// shaped with none, so its sans and mono faces are read from `/system/fonts`.
 pub fn system_fonts() -> Fonts {
-    Fonts::system()
+    with_phone_fonts(Fonts::system())
+}
+
+/// `fonts` as they are, but on Android with the system's sans and mono faces read from
+/// `/system/fonts` and used, since the font database finds none there by itself.
+#[cfg_attr(not(target_os = "android"), allow(clippy::let_and_return))]
+pub fn with_phone_fonts(fonts: Fonts) -> Fonts {
+    #[cfg(target_os = "android")]
+    let fonts = {
+        let mut fonts = fonts;
+        for (file, family, slot) in [
+            ("Roboto-Regular.ttf", "Roboto", 0),
+            ("DroidSansMono.ttf", "Droid Sans Mono", 1),
+        ] {
+            if let Ok(data) = std::fs::read(format!("/system/fonts/{file}")) {
+                fonts.data.push(data.into());
+                if slot == 0 { fonts.sans = family.to_owned() } else { fonts.mono = family.to_owned() }
+            }
+        }
+        fonts
+    };
+    fonts
 }
