@@ -474,7 +474,9 @@ fn defined_name(chain: &Node) -> Option<String> {
     }
     let atom = first(chain, &["App"])?.children.iter().find(|child| !child.trivia)?;
     match atom.kind.as_str() {
-        "Name" => token(atom, "LowerIdent"),
+        // A value named with a capital is a type given a name (`Pair : Type`, `Pair = (Int,
+        // Int)`): Idyll's checker knows it as `value:Pair`, so it is declared as one here.
+        "Name" => token(atom, "LowerIdent").or_else(|| token(atom, "UpperIdent")),
         "OpName" => atom.children.iter().find(|child| !child.trivia && child.kind != "LParen").and_then(operator),
         _ => None,
     }
@@ -793,6 +795,8 @@ File
             "(<+>) : Int -> Int -> Int\n",
             "a <+> b = a + b\n",
             "one : Int = 1\n",
+            "Pair : Type\n",
+            "Pair = (Int, Int)\n",
             "v Nil impossible\n",
             "one\n",
         );
@@ -815,6 +819,8 @@ File
                 "value:(<+>) signature",
                 "value:(<+>) definition",
                 "value:one definition",
+                "value:Pair signature",
+                "value:Pair definition",
                 "value:v definition",
             ]
         );
