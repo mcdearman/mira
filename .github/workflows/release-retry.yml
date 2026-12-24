@@ -1,0 +1,36 @@
+name: Release retry
+
+# GitHub sometimes has no Mac runner free and cancels a job it couldn't start ("not acquired
+# by Runner"), which stops a release with nothing wrong in it. When a Release run ends with
+# jobs cancelled and none failed, this starts those jobs again, a few minutes later, up to
+# three times; a real failure is left for a person to look at.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+    - name: Start the cancelled jobs again
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN: ${{ github.event.workflow_run.id }}
+        ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      run: |
+        jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" --jq '.jobs[].conclusion')
+        if echo "$jobs" | grep -qx failure; then
+          echo "A job failed: not retrying."
+          exit 0
+        fi
+        if ! echo "$jobs" | grep -qx cancelled; then
+          echo "Nothing was cancelled: not retrying."
+          exit 0
+        fi
+        echo "Jobs were cancelled without failing (attempt $ATTEMPT): starting them again in five minutes."
+        sleep 300
+        gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/rerun-failed-jobs"

@@ -37,28 +37,33 @@ once (run `claude` in a terminal) for the line at the bottom; Mira Live finds it
 the game, the strip and the panes still work, and any other agent can connect (the plug
 button shows how).
 
-**Download a build.** Every pull request that touches the engine, and every change to
-master, builds Mira Live for each platform: open the latest run of the
-[Mira Live desktop](../../actions/workflows/mira-live-desktop.yml) workflow and download
-the file for yours from its Artifacts (signed in to GitHub).
+**Download a release.** Each [release](../../releases/latest) has Mira built for every
+platform, made once the full suite has passed on that commit (see [Releasing](#releasing)).
+`<version>` below is the release's, such as `v0.1.0`.
 
-- **Mac (Apple silicon):** `mira-live-macos-apple-silicon`. It isn't notarized, so the
-  first time take it out of quarantine:
-
-  GitHub wraps the download in a zip of its own: unzip that (Safari does it for you), then
-  the `mira-live-macos-apple-silicon.zip` inside it, in Terminal:
+- **Mac (Apple silicon):** `mira-live-<version>-macos-apple-silicon.zip` is Mira Live as an
+  app. It isn't notarized, so the first time take it out of quarantine, in Terminal:
 
   ```sh
   cd ~/Downloads
-  unzip mira-live-macos-apple-silicon.zip
+  unzip mira-live-*-macos-apple-silicon.zip      # Safari may have unzipped it already
   xattr -dr com.apple.quarantine "Mira Live.app"
   mv "Mira Live.app" /Applications/ && open -a "Mira Live"
   ```
 
-- **Windows:** `mira-live-windows-x86_64`: unzip it and run `mira-live.exe`. Windows may
-  warn about an unknown publisher: More info, then Run anyway.
-- **Linux (x86_64):** `mira-live-linux-x86_64`: unpack it and run `./mira-live`. It needs
-  Vulkan drivers (Mesa's `mesa-vulkan-drivers` on Debian and Ubuntu) and ALSA.
+- **Windows:** `mira-<version>-windows-x86_64.zip`: unzip it and run `bin\mira-live.exe`.
+  Windows may warn about an unknown publisher: More info, then Run anyway.
+- **Linux:** `mira-<version>-linux-x86_64.tar.gz` (or `-linux-aarch64` for ARM): unpack it
+  and run `bin/mira-live`. It needs Vulkan drivers (Mesa's `mesa-vulkan-drivers` on Debian
+  and Ubuntu) and ALSA.
+
+The `mira-<version>-<platform>` packages (there is one for the Mac too) hold every program:
+`mira` (the engine app), `mira-live`, `mira-play`, `mira-mcp`, `mira-debug`,
+`mira-plugin-check` and the plugin host `mira-host`, with the rehearsal's actors and what
+writing a plugin needs. `SHA256SUMS` lists each file's checksum. Builds of every pull request
+and of master between releases are kept on the
+[Mira Live desktop](../../actions/workflows/mira-live-desktop.yml) workflow's runs, as
+Artifacts (signed in to GitHub).
 
 **Or build it** with [Rust](https://rustup.rs) (stable). On Linux, first
 `sudo apt-get install libasound2-dev libudev-dev` (or your system's ALSA and udev headers);
@@ -280,3 +285,16 @@ paused (`MIRA_PAUSED=1`), steps it to a set frame, and compares the picture, mad
 the one in `tests/frames`; a frame that differs leaves `<name>.new.png` and `<name>.diff.png`
 there. After a change that was meant to change the picture, store new frames with
 `MIRA_UPDATE_FRAMES=1`. The comparison is `mira::render::frame_diff`, for a game's own tests.
+
+## Releasing
+
+A release is cut by raising `version` in the top `Cargo.toml` and merging that to master.
+[release.yml](.github/workflows/release.yml) sees a version with no `v<version>` tag, runs
+the full suite (`ci.yml`) on that commit, and once it has passed builds Mira for macOS on
+Apple silicon, Windows (x86_64) and Linux (x86_64 and aarch64), then makes the GitHub
+release, tag and all, with the packages and their `SHA256SUMS` attached. A failure anywhere
+publishes nothing; the next push to master tries again. When GitHub has no Mac runner free
+and cancels a job, [release-retry.yml](.github/workflows/release-retry.yml) starts it again,
+up to three times. Pushing a `v*` tag by hand releases
+that commit the same way, and Run workflow on the Release workflow builds the packages
+without publishing them.
