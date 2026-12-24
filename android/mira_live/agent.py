@@ -84,6 +84,7 @@ for _ in range(10):
 print("status round trips (ms): " + ", ".join(f"{t * 1000:.0f}" for t in times))
 status = text(tool("status")[0])
 print(f"the game is on frame {status['frame']}, with {status['entities']} entities")
+print(f"paused: {status.get('paused')}, seconds: {status.get('seconds')}")
 
 shoot("agent-before")
 

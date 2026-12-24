@@ -1052,15 +1052,25 @@ fn render(world: &mut World) {
     // Without a frame to draw in (the window hidden, or the screen locked), draw off screen
     // instead, so the world still renders and screenshots can still be taken.
     use wgpu::CurrentSurfaceTexture as Frame;
+    // The first few frames the window couldn't give are said, so a stuck screen can be told apart.
+    static MISSED_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let output = match gpu.surface.as_ref().map(|surface| surface.get_current_texture()) {
         // No window at all: a host shows what is drawn off screen.
         None => None,
         Some(Frame::Success(output) | Frame::Suboptimal(output)) => Some(output),
-        Some(Frame::Lost | Frame::Outdated) => {
+        Some(why @ (Frame::Lost | Frame::Outdated)) => {
+            if MISSED_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                log::warn!("the window's frame was {why:?}; setting it up again");
+            }
             world.resource_mut::<Gpu>().reconfigure();
             return;
         }
-        Some(Frame::Timeout) => return,
+        Some(Frame::Timeout) => {
+            if MISSED_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                log::warn!("the window gave no frame in time; skipping this one");
+            }
+            return;
+        }
         Some(why @ (Frame::Occluded | Frame::Validation)) => {
             if !world.contains_resource::<Offscreen>() {
                 log::warn!("no frame from the window ({why:?}); drawing off screen");

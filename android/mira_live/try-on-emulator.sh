@@ -41,5 +41,5 @@ for f in tried/*.png; do
     if [ -s "$f" ]; then echo "PICTURE-BEGIN $f"; base64 -w 0 "$f"; echo; echo "PICTURE-END $f"; else echo "$f: empty"; fi
 done
 echo "--- what it said"
-grep -E " mira *:|NativeActivity|dev.mira.live|FATAL|Fatal signal|panicked|Abort message" tried/log.txt | grep -v "Downlevel\|    " | tail -n 80
+grep -E " mira *:|NativeActivity|dev.mira.live|FATAL|Fatal signal|panicked|Abort message" tried/log.txt | grep -v "Downlevel\|AppsFilter" | tail -n 120
 exit 0
