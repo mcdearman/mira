@@ -1818,6 +1818,8 @@ impl Editor {
                     mouse.delta += Vec2::new(delta.x, delta.y);
                 }
             }
+            // A pinch is a phone's; the editor runs on a desktop, where the game hears none.
+            ViewportEvent::Pinch(..) => {}
             ViewportEvent::Key(key) => {
                 let Some(code) = key_code(&key) else { return };
                 if let Some(keys) = self.resource::<ButtonInput<KeyCode>>() {

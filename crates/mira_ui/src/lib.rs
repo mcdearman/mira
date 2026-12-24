@@ -336,6 +336,21 @@ fn draw<A: App + 'static>(world: &mut World, target: &wgpu::TextureView) {
 }
 
 /// The default fonts: the system's.
+///
+/// On Android the font database finds none of the system's by itself, and text can't be
+/// shaped with none, so its sans and mono faces are read from `/system/fonts`.
 pub fn system_fonts() -> Fonts {
-    Fonts::system()
+    #[allow(unused_mut)]
+    let mut fonts = Fonts::system();
+    #[cfg(target_os = "android")]
+    for (file, family, slot) in [
+        ("Roboto-Regular.ttf", "Roboto", 0),
+        ("DroidSansMono.ttf", "Droid Sans Mono", 1),
+    ] {
+        if let Ok(data) = std::fs::read(format!("/system/fonts/{file}")) {
+            fonts.data.push(data.into());
+            if slot == 0 { fonts.sans = family.to_owned() } else { fonts.mono = family.to_owned() }
+        }
+    }
+    fonts
 }

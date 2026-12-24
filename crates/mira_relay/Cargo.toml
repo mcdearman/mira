@@ -1,0 +1,15 @@
+# The relay between a game on a phone and an agent elsewhere: the phone connects out to it,
+# and it serves the game's MCP tools to agents. See docs/LIVE_PHONE.md.
+[package]
+name = "mira_relay"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "mira-relay"
+path = "src/main.rs"
+
+[dependencies]
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+serde_json = "1"

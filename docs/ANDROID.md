@@ -129,4 +129,7 @@ Tried so on Windows, with Vulkan. Sound is held where it is while the app is awa
 - Assets: a desktop game reads `res/` beside the program; in a package they are inside it.
 - The editor and the interface crate, which need a clipboard a phone does not give.
 
+A game on a phone linked out to a relay, for an agent elsewhere to work on while it is
+played, is [LIVE_PHONE.md](LIVE_PHONE.md).
+
 iOS is in [IOS.md](IOS.md).

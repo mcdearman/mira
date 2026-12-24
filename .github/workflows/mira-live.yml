@@ -1,0 +1,85 @@
+name: Mira Live
+
+# Mira Live, the engine on an Android phone linked out to a relay, tried on an emulator: the
+# relay runs on the runner, the app reaches it, and an agent moves something in the game
+# through it. See docs/LIVE_PHONE.md.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'src/**'
+      - 'crates/mira_relay/**'
+      - 'crates/mira_ui/**'
+      - 'android/mira_live/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/mira-live.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'crates/mira_relay/**'
+      - 'crates/mira_ui/**'
+      - 'android/mira_live/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/mira-live.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mira-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
+    - uses: Swatinem/rust-cache@v2
+    - name: cargo-apk
+      run: cargo install cargo-apk --locked
+    - name: The relay
+      run: cargo build --release -p mira_relay
+    - name: Package
+      env:
+        CARGO_PROFILE_DEV_OPT_LEVEL: 3
+        CARGO_PROFILE_DEV_DEBUG: 0
+        CARGO_PROFILE_DEV_STRIP: symbols
+      run: |
+        export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+        mkdir -p packages
+        cargo apk build -p mira_live --target aarch64-linux-android
+        cp target/debug/apk/mira-live.apk packages/mira-live.apk
+        cargo apk build -p mira_live --target x86_64-linux-android
+        cp target/debug/apk/mira-live.apk packages/mira-live-emulator.apk
+        ls -l packages
+    - uses: actions/upload-artifact@v4
+      with:
+        name: mira-live-apk
+        path: packages/mira-live.apk
+        if-no-files-found: error
+    - name: Let the emulator use the processor directly
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    # -gpu guest: with swiftshader_indirect the emulator itself goes down once wgpu draws.
+    - name: Try it on an emulator
+      timeout-minutes: 20
+      continue-on-error: true
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: 34
+        arch: x86_64
+        target: google_apis
+        emulator-options: -no-window -gpu guest -noaudio -no-boot-anim -no-snapshot
+        disable-animations: true
+        script: sh android/mira_live/try-on-emulator.sh packages/mira-live-emulator.apk target/release/mira-relay
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: mira-live-tried
+        path: tried/
+        if-no-files-found: warn

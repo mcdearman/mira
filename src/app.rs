@@ -93,6 +93,8 @@ pub struct App {
     frames_without_fixed: u32,
     pub(crate) debug: Option<crate::remote::DebugServer>,
     pub(crate) mcp: Option<crate::mcp_http::McpEndpoint>,
+    /// The game's MCP server, reached through a relay (see [`App::link_mcp`]).
+    pub(crate) link: Option<crate::mcp_http::McpLink>,
     // Last, so it is dropped last: the world's values may have destructors in plugin code.
     pub(crate) native: NativePlugins,
 }
@@ -113,6 +115,7 @@ impl App {
             frames_without_fixed: 0,
             debug: None,
             mcp: None,
+            link: None,
             native: NativePlugins::default(),
         };
         app.add_event::<AppExit>();
@@ -437,6 +440,7 @@ impl Plugin for DefaultPlugins {
             .add_plugins(crate::nav::NavPlugin);
         app.listen_for_debugger_from_env();
         app.serve_mcp_from_env();
+        app.link_mcp_from_env();
     }
 }
 

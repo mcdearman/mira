@@ -42,6 +42,12 @@ The game need not be running when the server starts; each tool call connects afr
 so plainly if nothing answers. It is also the server that can start a game itself
 (`mira_launch`, below).
 
+### From elsewhere, through a relay
+
+A game on a phone, or anywhere an agent can't reach, connects out to a relay instead
+(`App::link_mcp`, or `MIRA_LINK`), which serves its tools to agents: see
+[LIVE_PHONE.md](LIVE_PHONE.md).
+
 ### Told as it happens
 
 A client that opens a stream (a GET to `/mcp` asking for `text/event-stream`, as the
