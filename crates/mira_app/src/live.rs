@@ -29,6 +29,7 @@ use mira::{
     render::{frame_texture, view_texture},
     time::Time,
 };
+use mira::reflect::{json, Value};
 use neo::prelude::*;
 use neo::{wgpu, Graphics, Image, KeyEvent, Rect};
 use neo_desktop::{AppPrefs, Desktop, DesktopMsg};
@@ -101,6 +102,22 @@ pub struct LiveClient {
     /// What the window's own MCP server is, to tell an agent elsewhere: the address and token.
     serving: Option<(String, String)>,
     desktop: Desktop,
+    /// Whether the game is a rehearsal to direct ([`crate::rehearsal`]), and whether its
+    /// actors' panes have been opened.
+    rehearsing: bool,
+    cast_panes: bool,
+    /// In a rehearsal, an agent playing each actor, made when the actor is first given a note.
+    cast: Vec<Player>,
+}
+
+/// The agent playing one actor.
+struct Player {
+    actor: mira::ecs::Entity,
+    name: String,
+    agent: Box<dyn Agent>,
+    heard: (Sender<Heard>, Receiver<Heard>),
+    /// What it has said in answer to the note it is on.
+    said: String,
 }
 
 /// Mira Live on a game, with Claude Code as its agent, not yet opened.
@@ -115,6 +132,29 @@ pub fn app(mut game: mira::app::App) -> LiveClient {
             let url = format!("http://{address}/mcp");
             live.serving = Some((url.clone(), token.clone()));
             live.with_agent(agent::ClaudeCode::new(url, token).with_instructions(INSTRUCTIONS))
+        }
+        Err(err) => {
+            log::error!("the agent can't be given the game's tools: {err}");
+            live
+        }
+    }
+}
+
+/// Mira Live on a rehearsal ([`crate::rehearsal`]): notes typed to an actor by name go to that
+/// actor (at once to the engine, then to the agent playing them); `action`, `cut` and
+/// `playback` work the takes; anything else goes to the assistant, told it is directing.
+pub fn rehearsal(mut game: mira::app::App) -> LiveClient {
+    game.world.resource_mut::<History>().recording = true;
+    let token = mira::mcp_http::new_token();
+    let serving = game.serve_mcp_with_token("127.0.0.1:0", &token);
+    let mut live = LiveClient::new(game);
+    live.rehearsing = true;
+    match serving {
+        Ok(address) => {
+            let url = format!("http://{address}/mcp");
+            live.serving = Some((url.clone(), token.clone()));
+            let told = format!("{INSTRUCTIONS}\n\n{}", crate::rehearsal::DIRECTING);
+            live.with_agent(agent::ClaudeCode::new(url, token).with_instructions(told))
         }
         Err(err) => {
             log::error!("the agent can't be given the game's tools: {err}");
@@ -138,6 +178,9 @@ impl LiveClient {
             folded: Vec::new(),
             status: (false, 0),
             agent: Box::new(NoAgent),
+            rehearsing: false,
+            cast_panes: false,
+            cast: Vec::new(),
             said: Vec::new(),
             asks: Vec::new(),
             writing: Document::new(""),
@@ -256,6 +299,155 @@ impl LiveClient {
             }
         }
         any
+    }
+
+    /// Takes a line typed in a rehearsal, if it is the window's own: a note to one actor, or
+    /// action, cut or playback. Says whether it was.
+    fn direct(&mut self, asked: &str) -> bool {
+        use crate::rehearsal::Direction;
+        let direction = crate::rehearsal::direction(&mut self.game.world, asked);
+        let ask = |game: &mut mira::app::App, request: Value| {
+            let answer = mira::remote::respond(game, &json::to_string(&request));
+            let answer = json::parse(&answer).unwrap_or(Value::Null);
+            match answer.field("error") {
+                Some(Value::Text(why)) => Err(why.clone()),
+                _ => Ok(answer.field("ok").cloned().unwrap_or(Value::Null)),
+            }
+        };
+        let request = |fields: &[(&str, Value)]| Value::Map(fields.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect());
+        let number = |value: &Value, key: &str| value.field(key).and_then(Value::as_f64).map_or(0, |n| n as i64);
+        match direction {
+            Direction::Assistant => return false,
+            Direction::Action => {
+                self.note(Speaker::You, asked);
+                match ask(&mut self.game, request(&[("cmd", Value::Text("take".into())), ("action", Value::Text("start".into()))])) {
+                    Ok(answer) => self.note(Speaker::Note, format!("Rolling: take {}.", number(&answer, "recording"))),
+                    Err(why) => self.note(Speaker::Note, why),
+                }
+            }
+            Direction::Cut => {
+                self.note(Speaker::You, asked);
+                match ask(&mut self.game, request(&[("cmd", Value::Text("take".into())), ("action", Value::Text("stop".into()))])) {
+                    Ok(answer) => {
+                        let seconds = answer.field("seconds").and_then(Value::as_f64).unwrap_or(0.0);
+                        self.note(Speaker::Note, format!("Cut: take {} kept, {seconds:.1} seconds. Say playback to see it.", number(&answer, "number")));
+                    }
+                    Err(why) => self.note(Speaker::Note, why),
+                }
+            }
+            Direction::Playback(take) => {
+                self.note(Speaker::You, asked);
+                let mut fields = vec![("cmd", Value::Text("take".into())), ("action", Value::Text("play".into()))];
+                if let Some(take) = take {
+                    fields.push(("number", Value::Int(i64::from(take))));
+                }
+                match ask(&mut self.game, request(&fields)) {
+                    Ok(answer) => self.note(Speaker::Note, format!("Playing back take {}.", number(&answer, "number"))),
+                    Err(why) => self.note(Speaker::Note, why),
+                }
+            }
+            Direction::Note(actor, words) => {
+                self.note(Speaker::You, asked);
+                // At once: the engine's own reading of the note.
+                let quick = ask(&mut self.game, request(&[("cmd", Value::Text("actor_note".into())), ("actor", Value::Int(actor.to_bits() as i64)), ("note", Value::Text(words.clone()))]));
+                let name = self.game.world.get::<mira::transform::Name>(actor).map_or_else(String::new, |name| name.0.clone());
+                if let Ok(Value::List(changed)) = quick.as_ref().map(|answer| answer.field("changed").cloned().unwrap_or(Value::Null)) {
+                    let changed: Vec<String> = changed.iter().filter_map(|c| if let Value::Text(c) = c { Some(c.clone()) } else { None }).collect();
+                    if !changed.is_empty() {
+                        self.note(Speaker::Note, format!("{name} heard it: {}.", changed.join("; ")));
+                    }
+                }
+                // Then the agent playing them, for their own reading.
+                self.ask_player(actor, &name, &words);
+            }
+        }
+        true
+    }
+
+    /// Gives the agent playing an actor a note, making the agent if there is none yet. A note
+    /// given while it is still on the last one stops that and starts on this.
+    fn ask_player(&mut self, actor: mira::ecs::Entity, name: &str, words: &str) {
+        let Some((url, token)) = self.serving.clone() else {
+            self.note(Speaker::Note, format!("No agent can play {name}: the game isn't serving its tools."));
+            return;
+        };
+        if !self.cast.iter().any(|player| player.actor == actor) {
+            let character = self.game.world.get::<mira::actor::Actor>(actor).map_or_else(String::new, |actor| actor.character.clone());
+            let mut agent = agent::ClaudeCode::new(url, token)
+                .with_instructions(crate::rehearsal::actor_instructions(name, &character))
+                .with_only_tools(&["mira_actors", "mira_actor_beat", "mira_describe"]);
+            // An actor may run a smaller, quicker model, or (to try it without Claude Code) a
+            // stand-in such as `scripts/rehearsal-stand-in-actor.py`.
+            if let Ok(model) = std::env::var("MIRA_ACTOR_MODEL") {
+                agent = agent.with_model(model);
+            }
+            if let Some(program) = std::env::var_os("MIRA_ACTOR_AGENT") {
+                agent = agent.with_program(program);
+            }
+            self.cast.push(Player { actor, name: name.to_owned(), agent: Box::new(agent), heard: channel(), said: String::new() });
+        }
+        let Some(player) = self.cast.iter_mut().find(|player| player.actor == actor) else { return };
+        player.agent.stop();
+        player.said.clear();
+        let asked = format!("A direction note from the director for {name}: \"{words}\". Read your beat with mira_actors, then write your new beat with mira_actor_beat.");
+        player.agent.ask(&asked, player.heard.0.clone());
+    }
+
+    /// Takes in what the agents playing the actors have said: each one's answer, once it ends.
+    fn listen_to_cast(&mut self) -> bool {
+        let mut said = Vec::new();
+        for player in &mut self.cast {
+            while let Ok(heard) = player.heard.1.try_recv() {
+                match heard {
+                    Heard::Text(more) => player.said += &more,
+                    Heard::Done => {
+                        let words = std::mem::take(&mut player.said);
+                        if !words.trim().is_empty() {
+                            said.push((Speaker::Them, format!("{}: {}", player.name, words.trim())));
+                        }
+                    }
+                    Heard::Failed(why) => said.push((Speaker::Note, format!("The agent playing {} stopped: {why}", player.name))),
+                    _ => {}
+                }
+            }
+        }
+        let any = !said.is_empty();
+        for (who, words) in said {
+            self.note(who, words);
+        }
+        any
+    }
+
+    /// Opens a pane for each actor once the rehearsal is up: what they are doing, what they
+    /// are saying, and the notes their agent hasn't answered yet.
+    fn open_cast_panes(&mut self) {
+        if !self.rehearsing || self.cast_panes {
+            return;
+        }
+        let (_, actors) = mira::actor::names(&mut self.game.world);
+        if actors.is_empty() {
+            return;
+        }
+        self.cast_panes = true;
+        for name in actors {
+            let row = |label: &str, path: &str| {
+                Value::Map(vec![
+                    ("label".to_owned(), Value::Text(label.to_owned())),
+                    ("named".to_owned(), Value::Text(name.clone())),
+                    ("component".to_owned(), Value::Text("mira.Actor".to_owned())),
+                    ("path".to_owned(), Value::Text(path.to_owned())),
+                ])
+            };
+            let request = Value::Map(vec![
+                ("cmd".to_owned(), Value::Text("pane_open".to_owned())),
+                ("kind".to_owned(), Value::Text("watch".to_owned())),
+                ("id".to_owned(), Value::Text(format!("actor-{}", name.to_lowercase()))),
+                ("title".to_owned(), Value::Text(name.clone())),
+                ("by".to_owned(), Value::Text("rehearsal".to_owned())),
+                ("rows".to_owned(), Value::List(vec![row("doing", "intent"), row("saying", "saying"), row("notes waiting", "notes")])),
+            ]);
+            mira::remote::respond(&mut self.game, &json::to_string(&request));
+        }
     }
 
     /// Reads the panes again when they have changed, and their pictures. Says whether
@@ -484,7 +676,9 @@ impl App for LiveClient {
             self.hosted = true;
         }
         self.game.update();
+        self.open_cast_panes();
         let mut changed = self.listen();
+        changed |= self.listen_to_cast();
         changed |= self.look_at_panes();
         let frame = frame_texture(&self.game.world);
         if frame.as_ref() != self.shown.as_ref().map(|(texture, _)| texture) {
@@ -538,7 +732,16 @@ impl App for LiveClient {
             }
             Message::Ask => {
                 let asked = self.writing.text().trim().to_owned();
-                if asked.is_empty() || self.working {
+                if asked.is_empty() {
+                    return;
+                }
+                // In a rehearsal, a note to an actor or a word for the takes is the window's
+                // own to deal with, even while the assistant is at work.
+                if self.rehearsing && self.direct(&asked) {
+                    self.writing = Document::new("");
+                    return;
+                }
+                if self.working {
                     return;
                 }
                 self.writing = Document::new("");

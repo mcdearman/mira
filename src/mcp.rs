@@ -412,6 +412,36 @@ const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        command: "actors",
+        about: "The actors and marks of a scene to direct (see docs/FILM.md): each actor's name, who the character is (what the agent playing them is told), what they are doing now in words, their phase (listening, pausing, walking, hesitating, turning, there), the line they are saying, where they stand, their current beat, and the director's notes given since their beat was last written; each mark's name, what it is, where it is and the way an actor arriving there faces; and the takes recorded.",
+        arguments: &[],
+    },
+    Tool {
+        command: "actor_beat",
+        about: "Gives an actor a new beat: what to do now, which they start on from where they stand. Give only the fields to change; the rest stay as they are (or, with `fresh`, go back to their defaults). Fields: `go_to` (a mark's name; empty to stay), `pace` (1 is their own walk; 0.6 slow and unwilling, 1.4 a hurry), `pause` (seconds before moving), `glance` (what to look at during the pause), `stops` (how many times to stop on the way, unsure), `gaze` (what to look at while walking and once there), `face` (what to turn to once there; empty for the way the mark faces), `line` and `line_when` (arrive, now or after_pause; shown as words, there is no voice yet), `tension` (0 to 1: the head drops and turns slow as it rises). Things to look at or face are actors' or marks' names, `camera` or `floor`. Writing a beat takes the notes waiting for this actor as read. The body is moved by the engine every frame; you only say what to do.",
+        arguments: &[
+            "actor: string: the actor's name (or entity number)",
+            "beat: object: the fields to change, as {\"go_to\": \"window\", \"pace\": 0.6, \"stops\": 1, \"gaze\": \"floor\"}",
+            "fresh?: boolean: start from a beat of defaults instead of the current one (default false)",
+        ],
+    },
+    Tool {
+        command: "actor_note",
+        about: "Gives an actor a direction note in words, as a director would (\"more hesitant, cross to the window\"). Words the engine knows change their beat at once (hesitant, confident, faster, slower, angry, calm, cross to <mark>, look at <name>, stop), and they look up as they hear it; the whole note is kept in their notes for the agent playing them, who answers with `mira_actor_beat`. Returns what changed at once and the beat now.",
+        arguments: &[
+            "note: string: the direction, in words",
+            "actor?: string: whom it is for; without it, the actor the note starts by naming (\"Marcus, slower\")",
+        ],
+    },
+    Tool {
+        command: "take",
+        about: "Takes of the scene: `start` records a new take (every frame of every actor, and the notes and beats given during it), `stop` ends it and keeps it, `play` plays a kept take back exactly as it was recorded (the actors are driven by the recording until it ends), `list` lists the takes kept.",
+        arguments: &[
+            "action?: string: start, stop, play or list (default list)",
+            "number?: integer: for play, which take (default the last)",
+        ],
+    },
+    Tool {
         command: "pane_update",
         about: "Changes a pane that is open: whatever is given replaces what it was (rows, columns, source, title, text, camera), the rest stays. `append` adds a line to a text pane, for a running note of what you are doing.",
         arguments: &[

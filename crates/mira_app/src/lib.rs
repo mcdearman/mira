@@ -4,4 +4,5 @@
 
 pub mod editor;
 pub mod live;
+pub mod rehearsal;
 pub mod starter;
