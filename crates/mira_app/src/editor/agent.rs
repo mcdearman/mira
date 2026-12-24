@@ -81,6 +81,9 @@ pub struct ClaudeCode {
     /// The conversation so far, by the name Claude Code gave it.
     session: Arc<Mutex<Option<String>>>,
     running: Arc<Mutex<Option<Child>>>,
+    /// Told to it with every question, after Claude Code's own instructions: what the window
+    /// it works for is and how to help the person at it.
+    instructions: Option<String>,
 }
 
 impl ClaudeCode {
@@ -99,7 +102,15 @@ impl ClaudeCode {
             token: token.into(),
             session: Arc::default(),
             running: Arc::default(),
+            instructions: None,
         }
+    }
+
+    /// Tells it, with every question, what the window it works for is and how to help the
+    /// person at it (given to Claude Code as `--append-system-prompt`).
+    pub fn with_instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
     }
 
     /// What `claude` is run with for one question.
@@ -134,6 +145,9 @@ impl ClaudeCode {
         ]
         .map(str::to_owned)
         .into();
+        if let Some(instructions) = &self.instructions {
+            arguments.extend(["--append-system-prompt".to_owned(), instructions.clone()]);
+        }
         if let Some(session) = session {
             arguments.extend(["--resume".to_owned(), session.to_owned()]);
         }

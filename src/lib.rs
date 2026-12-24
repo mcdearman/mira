@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod mcp_http;
 pub mod nav;
 pub mod package;
+pub mod panes;
 pub mod private_temp;
 pub mod physics;
 pub mod plugin;

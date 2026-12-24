@@ -1,0 +1,142 @@
+name: Mira Live desktop
+
+# Builds Mira Live for the desktop (crates/mira_app, `mira-live`) for macOS on Apple silicon,
+# Windows and Linux, and keeps each as something to download and run; then plays it on a
+# virtual display with an agent's part played by scripts/live-desktop-demo.py, which opens
+# live panes beside the game while it walks the player about, and keeps pictures of the
+# window. See docs/LIVE_DESKTOP.md.
+on:
+  pull_request:
+    paths:
+    - 'src/**'
+    - 'crates/**'
+    - 'Cargo.*'
+    - 'scripts/live-desktop-demo.py'
+    - '.github/workflows/mira-live-desktop.yml'
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: mira-live-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: macos-latest
+          target: macos-apple-silicon
+        - os: windows-latest
+          target: windows-x86_64
+        - os: ubuntu-latest
+          target: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - name: Linux headers
+      if: runner.os == 'Linux'
+      run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: mira-live
+    - name: Xcode
+      if: runner.os == 'macOS'
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
+    - name: Build
+      run: cargo build --release -p mira_app --bin mira-live
+    - name: Panes' tests
+      run: cargo test -p mira --lib panes
+    - name: Package (macOS)
+      if: runner.os == 'macOS'
+      run: |
+        app="dist/Mira Live.app"
+        mkdir -p "$app/Contents/MacOS"
+        cp target/release/mira-live "$app/Contents/MacOS/mira-live"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>Mira Live</string>
+          <key>CFBundleIdentifier</key><string>dev.mira.Live</string>
+          <key>CFBundleExecutable</key><string>mira-live</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        PLIST
+        # Signed for this machine only (ad hoc): Apple silicon runs nothing unsigned.
+        codesign --force --deep --sign - "$app"
+        cp target/release/mira-live dist/mira-live
+        (cd dist && ditto -c -k --keepParent "Mira Live.app" "mira-live-${{ matrix.target }}.zip")
+    - name: Package (Windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        mkdir -p dist
+        cp target/release/mira-live.exe dist/
+        (cd dist && 7z a "mira-live-${{ matrix.target }}.zip" mira-live.exe)
+    - name: Package (Linux)
+      if: runner.os == 'Linux'
+      run: |
+        mkdir -p dist
+        cp target/release/mira-live dist/
+        tar -C dist -czf "dist/mira-live-${{ matrix.target }}.tar.gz" mira-live
+    - uses: actions/upload-artifact@v4
+      with:
+        name: mira-live-${{ matrix.target }}
+        path: |
+          dist/*.zip
+          dist/*.tar.gz
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      if: runner.os == 'Linux'
+      with:
+        name: mira-live-linux-binary
+        path: dist/mira-live
+
+  played:
+    # Mira Live on a virtual display, drawn by Mesa's software Vulkan, with an agent's part
+    # played over MCP: the pictures show panes opened and moving while the game runs.
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: mira-live-linux-binary
+        path: bin
+    - name: A display and a graphics card, both pretended
+      run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libasound2t64 imagemagick x11-utils
+    - name: Play
+      run: |
+        chmod +x bin/mira-live
+        export DISPLAY=:99
+        Xvfb :99 -screen 0 1360x820x24 &
+        sleep 2
+        # No agent program here: the demo plays the agent's part over the game's own MCP.
+        MIRA_AGENT=/bin/false RUST_LOG=info bin/mira-live > live.log 2>&1 &
+        echo $! > live.pid
+        python3 scripts/live-desktop-demo.py live.log --shots shots
+        kill "$(cat live.pid)" || true
+    - name: What it printed
+      if: always()
+      run: tail -n 80 live.log || true
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: mira-live-desktop-pictures
+        path: shots/*.png

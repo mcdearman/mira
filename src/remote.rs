@@ -1809,6 +1809,31 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             })
         }
         "reload_plugins" => Ok(Value::Int(app.reload_native_plugins() as i64)),
+        "pane_open" => {
+            let frame = app.world.get_resource::<Time>().map_or(0, Time::frame_count);
+            let by = match request.field("by") {
+                Some(Value::Text(by)) => Some(by.clone()),
+                _ => None,
+            };
+            let id = app.world.resource_mut::<crate::panes::Panes>().open(request, frame, by)?;
+            // Read at once, so the answer says what the person sees.
+            crate::panes::refresh(app);
+            let panes = app.world.resource::<crate::panes::Panes>();
+            Ok(panes.get(&id).map_or(Value::Null, crate::panes::Pane::to_value))
+        }
+        "pane_update" => {
+            app.world.resource_mut::<crate::panes::Panes>().update(request)?;
+            done
+        }
+        "pane_close" => {
+            let id = text(request, "id")?;
+            if app.world.resource_mut::<crate::panes::Panes>().close(id) {
+                done
+            } else {
+                Err(format!("there is no pane `{id}`"))
+            }
+        }
+        "panes" => Ok(app.world.resource::<crate::panes::Panes>().to_value()),
         "signals" => Ok(app.world.resource::<Signals>().to_value()),
         "signal_set" => {
             let value = signal_of(request.field("value").ok_or("this command needs `value`")?)?;
@@ -2083,6 +2108,7 @@ pub const COMMANDS: &[&str] = &[
     "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
     "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
     "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
+    "pane_open", "pane_update", "pane_close", "panes",
 ];
 
 /// Answers one line of the protocol with one line.
