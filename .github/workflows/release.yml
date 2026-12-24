@@ -1,29 +1,79 @@
 name: Release
 
-# Pushing a tag like v0.2.0 builds a release, but only after the full suite has passed on
-# that exact commit. It can also be started by hand to try the packaging without publishing.
+# Every new version on master is released: when master's Cargo.toml names a version that has
+# no tag yet (v<version>), the full suite runs on that exact commit; once it has passed,
+# Mira is built for each platform, and a GitHub release is made with the tag and the
+# packages. To cut a release, raise `version` in the top Cargo.toml and merge it.
+#
+# Pushing a tag like v0.2.0 by hand releases that commit the same way. Started by hand
+# (Run workflow), it builds the packages and keeps them on the run without publishing.
 on:
   push:
+    branches: [master]
     tags: ['v*']
   workflow_dispatch:
+
+# One release at a time, and none cut short: a second push waits, then finds the tag made.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+    - uses: actions/checkout@v4
+    - name: Version
+      id: version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [ "$GITHUB_REF_TYPE" = tag ]; then
+          tag="$GITHUB_REF_NAME"
+        else
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag="v$version"
+        fi
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+          echo "Started by hand: $tag is built, not published."
+          echo "release=false" >> "$GITHUB_OUTPUT"
+        elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          echo "$tag is released already: nothing to do."
+          echo "release=false" >> "$GITHUB_OUTPUT"
+        elif [ "$GITHUB_REF_TYPE" = branch ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then
+          echo "$tag is tagged already (its own run releases it): nothing to do."
+          echo "release=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "Releasing $tag."
+          echo "release=true" >> "$GITHUB_OUTPUT"
+        fi
+
   suite:
+    needs: version
+    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/ci.yml
 
   build:
-    needs: suite
+    needs: [version, suite]
     strategy:
       fail-fast: false
       matrix:
         include:
-        - os: ubuntu-latest
-          target: x86_64-linux
         - os: macos-latest
-          target: aarch64-macos
+          target: macos-apple-silicon
+        - os: windows-latest
+          target: windows-x86_64
+        - os: ubuntu-latest
+          target: linux-x86_64
+        - os: ubuntu-24.04-arm
+          target: linux-aarch64
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v4
@@ -35,20 +85,34 @@ jobs:
       if: runner.os == 'Linux'
       run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
     - uses: Swatinem/rust-cache@v2
+      with:
+        key: release
+    # As in ci.yml: Xcode's tools, a matched set, rather than the runner's Command Line Tools.
+    - name: Xcode
+      if: runner.os == 'macOS'
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
     - name: Build
-      run: cargo build --release --workspace --example host
+      shell: bash
+      run: |
+        cargo build --release -p mira_app --bins
+        cargo build --release --example host
     - name: Package
-      run: scripts/package.sh "${{ github.ref_name }}" "${{ matrix.target }}"
+      shell: bash
+      run: sh scripts/package.sh "${{ needs.version.outputs.tag }}" "${{ matrix.target }}"
     - uses: actions/upload-artifact@v4
       with:
         name: mira-${{ matrix.target }}
-        path: dist/*.tar.gz
+        path: |
+          dist/*.tar.gz
+          dist/*.zip
         if-no-files-found: error
 
   publish:
-    # Only a tag publishes; a run started by hand stops after building the packages.
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -57,11 +121,16 @@ jobs:
       with:
         path: dist
         merge-multiple: true
+    - name: Checksums
+      run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+    # The tag is made here, on the commit the suite passed on, if a push didn't bring it.
     - name: Publish
       env:
         GH_TOKEN: ${{ github.token }}
+        TAG: ${{ needs.version.outputs.tag }}
       run: >
-        gh release create "${{ github.ref_name }}" dist/*.tar.gz
-        --repo "${{ github.repository }}"
-        --title "${{ github.ref_name }}"
+        gh release create "$TAG" dist/*
+        --repo "$GITHUB_REPOSITORY"
+        --target "$GITHUB_SHA"
+        --title "Mira $TAG"
         --generate-notes

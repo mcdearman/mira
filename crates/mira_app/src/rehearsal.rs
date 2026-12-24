@@ -28,10 +28,20 @@ const MARCUS: &str = "Marcus, a senator in his fifties. He has been asked to spe
 const LUCIA: &str = "Lucia, Marcus's younger sister. She keeps the house. She has guessed what the Senate wants and is afraid for him, but she will not beg; she asks plainly and watches his face.";
 
 /// Where the engine's own pictures and models are: the folder Mira Live runs in if they are
-/// there, else the repository it was built from.
+/// there; else beside the program, as a release unpacks it (`bin/mira-live` with `res/`
+/// beside `bin/`, or `Mira Live.app/Contents/Resources/res`); else the repository it was
+/// built from.
 pub fn assets_root() -> PathBuf {
-    if Path::new("res/paris/models/gentleman.glb").exists() {
+    let has_actors = |root: &Path| root.join("res/paris/models/gentleman.glb").exists();
+    if has_actors(Path::new(".")) {
         return PathBuf::from(".");
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        for root in [dir.clone(), dir.join(".."), dir.join("../Resources")] {
+            if has_actors(&root) {
+                return root;
+            }
+        }
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
