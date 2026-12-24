@@ -22,6 +22,14 @@ platform (ray tracing, say), the engine goes without it there and still runs.
 
 The work that is particular to it is listed under Phase 10.
 
+## Games and film
+
+Since December 2026 the aim is parity with Unreal for films as well as games, with pictures
+that pass for photographs, so that films can be made in mira. Phases 11 to 18 (camera and
+colour, a sequencer, light and surfaces to reference, a path tracer, digital humans, effects,
+capture and virtual production, armies at scale) are in [PARITY.md](PARITY.md), with how mira
+stands against Unreal today.
+
 ## Where we are (December 2026)
 
 The goal is an engine that can do what Unreal and Unity do, for one person working with
@@ -699,12 +707,16 @@ advance independently:
 - **Rendering:** 3, then 6, then 7
 - **Game runtime and tools:** 4, then 5, then 9
 - **World:** the voxel items in each phase, then 8
+- **Film:** 11, then 12; 13 with 14 beside it, then 15, with 17 alongside (see
+  [PARITY.md](PARITY.md#order))
 
 ## Not planned
 
-Things Unreal has that only make sense with a team or licences: console support, a
-MetaHuman-style character pipeline, film-grade cinematics tools, a marketplace. Revisit if the
-project grows.
+Things Unreal has that only make sense with a team or licences: console support and a
+marketplace. Revisit if the project grows.
+
+Digital humans and film-grade cinematics were on this list until December 2026. They are now
+planned: see [PARITY.md](PARITY.md).
 
 ## Next three steps
 

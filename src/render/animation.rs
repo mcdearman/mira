@@ -483,7 +483,7 @@ impl Animator {
             }
             previous = Some(at);
         }
-        (count > 0).then(|| total / count as f32)
+        (count > 0).then_some(total / count as f32)
     }
 }
 
