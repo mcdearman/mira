@@ -100,7 +100,7 @@ pub fn along(ray: Ray, start: Vec3, axis: Vec3) -> Option<f32> {
     );
     let (ac, bc) = (axis.dot(between), ray.along.dot(between));
     let apart = aa * bb - ab * ab;
-    (apart.abs() > 1e-6 * aa * bb).then(|| (ab * bc - bb * ac) / apart)
+    (apart.abs() > 1e-6 * aa * bb).then_some((ab * bc - bb * ac) / apart)
 }
 
 /// The part of the picture a box covers, as its left, top, right and bottom, if all of it
