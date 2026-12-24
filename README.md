@@ -26,6 +26,8 @@ it, a strip pauses, steps and goes back two seconds, a line at the bottom asks t
 (Claude Code, run on your machine with the game's tools), and the agent opens **live panes**
 beside the game (values, a plot over time, a table, a note, a map that follows you) that the
 game itself keeps up to date as you play. See [docs/LIVE_DESKTOP.md](docs/LIVE_DESKTOP.md).
+`mira-live --rehearsal` is a room with two actors, each played by an agent, to direct with
+notes as on a set and record in takes: see [docs/FILM.md](docs/FILM.md).
 
 ### Installing
 

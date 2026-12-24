@@ -1048,6 +1048,9 @@ fn play_button(
 fn handle(app: &mut App, request: &Value) -> Answer {
     let done = Ok(Value::Bool(true));
     match text(request, "cmd")? {
+        "actors" | "actor_beat" | "actor_note" | "take" => {
+            crate::actor::command(app, text(request, "cmd")?, request).unwrap_or_else(|| Err("not an actor's command".to_owned()))
+        }
         "status" => {
             let live = app.world.resource::<Live>();
             let (paused, failures) = (live.is_paused(), live.failures().len());
@@ -2109,6 +2112,7 @@ pub const COMMANDS: &[&str] = &[
     "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
     "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
     "pane_open", "pane_update", "pane_close", "panes",
+    "actors", "actor_beat", "actor_note", "take",
 ];
 
 /// Answers one line of the protocol with one line.

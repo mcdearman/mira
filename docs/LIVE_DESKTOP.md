@@ -66,6 +66,13 @@ answers the line at the bottom instead: asked about the player, it opens panes o
 the player about), for trying the window without one, and for the "Mira Live desktop"
 workflow.
 
+## A rehearsal
+
+`mira-live --rehearsal` opens a room with two actors to direct: notes typed to an actor by
+name ("Marcus, more hesitant, cross to the window") go to that actor, at once to the engine
+and then to an agent playing them, and `action`, `cut` and `playback` record and replay takes.
+See [FILM.md](FILM.md).
+
 ## Getting it on a Mac
 
 The "Mira Live desktop" workflow builds `mira-live` for macOS on Apple silicon (as `Mira

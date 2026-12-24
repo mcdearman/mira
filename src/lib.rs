@@ -2,6 +2,7 @@
 extern crate self as mira;
 
 pub mod actions;
+pub mod actor;
 pub mod app;
 pub mod asset_cache;
 pub mod audio;
