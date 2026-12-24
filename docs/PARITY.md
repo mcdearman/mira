@@ -32,7 +32,7 @@ What is in the repository today, read from the code and the docs, against what U
 | Animation: Control Rig, IK Rig, motion matching | Animation graph, 1D and 2D blends, layers, root motion, two-bone IK, retargeting by a bone map, procedural gait | Phases 15, 18 |
 | Mass entities and crowds | A fast, threaded ECS | Phase 18 |
 | World Partition, large coordinates | Voxel streaming only | Phase 8 |
-| Blueprints | Meadow and Haskell scripts with hot reload; no node editor | Roadmap, next steps |
+| Blueprints | Idyll scripts with hot reload; a Script panel of boxes and typed wires with renames; no full node editor | Roadmap, next steps |
 | Networking | None | Phase 9 (plus lockstep, Phase 18) |
 | Editor | The Neo app: entities, inspector, assets, undo, play in editor, an agent panel | Phase 5 |
 | **Film** | | |
@@ -44,13 +44,15 @@ What is in the repository today, read from the code and the docs, against what U
 | Sequencer | None (the signal graph and rewind exist) | Phase 12 |
 | Photoreal skin, eyes, area lights, atmosphere | One-number subsurface as wrapped light; light shafts; a clear sky from the sun | Phase 13 |
 | MetaHuman (face rigs, blend shapes, groom) | No blend shapes, no hair strands | Phase 15 |
-| Live Link, Take Recorder, timecode | BVH motion-capture import and recording, over MCP (`mira_import_animation`, `mira_record_animation`) | Phase 17 |
+| Live Link, Take Recorder, timecode | BVH motion-capture import and recording, over MCP (`mira_import_animation`, `mira_record_animation`); takes of directed actors recorded frame by frame ([FILM.md](FILM.md)) | Phase 17 |
 | Virtual camera, LED volumes | Builds for Android and iOS exist | Phase 17 |
 | USD, Alembic, OpenVDB | glTF and BVH | Phases 15, 16, 17 |
+| (no Unreal equivalent) | Actors played by agents and directed in words: marks, beats, notes and takes in Mira Live ([FILM.md](FILM.md)) | Directing actors, below |
 
 What Mira has that Unreal does not, and that the plan leans on: agents drive the engine from
-outside and inside (MCP), games are scripts in Chris's own languages rebuilt while they run,
-every value is reflected data, and voxel worlds are first-class.
+outside and inside (MCP), games are Idyll scripts rebuilt while they run, every value is
+reflected data, voxel worlds are first-class, and actors are agents that a director talks to
+(see [FILM.md](FILM.md)).
 
 ## Phase 11: Camera and colour (L)
 
@@ -105,7 +107,9 @@ are the same thing.
 - [ ] Camera rigs: rails, cranes, a handheld shake from recorded motion, look-at and
       focus-tracking
 - [ ] Gameplay recorded into a sequence, building on `MotionRecording`
-- [ ] Sequences built and changed over MCP and from Meadow, so an agent can block out a scene
+- [ ] Sequences built and changed over MCP and from Idyll, so an agent can block out a scene
+- [ ] A directed take (`mira::actor::Takes`) placed in a sequence as a shot, so a rehearsal
+      becomes footage without being played again
 
 **Exit test:** a sixty-second cutscene of five shots, with dialogue and a character moved by
 motion capture, plays in the game between two stretches of play, and renders through Phase 11
@@ -139,7 +143,8 @@ under a captured HDR sky matches the path tracer within a set error, on Metal an
 Ground truth for the raster renderer, and the final picture for a film.
 
 - [ ] A bounding-volume hierarchy traced in compute, so it runs on every card including
-      Metal; hardware ray queries as the faster tier on Vulkan, and on Metal once wgpu has them
+      Metal; hardware ray queries as the faster tier on Vulkan, and on Metal where they work
+      (wgpu 30, which mira is on, lists Metal ray queries; not yet tried with mira)
 - [ ] Paths with multiple importance sampling, next-event estimation and many-light sampling
       (a light tree, or ReSTIR), shading with the same material code as the raster renderer
 - [ ] Alpha-tested geometry such as leaves in the traced scene (left out today)
@@ -159,6 +164,30 @@ two things are added:
       bounces in traced reflections and translucency
 - [ ] Phase 7: photogrammetry-scale assets imported as they come (tens of millions of
       triangles, 8K textures), and virtual shadow maps fine enough for a close-up
+
+## Directing actors, grown (L)
+
+The rehearsal in [FILM.md](FILM.md) (December 2026) directs actors played by agents: a note in
+words becomes a beat (where to go, how fast, what to look at, what to say), the engine performs
+it every frame, and a take records every frame so it plays back exactly. This is the part of
+film mode that Unreal has no answer to. Growing it to a film set:
+
+- [ ] A take rendered at film quality from its recorded frames, through Phase 11, and placed
+      in a sequence as a shot (Phase 12)
+- [ ] Voices: lines spoken, not only shown as words, with the voice chosen per character
+      (a paid voice service only on Chris's word, since it costs money)
+- [ ] Faces that say the lines: blend shapes and lip sync from Phase 15, driven by the voice
+- [ ] Bodies beyond walking: gestures, sitting, handling props, and motion matching over a
+      library of recorded motion, so a beat can ask for more than the models' own clips
+- [ ] The light following the actors: Phase 6's dynamic light first, since a performance is
+      lit, and Phase 7's geometry after
+- [ ] Each actor's agent limited to its own actor by the engine, not only by what it is told
+- [ ] How long a real agent takes to answer a note measured, and kept low enough to direct by
+- [ ] More actors and a crowd of extras, the extras played by rules rather than agents, for
+      the Senate and the camp
+
+**Exit test:** a director gives notes to three actors in the Senate set; a take is recorded,
+played back, and rendered as a shot with voices and moving faces.
 
 ## Phase 15: Digital humans (XL)
 
@@ -234,7 +263,10 @@ recorded skirmish renders again as a film shot.
 
 ## Order
 
-Phase 11 starts now: it is the smallest and every film test needs it. Phase 12 follows it.
+Phase 11 starts now: it is the smallest and every film test needs it, and the directed takes
+of [FILM.md](FILM.md) are waiting to be rendered by it. Phase 12 follows it. Directing actors
+grows alongside, each step as the phase it needs lands (rendering after 11, shots after 12,
+faces after 15).
 Phase 3's visibility buffer leads into Phase 13, and Phase 14's first tracer (static scenes,
 plain materials) runs alongside 13 as its ground truth. Phase 15 needs 13 and 14; Phase 17
 runs alongside 15. Phase 16 waits for particles on the card (Phase 3). Phase 18 needs
@@ -251,6 +283,7 @@ Three pieces of the Caesar project mark the way:
 
 - Whether CI passes on main today, and how fast frames are on any card; no GPU was used to
   write this plan.
-- When wgpu will offer ray tracing on Metal; until it does, the compute tracer carries Metal.
+- Whether wgpu 30's Metal ray queries work on Chris's Mac; until they are seen to, the compute
+  tracer carries Metal.
 - Which licences allow a library of human base meshes or scanned assets to be used.
 - What capture hardware Chris has, which decides the first protocols in Phase 17.
