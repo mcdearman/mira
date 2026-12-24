@@ -293,6 +293,8 @@ A release is cut by raising `version` in the top `Cargo.toml` and merging that t
 the full suite (`ci.yml`) on that commit, and once it has passed builds Mira for macOS on
 Apple silicon, Windows (x86_64) and Linux (x86_64 and aarch64), then makes the GitHub
 release, tag and all, with the packages and their `SHA256SUMS` attached. A failure anywhere
-publishes nothing; the next push to master tries again. Pushing a `v*` tag by hand releases
+publishes nothing; the next push to master tries again. When GitHub has no Mac runner free
+and cancels a job, [release-retry.yml](.github/workflows/release-retry.yml) starts it again,
+up to three times. Pushing a `v*` tag by hand releases
 that commit the same way, and Run workflow on the Release workflow builds the packages
 without publishing them.
