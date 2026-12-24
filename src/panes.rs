@@ -338,6 +338,8 @@ pub struct Pane {
     pub shown: Shown,
     /// The frame it was opened on.
     pub opened_at: u64,
+    /// The frame a plot last took a sample on: one a frame, however often it is read.
+    sampled_at: Option<u64>,
 }
 
 impl Pane {
@@ -356,6 +358,7 @@ impl Pane {
             by: None,
             shown: Shown::Nothing,
             opened_at: 0,
+            sampled_at: None,
         }
     }
 
@@ -375,8 +378,11 @@ impl Pane {
         match request.field("append") {
             None | Some(Value::Null) => {}
             Some(Value::Text(more)) => {
-                if !self.text.is_empty() && !self.text.ends_with('\n') {
-                    self.text.push('\n');
+                // A paragraph of its own, as Markdown reads it.
+                if !self.text.is_empty() {
+                    while !self.text.ends_with("\n\n") {
+                        self.text.push('\n');
+                    }
                 }
                 self.text.push_str(more);
                 // A pane written to forever keeps its last 20 000 characters.
@@ -927,8 +933,9 @@ pub(crate) fn refresh(app: &mut App) {
                     _ => VecDeque::new(),
                 };
                 // A paused game adds nothing: the line stops where the game did.
-                let held = game.paused && !samples.is_empty();
+                let held = (game.paused && !samples.is_empty()) || pane.sampled_at == Some(game.frame);
                 if let (Ok(value), false) = (&latest, held) {
+                    pane.sampled_at = Some(game.frame);
                     if samples.len() >= pane.history {
                         samples.pop_front();
                     }
@@ -1112,7 +1119,7 @@ mod tests {
         assert_eq!(panes.len(), 2, "the same id replaces");
         assert_eq!(panes.get("plan").unwrap().title, "Plan");
         panes.update(&request(r#"{"id": "plan", "append": "c"}"#)).unwrap();
-        assert_eq!(panes.get("plan").unwrap().text, "b\nc");
+        assert_eq!(panes.get("plan").unwrap().text, "b\n\nc");
         assert!(panes.update(&request(r#"{"id": "nope"}"#)).is_err());
         assert!(panes.close_by_person("plan"));
         assert!(!panes.close("plan"));

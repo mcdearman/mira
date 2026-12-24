@@ -380,7 +380,20 @@ impl LiveClient {
                     let (width, height) = pane.view.as_ref().map_or((480, 270), |view| view.size);
                     // As wide as the column, as tall as the picture's shape makes it.
                     let tall = (PANES_WIDTH - 20.0) * height as f32 / width as f32;
-                    picture(image).width(Length::Fill).height(tall).into()
+                    let shown = picture(image).width(Length::Fill).height(tall);
+                    // A map that follows something marks it in the middle.
+                    match pane.view.as_ref() {
+                        Some(view) if view.follow.is_some() && view.orthographic_height.is_some() => stack()
+                            .push(shown)
+                            .push(
+                                container(container(Space::new(10.0, 10.0)).surface(Surface::Accent).radius(5.0))
+                                    .width(Length::Fill)
+                                    .height(tall)
+                                    .center(),
+                            )
+                            .into(),
+                        _ => shown.into(),
+                    }
                 }
                 None => text("Drawing…").size(12.0).tone(Tone::Faint).into(),
             },
@@ -619,7 +632,8 @@ impl App for LiveClient {
             .playing(true);
         let mut middle = row().width(Length::Fill).height(Length::Fill).push(container(game).width(Length::Fill).height(Length::Fill));
         if !self.panes.is_empty() {
-            let cards = self.panes.iter().fold(column().spacing(10.0).width(Length::Fill), |cards, pane| cards.push(self.pane(pane)));
+            // The newest at the top, where it is seen as it opens.
+            let cards = self.panes.iter().rev().fold(column().spacing(10.0).width(Length::Fill), |cards, pane| cards.push(self.pane(pane)));
             middle = middle.push(Divider::vertical()).push(
                 container(scrollable(container(cards).padding(10.0)))
                     .width(PANES_WIDTH)

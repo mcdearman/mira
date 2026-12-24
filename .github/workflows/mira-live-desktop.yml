@@ -120,17 +120,27 @@ jobs:
         name: mira-live-linux-binary
         path: bin
     - name: A display and a graphics card, both pretended
-      run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libasound2t64 imagemagick x11-utils
+      run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libasound2t64 libxkbcommon-x11-0 imagemagick x11-utils xdotool
     - name: Play
       run: |
         chmod +x bin/mira-live
         export DISPLAY=:99
         Xvfb :99 -screen 0 1360x820x24 &
         sleep 2
-        # No agent program here: the demo plays the agent's part over the game's own MCP.
-        MIRA_AGENT=/bin/false RUST_LOG=info bin/mira-live > live.log 2>&1 &
+        # Claude Code isn't signed in here: a stand-in answers the line at the bottom, and
+        # the demo plays an agent's part over the game's own MCP.
+        MIRA_AGENT="$PWD/scripts/live-stand-in-agent.py" RUST_LOG=info bin/mira-live > live.log 2>&1 &
         echo $! > live.pid
         python3 scripts/live-desktop-demo.py live.log --shots shots
+        # Asked from the window itself, as a person would: the stand-in opens panes.
+        window=$(xdotool search --name "Mira Live" | head -n 1)
+        xdotool windowfocus --sync "$window"
+        xdotool mousemove 600 793 click 1
+        sleep 1
+        xdotool type --delay 60 "Show me where I am"
+        xdotool key Return
+        sleep 10
+        import -window root shots/5-asked-from-the-window.png
         kill "$(cat live.pid)" || true
     - name: What it printed
       if: always()

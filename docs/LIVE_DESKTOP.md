@@ -60,6 +60,8 @@ most; forty rows.
 The × on a pane closes it; `mira_panes` tells the agent which you closed. The arrow folds
 it down to its title.
 
+Where Claude Code isn't installed or signed in, `MIRA_AGENT=scripts/live-stand-in-agent.py`
+answers the line at the bottom instead: asked about the player, it opens panes on them.
 `scripts/live-desktop-demo.py` plays an agent's part (it opens the panes above and walks
 the player about), for trying the window without one, and for the "Mira Live desktop"
 workflow.
