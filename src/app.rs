@@ -122,6 +122,7 @@ impl App {
         app.init_resource::<Live>();
         app.init_resource::<crate::live::FrameStats>();
         app.init_resource::<crate::live::History>();
+        app.init_resource::<crate::panes::Panes>();
         app.add_systems(Stage::Last, crate::live::record_history);
         app.add_plugins(crate::signal::SignalPlugin);
         app.add_systems(Stage::First, |world: &mut World| {
@@ -295,6 +296,9 @@ impl App {
             }
             self.run_stage(stage);
         }
+        // What agents' panes show, read again now that the frame has run (paused or not), and
+        // their cameras put in place before the extra views are drawn.
+        crate::panes::refresh(self);
         // Cameras that draw into pictures of their own, now that the frame is drawn; and the
         // pictures asked for from a viewpoint, once theirs have settled.
         crate::render::draw_extra_views(self);

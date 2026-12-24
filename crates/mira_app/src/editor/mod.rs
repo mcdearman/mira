@@ -1779,71 +1779,7 @@ impl Editor {
         if self.tool == Tool::Move {
             return self.work(event);
         }
-        let scale = self.scale;
-        // The game counts in pixels; the window, in points.
-        let pixels = move |at: Point| Vec2::new(at.x * scale, at.y * scale);
-        match event {
-            ViewportEvent::Moved(at) => {
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.position = Some(pixels(at));
-                }
-            }
-            ViewportEvent::Pressed(at, button) | ViewportEvent::Released(at, button) => {
-                let down = matches!(event, ViewportEvent::Pressed(..));
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.position = Some(pixels(at));
-                }
-                let button = match button {
-                    PointerButton::Primary => MouseButton::Left,
-                    PointerButton::Secondary => MouseButton::Right,
-                    _ => MouseButton::Middle,
-                };
-                if let Some(buttons) = self.resource::<ButtonInput<MouseButton>>() {
-                    if down {
-                        buttons.press(button);
-                    } else {
-                        buttons.release(button);
-                    }
-                }
-            }
-            ViewportEvent::Wheel(_, delta) => {
-                // The window says how far content moves; the game, how far the wheel turned:
-                // the other way, and in lines.
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.scroll += Vec2::new(-delta.x, -delta.y) / 48.0;
-                }
-            }
-            ViewportEvent::Motion(delta) => {
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.delta += Vec2::new(delta.x, delta.y);
-                }
-            }
-            ViewportEvent::Key(key) => {
-                let Some(code) = key_code(&key) else { return };
-                if let Some(keys) = self.resource::<ButtonInput<KeyCode>>() {
-                    if key.pressed {
-                        keys.press(code);
-                    } else {
-                        keys.release(code);
-                    }
-                }
-            }
-            // Nothing is held any more: the game must not go on thinking so.
-            ViewportEvent::AllReleased => {
-                if let Some(keys) = self.resource::<ButtonInput<KeyCode>>() {
-                    keys.release_all();
-                }
-                if let Some(buttons) = self.resource::<ButtonInput<MouseButton>>() {
-                    buttons.release_all();
-                }
-            }
-            ViewportEvent::Focused(false) => {
-                if let Some(mouse) = self.resource::<Mouse>() {
-                    mouse.position = None;
-                }
-            }
-            ViewportEvent::Focused(true) | ViewportEvent::Captured(_) => {}
-        }
+        play_input(&mut self.game, self.scale, event);
     }
 
     /// What a panel shows.
@@ -2427,6 +2363,75 @@ fn fields_of(
         }
     };
     rows.push(field_row(&name, depth.saturating_sub(1), control))
+}
+
+/// Passes on to a game what was done in the picture of it: the pointer, its buttons and
+/// wheel, the keys. `scale` is how many of the game's pixels make one of the window's points.
+pub fn play_input(game: &mut mira::app::App, scale: f32, event: ViewportEvent) {
+    // The game counts in pixels; the window, in points.
+    let pixels = move |at: Point| Vec2::new(at.x * scale, at.y * scale);
+    match event {
+        ViewportEvent::Moved(at) => {
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.position = Some(pixels(at));
+            }
+        }
+        ViewportEvent::Pressed(at, button) | ViewportEvent::Released(at, button) => {
+            let down = matches!(event, ViewportEvent::Pressed(..));
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.position = Some(pixels(at));
+            }
+            let button = match button {
+                PointerButton::Primary => MouseButton::Left,
+                PointerButton::Secondary => MouseButton::Right,
+                _ => MouseButton::Middle,
+            };
+            if let Some(buttons) = game.world.get_resource_mut::<ButtonInput<MouseButton>>() {
+                if down {
+                    buttons.press(button);
+                } else {
+                    buttons.release(button);
+                }
+            }
+        }
+        ViewportEvent::Wheel(_, delta) => {
+            // The window says how far content moves; the game, how far the wheel turned:
+            // the other way, and in lines.
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.scroll += Vec2::new(-delta.x, -delta.y) / 48.0;
+            }
+        }
+        ViewportEvent::Motion(delta) => {
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.delta += Vec2::new(delta.x, delta.y);
+            }
+        }
+        ViewportEvent::Key(key) => {
+            let Some(code) = key_code(&key) else { return };
+            if let Some(keys) = game.world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                if key.pressed {
+                    keys.press(code);
+                } else {
+                    keys.release(code);
+                }
+            }
+        }
+        // Nothing is held any more: the game must not go on thinking so.
+        ViewportEvent::AllReleased => {
+            if let Some(keys) = game.world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                keys.release_all();
+            }
+            if let Some(buttons) = game.world.get_resource_mut::<ButtonInput<MouseButton>>() {
+                buttons.release_all();
+            }
+        }
+        ViewportEvent::Focused(false) => {
+            if let Some(mouse) = game.world.get_resource_mut::<Mouse>() {
+                mouse.position = None;
+            }
+        }
+        ViewportEvent::Focused(true) | ViewportEvent::Captured(_) => {}
+    }
 }
 
 /// The key the game knows a window's key by: where it is on the keyboard, as near as the

@@ -1809,6 +1809,31 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             })
         }
         "reload_plugins" => Ok(Value::Int(app.reload_native_plugins() as i64)),
+        "pane_open" => {
+            let frame = app.world.get_resource::<Time>().map_or(0, Time::frame_count);
+            let by = match request.field("by") {
+                Some(Value::Text(by)) => Some(by.clone()),
+                _ => None,
+            };
+            let id = app.world.resource_mut::<crate::panes::Panes>().open(request, frame, by)?;
+            // Read at once, so the answer says what the person sees.
+            crate::panes::refresh(app);
+            let panes = app.world.resource::<crate::panes::Panes>();
+            Ok(panes.get(&id).map_or(Value::Null, crate::panes::Pane::to_value))
+        }
+        "pane_update" => {
+            app.world.resource_mut::<crate::panes::Panes>().update(request)?;
+            done
+        }
+        "pane_close" => {
+            let id = text(request, "id")?;
+            if app.world.resource_mut::<crate::panes::Panes>().close(id) {
+                done
+            } else {
+                Err(format!("there is no pane `{id}`"))
+            }
+        }
+        "panes" => Ok(app.world.resource::<crate::panes::Panes>().to_value()),
         "signals" => Ok(app.world.resource::<Signals>().to_value()),
         "signal_set" => {
             let value = signal_of(request.field("value").ok_or("this command needs `value`")?)?;
@@ -2083,6 +2108,7 @@ pub const COMMANDS: &[&str] = &[
     "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
     "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
     "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",
+    "pane_open", "pane_update", "pane_close", "panes",
 ];
 
 /// Answers one line of the protocol with one line.
@@ -2230,6 +2256,57 @@ mod tests {
             Some(value) => value.clone(),
             None => panic!("{request} was refused: {answer:?}"),
         }
+    }
+
+    /// An agent opens panes that the game reads again every frame: a value moves in them as
+    /// the game runs, a plot gathers samples (and stops while paused), a table lists the
+    /// entities, and the agent is told of each and of the panes the person closed.
+    #[test]
+    fn panes_are_read_live_as_the_game_runs() {
+        let mut app = app();
+        let ball = app
+            .world
+            .spawn((Transform::from_xyz(1.0, 0.0, 0.0), crate::transform::Name::new("Ball"), RigidBody::default()));
+        app.add_systems(Stage::Update, move |world: &mut crate::ecs::World| {
+            if let Some(transform) = world.get_mut::<Transform>(ball) {
+                transform.translation.x += 1.0;
+            }
+        });
+        app.update();
+        let opened = ask(
+            &mut app,
+            "{'cmd': 'pane_open', 'id': 'ball', 'kind': 'watch', 'title': 'Ball', 'rows': [{'label': 'x', 'named': 'Ball', 'component': 'mira.Transform', 'path': 'translation.0'}, {'label': 'warm', 'signal': 'warm'}, {'label': 'gone', 'named': 'Nobody', 'component': 'mira.Transform'}]}",
+        );
+        let x_now = |value: &Value| match value.get_path("now.x") {
+            Some(Value::Text(x)) => x.parse::<f64>().unwrap(),
+            other => panic!("no x in {other:?}"),
+        };
+        let first = x_now(&opened);
+        assert!(matches!(opened.get_path("now.gone.missing"), Some(Value::Text(why)) if why.contains("Nobody")), "{opened:?}");
+        ask(&mut app, "{'cmd': 'pane_open', 'id': 'plot', 'kind': 'plot', 'source': {'named': 'Ball', 'component': 'mira.Transform', 'path': 'translation.0'}}");
+        ask(&mut app, "{'cmd': 'pane_open', 'id': 'bodies', 'kind': 'table', 'with': 'mira.RigidBody', 'columns': [{'path': 'name'}, {'component': 'mira.Transform', 'path': 'translation.0'}]}");
+        for _ in 0..3 {
+            app.update();
+        }
+        let panes = ask(&mut app, "{'cmd': 'panes'}");
+        let Some(Value::List(open)) = panes.field("panes") else { panic!("{panes:?}") };
+        assert_eq!(open.len(), 3);
+        assert_eq!(x_now(&open[0]), first + 3.0, "the value moved with the game");
+        assert_eq!(open[1].get_path("now.samples"), Some(&Value::Int(4)));
+        assert_eq!(open[2].get_path("now.rows.0.1"), Some(&Value::Text("Ball".into())), "{:?}", open[2]);
+        // Paused, the value stays and the plot gathers nothing more.
+        ask(&mut app, "{'cmd': 'pause'}");
+        app.update();
+        app.update();
+        let panes = ask(&mut app, "{'cmd': 'panes'}");
+        assert_eq!(panes.get_path("panes.1.now.samples"), Some(&Value::Int(4)));
+        ask(&mut app, "{'cmd': 'pane_update', 'id': 'ball', 'title': 'The ball'}");
+        app.world.resource_mut::<crate::panes::Panes>().close_by_person("plot");
+        ask(&mut app, "{'cmd': 'pane_close', 'id': 'bodies'}");
+        assert!(refused(&mut app, "{'cmd': 'pane_close', 'id': 'bodies'}").contains("no pane"));
+        let panes = ask(&mut app, "{'cmd': 'panes'}");
+        assert_eq!(panes.get_path("panes.0.title"), Some(&Value::Text("The ball".into())));
+        assert_eq!(panes.get_path("closed_by_person.0.id"), Some(&Value::Text("plot".into())));
     }
 
     fn refused(app: &mut App, request: &str) -> String {
