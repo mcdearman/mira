@@ -70,9 +70,12 @@ jobs:
           target: macos-apple-silicon
         - os: windows-latest
           target: windows-x86_64
-        - os: ubuntu-latest
+        # Linux is built on the oldest runner GitHub keeps, because a program needs the C
+        # library (glibc) it was built against or newer: built on 22.04, it runs on 22.04's
+        # glibc (2.35) and anything since, Debian 12 and Ubuntu 24.04 included.
+        - os: ubuntu-22.04
           target: linux-x86_64
-        - os: ubuntu-24.04-arm
+        - os: ubuntu-22.04-arm
           target: linux-aarch64
     runs-on: ${{ matrix.os }}
     steps:
@@ -99,6 +102,15 @@ jobs:
       run: |
         cargo build --release -p mira_app --bins
         cargo build --release --example host
+    # Fails the release if a Linux program asks for a newer glibc than 22.04's.
+    - name: Linux glibc
+      if: runner.os == 'Linux'
+      run: |
+        newest=$(for program in target/release/mira target/release/mira-* target/release/examples/host; do
+          [ -x "$program" ] && [ -f "$program" ] && objdump -T "$program"
+        done | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+        echo "The programs need $newest at most."
+        [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35 ]
     - name: Package
       shell: bash
       run: sh scripts/package.sh "${{ needs.version.outputs.tag }}" "${{ matrix.target }}"
