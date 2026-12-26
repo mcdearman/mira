@@ -79,7 +79,8 @@ and rolls over if it is swerved at speed. Settings may be changed while it drive
 
 Wheels stand on whatever has a collider, moving things included, and push back on them. What a
 surface is like is `mira.Footing` on the thing that is driven on; without one it is a good road.
-`Footing` has `road`, `gravel`, `grass`, `sand`, `mud` and `ice`.
+`Footing` has `road`, `gravel`, `grass`, `sand`, `mud` and `ice`. [Land](LAND.md) is each of them
+where it is grass, sand, rock or snow, unless it has a `mira.Footing` of its own.
 
 Voxel ground has no colliders of its own, so vehicles do not stand on it yet.
 

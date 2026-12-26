@@ -31,7 +31,7 @@ nothing is stretched, and the grain goes with a thing as it moves.
 | Rust | `MadeOf::new("wood").tinted(Color::rgb(1.2, 1.1, 0.9))` |
 | A scene file | `"mira.MadeOf": {"what": "slate"}` |
 
-With no mesh of its own, a thing is given a block of a metre.
+With no mesh of its own, a thing is given a block of a metre. [Land](LAND.md) is made of them too.
 
 | Setting | What it does | As it comes |
 |---|---|---|

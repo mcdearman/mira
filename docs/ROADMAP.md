@@ -631,7 +631,9 @@ depends on resolution rather than scene size.
 
 - [ ] Streaming for non-voxel content in cells; large coordinates without jitter
 - [ ] Foliage, water, weather and time of day as engine features (lifted from the demos), each in
-      the list of [features](FEATURES.md); and land without end, made as one goes
+      the list of [features](FEATURES.md)
+- [x] Land without end, made as one goes and solid everywhere, in six styles or a game's own
+      shape (`mira.Land`; see [LAND.md](LAND.md))
 - [ ] Destruction: meshes that fracture, voxel structures that collapse
 
 **Exit test:** fly 100 km in a straight line with no hitch and no precision artefacts.
