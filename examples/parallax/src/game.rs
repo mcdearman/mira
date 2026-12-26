@@ -420,7 +420,7 @@ impl Game {
     }
 
     fn at_the_desk(&self) -> bool {
-        self.space == Space::Room && Vec2::new(self.who.at.x - hall::PLATFORM.x, self.who.at.z - hall::PLATFORM.z).length() < 1.5
+        self.space == Space::Room && self.who.afoot() && Vec2::new(self.who.at.x - hall::PLATFORM.x, self.who.at.z - hall::PLATFORM.z).length() < 1.5
     }
 
     fn by_the_door(&self) -> bool {

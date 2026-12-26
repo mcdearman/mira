@@ -1408,4 +1408,38 @@ mod tests {
         }
         assert!((y - GALLERY).abs() < 1e-3, "{y}");
     }
+
+    /// Whatever keys are held, on foot and in the air, one stays in the hall, over a floor, and
+    /// out of what is solid.
+    #[test]
+    fn nobody_leaves_through_a_wall() {
+        use crate::motion::{Ground, Traveller, Wish};
+        let ground = Ground {
+            floor: &|p, y| if p.y > -3.5 { SILL } else { floor(p, y) },
+            free: &|p, y| (-bump(p, y)).min(-0.42 - p.y),
+            clear: &|p| solid(p).min(-0.42 - p.z),
+            tread: &|p, y| if p.y < -4.0 { tread(p, y) } else { None },
+        };
+        let (mut high, mut looked, mut waded) = (0.0f32, false, false);
+        for seed in 0..12 {
+            let mut dice = Dice::new(seed + 1);
+            let mut who = Traveller::new(Vec3::new(0.0, SILL, -5.2), PI);
+            for _ in 0..160 {
+                let a = dice.unit() * TAU;
+                let wish = Wish { go: if dice.unit() < 0.15 { Vec2::ZERO } else { Vec2::new(a.sin(), a.cos()) }, run: dice.unit() < 0.6, leap: dice.unit() < 0.35, rise: if dice.unit() < 0.45 { 1.0 } else if dice.unit() < 0.6 { -1.0 } else { 0.0 } };
+                for i in 0..(dice.between(0.3, 2.0) * 40.0) as usize {
+                    who.step(1.0 / 40.0, Wish { leap: wish.leap && i == 0, ..wish }, &ground);
+                    let p = who.at;
+                    let within = hollow(p + Vec3::Y).max(BUBBLE - (p + Vec3::Y).distance(lookout())).max(passage_in(p + Vec3::Y));
+                    assert!(within > -0.05 && p.y > WATER - 0.4 && p.y < 13.0, "seed {seed}: out of the hall: {}", who.tell());
+                    assert!(p.y > floor(Vec2::new(p.x, p.z), p.y) - 0.35, "seed {seed}: under the floor: {}", who.tell());
+                    high = high.max(p.y);
+                    looked |= (p + Vec3::Y * 1.4).distance(lookout()) < 1.2;
+                    waded |= p.y < WATER;
+                }
+                assert!(who.pose(1.0 / 40.0).iter().all(|m| m.is_finite()), "{}", who.tell());
+            }
+        }
+        assert!(high > 9.0 && looked && waded, "it was not all tried: {high} up, lookout {looked}, water {waded}");
+    }
 }
