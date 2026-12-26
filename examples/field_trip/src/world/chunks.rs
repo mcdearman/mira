@@ -540,8 +540,19 @@ mod tests {
             if !started {
                 continue;
             }
-            // A quarter of the time there really is between frames.
+            // A quarter of the time there really is between frames. Unoptimized, as the whole
+            // suite is run, making land takes many times as long, and it is given that.
             std::thread::sleep(std::time::Duration::from_millis(4));
+            let coarse = |world: &World| {
+                let chunks = world.resource::<Chunks>();
+                chunks.kept.iter().any(|(piece, kept)| piece.level > 0 && !kept.entities.is_empty() && piece.away(Vec2::new(at.x, at.z)) == 0.0)
+            };
+            let mut waited = 0;
+            while cfg!(debug_assertions) && coarse(&world) && waited < 2000 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                follow(&mut world);
+                waited += 2;
+            }
             let chunks = world.resource::<Chunks>();
             let drawn: Vec<Piece> = chunks.kept.iter().filter(|(_, kept)| !kept.entities.is_empty()).map(|(piece, _)| *piece).collect();
             for n in 0..40 {

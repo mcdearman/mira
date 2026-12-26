@@ -46,7 +46,7 @@ const SCENES: &[Scene] = &[
     Scene { name: "air", way: Way::Fields, pace: 18.0, road: false, trouble: 170.0, helicopter: true, beside: None, at: &[22.0, 27.0, 32.0], seed: 12 },
     Scene { name: "road", way: Way::Road, pace: 24.0, road: true, trouble: 5.0, helicopter: false, beside: None, at: &[5.0, 9.0], seed: 3 },
     Scene { name: "spikes", way: Way::Road, pace: 21.0, road: true, trouble: 112.0, helicopter: false, beside: None, at: &[10.5, 14.6, 15.4, 16.2, 17.5], seed: 9 },
-    Scene { name: "ram", way: Way::Fields, pace: 17.0, road: false, trouble: 45.0, helicopter: false, beside: Some((Vec3::new(-9.5, 3.4, 15.0), 56.0)), at: &[12.6, 13.0, 13.4, 14.0, 15.4], seed: 5 },
+    Scene { name: "ram", way: Way::Fields, pace: 17.0, road: false, trouble: 45.0, helicopter: false, beside: None, at: &[12.4, 13.0, 13.4, 14.0, 15.0], seed: 5 },
     Scene { name: "flip", way: Way::Over(1.0), pace: 27.0, road: true, trouble: 45.0, helicopter: false, beside: None, at: &[1.6, 2.4, 3.2, 5.0], seed: 5 },
     Scene { name: "swat", way: Way::Fields, pace: 17.0, road: false, trouble: 255.0, helicopter: false, beside: None, at: &[14.0, 18.0, 22.0], seed: 14 },
 ];
