@@ -2,7 +2,7 @@
 //
 // Water's waves go each at a speed of its own: the pull that levels a bump is `g k tanh(k d)`
 // times its height, for a wave of `k` radians a metre on water `d` deep. Here that is made up
-// of four rings of neighbours, 1, 2, 4 and 8 squares away, each of which is told apart by its
+// of three rings of neighbours, 1, 4 and 8 squares away, each of which is told apart by its
 // own lengths of waves. Together they come within a quarter of the right speeds from five squares
 // to some hundred, and in shallow water the far rings, which only long waves feel, count less.
 

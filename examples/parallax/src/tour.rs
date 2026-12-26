@@ -321,6 +321,13 @@ impl Tour {
         Self { watching: true, ..film }
     }
 
+    /// How long frames take with water before one, and with one's back to it.
+    pub fn bench_water() -> Self {
+        use Do::*;
+        let steps = vec![Stand(18.0, 63.0, 190.0), Look(190.0, -4.0), Wait(1.0), Measure("Kharis, back to the lake", 6.0), Look(10.0, -8.0), Measure("Kharis, the lake", 6.0), Look(10.0, -35.0), Measure("Kharis, down into the water", 6.0), Walk(18.4, 66.0), Look(10.0, -20.0), Measure("Kharis, just stirred", 6.0)];
+        Self::new(Kind::Bench, steps)
+    }
+
     pub fn bench() -> Self {
         use Do::*;
         Self::new(

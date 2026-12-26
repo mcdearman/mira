@@ -329,9 +329,13 @@ fn fs_main(in: VertexOutput) -> Seen {
     let sky = sky_irradiance(up);
 
     // Wet stone that shone in the air is dull with water on it: its sheen came of a surface that is
-    // not there. So nothing beneath is much brighter than a white thing would be.
-    let white = view.sun_color.rgb * saturate(dot(l, up)) / PI + sky;
-    seen = min(seen, white) + max(seen - white, vec3<f32>(0.0)) * 0.05;
+    // not there. So what is brighter beneath than a white thing would be, and of the sun's own
+    // colour, is taken for sheen, and plain stone put in its place. The rest glows by itself.
+    let white = (view.sun_color.rgb * saturate(dot(l, up)) / PI + sky) * 0.85;
+    let more = max(seen - white, vec3<f32>(0.0));
+    let each = more / max(view.sun_color.rgb, vec3<f32>(1e-4));
+    let sheen = min(min(each.r, min(each.g, each.b)), 2000.0 * saturate(max(view.sun_color.r, view.sun_color.g)));
+    seen = min(seen, white) * (1.0 - 0.5 * smoothstep(0.0, 0.03, sheen)) + max(more - sheen * view.sun_color.rgb, vec3<f32>(0.0)) * 0.3;
 
     // The net of light on the bottom, by where the sun's ray to it came in.
     let down = refract(-l, up, 0.75);

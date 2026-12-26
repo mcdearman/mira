@@ -82,6 +82,10 @@ fn main() -> anyhow::Result<()> {
             study::shores(tour::first(word(1).unwrap_or("kharis")), word(2).and_then(|w| w.parse().ok()).unwrap_or(1.0));
             return Ok(());
         }
+        Some("bench") if word(1) == Some("water") => {
+            choice = tour::first("kharis");
+            Some(tour::Tour::bench_water())
+        }
         Some("bench") => Some(tour::Tour::bench()),
         Some("at") => {
             // Any world, by its name or by a number for one on no chart.

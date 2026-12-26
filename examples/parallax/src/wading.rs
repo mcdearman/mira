@@ -54,6 +54,7 @@ impl Wading {
     }
 
     /// How wet they are at their wettest.
+    #[cfg(test)]
     pub fn soaked(&self) -> f32 {
         self.wet.iter().fold(0.0, |a, b| a.max(*b))
     }

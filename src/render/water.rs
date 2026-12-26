@@ -170,7 +170,9 @@ const TILE: u32 = 128;
 /// The same of the net of light, which must match `SIZE` in `water_caustics.wgsl`; how many knots
 /// it has to a side; and how deep the bottoms are that it is let down to.
 const NET: u32 = 512;
-const KNOTS: u32 = 144;
+const KNOTS: u32 = 128;
+/// How near water must be for the net to be seen on its bottom, in metres.
+const NET_REACH: f32 = 45.0;
 const DEPTHS: [f32; 2] = [0.3, 1.1];
 const NET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
@@ -264,6 +266,10 @@ pub(crate) struct WaterRenderer {
     moves: Moves,
     lie: Lie,
     seconds: f64,
+    /// How often the waves have been summed.
+    rounds: u32,
+    /// Whether the net has been let down to both depths.
+    lit: bool,
     /// The picture and its depth beneath the water; each view has its own (see `ViewState::swap`).
     pub copies: Copies,
 }
@@ -435,6 +441,8 @@ impl WaterRenderer {
             moves: Moves::default(),
             lie: Lie::default(),
             seconds: 0.0,
+            rounds: 0,
+            lit: false,
             copies: None,
         }
     }
@@ -485,15 +493,21 @@ impl WaterRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sum of waves"), timestamp_writes: None });
             pass.set_pipeline(&self.sum);
+            // The gusts hardly change: their tile, the last, is done again now and then.
+            let layers = if self.rounds.is_multiple_of(16) { LAYERS } else { TILES.len() } as u32;
             for (size, group) in self.summed.iter().enumerate() {
                 let groups = (TILE >> size).max(1).div_ceil(8);
                 pass.set_bind_group(0, group, &[]);
-                pass.dispatch_workgroups(groups, groups, LAYERS as u32);
+                pass.dispatch_workgroups(groups, groups, layers);
             }
         }
+        self.rounds = self.rounds.wrapping_add(1);
         let Some(sun) = sun else { return };
         let level = self.lie.way(Vec2::new(sun.x, sun.z));
-        for ((fall, group, layer), depth) in self.falls.iter().zip(DEPTHS) {
+        // One depth in one frame, and the other in the next.
+        let turn = self.rounds as usize % 2;
+        let first = !std::mem::replace(&mut self.lit, true);
+        for ((fall, group, layer), depth) in self.falls.iter().zip(DEPTHS).skip(if first { 0 } else { turn }).step_by(if first { 1 } else { 2 }) {
             let raw = FallRaw { sun: [level.x, sun.y, level.y, depth], tile: [TILES[1], TILES[1] / TILES[0], 1.0, KNOTS as f32] };
             gpu.queue.write_buffer(fall, 0, bytemuck::bytes_of(&raw));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -575,7 +589,9 @@ pub(crate) fn draw_water(world: &mut World, cx: &mut PassContext) {
         if !seen {
             return;
         }
-        let bright = frame.sun_color.max_element() > 0.0 && frame.sun_direction.y > 0.02;
+        let near = around(&frame.waters[frame.waters_seen[0] as usize], meshes).is_some_and(|(middle, radius)| middle.distance(frame.camera_position) - radius < NET_REACH);
+        // Until it has once been cast there is none to show.
+        let bright = (near || !water.lit) && frame.sun_color.max_element() > 0.0 && frame.sun_direction.y > 0.02;
         water.roll(gpu, &mut cx.encoder, bright.then_some(frame.sun_direction));
         let raw: Vec<BodyRaw> = frame.waters_seen.iter().map(|i| BodyRaw::of(&frame.waters[*i as usize])).collect();
         gpu.queue.write_buffer(&water.bodies, 0, bytemuck::cast_slice(&raw));
