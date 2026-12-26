@@ -4100,3 +4100,33 @@ fn the_driving_sample_is_driven_from_its_script() {
     let behind = eye - car_now.translation;
     assert!(behind.z > 2.0 && behind.length() < 25.0, "{behind}");
 }
+
+/// The surfaces sample: every kind it names is one there is, and each piece is made of its own.
+#[test]
+fn the_surfaces_sample_has_a_piece_of_everything() {
+    use crate::{
+        asset_server::AssetServer,
+        assets::Assets,
+        render::{surfaces::MadeOf, Image, Material, Mesh},
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("surfaces");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/surfaces/Surfaces.idl");
+    std::fs::copy(script, workspace.dir.join("Surfaces.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(crate::physics::PhysicsPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>().init_resource::<AssetServer>();
+    app.add_plugins(crate::render::surfaces::SurfacesPlugin);
+    app.world.resource_mut::<AssetServer>().cache = false;
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    (0..3).for_each(|_| app.update());
+    let mut named: Vec<String> = app.world.query::<&MadeOf>().iter().map(|made| made.what.clone()).collect();
+    assert_eq!(named.len(), 19);
+    named.sort();
+    named.dedup();
+    let there: Vec<String> = app.world.resource::<AssetServer>().surfaces().map(str::to_owned).collect();
+    assert_eq!(named, there, "a piece of everything there is");
+    assert_eq!(app.world.query::<(&MadeOf, &Material)>().iter().count(), 19);
+}

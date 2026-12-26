@@ -1,0 +1,109 @@
+-- Surfaces: a ring of blocks and balls, each made of something worked out from noise, and a
+-- camera that goes round them. The smallest game with made surfaces in it, to copy and make
+-- your own (docs/SURFACES.md).
+--
+-- > cargo run --bin mira-play -- examples/surfaces
+
+use Mira as M
+use Mira (Entity, Shape, Stage, System, Term, Vec3)
+use Mira.Vec3.*
+use Std.Collections.List as L
+use Std.Num.Float as F
+
+-- What the systems are kept, by place.
+transformAt : Int = 0
+
+eyeAt : Int = 1
+
+-- What there is a piece of, going round the ring.
+kinds : List String
+kinds =
+  #[
+    "limestone",
+    "sandstone",
+    "rock",
+    "basalt",
+    "travertine",
+    "slate",
+    "cut_stone",
+    "soil",
+    "grass",
+    "sand",
+    "salt",
+    "snow",
+    "ice",
+    "wood",
+    "bronze",
+    "canvas",
+    "leather",
+    "panels"
+  ]
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        eye = M.registerComponent p "surfaces.Eye" 4 4
+        _ = M.keep p #[M.componentId transform, M.componentId eye]
+        looks = #[Term.Writes transform, Term.Having eye]
+        added =
+          #[
+            M.addSystem p "setup" Stage.Startup "surfaces_setup" Nil,
+            M.addSystem p "round" Stage.Update "surfaces_round" looks
+          ]
+    in if L.all (\status -> status == 0) added then 0 else 0 - 1)
+
+@export
+surfaces_setup : (s : Int) -> (user : Int) -> () ! Process
+surfaces_setup s user =
+  let sys = M.system s user
+      floor = M.spawn sys
+      _ = M.setComponentValue sys floor "mira.MadeOf" "{\"what\": \"cut_stone\", \"across\": 2.4}"
+      _ = sized sys floor (Vec3 0.0 (0.0 - 0.25) 0.0) (Vec3 40.0 0.5 40.0)
+      _ = L.zipWith (piece sys) (L.range 0 (L.length kinds)) kinds
+  in lookOn sys
+
+-- One of them: a block where its number is even, and a ball where it is odd.
+piece : System -> Int -> String -> () ! Process
+piece sys n what =
+  let round = toFloat n / toFloat (L.length kinds) * 6.2831853
+      out = if n % 2 == 0 then 5.6 else 4.4
+      at = Vec3 (out * F.sin round) 0.5 (0.0 - out * F.cos round)
+      made = M.spawn sys
+      -- Any of its settings may be said here; the rest are as they come.
+      _ = M.setComponentValue sys made "mira.MadeOf" "{\"what\": \"${what}\"}"
+  in if n % 2 == 0
+    then sized sys made at (Vec3 1.0 1.0 1.0)
+    else let _ = M.setMesh sys made (M.meshSphere sys 0.5) in sized sys made at (Vec3 1.0 1.0 1.0)
+
+-- Puts a thing somewhere, turned to face the middle, at a size.
+sized : System -> Entity -> Vec3 -> Vec3 -> () ! Process
+sized sys made (Vec3 x y z) size =
+  let turn = M.around (Vec3 0.0 1.0 0.0) (x * 0.35 + z * 0.2)
+      still = if y < 0.0 then M.unturned else turn
+  in M.insertTransform sys made (M.keptComponent sys transformAt) (Vec3 x y z) still size
+
+-- The camera, and the light to see by.
+lookOn : System -> () ! Process
+lookOn sys =
+  let transform = M.keptComponent sys transformAt
+      eye = M.spawn sys
+      _ = M.insertAt sys eye transform (Vec3 0.0 2.2 9.0)
+      _ = M.insertFloat32 sys eye (M.keptComponent sys eyeAt) 0.0
+      _ = M.setCamera sys eye
+      sun = M.spawn sys
+      down = M.lookingAt (Vec3 6.0 7.0 4.0) (Vec3 0.0 0.0 0.0)
+      _ = M.insertTransform sys sun transform (Vec3 0.0 0.0 0.0) down (Vec3 1.0 1.0 1.0)
+      _ = M.setLight sys sun 3.2
+  in M.setAmbient sys (M.rgb 0.6 0.75 1.0) 0.4
+
+-- The camera goes round them once in two minutes.
+@export
+surfaces_round : (s : Int) -> (user : Int) -> () ! Process
+surfaces_round s user =
+  let sys = M.system s user
+      round = M.elapsedSeconds sys * 0.0523599
+      from = Vec3 (9.5 * F.sin round) 2.2 (9.5 * F.cos round)
+  in M.forEach1 sys (\eye ->
+    let _ = M.setTranslation eye from in M.setRotation eye (M.lookingAt from (Vec3 0.0 0.4 0.0)))

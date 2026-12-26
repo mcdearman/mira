@@ -342,7 +342,7 @@ fn load_shader(world: &mut World) {
     }
 }
 
-pub(super) struct SurfacesPlugin;
+pub(crate) struct SurfacesPlugin;
 
 impl Plugin for SurfacesPlugin {
     fn build(&self, app: &mut App) {

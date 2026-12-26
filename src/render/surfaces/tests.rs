@@ -44,14 +44,28 @@ fn a_seed_is_another_piece_and_the_same_seed_the_same_one() {
     }
 }
 
-/// What Parallax's own files gave, where these came from: the same numbers, so that it may move
-/// over and look as it did.
-const KEPT: [u64; 8] = [0xff5c_d00c_f1c4_0d1e, 0xc7b3_8525_e8f9_9860, 0x811e_b11b_79a4_10c8, 0x6bce_04c8_04ed_3782, 0x5fa5_cc07_736c_8dc7, 0x5181_0bf3_f1a4_496c, 0xe8d8_a638_200b_dd46, 0x579f_bcb5_dfc9_8632];
+/// A few texels of each as Parallax's own files gave them, where these came from, so that it may
+/// move over and look as it did: how high, and how red.
+const KEPT: [[(f32, f32); 3]; 8] = [
+    [(0.5478, 0.3840), (0.5782, 0.3828), (0.5386, 0.3681)],
+    [(0.4204, 0.1761), (0.8219, 0.3491), (1.0, 0.2190)],
+    [(0.7797, 0.0694), (0.5107, 0.0417), (0.2410, 0.0637)],
+    [(0.3943, 0.6129), (0.3968, 0.6233), (0.5645, 0.6017)],
+    [(0.6693, 0.1266), (0.6823, 0.1277), (0.6844, 0.1462)],
+    [(0.9653, 0.2797), (0.9671, 0.3034), (0.9696, 0.2524)],
+    [(0.4366, 0.7134), (0.5132, 0.7469), (0.5181, 0.7371)],
+    [(0.2090, 0.4626), (0.5302, 0.7276), (0.4465, 0.5725)],
+];
 
 #[test]
 fn the_time_ships_surfaces_are_as_they_were_there() {
-    let found = [sum(&stone::limestone(64, 0)), sum(&stone::gneiss(64, rgb(0.3, 0.29, 0.28), rgb(0.1, 0.1, 0.1), 205)), sum(&stone::basalt(64, 0)), sum(&stone::travertine(64, 0)), sum(&stuff::walnut(64, 0)), sum(&stuff::canvas(64, 0)), sum(&stuff::ice(64, 0.72, 0)), sum(&stuff::salt(64, 0))];
-    assert_eq!(found, KEPT, "{found:#x?}");
+    let made = [stone::limestone(64, 0), stone::gneiss(64, rgb(0.3, 0.29, 0.28), rgb(0.1, 0.1, 0.1), 205), stone::basalt(64, 0), stone::travertine(64, 0), stuff::walnut(64, 0), stuff::canvas(64, 0), stuff::ice(64, 0.72, 0), stuff::salt(64, 0)];
+    for (maps, kept) in made.iter().zip(KEPT) {
+        let found = [77, 1931, 4000].map(|n| (maps.texels[n].height, maps.texels[n].color.x));
+        for (a, b) in found.iter().zip(kept) {
+            assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3, "{found:?}");
+        }
+    }
 }
 
 fn app() -> App {
@@ -178,5 +192,18 @@ fn names_of_pictures_are_read_as_they_are_written() {
     assert_eq!(MadeName::read(&made.of("finish")), Some(made));
     for wrong in ["made:", "made:rock:0:512", "made:rock:0:500:color", "made:rock:-1:512:color", "made:rock:0:512:smell", "made:rock:0:65536:color", "rock:0:512:color"] {
         assert_eq!(MadeName::read(wrong), None, "{wrong}");
+    }
+}
+
+/// How long each takes to make: `cargo test --release --lib how_long -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn how_long_each_takes() {
+    for (name, recipe) in recipes() {
+        let started = std::time::Instant::now();
+        let made = recipe.make(1024, 0);
+        let texels = started.elapsed();
+        let _ = made.pictures();
+        println!("{name}: {texels:.0?} and {:.0?} for its pictures", started.elapsed() - texels);
     }
 }

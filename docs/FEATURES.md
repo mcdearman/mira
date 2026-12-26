@@ -1,13 +1,14 @@
 # Features: things that work as they come
 
-A feature is something you put down once and it works: a car that drives, and in time water,
-land without end, a sky with the time of day in it. This is what there is, how each is put in a
+A feature is something you put down once and it works: a car that drives, a block of stone,
+and in time water, land without end, a sky with the time of day in it. This is what there is, how each is put in a
 game, and how to write one of your own. Which come next, and why, is in
 [the design](superpowers/specs/2026-12-26-features-design.md).
 
 | Feature | What it is | More |
 |---|---|---|
 | Car, Van, Bus | A vehicle on sprung wheels, for the player or a script to drive | [VEHICLES.md](VEHICLES.md) |
+| Block | A metre of rock, wood, earth, bronze or cloth, worked out and not photographed; the same can be put on any mesh | [SURFACES.md](SURFACES.md) |
 
 ## Putting one down
 
