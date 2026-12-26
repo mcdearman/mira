@@ -277,9 +277,14 @@ struct Bump {
 const BLOW: f32 = 0.07;
 const APART: f32 = 0.3;
 
+/// How fast a ram that lands well throws the bus sideways, in metres a second, and round, in
+/// radians a second.
+const SHOVE: f32 = 1.7;
+const SWING: f32 = 1.05;
+
 /// Makes blows of the engine's contacts, and has them do harm.
 #[allow(clippy::type_complexity)]
-fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps>, mut happened: ResMut<Happened>, mut chase: ResMut<Chase>, mut vehicles: Query<(&Transform, &mut Vehicle, Option<&mut Cop>, Option<&Bus>)>) {
+fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps>, mut happened: ResMut<Happened>, mut chase: ResMut<Chase>, mut vehicles: Query<(&Transform, &mut Vehicle, Option<&mut Cop>, Option<&Bus>)>, mut bus: Query<(&Transform, &mut RigidBody), With<Bus>>) {
     let dt = fixed.timestep_secs();
     for contact in &world.contacts {
         if contact.impulse <= 0.0 || (!vehicles.contains(contact.a) && !vehicles.contains(contact.b)) {
@@ -315,6 +320,21 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
         let with_bus = [a, b].iter().any(|e| vehicles.get_mut(*e).is_some_and(|(.., bus)| bus.is_some()));
         let (first, second, push) = if vehicles.contains(a) { (a, b, push) } else { (b, a, -push) };
         happened.0.push(Event::Crash { a: first, b: both.then_some(second), at, push, hard });
+        // A car that means it goes in on its springs and out from under, and shifts far more of
+        // the bus than its weight and speed would on paper: enough that it has to be caught.
+        let meant = [a, b].iter().any(|e| vehicles.get_mut(*e).is_some_and(|(_, _, cop, _)| cop.is_some_and(|cop| cop.job == police::Job::Strike)));
+        if with_bus && meant {
+            for (transform, mut body) in &mut bus {
+                let from = [a, b].iter().filter_map(|e| vehicles.get_mut(*e).filter(|(.., bus)| bus.is_none()).map(|(at, ..)| at.translation)).next().unwrap_or(at);
+                let right = transform.right();
+                let side = if (transform.translation - from).dot(right) > 0.0 { 1.0 } else { -1.0 };
+                let much = (hard / 1.4).clamp(0.6, 1.5);
+                body.linear_velocity += right * side * SHOVE * much;
+                // The back goes away from the car, and the nose comes round toward it.
+                let back = (at - transform.translation).dot(-transform.forward()).clamp(-1.0, 3.5) / 3.5;
+                body.angular_velocity.y += side * back * SWING * much;
+            }
+        }
         for who in [a, b] {
             let Some((transform, mut vehicle, cop, bus)) = vehicles.get_mut(who) else { continue };
             // What it does to each is how fast that one is thrown.

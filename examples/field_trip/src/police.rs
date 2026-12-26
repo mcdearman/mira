@@ -928,4 +928,22 @@ mod tests {
             }
         });
     }
+
+    /// A ram that lands has to be caught: it is no scratch.
+    #[test]
+    fn a_ram_brings_the_bus_round() {
+        let mut sim = Sim::new(2).pilot(Way::Fields, 17.0);
+        sim.chase().trouble = 45.0;
+        let mut round = 0.0f32;
+        let mut since = 9.0f32;
+        sim.run(45.0, |world| {
+            let bus = world.query_filtered::<Entity, With<Bus>>().iter().next().unwrap();
+            let hit = world.resource::<Happened>().0.iter().any(|e| matches!(e, Event::Crash { a, b, .. } if *a == bus || *b == Some(bus)));
+            since = if hit { 0.0 } else { since + 1.0 / 60.0 };
+            if since < 1.2 {
+                round = round.max(world.get::<RigidBody>(bus).unwrap().angular_velocity.y.abs());
+            }
+        });
+        assert!(round > 0.6, "{round}");
+    }
 }
