@@ -213,7 +213,8 @@ fn spot(at: vec2<f32>) -> Spot {
     }
     s.rows = select(TURN / 4.0, 0.0, chance(i, j, k + 1u) < 0.5) + (chance(i, j, k + 2u) - 0.5) * 0.24;
     s.seed = land_hash(i, j, k + 3u);
-    s.wet = sin(at.x * 0.031 + 1.0) * sin(at.y * 0.027 + 2.0) + 0.5 * sin(at.x * 0.071 + at.y * 0.05);
+    let w = at + 9.0 * vec2<f32>(sin(at.y * 0.083), sin(at.x * 0.067 + 0.8));
+    s.wet = sin(w.x * 0.031 + 1.0) * sin(w.y * 0.027 + 2.0) + 0.4 * sin(w.x * 0.0171 + w.y * 0.0123) - 0.12 + 0.13 * sin(w.x * 0.21 + 1.7 * sin(w.y * 0.13));
 
     // Which of all these it is, in the order `land::spot` asks.
     if s.road && best < s.half {

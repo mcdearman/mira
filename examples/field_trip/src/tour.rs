@@ -9,7 +9,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use mira::{
-    glam::{Vec2, Vec3},
+    glam::{Quat, Vec2, Vec3},
     prelude::*,
     render::{PostProcess, RenderGraph, Screenshot},
 };
@@ -34,18 +34,21 @@ struct Scene {
     road: bool,
     trouble: f32,
     helicopter: bool,
+    /// Or from beside the bus: how far right of it, up and back, and how wide, in degrees.
+    beside: Option<(Vec3, f32)>,
     /// Seconds in: when its pictures are taken; and for a film, from the first to the last.
     at: &'static [f32],
     seed: u32,
 }
 
 const SCENES: &[Scene] = &[
-    Scene { name: "field", way: Way::Fields, pace: 24.0, road: false, trouble: 60.0, helicopter: false, at: &[7.0, 11.0], seed: 11 },
-    Scene { name: "air", way: Way::Fields, pace: 18.0, road: false, trouble: 120.0, helicopter: true, at: &[13.0, 18.0], seed: 12 },
-    Scene { name: "road", way: Way::Road, pace: 24.0, road: true, trouble: 5.0, helicopter: false, at: &[5.0, 9.0], seed: 3 },
-    Scene { name: "spikes", way: Way::Road, pace: 21.0, road: true, trouble: 112.0, helicopter: false, at: &[9.0, 10.5, 12.0, 13.5], seed: 9 },
-    Scene { name: "flip", way: Way::Over(1.0), pace: 27.0, road: true, trouble: 45.0, helicopter: false, at: &[1.6, 2.4, 3.2, 5.0], seed: 5 },
-    Scene { name: "swat", way: Way::Fields, pace: 17.0, road: false, trouble: 255.0, helicopter: false, at: &[14.0, 18.0, 22.0], seed: 14 },
+    Scene { name: "field", way: Way::Fields, pace: 24.0, road: false, trouble: 60.0, helicopter: false, beside: None, at: &[7.0, 11.0], seed: 11 },
+    Scene { name: "air", way: Way::Fields, pace: 18.0, road: false, trouble: 120.0, helicopter: true, beside: None, at: &[13.0, 18.0], seed: 12 },
+    Scene { name: "road", way: Way::Road, pace: 24.0, road: true, trouble: 5.0, helicopter: false, beside: None, at: &[5.0, 9.0], seed: 3 },
+    Scene { name: "spikes", way: Way::Road, pace: 21.0, road: true, trouble: 112.0, helicopter: false, beside: None, at: &[9.0, 10.5, 12.0, 13.5], seed: 9 },
+    Scene { name: "ram", way: Way::Fields, pace: 17.0, road: false, trouble: 45.0, helicopter: false, beside: Some((Vec3::new(9.0, 2.6, 13.0), 58.0)), at: &[14.0, 14.5, 15.0, 15.5, 16.0], seed: 5 },
+    Scene { name: "flip", way: Way::Over(1.0), pace: 27.0, road: true, trouble: 45.0, helicopter: false, beside: None, at: &[1.6, 2.4, 3.2, 5.0], seed: 5 },
+    Scene { name: "swat", way: Way::Fields, pace: 17.0, road: false, trouble: 255.0, helicopter: false, beside: None, at: &[14.0, 18.0, 22.0], seed: 14 },
 ];
 
 enum Kind {
@@ -85,10 +88,6 @@ impl Tour {
             Some("bench") => Some(Self::of(Kind::Bench, word(1))?),
             _ => None,
         })
-    }
-
-    pub fn bench(&self) -> bool {
-        matches!(self.kind, Kind::Bench)
     }
 }
 
@@ -154,6 +153,11 @@ impl Tour {
             return true;
         }
         self.t += world.resource::<Time>().delta_secs();
+        if let Some((from, wide)) = scene.beside {
+            let bus = world.query_filtered::<&Transform, With<Bus>>().iter().next().map_or(Transform::IDENTITY, |at| *at);
+            let turn = Quat::from_rotation_y(-vehicle::heading(bus.rotation));
+            world.insert_resource(Photo { from: turn * from, to: Vec3::Y * 0.6, wide: wide.to_radians() });
+        }
         match &self.kind {
             Kind::Bench => {
                 let world_time = world.resource_mut::<Time>();
@@ -169,7 +173,7 @@ impl Tour {
                     let each = long / since.1 as f32;
                     tell(world, scene.name, each);
                     self.started = None;
-                    self.next();
+                    self.next(world);
                 }
             }
             Kind::Pictures(folder) => {
@@ -181,7 +185,7 @@ impl Tour {
                     self.asked = false;
                     self.shot += 1;
                     if self.shot >= scene.at.len() {
-                        self.next();
+                        self.next(world);
                     }
                     return true;
                 }
@@ -208,17 +212,17 @@ impl Tour {
                     world.resource_mut::<Screenshot>().request(folder.join(format!("{:05}.png", self.shot)));
                 }
                 if self.t > to {
-                    self.next();
+                    self.next(world);
                 }
             }
         }
-        let _ = Photo { from: Vec3::ZERO, to: Vec3::ZERO, wide: 1.0 };
         true
     }
 
-    fn next(&mut self) {
+    fn next(&mut self, world: &mut World) {
         self.scenes.remove(0);
         self.set = false;
+        world.remove_resource::<Photo>();
         self.shot = 0;
     }
 }

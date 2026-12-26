@@ -275,6 +275,7 @@ pub fn cruiser() -> Car {
         wheel_twin: None,
         beacons,
         lamps_front: [Vec3::new(0.74, 0.8, -2.36), Vec3::new(-0.74, 0.8, -2.36)],
+        #[cfg(test)]
         lamps_rear: [Vec3::new(0.84, 0.95, 2.55), Vec3::new(-0.84, 0.95, 2.55)],
     }
 }
@@ -428,6 +429,7 @@ pub fn pickup() -> Car {
         wheel_twin: None,
         beacons,
         lamps_front: [Vec3::new(0.78, 0.92, -2.8), Vec3::new(-0.78, 0.92, -2.8)],
+        #[cfg(test)]
         lamps_rear: [Vec3::new(0.9, 0.95, 2.96), Vec3::new(-0.9, 0.95, 2.96)],
     }
 }

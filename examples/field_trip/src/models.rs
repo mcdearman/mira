@@ -39,6 +39,7 @@ pub struct Car {
     pub beacons: Vec<Beacon>,
     /// The faces of the lamps, right then left.
     pub lamps_front: [Vec3; 2],
+    #[cfg(test)]
     pub lamps_rear: [Vec3; 2],
 }
 

@@ -506,6 +506,8 @@ fn drive(readout: &Readout, canvas: &mut Canvas) {
     let gone = canvas.text(Vec2::new(right, under), &miles(readout.distance_m), &broad(21.0, CREAM).right());
     canvas.text(Vec2::new(right - gone - 30.0, under), &clock(readout.time_s), &broad(21.0, CREAM).right());
     let best = if readout.score > readout.best && readout.best > 0 { "BEST YET".into() } else { format!("BEST {}", thousands(readout.best)) };
+    // Nothing to beat, the first time out.
+    let best = if readout.best > 0 { best } else { String::new() };
     canvas.text(Vec2::new(right, under + 38.0), &best, &broad(16.0, if best == "BEST YET" { YELLOW } else { faint(CREAM, 0.75) }).right());
     if let Some(fps) = &readout.fps {
         let style = Style::plain(14.0, faint(CREAM, 0.7)).edge(2.0, EDGE).right();

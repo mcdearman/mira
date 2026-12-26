@@ -12,8 +12,7 @@ use mira::{
 };
 
 use crate::{
-    chase::{Bus, Chase, Event, Happened, Loose},
-    hud,
+    chase::{Bus, Event, Happened, Loose},
     land::{self, Ground, Kind},
     models::{self, Beacon, Car, Pieces},
     police::{Aim, Cop, Job, Post, Strip},
@@ -23,7 +22,7 @@ use crate::{
     world::{
         crops::Crops,
         dust::Dust,
-        props::{self, PropModels},
+        props::PropModels,
         tracks::Tracks,
     },
 };
@@ -241,10 +240,8 @@ fn follow(
     mut wheels: Query<(&mut Transform, &mut WheelPart), Without<Mesh3d>>,
     mut parts: Query<(&mut Transform, &mut Material), With<Mesh3d>>,
     mut rings: Query<&mut Transform, (Without<WheelPart>, Without<Vehicle>, Without<Mesh3d>)>,
-    cameras: Query<&Camera>,
 ) {
     let now = time.elapsed_secs();
-    let _ = &cameras;
     for (mut at, mut part) in &mut wheels {
         let Some((_, vehicle, ..)) = vehicles.get(part.of) else { continue };
         let wheel = vehicle.wheels[part.n];
@@ -263,7 +260,7 @@ fn follow(
             }
         }
     }
-    for (at, vehicle, cop, dressed) in &vehicles {
+    for (at, _, cop, dressed) in &vehicles {
         let Some(cop) = cop else { continue };
         let on = cop.wrecked.is_none_or(|since| since < 6.0);
         // Two flashes one side, two the other.
@@ -299,7 +296,6 @@ fn follow(
                 *line = if shown { beam_from(muzzle, muzzle + gun.way * 95.0, 0.035) } else { nowhere() };
             }
         }
-        let _ = vehicle;
     }
 }
 
@@ -320,7 +316,7 @@ fn beam_from(from: Vec3, to: Vec3, thick: f32) -> Transform {
 
 /// Dust, tracks, trodden corn and smoke, for every wheel that is down.
 #[allow(clippy::too_many_arguments)]
-fn wheels_on_the_ground(time: Res<Time>, chase: Res<Chase>, vehicles: Query<(Entity, &Transform, &RigidBody, &Vehicle, Option<&Cop>)>, posts: Query<(&Transform, &Post)>, mut dust: ResMut<Dust>, mut particles: ResMut<Particles>, mut tracks: ResMut<Tracks>, mut crops: ResMut<Crops>) {
+fn wheels_on_the_ground(time: Res<Time>, vehicles: Query<(Entity, &Transform, &RigidBody, &Vehicle, Option<&Cop>)>, posts: Query<(&Transform, &Post)>, mut dust: ResMut<Dust>, mut particles: ResMut<Particles>, mut tracks: ResMut<Tracks>, mut crops: ResMut<Crops>) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
         return;
@@ -391,7 +387,6 @@ fn wheels_on_the_ground(time: Res<Time>, chase: Res<Chase>, vehicles: Query<(Ent
             dust.flare_smoke(&mut particles, at.translation + Vec3::Y * 0.05, dt);
         }
     }
-    let _ = chase;
 }
 
 /// Shows and sounds what has happened since the last frame.
@@ -400,7 +395,7 @@ fn happen(world: &mut World) {
     let bus = world.query_filtered::<Entity, With<Bus>>().iter().next();
     let eye = world.query_filtered::<&Transform, With<Camera>>().iter().next().map_or(Vec3::ZERO, |at| at.translation);
     for event in events {
-        let mut sound = |world: &mut World, shot: Shot, at: Vec3, loud: f32| world.resource_mut::<Shots>().0.push((shot, at, loud.clamp(0.0, 1.0)));
+        let sound = |world: &mut World, shot: Shot, at: Vec3, loud: f32| world.resource_mut::<Shots>().0.push((shot, at, loud.clamp(0.0, 1.0)));
         match event {
             Event::Crash { a, b, at, push, hard } => {
                 let with_bus = bus.is_some_and(|bus| a == bus || b == Some(bus));
@@ -434,10 +429,14 @@ fn happen(world: &mut World) {
                     }
                 }
             }
-            Event::Burst { at, .. } => {
-                sound(world, Shot::TyreBurst, at, 0.9);
-                let shake = &mut world.resource_mut::<Shake>().0;
-                *shake = shake.max(0.3);
+            Event::Burst { who, at } => {
+                // One's own is felt; anyone else's is only heard.
+                let own = Some(who) == bus;
+                sound(world, Shot::TyreBurst, at, if own { 0.95 } else { 0.6 });
+                if own {
+                    let shake = &mut world.resource_mut::<Shake>().0;
+                    *shake = shake.max(0.3);
+                }
                 puffs(world, |dust, particles| dust.dirt_burst(particles, at, Ground::Tarmac, 0.6));
             }
             Event::Round { from, to, hit } => {
@@ -465,7 +464,7 @@ fn happen(world: &mut World) {
                 let shake = &mut world.resource_mut::<Shake>().0;
                 *shake = shake.max(if matches!(kind, Kind::Tree(_)) { 0.8 } else { 0.25 });
             }
-            Event::Landed { at, hard, .. } => {
+            Event::Landed { at, hard } => {
                 sound(world, Shot::Landing, at, 0.25 + hard * 0.14);
                 let shake = &mut world.resource_mut::<Shake>().0;
                 *shake = shake.max((hard * 0.13).min(0.9));
@@ -475,9 +474,9 @@ fn happen(world: &mut World) {
             }
             Event::Warned { at } => sound(world, Shot::PoliceHorn, at, 1.0),
             Event::Wrecked { at } => puffs(world, |dust, particles| dust.dirt_burst(particles, at - Vec3::Y * 0.4, Ground::Soil, 0.7)),
-            Event::Stage(_) => sound(world, Shot::Radio, eye, 0.7),
-            Event::Laid { .. } => sound(world, Shot::Radio, eye, 0.6),
-            Event::Over(_) => sound(world, Shot::BellEnd, eye, 0.8),
+            Event::Stage => sound(world, Shot::Radio, eye, 0.7),
+            Event::Laid => sound(world, Shot::Radio, eye, 0.6),
+            Event::Over => sound(world, Shot::BellEnd, eye, 0.8),
         }
     }
 }
@@ -626,5 +625,4 @@ pub fn has(world: &World) -> bool {
 pub fn plugin(app: &mut App) {
     app.init_resource::<Owned>().init_resource::<Shake>();
     app.add_systems(Stage::Update, (dress.run_if(resource_exists::<Kit>), follow, wheels_on_the_ground, happen.run_if(resource_exists::<Kit>), tidy).chain());
-    let _ = (props::BALE_RADIUS, hud::Kind::Car);
 }

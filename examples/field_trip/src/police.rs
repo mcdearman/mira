@@ -391,7 +391,7 @@ fn wanted(chase: &Chase) -> (usize, usize) {
 }
 
 /// Sends cars, gives out the ramming, has spikes laid, and lets go of what is left behind.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn dispatch(
     fixed: Res<FixedTime>,
     mut commands: Commands,
@@ -524,8 +524,7 @@ pub fn dispatch(
             let along = line.along(flat(at)) + way * (v.length() * 6.0 + 55.0).clamp(120.0, 250.0);
             if lay(&mut commands, chase, line, along, way) {
                 chase.strip_in = if chase.stage >= 3 { 9.0 } else { 17.0 };
-                let place = line.at(along);
-                happened.0.push(Event::Laid { at: Vec3::new(place.x, land::height(place.x, place.y), place.y) });
+                happened.0.push(Event::Laid);
                 let line = chase.pick(&["SPIKES ARE DOWN AHEAD OF IT.", "STRIP'S OUT. STAND CLEAR.", "WE'RE SET UP ON THE ROAD."]);
                 chase.say(line);
             }
@@ -624,9 +623,10 @@ pub const LINE: f32 = 1.15;
 const ROUNDS: u32 = 7;
 
 /// The guns: they rest, put a red line on the bus, and fire a burst where the line was.
-pub fn shoot(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: ResMut<Happened>, mut bus: Query<(&Transform, &RigidBody, &mut Vehicle), (With<Bus>, Without<Cop>)>, mut cops: Query<(&Transform, &mut Cop)>) {
+#[allow(clippy::type_complexity)]
+pub fn shoot(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: ResMut<Happened>, mut bus: Query<(Entity, &Transform, &RigidBody, &mut Vehicle), (With<Bus>, Without<Cop>)>, mut cops: Query<(&Transform, &mut Cop)>) {
     let dt = fixed.timestep_secs();
-    let Some((at, body, mut bus)) = bus.iter_mut().next() else { return };
+    let Some((who, at, body, mut bus)) = bus.iter_mut().next() else { return };
     let ended = chase.over.is_some() || !chase.on;
     for (transform, mut cop) in &mut cops {
         let out = cop.wrecked.is_some();
@@ -679,7 +679,7 @@ pub fn shoot(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: ResM
                     let end = muzzle + way * far;
                     happened.0.push(Event::Round { from: muzzle, to: end, hit: hit.is_some() });
                     if hit.is_some() {
-                        wound(&mut bus, &mut chase, &mut happened, at, end, gun.after);
+                        wound((who, &mut bus), &mut chase, &mut happened, at, end, gun.after);
                     }
                     if gun.rounds >= ROUNDS {
                         (gun.does, gun.clock) = (Aim::Rest, 0.0);
@@ -705,7 +705,7 @@ fn strike(at: &Transform, spec: &crate::specs::Spec, from: Vec3, way: Vec3) -> O
 
 /// What one round does: to a tyre, if that was aimed at and it came near; else to the engine
 /// or to the bodywork.
-fn wound(bus: &mut Vehicle, chase: &mut Chase, happened: &mut Happened, at: &Transform, end: Vec3, after: Option<usize>) {
+fn wound((who, bus): (Entity, &mut Vehicle), chase: &mut Chase, happened: &mut Happened, at: &Transform, end: Vec3, after: Option<usize>) {
     chase.hurt = chase.hurt.max(0.35);
     chase.body = (chase.body - 0.006).max(0.0);
     let place = at.rotation.inverse() * (end - at.translation);
@@ -720,7 +720,7 @@ fn wound(bus: &mut Vehicle, chase: &mut Chase, happened: &mut Happened, at: &Tra
                 wheel.tyres[tyre] -= 0.3;
                 if wheel.tyres[tyre] <= 0.0 {
                     wheel.tyres[tyre] = 0.0;
-                    happened.0.push(Event::Burst { who: Entity::from_bits(0), at: end });
+                    happened.0.push(Event::Burst { who, at: end });
                 }
             }
             return;
@@ -831,7 +831,7 @@ mod tests {
         sim.place(at, heading, 15.0);
         sim.chase().trouble = 45.0;
         sim.run(40.0, |world| world.resource_mut::<Chase>().ram_in = 9.0);
-        assert!(sim.count(|e| matches!(e, Event::Laid { .. })) >= 1);
+        assert!(sim.count(|e| matches!(e, Event::Laid)) >= 1);
         let bus = sim.bus();
         let burst = sim.count(|e| matches!(e, Event::Burst { who, .. } if *who == bus));
         let missed = sim.chase().pops.len();
@@ -844,7 +844,7 @@ mod tests {
             let chase = world.resource_mut::<Chase>();
             chase.on_road = chase.on_road.min(2.0);
         });
-        assert_eq!(sim.count(|e| matches!(e, Event::Laid { .. })), 0);
+        assert_eq!(sim.count(|e| matches!(e, Event::Laid)), 0);
     }
 
     #[test]

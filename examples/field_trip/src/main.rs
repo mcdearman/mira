@@ -63,7 +63,11 @@ fn main() -> anyhow::Result<()> {
     });
     app.add_systems(Stage::Update, |keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut shot: ResMut<Screenshot>| {
         if keys.just_pressed(KeyCode::F2) {
-            shot.request(format!("field-trip-{}.png", time.frame_count()));
+            // An app that was opened by its icon runs in the root of the disk, where it may not write.
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from);
+            let folder = home.map(|home| home.join("Pictures")).filter(|folder| folder.is_dir()).unwrap_or_default();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+            shot.request(folder.join(format!("Field Trip {now}-{}.png", time.frame_count())));
         }
     });
     if let Some(tour) = tour {

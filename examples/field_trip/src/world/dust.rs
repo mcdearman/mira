@@ -25,8 +25,8 @@ pub struct Dust {
 /// it stays up.
 fn colour(ground: Ground) -> Vec3 {
     match ground {
-        Ground::Soil => Vec3::new(0.83, 0.735, 0.605),
-        Ground::Stubble | Ground::Wheat | Ground::Corn => Vec3::new(0.82, 0.715, 0.56),
+        Ground::Soil => Vec3::new(0.92, 0.86, 0.76),
+        Ground::Stubble | Ground::Wheat | Ground::Corn => Vec3::new(0.9, 0.82, 0.69),
         Ground::Gravel | Ground::Tarmac => Vec3::new(0.76, 0.71, 0.63),
         Ground::Grass => Vec3::new(0.7, 0.62, 0.48),
         Ground::Mud => Vec3::new(0.07, 0.05, 0.033),
@@ -93,10 +93,10 @@ impl Dust {
                     let back = particles.random();
                     let from = at - velocity * dt * back + Vec3::new(aside.x * 0.5, 0.35, aside.z * 0.5);
                     let mut puff = born(from, velocity * (0.1 + 0.12 * particles.random()) + Vec3::new(aside.x * 2.4, 0.8 + 2.2 * particles.random(), aside.z * 2.4), particles);
-                    puff.life = 8.0 + 4.5 * particles.random();
+                    puff.life = 9.5 + 5.0 * particles.random();
                     puff.size = (0.55 + 0.75 * particles.random()) * far.sqrt();
                     puff.spread = (4.8 + 3.6 * particles.random()) * (0.75 + 0.25 * close);
-                    puff.opacity = (0.4 + 0.5 * stirred).min(0.9) * (0.42 + 0.58 * close);
+                    puff.opacity = (0.46 + 0.5 * stirred).min(0.95) * (0.42 + 0.58 * close);
                     puff.color = colour(ground) * (0.92 + 0.14 * particles.random());
                     (puff.rise, puff.drag) = (0.16, 1.25);
                     particles.emit(puff);

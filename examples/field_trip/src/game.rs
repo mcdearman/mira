@@ -4,7 +4,7 @@
 use std::{
     f32::consts::TAU,
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use mira::{
@@ -474,5 +474,4 @@ pub fn plugin(app: &mut App) {
 /// What comes after everything has been put where it is drawn.
 pub fn last(app: &mut App) {
     app.add_systems(Stage::PostUpdate, (camera::follow, crate::flag::stream, report).chain());
-    let _ = Duration::ZERO;
 }

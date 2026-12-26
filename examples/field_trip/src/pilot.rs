@@ -19,6 +19,7 @@ pub enum Way {
     /// Hard over, and held there.
     Over(f32),
     /// Straight on.
+    #[cfg(test)]
     Straight,
 }
 
@@ -37,6 +38,7 @@ pub fn decide(pilot: Pilot, time: f32, at: &Transform, body: &RigidBody) -> Inpu
     let speed = Vec2::new(body.linear_velocity.x, body.linear_velocity.z).dot(nose);
     let mut steer = match pilot.way {
         Way::Over(steer) => return Input { throttle: 1.0, steer, handbrake: false },
+        #[cfg(test)]
         Way::Straight => 0.0,
         Way::Fields => {
             // A course that bends this way and that, and gets round what is in the way.

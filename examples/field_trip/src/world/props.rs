@@ -110,11 +110,6 @@ impl Props {
     }
 }
 
-/// As [`Props::knock_down`], at once, for one that has the whole world.
-pub fn knock_down(world: &mut World, entity: Entity) {
-    world.resource_scope(|world, props: &mut Props| fell(world, props, entity));
-}
-
 fn fell(world: &mut World, props: &mut Props, entity: Entity) {
     let Some(key) = props.whose.remove(&entity) else { return };
     props.down.insert(key);

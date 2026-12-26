@@ -121,6 +121,7 @@ impl Crops {
     }
 
     /// Whether what grew at a place has been driven over.
+    #[cfg(test)]
     pub fn is_trodden(&self, at: Vec2) -> bool {
         self.square_trodden(at.floor().as_ivec2())
     }

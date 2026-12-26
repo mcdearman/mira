@@ -35,13 +35,14 @@ pub enum Event {
     Round { from: Vec3, to: Vec3, hit: bool },
     /// Something that stood by the road was driven through.
     Snap { kind: Kind, at: Vec3, turn: f32, scale: f32, with: Vec3 },
-    Landed { who: Entity, at: Vec3, hard: f32 },
+    Landed { at: Vec3, hard: f32 },
     /// A car is about to ram.
     Warned { at: Vec3 },
     Wrecked { at: Vec3 },
-    Stage(u8),
-    Laid { at: Vec3 },
-    Over(Ending),
+    Stage,
+    /// Spikes, on a road ahead.
+    Laid,
+    Over,
 }
 
 /// What has happened and has not been shown yet. A resource.
@@ -176,6 +177,7 @@ pub struct Loose {
 }
 
 /// Holds up what is loose, since the engine knows nothing of the county's ground.
+#[allow(clippy::type_complexity)]
 fn loose(fixed: Res<FixedTime>, mut things: Query<(&Transform, &mut RigidBody, Option<&Loose>, Option<&Standing>), Without<Vehicle>>) {
     let dt = fixed.timestep_secs();
     for (transform, mut body, loose, standing) in &mut things {
@@ -338,7 +340,7 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
 }
 
 /// The clock, the score, the stages, and the three ways it ends.
-fn keep_score(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: ResMut<Happened>, mut bus: Query<(Entity, &Transform, &RigidBody, &mut Vehicle), With<Bus>>, cops: Query<(&Transform, &Cop)>) {
+fn keep_score(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: ResMut<Happened>, mut bus: Query<(&Transform, &RigidBody, &mut Vehicle), With<Bus>>, cops: Query<(&Transform, &Cop)>) {
     let dt = fixed.timestep_secs();
     let chase = &mut *chase;
     for message in chase.messages.iter_mut().chain(&mut chase.pops) {
@@ -352,11 +354,11 @@ fn keep_score(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
     }
     chase.banner = chase.banner.filter(|b| b.1 < 5.0);
 
-    let Some((entity, transform, body, mut vehicle)) = bus.iter_mut().next() else { return };
+    let Some((transform, body, mut vehicle)) = bus.iter_mut().next() else { return };
     let at = transform.translation;
     let speed = body.linear_velocity.length();
     if vehicle.landed > 1.6 {
-        happened.0.push(Event::Landed { who: entity, at, hard: vehicle.landed });
+        happened.0.push(Event::Landed { at, hard: vehicle.landed });
         if vehicle.landed > 5.0 {
             chase.body = (chase.body - 0.04).max(0.0);
         }
@@ -395,7 +397,7 @@ fn keep_score(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
     if next != chase.stage || chase.banner.is_none() && chase.time < dt * 1.5 {
         chase.stage = next;
         chase.banner = Some((next, 0.0));
-        happened.0.push(Event::Stage(next));
+        happened.0.push(Event::Stage);
     }
 
     // ---- The end.
@@ -421,7 +423,7 @@ fn keep_score(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
             Ending::BoxedIn => "BUS IS STOPPED. WE HAVE IT.",
             Ending::EngineOut => "NO POWER. IT'S ROLLING TO A STOP.",
         });
-        happened.0.push(Event::Over(ending));
+        happened.0.push(Event::Over);
     }
 }
 

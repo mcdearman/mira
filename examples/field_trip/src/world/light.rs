@@ -27,7 +27,7 @@ pub fn light(app: &mut App) {
         .insert_resource(PostProcess {
             exposure: 2.0,
             bloom: 0.045,
-            vignette: 0.28,
+            vignette: 0.2,
             saturation: 1.0,
             contrast: 1.45,
             shadow_tint: Color::rgb(0.98, 0.99, 1.03),

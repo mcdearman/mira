@@ -242,8 +242,6 @@ pub fn within(at: Vec2, (i, j): (i32, i32)) -> Vec2 {
 pub struct Field {
     pub crop: Ground,
     pub rows: f32,
-    /// Its own number, for making it differ from its neighbours.
-    pub seed: u32,
 }
 
 pub fn field(i: i32, j: i32, quarter: i32) -> Field {
@@ -257,12 +255,18 @@ pub fn field(i: i32, j: i32, quarter: i32) -> Field {
         _ => Ground::Corn,
     };
     let rows = if chance(i, j, k + 1) < 0.5 { 0.0 } else { TAU / 4.0 } + (chance(i, j, k + 2) - 0.5) * 0.24;
-    Field { crop, rows, seed: hash(i, j, k + 3) }
+    Field { crop, rows }
+}
+
+/// How wet it lies: low places, with an edge that wanders.
+fn wet(x: f32, z: f32) -> f32 {
+    let (u, v) = (x + 9.0 * (z * 0.083).sin(), z + 9.0 * (x * 0.067 + 0.8).sin());
+    (u * 0.031 + 1.0).sin() * (v * 0.027 + 2.0).sin() + 0.4 * (u * 0.0171 + v * 0.0123).sin() - 0.12 + 0.13 * (u * 0.21 + 1.7 * (v * 0.13).sin()).sin()
 }
 
 /// Wet places, in the soil and the pasture.
 fn muddy(x: f32, z: f32) -> bool {
-    (x * 0.031 + 1.0).sin() * (z * 0.027 + 2.0).sin() + 0.5 * (x * 0.071 + z * 0.05).sin() > 1.12
+    wet(x, z) > 1.12
 }
 
 /// What is at a place.

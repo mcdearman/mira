@@ -88,6 +88,7 @@ pub fn build() -> Car {
         wheel_twin: Some(wheel_pieces(&twin)),
         beacons: Vec::new(),
         lamps_front: [Vec3::new(0.74, 1.02, -4.74), Vec3::new(-0.74, 1.02, -4.74)],
+        #[cfg(test)]
         lamps_rear: [Vec3::new(0.93, 1.2, 5.6), Vec3::new(-0.93, 1.2, 5.6)],
     }
 }

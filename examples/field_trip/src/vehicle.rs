@@ -100,11 +100,6 @@ impl Vehicle {
     pub fn flats(&self) -> usize {
         self.wheels.iter().enumerate().map(|(n, w)| w.tyres[..if self.spec.axles[n / 2].twin { 2 } else { 1 }].iter().filter(|t| **t <= 0.0).count()).sum()
     }
-
-    /// Whether every wheel is off the ground, and for how many seconds.
-    pub fn airborne(&self) -> f32 {
-        self.airborne
-    }
 }
 
 /// What an entity needs to be a vehicle, standing at a place and facing along `heading`

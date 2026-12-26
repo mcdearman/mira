@@ -137,7 +137,7 @@ fn soil(p: Seen, s: Spot, broad: vec4<f32>, mid: vec4<f32>) -> Paint {
     // passes drawn through them.
     var tone = 1.0 + (broad.r - 0.5) * 0.56 + (broad.g - 0.5) * 0.3 + (mid.r - 0.5) * 0.18;
     tone += (streak.r - 0.5) * 0.2 + (drawn.g - 0.5) * 0.13 + t.pass_tone;
-    var albedo = mix(vec3<f32>(0.3, 0.218, 0.145), vec3<f32>(0.54, 0.435, 0.318), saturate((tone - 0.62) * 1.35)) * (0.82 + 0.2 * tone);
+    var albedo = mix(vec3<f32>(0.335, 0.258, 0.186), vec3<f32>(0.585, 0.492, 0.385), saturate((tone - 0.62) * 1.35)) * (0.82 + 0.2 * tone);
     // A field has a colour of its own: greyer, or redder.
     let own = f32((s.seed >> 20u) & 255u) / 255.0 - 0.5;
     albedo *= vec3<f32>(1.0 + own * 0.09, 1.0, 1.0 - own * 0.12);

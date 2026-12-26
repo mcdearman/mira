@@ -255,6 +255,7 @@ impl Chunks {
         self.kept.values().filter(|kept| !kept.entities.is_empty()).fold((0, 0), |(n, sum), kept| (n + kept.entities.len(), sum + kept.triangles))
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.kept.len()
     }

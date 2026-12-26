@@ -1,0 +1,110 @@
+name: Field Trip
+
+# Builds the bus chase (examples/field_trip) for macOS on Apple silicon and keeps it as an app
+# to download and run; then has the app itself opened there, and played for frame rates and a
+# few pictures. The runner's graphics are a virtual machine's share of an M1: a Mac of one's
+# own is quicker. See docs/FIELD_TRIP.md.
+on:
+  push:
+    branches: ['claude/field-trip']
+    paths:
+    - 'examples/field_trip/**'
+    - '.github/workflows/field-trip.yml'
+  pull_request:
+    paths:
+    - 'examples/field_trip/**'
+    - '.github/workflows/field-trip.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: field-trip-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: field-trip
+    - name: Xcode
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
+    - name: Build
+      env:
+        MACOSX_DEPLOYMENT_TARGET: '13.0'
+      run: cargo build --release -p field_trip
+    - name: Package
+      run: |
+        app="dist/Field Trip.app"
+        mkdir -p "$app/Contents/MacOS"
+        cp target/release/field_trip "$app/Contents/MacOS/field_trip"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>Field Trip</string>
+          <key>CFBundleIdentifier</key><string>dev.mira.FieldTrip</string>
+          <key>CFBundleExecutable</key><string>field_trip</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        PLIST
+        # Signed for this machine only (ad hoc): Apple silicon runs nothing unsigned.
+        codesign --force --deep --sign - "$app"
+        (cd dist && ditto -c -k --keepParent "Field Trip.app" field-trip-macos-apple-silicon.zip)
+    - uses: actions/upload-artifact@v4
+      with:
+        name: field-trip-macos-apple-silicon
+        path: dist/field-trip-macos-apple-silicon.zip
+    - name: Opened as it would be at home
+      timeout-minutes: 4
+      run: |
+        mkdir -p opened pictures
+        ditto -x -k dist/field-trip-macos-apple-silicon.zip opened
+        codesign --verify --deep --strict "opened/Field Trip.app"
+        file "opened/Field Trip.app/Contents/MacOS/field_trip"
+        open "opened/Field Trip.app" --stdout "$PWD/opened/out.txt" --stderr "$PWD/opened/err.txt"
+        sleep 45
+        screencapture -x pictures/opened.png || true
+        cat opened/out.txt opened/err.txt
+        pgrep -lf "Field Trip.app/Contents/MacOS/field_trip"
+        osascript -e 'tell application "System Events" to get name of windows of process "field_trip"' || true
+        pkill -f "Field Trip.app/Contents/MacOS/field_trip"
+    - name: Played for its pictures
+      timeout-minutes: 8
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: warn
+        WIDE: 1280
+        TALL: 720
+      run: for part in field ram swat; do "opened/Field Trip.app/Contents/MacOS/field_trip" tour pictures $part; done
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: field-trip-macos-pictures
+        path: pictures/*.png
+        if-no-files-found: ignore
+    - name: Played for its frame rate
+      timeout-minutes: 8
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: info
+      run: |
+        sysctl -n machdep.cpu.brand_string
+        "opened/Field Trip.app/Contents/MacOS/field_trip" bench

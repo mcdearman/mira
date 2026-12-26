@@ -72,10 +72,6 @@ impl Style {
         Self { weight, ..self }
     }
 
-    pub fn spacing(self, spacing: f32) -> Self {
-        Self { spacing, ..self }
-    }
-
     pub fn edge(self, edge: f32, edge_ink: Ink) -> Self {
         Self { edge, edge_ink, ..self }
     }
@@ -393,6 +389,7 @@ fn shape(c: char, font: Font, large: bool) -> Option<(&'static Letter, f32)> {
 }
 
 /// Whether a font has a character. A space needs no shape.
+#[cfg(test)]
 pub fn has_shape(c: char, font: Font) -> bool {
     c == ' ' || shape(c, font, false).is_some()
 }
@@ -748,11 +745,6 @@ impl Canvas {
             let points: Vec<Vec2> = (0..steps).map(|i| middle + compass(TAU * i as f32 / steps as f32) * radius).collect();
             self.shape(&points, ink);
         }
-    }
-
-    /// A slice of a disc.
-    pub fn pie(&mut self, middle: Vec2, radius: f32, from: f32, to: f32, ink: Ink) {
-        self.arc(middle, (radius - self.pixel) * 0.5, from, to, radius + self.pixel, ink);
     }
 
     /// A plate with an ink at each corner (from the top left, clockwise) running into one
