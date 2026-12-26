@@ -378,12 +378,15 @@ impl Reel {
     fn fits(&self, moment: Moment, ahead: bool, now: Moment, pace: Pace) -> (bool, bool) {
         let off = moment.hours_to(&now).abs();
         let near = off < STEP * 3.0;
+        // Clouds are looked up where the wind has them, which holds for so far and no more:
+        // further off than one is ever painted ahead, the wind has dropped since.
+        let ahead_by = 4.0 * self.takes.max(1.0) + 3.0 * self.takes_to_paint(FULL);
+        let blown = (moment.carried - now.carried).abs() > DRIFT * 1.5 + pace.metres.abs() * ahead_by;
         if pace.hours == 0.0 {
-            // Clouds are looked up where the wind has them, which holds for so far and no more.
-            let there = off < 0.002 && !(pace.stands() && (moment.carried - now.carried).abs() > DRIFT * 1.5);
+            let there = off < 0.002 && !blown;
             (there, !there && ahead && near)
         } else {
-            (off < STEP * 3.0 + pace.hours.abs() * 4.0 * self.takes.max(1.0), false)
+            (off < STEP * 3.0 + pace.hours.abs() * 4.0 * self.takes.max(1.0) && !blown, false)
         }
     }
 
@@ -539,8 +542,10 @@ mod tests {
         let orders = show(&Sky::default(), Pace::default(), 5.0, 0.7, |_, _| {});
         assert_eq!(orders.iter().map(|order| (order.width, order.quick)).collect::<Vec<_>>(), [(QUICK, true), (FULL, false)]);
         // Nor does one with clouds that drift get coarser for a painter who takes ten seconds.
-        let orders = show(&Sky::default(), Pace { hours: 0.0, metres: 6.0 }, 40.0, 10.0, |_, _| {});
-        assert!(orders.len() > 2 && orders[1..].iter().all(|order| order.width == FULL), "{:?}", orders.iter().map(|order| order.width).collect::<Vec<_>>());
+        for metres in [6.0, 100.0] {
+            let orders = show(&Sky::default(), Pace { hours: 0.0, metres }, 40.0, 10.0, |_, _| {});
+            assert!(orders.len() > 2 && orders[1..].iter().all(|order| order.width == FULL), "{:?}", orders.iter().map(|order| order.width).collect::<Vec<_>>());
+        }
     }
 
     #[test]
@@ -555,19 +560,21 @@ mod tests {
     }
 
     #[test]
-    fn clouds_that_are_stopped_are_painted_where_they_stopped_if_they_were_far_ahead() {
+    fn clouds_painted_far_ahead_are_painted_again_when_the_wind_drops() {
         let look = Look::of(&Sky::default());
-        let (mut reel, mut now) = (Reel::default(), Moment { hour: 10.0, carried: 0.0 });
         let run = |reel: &mut Reel, now: &mut Moment, pace: Pace| (0..100).for_each(|_| {
             *now = now.after(0.1, pace);
             if let Some((order, _)) = reel.step(0.1, &look, *now, pace) {
                 reel.take(painted(&order, 128, 1e-6));
             }
         });
-        run(&mut reel, &mut now, Pace { hours: 0.0, metres: 900.0 });
-        run(&mut reel, &mut now, Pace::default());
-        let off = (reel.shown().unwrap().to.moment.carried - now.carried).abs();
-        assert!(off < 2.0 * DRIFT, "{off} metres");
+        for (hours, metres) in [(0.0, 0.0), (0.0, 6.0), (0.01, 6.0)] {
+            let (mut reel, mut now) = (Reel::default(), Moment { hour: 10.0, carried: 0.0 });
+            run(&mut reel, &mut now, Pace { hours, metres: 900.0 });
+            run(&mut reel, &mut now, Pace { hours, metres });
+            let off = (reel.shown().unwrap().to.moment.carried - now.carried).abs();
+            assert!(off < 2.0 * DRIFT, "{off} metres, at {hours} {metres}");
+        }
     }
 
     #[test]
