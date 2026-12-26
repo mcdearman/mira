@@ -17,13 +17,14 @@ mod tests;
 
 use glam::{Quat, Vec2, Vec3};
 
-use super::{query, shape::Aabb, BodyKind, Collider, ColliderRecord, Iso, PhysicsSettings, PhysicsWorld, RigidBody, Shape};
+use super::{query, shape::Aabb, BodyKind, Collider, ColliderRecord, Grown, Iso, PhysicsSettings, PhysicsWorld, RigidBody, Shape};
 use crate::{
     actions::Actions,
     app::{App, Plugin, Stage},
     ecs::{Component, Entity, Query, Res, World},
     feature::Feature,
     gamepad::{PadAxis, PadButton},
+    ground::Grounds,
     input::KeyCode,
     reflect::Reflect,
     render::Color,
@@ -690,7 +691,7 @@ impl VehicleControls {
 
 /// Whether what a wheel stands on is no longer where it was.
 fn gone_from(world: &World, (on, at, turn): (Entity, Vec3, Quat)) -> bool {
-    !world.has::<Collider>(on) || world.get::<Transform>(on).is_none_or(|now| now.translation.distance_squared(at) > 1e-8 || now.rotation.dot(turn).abs() < 1.0 - 1e-7)
+    !(world.has::<Collider>(on) || world.has::<Grown>(on)) || world.get::<Transform>(on).is_none_or(|now| now.translation.distance_squared(at) > 1e-8 || now.rotation.dot(turn).abs() < 1.0 - 1e-7)
 }
 
 /// What the ground is under a wheel, along the leg it hangs on. The wheel is felt with at its
@@ -727,11 +728,22 @@ fn stand(world: &World, near: &[&ColliderRecord], set: &Set, hub: Vec3, at: Vec3
         pressed,
         normal: hit.normal,
         foot: turn * (hub - Vec3::Y * (set.radius + set.sag - pressed)),
-        footing: world.get::<Footing>(hit.entity).copied().unwrap_or_default().within_reason(),
+        footing: footing(world, &hit).within_reason(),
         what: hit.entity,
         moving,
         gives: body.is_some_and(|body| body.kind == BodyKind::Dynamic),
     })
+}
+
+/// What is driven on where a wheel stands: as whatever it is says, or as the ground there is, where
+/// that is worked out and of more than one kind.
+fn footing(world: &World, hit: &super::RayHit) -> Footing {
+    let own = world.get::<Footing>(hit.entity).copied();
+    let of_ground = || {
+        let ground = world.get_resource::<Grounds>().filter(|_| world.has::<Grown>(hit.entity))?;
+        Some(ground.at(Vec2::new(hit.point.x, hit.point.z))?.kind.footing())
+    };
+    own.or_else(of_ground).unwrap_or_default()
 }
 
 impl Footing {
