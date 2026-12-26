@@ -292,7 +292,6 @@ fn stiff(mesh: Mesh, bone: usize, stuff: Stuff) -> Part {
 pub struct Figure(Vec<Part>);
 
 impl Figure {
-
     /// `step` is how fine the cloth is, in metres.
     pub fn make(s: &Stuffs, step: f32) -> Self {
         let j = joints();
