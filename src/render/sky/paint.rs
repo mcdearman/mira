@@ -35,6 +35,31 @@ pub struct Clouds {
     pub seed: u32,
 }
 
+impl Clouds {
+    /// A place in their layer, in metres, as they are laid out over it.
+    fn laid(&self, p: Vec2) -> Vec2 {
+        let q = p / self.size;
+        Vec2::new(q.x, q.y * lerp(1.0, 3.2, self.drawn))
+    }
+
+    /// How they are pulled about at a place, which changes slowly over it.
+    pub(super) fn bend(&self, p: Vec2) -> Vec2 {
+        let q = self.laid(p);
+        Vec2::new(fractal2(q * 0.7, 0, 3, 0.5, self.seed + 1), fractal2(q * 0.7, 0, 3, 0.5, self.seed + 2)) * 0.6
+    }
+
+    /// How thick they are at a place, 0 for none.
+    pub(super) fn thick(&self, p: Vec2, bend: Vec2, octaves: u32) -> f32 {
+        let c = self;
+        let q = self.laid(p);
+        let billow = fractal2(q + bend, 0, octaves, 0.52, c.seed) * 0.75;
+        // Heaped tops: the noise folded, so its valleys are sharp and its hills round.
+        let heaps = 1.0 - (fractal2(q * 2.3 + bend, 0, octaves.saturating_sub(1).max(1), 0.5, c.seed + 3) * 1.9).abs();
+        let raw = billow * 0.8 + (heaps - 0.55) * 0.35 * (1.0 - c.drawn * 0.7);
+        smoothstep(0.0, 0.5, raw - (0.42 - c.cover * 0.85))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SkySpec {
     /// Toward the sun.
@@ -132,7 +157,7 @@ impl SkySpec {
     }
 
     /// The neighbour toward `d`: its light, and how much of the sky beyond it hides.
-    fn neighbour(&self, d: Vec3, texel: f32) -> (Vec3, f32) {
+    pub(super) fn neighbour(&self, d: Vec3, texel: f32) -> (Vec3, f32) {
         let Some(n) = &self.neighbour else { return (Vec3::ZERO, 0.0) };
         let toward = n.toward.normalize();
         // It stands at one unit's distance, so `radius` is its size there.
@@ -218,14 +243,7 @@ impl SkySpec {
 
     /// How thick the clouds are at a place in their layer, 0 for none.
     fn cloud(c: &Clouds, p: Vec2, octaves: u32) -> f32 {
-        let q = p / c.size;
-        let q = Vec2::new(q.x, q.y * lerp(1.0, 3.2, c.drawn));
-        let bend = Vec2::new(fractal2(q * 0.7, 0, 3, 0.5, c.seed + 1), fractal2(q * 0.7, 0, 3, 0.5, c.seed + 2)) * 0.6;
-        let billow = fractal2(q + bend, 0, octaves, 0.52, c.seed) * 0.75;
-        // Heaped tops: the noise folded, so its valleys are sharp and its hills round.
-        let heaps = 1.0 - (fractal2(q * 2.3 + bend, 0, octaves.saturating_sub(1).max(1), 0.5, c.seed + 3) * 1.9).abs();
-        let raw = billow * 0.8 + (heaps - 0.55) * 0.35 * (1.0 - c.drawn * 0.7);
-        smoothstep(0.0, 0.5, raw - (0.42 - c.cover * 0.85))
+        c.thick(p, c.bend(p), octaves)
     }
 
     /// The light that comes from `d`, in a picture whose pixels are `texel` radians wide, and
