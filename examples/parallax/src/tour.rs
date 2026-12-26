@@ -193,14 +193,16 @@ impl Tour {
     pub fn lead(&mut self, world: &mut World, game: &mut Game, dt: f32) -> bool {
         // Between photographs there is no need to see every moment.
         let moments = match self.kind {
-            Kind::Pictures(_) if game.away() => 8,
-            Kind::Pictures(_) => 2000,
-            _ => 1,
+            Kind::Film(_) => 1,
+            _ if game.away() => 8,
+            _ => 2000,
         };
         let mut asked = Asked::default();
         let mut photo = None;
         for moment in 0..moments {
             let Some(step) = self.steps.front().cloned() else { break };
+            // What is measured goes at its own pace, and all else gets there at once.
+            let dt = if matches!(self.kind, Kind::Bench) && !matches!(step, Do::Measure(..)) { 1.0 / 30.0 } else { dt };
             asked = Asked::default();
             self.t += dt;
             let turn_to = |yaw: f32, pitch: f32, game: &Game| {
@@ -269,7 +271,11 @@ impl Tour {
                         break;
                     }
                 }
-                Do::Measure(..) => {}
+                Do::Measure(..) => {
+                    if moment > 0 {
+                        break;
+                    }
+                }
             }
             if !matches!(step, Do::Photo(..) | Do::Snap(_)) {
                 game.tick(world, dt, asked);
@@ -314,6 +320,11 @@ impl Tour {
                     let window = world.get_resource::<Window>().map_or(Default::default(), |w| w.size());
                     let line = format!("BENCH {name}: {:.1} frames a second, {:.2} ms, at {}x{}", 1.0 / each, each * 1000.0, window.x, window.y);
                     println!("{line}");
+                    // What the card spent it on, where the card says.
+                    let mut passes: Vec<_> = world.resource_mut::<mira::render::RenderGraph>().describe().unwrap_or_default().into_iter().filter_map(|pass| pass.on_card.map(|took| (took, pass.name))).collect();
+                    passes.sort_by(|a, b| b.cmp(a));
+                    let costly: Vec<_> = passes.iter().take(6).map(|(took, name)| format!("{name} {:.2} ms", took.as_secs_f32() * 1000.0)).collect();
+                    println!("BENCH   on the card: {}", if costly.is_empty() { "it does not say".into() } else { costly.join(", ") });
                     self.started = None;
                     self.done();
                 }

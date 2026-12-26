@@ -202,7 +202,7 @@ pub fn bronze(size: u32) -> Maps {
         color = color.lerp(rgb(0.19, 0.36, 0.29), green * 0.8);
         Texel {
             color,
-            height: (0.6 + brushed * 0.07 - pit * 0.4 - scratch * 0.2 + green * 0.12).clamp(0.0, 1.0),
+            height: (0.6 + brushed * 0.018 - pit * 0.4 - scratch * 0.2 + green * 0.12).clamp(0.0, 1.0),
             rough: (0.24 + worn * 0.16 + green * 0.45 + brushed * 0.05 - scratch * 0.05).clamp(0.12, 0.95),
             metal: 1.0 - green * 0.85,
         }

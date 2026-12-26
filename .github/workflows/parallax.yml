@@ -69,8 +69,9 @@ jobs:
         RUST_LOG: info
       run: |
         sysctl -n machdep.cpu.brand_string
-        target/release/parallax bench 2>&1 | tail -n 60
+        target/release/parallax bench
     - name: Played for its pictures
+      if: always()
       timeout-minutes: 8
       env:
         MIRA_AUDIO: 0
