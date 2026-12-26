@@ -8,8 +8,9 @@ use mira::{
 };
 
 use crate::{
-    case,
+    case, crag,
     grass::{Meadow, MeadowSpec},
+    lith,
     noise::{fractal2, lerp, on_every_core, ridged2, smoothstep, Dice},
     shapes::{stone, turned, vertex, PI, TAU},
     sky::{Clouds, Neighbour, SkySpec},
@@ -85,18 +86,19 @@ impl Land {
         Self { choice, seed: choice.ground(), lot: std::array::from_fn(|_| dice.unit()) }
     }
 
-    /// Red cliffs that close in the pools: how high above the rest, with their ledges.
-    fn cliffs(&self, p: Vec2, high: f32) -> f32 {
-        let r = p.length();
-        let ahead = smoothstep(0.55, 0.95, p.y / r.max(1.0)) * smoothstep(20.0, 60.0, r);
-        let shape = fractal2(p / 210.0, 0, 4, 0.5, self.seed + 40) + smoothstep(45.0, 300.0, r) * 0.55 - 0.32 - ahead * 0.4;
-        let rise = smoothstep(0.0, 0.26, shape + fractal2(p / 38.0, 0, 4, 0.55, self.seed + 41) * 0.09);
-        let h = rise * high * (0.75 + 0.45 * fractal2(p / 420.0, 0, 3, 0.5, self.seed + 42));
-        // Hard beds stand out as steps.
-        let bed = 7.0;
-        let k = h / bed;
-        let stepped = (k.floor() + smoothstep(0.35, 0.95, k.fract())) * bed;
-        lerp(h, stepped, 0.75 * smoothstep(0.5, 3.0, h))
+    /// Red mesas that close in the pools, lower in the way one looks out of the ship.
+    fn cliffs(&self, p: Vec2, high: f32) -> crag::Crag {
+        if p.length() < 40.0 {
+            return crag::Crag::default();
+        }
+        let shape = |p: Vec2| {
+            let r = p.length();
+            let ahead = smoothstep(0.55, 0.95, p.y / r.max(1.0)) * smoothstep(20.0, 60.0, r) * smoothstep(900.0, 500.0, r);
+            fractal2(p / 230.0, 0, 3, 0.5, self.seed + 40) + smoothstep(45.0, 300.0, r) * 0.55 - 0.32 - ahead * 0.45
+        };
+        // None comes nearer the ship than this.
+        let clear = p.length() - 92.0 - 22.0 * fractal2(p / 70.0, 0, 2, 0.5, self.seed + 41);
+        crag::mesas(p, high, shape, clear, self.seed)
     }
 
     /// Which terrace a place is on and how far across it, from its outer lip.
@@ -114,15 +116,15 @@ impl Land {
         smoothstep(38.0, 62.0, p.length()) * if self.terrace(p).0 > -8.5 { 1.0 } else { 0.0 }
     }
 
-    fn mountains(&self, p: Vec2, from: f32, high: f32) -> f32 {
-        let r = p.length();
-        let there = smoothstep(from, from * 4.0, r);
+    /// How high a mountain stands at a place, and how much of a rib it is, not a gully.
+    fn mountains(&self, p: Vec2, from: f32, high: f32) -> (f32, f32) {
+        let there = smoothstep(from, from * 4.4, p.length());
         if there <= 0.0 {
-            return 0.0;
+            return (0.0, 0.0);
         }
-        let bend = Vec2::new(fractal2(p / 500.0, 0, 3, 0.5, self.seed + 50), fractal2(p / 500.0, 0, 3, 0.5, self.seed + 51)) * 0.35;
-        let ridge = ridged2(p / 620.0 + bend, 0, 7, 0.5, self.seed + 52);
-        there * high * ridge.powi(2) * (0.7 + 0.6 * fractal2(p / 1500.0, 0, 2, 0.5, self.seed + 53))
+        let (h, rib, steep) = crag::alps(p, self.seed + 50);
+        let steep = smoothstep(0.5, 1.0, steep * high * there);
+        (h * high * there + if steep > 0.0 { crag::blocky(p, self.seed + 80) * steep } else { 0.0 }, rib)
     }
 
     /// The height of the ground, in metres over the foot of the ship.
@@ -156,21 +158,21 @@ impl Land {
                 let wall = smoothstep(0.9, 1.0, f);
                 // Far off the steps are finer than the land is made of: a slope stands for them.
                 let stepped = lerp(floor, (k + 1.0) * TERRACE, wall);
-                lerp(stepped, (k + f) * TERRACE, self.far_steps(p)) + self.cliffs(p, 88.0) + bumps * 0.3 * smoothstep(60.0, 90.0, r)
+                lerp(stepped, (k + f) * TERRACE, self.far_steps(p)) + self.cliffs(p, 88.0).high + bumps * 0.3 * smoothstep(60.0, 90.0, r)
             }
             (1, true) => {
                 let (k, f) = self.terrace(p);
-                let old = (k + smoothstep(0.55, 1.0, f)) * TERRACE * 0.9;
+                let old = (k + lerp(smoothstep(0.55, 1.0, f), f, self.far_steps(p))) * TERRACE * 0.9;
                 let wind = Vec2::new(0.86, 0.5);
                 let along = p.dot(wind) / 42.0 + n(75.0, 3, 9) * 1.3 + n(20.0, 2, 10) * 0.12;
                 let f = along - along.floor();
                 let dune = if f < 0.74 { smoothstep(0.0, 1.0, f / 0.74) } else { 1.0 - smoothstep(0.0, 1.0, (f - 0.74) / 0.26) };
                 let dunes = dune * 5.2 * (0.55 + 0.6 * n(130.0, 2, 11)).max(0.0) * far;
-                let cliffs = self.cliffs(p, 74.0);
+                let cliffs = self.cliffs(p, 74.0).high;
                 old.max(-1.5 + dunes * 0.5) * 0.8 + dunes * (1.0 - smoothstep(4.0, 25.0, cliffs)) + cliffs
             }
             (2, late) => {
-                let peaks = self.mountains(p, 160.0, if late { 330.0 } else { 390.0 });
+                let peaks = self.mountains(p, 150.0, if late { 350.0 } else { 410.0 }).0;
                 let ridges = (ridged2(p / 30.0, 0, 4, 0.5, self.seed + 12) - 0.55).max(0.0).powi(2) * 9.0;
                 if late {
                     n(30.0, 5, 13) * 2.3 * smoothstep(4.0, 22.0, r) + ridges * 0.5 * clear + bumps * 1.6 + peaks + 0.12 * clear
@@ -182,11 +184,36 @@ impl Land {
                 let [hilly, cliffy, wet, ..] = self.lot;
                 let worn = if late { 0.7 } else { 1.0 };
                 let hills = n(150.0, 5, 15) * lerp(4.0, 34.0, hilly) * far;
-                let cliffs = if cliffy > 0.55 { self.cliffs(p, 60.0 + 60.0 * hilly) } else { 0.0 };
-                let peaks = if cliffy < 0.45 { self.mountains(p, 190.0, 150.0 + 300.0 * hilly) } else { 0.0 };
+                let cliffs = if cliffy > 0.55 { self.cliffs(p, 60.0 + 60.0 * hilly).high } else { 0.0 };
+                let peaks = if cliffy < 0.45 { self.mountains(p, 190.0, 150.0 + 300.0 * hilly).0 } else { 0.0 };
                 (hills + cliffs + peaks) * worn + n(24.0, 4, 16) * (0.6 + wet) * smoothstep(4.0, 20.0, r) + bumps
             }
         }
+    }
+
+    /// Where to stand to look at rock: `away` metres before the foot of the steepest face that
+    /// the sun is on, not too far from the ship. From there, and toward what.
+    pub fn before_a_face(&self, away: f32, sun: Vec3) -> (Vec3, Vec3) {
+        let toward = Vec2::new(sun.x, sun.z).normalize_or(Vec2::Y);
+        let mut best = (0.0, Vec2::Y, 100.0);
+        for i in 0..96 {
+            let way = Vec2::from_angle(i as f32 * TAU / 96.0);
+            let lit = (0.25 - way.dot(toward)).max(0.02);
+            for j in 0..72 {
+                let r = 70.0 + j as f32 * 4.0;
+                let h = |r: f32| self.height(way * r);
+                let rise = h(r + 14.0) - h(r);
+                let worth = rise.min(40.0) * lit / (1.0 + r / 260.0);
+                // Not from within the ship.
+                if h(r) > 8.0 && worth > best.0 && (r - away).abs() > 16.0 {
+                    best = (worth, way, r);
+                }
+            }
+        }
+        let (_, way, r) = best;
+        let (eye, face) = (way * (r - away), way * (r + 6.0));
+        let from = Vec3::new(eye.x, self.height(eye) + 1.8, eye.y);
+        (from, Vec3::new(face.x, lerp(from.y, self.height(face), 0.6), face.y))
     }
 
     /// The level of the water at a place, wherever there is ground enough under it.
@@ -204,23 +231,46 @@ impl Land {
         }
     }
 
-    /// How much rock shows, how wet it is, and how open to the sky.
+    /// How much rock shows, how wet it is, and how much of it is rubble.
     fn cover(&self, p: Vec2, h: f32) -> Vec3 {
-        let around = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].iter().map(|d| self.height(p + *d * 1.6)).sum::<f32>() / 4.0;
-        let open = 1.0 - ((around - h) * 1.1).clamp(0.0, 0.55);
         let above = self.water(p).map_or(9.0, |w| h - w);
         let shore = smoothstep(0.35, 0.0, above);
         let n = fractal2(p / 11.0, 0, 4, 0.5, self.seed + 60) * 0.5 + 0.5;
-        let (rock, wet) = match (self.choice.world, self.choice.late) {
-            (0, false) => (0.0, 0.12),
-            (0, true) => (smoothstep(0.55, 0.8, n) * 0.35, 0.0),
-            (1, false) => (smoothstep(0.6, 3.0, self.cliffs(p, 88.0)), shore * 0.8),
-            (1, true) => (smoothstep(1.5, 6.0, self.cliffs(p, 74.0)) * 0.9, 0.0),
-            (2, false) => (smoothstep(60.0, 160.0, h) * 0.25 + smoothstep(0.72, 0.9, n) * 0.3, 0.0),
-            (2, true) => (n * 0.16, (0.2 + shore * 0.8 + smoothstep(0.5, 0.8, 1.0 - n) * 0.35).min(1.0)),
-            _ => (smoothstep(0.5, 0.85, n) * 0.5 + smoothstep(8.0, 30.0, h) * 0.3, shore * 0.8),
+        let mesa = |high: f32| {
+            let c = self.cliffs(p, high);
+            (c.bare.max(c.rubble), c.rubble)
         };
-        Vec3::new(rock, wet, open)
+        let ((rock, rubble), wet) = match (self.choice.world, self.choice.late) {
+            (0, false) => ((0.0, 0.0), 0.12),
+            (0, true) => ((smoothstep(0.55, 0.8, n) * 0.35, 0.0), 0.0),
+            (1, false) => (mesa(88.0), shore * 0.8),
+            (1, true) => (mesa(74.0), 0.0),
+            (2, false) => ((smoothstep(0.72, 0.9, n) * 0.3, 0.0), 0.0),
+            (2, true) => ((n * 0.16 + smoothstep(20.0, 60.0, h) * 0.6, smoothstep(12.0, 40.0, h) * 0.6), (0.2 + shore * 0.8 + smoothstep(0.5, 0.8, 1.0 - n) * 0.35).min(1.0)),
+            _ if self.lot[1] > 0.55 => (mesa(60.0 + 60.0 * self.lot[0]), shore * 0.8),
+            _ => ((smoothstep(0.5, 0.85, n) * 0.5 + smoothstep(8.0, 30.0, h) * 0.3, 0.0), shore * 0.8),
+        };
+        // The terraces are steep and yet not of the hills' rock: all else that is steep, is.
+        let least = if (self.choice.world, self.choice.late) == (1, false) { 0.0 } else { 0.1 };
+        Vec3::new(f32::max(rock, least), wet, rubble)
+    }
+
+    /// Whether its rock was laid down in beds, and stands as mesas.
+    fn bedded(&self) -> bool {
+        match self.choice.world {
+            2 => false,
+            3 => self.lot[1] > 0.55,
+            _ => true,
+        }
+    }
+
+    /// How far a bed stands out of a steep face at a height, in metres.
+    fn ledge(&self, at: Vec3) -> f32 {
+        let bedded = if self.bedded() { 1.0 } else { 0.0 };
+        let broken = crate::noise::fractal3(at / 7.0, 3, 0.55, self.seed + 70);
+        // The beds dip a little, and are bent.
+        let y = at.y + at.x * 0.03 - at.z * 0.021 + fractal2(Vec2::new(at.x, at.z) / 160.0, 0, 2, 0.5, self.seed + 71) * 5.0;
+        (crag::bed(y, self.seed + 72) - 0.5) * 1.9 * bedded + broken * lerp(3.2, 1.7, bedded)
     }
 }
 
@@ -228,12 +278,18 @@ impl Land {
 pub const RING: Vec2 = Vec2::new(0.0, 25.0);
 
 /// How the land is made up of a mesh: rings about the ship, each a little wider than the last.
-const SPOKES: usize = 640;
+/// The country beyond `OUT` is made finer, and its rings are drawn in to where it is steep, so
+/// that a cliff far off has as many of them up its face as its height in the eye is worth.
+const SPOKES: usize = 512;
 const RINGS: usize = 380;
 const NEAR: f32 = 0.6;
 const FAR: f32 = 5200.0;
+const OUT: f32 = 46.0;
+const OUT_SPOKES: usize = SPOKES * 3;
+const OUT_RINGS: usize = 380;
 /// Pieces it is cut into, so that what is behind the eye is not drawn.
-const PIECES: usize = 10;
+const PIECES: usize = 16;
+const MIDDLE: Vec2 = Vec2::new(0.0, -1.2);
 
 fn ring_radius(j: usize) -> f32 {
     let t = j as f32 / RINGS as f32;
@@ -242,35 +298,119 @@ fn ring_radius(j: usize) -> f32 {
     near + (FAR - NEAR - 40.0) * ((t * 8.2).exp() - 1.0 - 8.2 * t) / ((8.2f32).exp() - 9.2)
 }
 
-/// A sheet over the plane, cut into pieces. `place` gives a height, and `look` a colour.
-fn spread(rings: usize, place: impl Fn(Vec2) -> f32 + Sync, look: impl Fn(Vec2, f32) -> Vec3 + Sync) -> Vec<Mesh> {
-    let middle = Vec2::new(0.0, -1.2);
-    let spoke = |i: usize| Vec2::from_angle(TAU * i as f32 / SPOKES as f32);
-    let rows: Vec<Vec<(Vec3, Vec3, Vec3)>> = on_every_core(rings + 1, |j| {
-        let r = ring_radius(j);
-        let e = (r * 0.006).max(0.04);
-        (0..SPOKES)
-            .map(|i| {
-                let p = middle + spoke(i) * r;
-                let h = place(p);
-                let (dx, dz) = ((place(p + Vec2::X * e) - place(p - Vec2::X * e)) / (2.0 * e), (place(p + Vec2::Y * e) - place(p - Vec2::Y * e)) / (2.0 * e));
-                (Vec3::new(p.x, h, p.y), Vec3::new(-dx, 1.0, -dz).normalize(), look(p, h))
-            })
-            .collect()
-    });
-    let wide = SPOKES / PIECES;
-    (0..PIECES)
-        .map(|piece| {
+/// Places on the land in rows, ring by ring, each ring going once round.
+struct Rows {
+    spokes: usize,
+    at: Vec<Vec<Vec3>>,
+}
+
+impl Rows {
+    /// Rings that are true circles.
+    fn circles(rings: usize, spokes: usize, place: impl Fn(Vec2) -> f32 + Sync) -> Self {
+        let at = on_every_core(rings + 1, |j| {
+            (0..spokes)
+                .map(|i| {
+                    let p = MIDDLE + Vec2::from_angle(TAU * i as f32 / spokes as f32) * ring_radius(j);
+                    Vec3::new(p.x, place(p), p.y)
+                })
+                .collect()
+        });
+        Self { spokes, at }
+    }
+
+    /// Rings from `OUT` on, drawn in to where the land is steep as seen from the ship.
+    fn drawn_in(place: impl Fn(Vec2) -> f32 + Sync) -> Self {
+        const LOOKS: usize = 860;
+        let far = |k: f32| (OUT - 1.5) * (FAR / OUT).powf(k / LOOKS as f32);
+        let way = |i: usize| Vec2::from_angle(TAU * i as f32 / OUT_SPOKES as f32);
+        // How much each stretch of a spoke is worth: its length in the eye, along and up.
+        let worth: Vec<Vec<f32>> = on_every_core(OUT_SPOKES, |i| {
+            let highs: Vec<f32> = (0..=LOOKS).map(|k| place(MIDDLE + way(i) * far(k as f32))).collect();
+            let rises: Vec<f32> = highs.windows(2).enumerate().map(|(k, h)| ((h[1] - h[0]).abs() / far(k as f32)).min(0.4)).collect();
+            // The level parts keep a share of the rings, however many hills there are.
+            let each = 1.3 / rises.iter().sum::<f32>().max(1.3);
+            rises.iter().map(|r| 1.0 / LOOKS as f32 + r * each).collect()
+        });
+        // Shared with the spokes on both sides, a long way round, or a ring that is drawn in on one
+        // would be torn from where it lies on the next.
+        const BESIDE: usize = 28;
+        let spread = |from: &[Vec<f32>]| -> Vec<Vec<f32>> {
+            on_every_core(OUT_SPOKES, |i| (0..LOOKS).map(|k| (0..=2 * BESIDE).map(|d| from[(i + OUT_SPOKES + d - BESIDE) % OUT_SPOKES][k]).sum::<f32>() / (2 * BESIDE + 1) as f32).collect())
+        };
+        let worth = spread(&spread(&worth));
+        let at: Vec<Vec<Vec3>> = on_every_core(OUT_SPOKES, |i| {
+            let shared = &worth[i];
+            let all: f32 = shared.iter().sum();
+            let (mut k, mut gone) = (0, 0.0);
+            (0..=OUT_RINGS)
+                .map(|j| {
+                    let want = all * j as f32 / OUT_RINGS as f32;
+                    while k + 1 < LOOKS && gone + shared[k] < want {
+                        gone += shared[k];
+                        k += 1;
+                    }
+                    let p = MIDDLE + way(i) * far(k as f32 + ((want - gone) / shared[k]).clamp(0.0, 1.0));
+                    Vec3::new(p.x, place(p), p.y)
+                })
+                .collect()
+        });
+        Self { spokes: OUT_SPOKES, at: (0..=OUT_RINGS).map(|j| at.iter().map(|spoke| spoke[j]).collect()).collect() }
+    }
+
+    /// The way the surface faces at each place, from the places round it.
+    fn normals(&self) -> Vec<Vec<Vec3>> {
+        let last = self.at.len() - 1;
+        on_every_core(self.at.len(), |j| {
+            (0..self.spokes)
+                .map(|i| {
+                    let round = self.at[j][(i + 1) % self.spokes] - self.at[j][(i + self.spokes - 1) % self.spokes];
+                    let out = self.at[(j + 1).min(last)][i] - self.at[j.saturating_sub(1)][i];
+                    let n = round.cross(out);
+                    let n = if n.y < 0.0 { -n } else { n };
+                    n.normalize_or(Vec3::Y)
+                })
+                .collect()
+        })
+    }
+
+    /// Pushes steep faces out and in along the way they face, by `ledge` metres.
+    fn weathered(mut self, ledge: impl Fn(Vec3) -> f32 + Sync) -> Self {
+        let normals = self.normals();
+        self.at = on_every_core(self.at.len(), |j| {
+            (0..self.spokes)
+                .map(|i| {
+                    let (p, n) = (self.at[j][i], normals[j][i]);
+                    let steep = smoothstep(0.78, 0.4, n.y);
+                    if steep <= 0.0 || j == 0 {
+                        return p;
+                    }
+                    // No further than the mesh is fine, or it would fold.
+                    let beside = p.distance(self.at[j][(i + 1) % self.spokes]);
+                    p + Vec3::new(n.x, 0.0, n.z).normalize_or_zero() * (ledge(p) * steep).clamp(-beside * 1.4, beside * 1.4)
+                })
+                .collect()
+        });
+        self
+    }
+
+    /// The mesh, cut into pieces. `look` gives a place's colour, and two numbers in place of
+    /// where its texture is.
+    fn cut(&self, look: impl Fn(Vec3, Vec3) -> (Vec3, Vec2) + Sync) -> Vec<Mesh> {
+        let normals = self.normals();
+        let looks: Vec<Vec<(Vec3, Vec2)>> = on_every_core(self.at.len(), |j| (0..self.spokes).map(|i| look(self.at[j][i], normals[j][i])).collect());
+        let wide = self.spokes / PIECES;
+        on_every_core(PIECES, |piece| {
             let mut mesh = Mesh::default();
-            for row in &rows {
+            for j in 0..self.at.len() {
                 for i in 0..=wide {
-                    let (p, n, c) = row[(piece * wide + i) % SPOKES];
-                    vertex(&mut mesh, p, n, Vec2::new(p.x, p.z));
-                    mesh.vertices.last_mut().unwrap().color = c.into();
+                    let i = (piece * wide + i) % self.spokes;
+                    let (color, more) = looks[j][i];
+                    vertex(&mut mesh, self.at[j][i], normals[j][i], more);
+                    mesh.vertices.last_mut().unwrap().color = color.into();
                 }
             }
             let across = wide as u32 + 1;
-            for j in 0..rings as u32 {
+            for j in 0..self.at.len() as u32 - 1 {
                 for i in 0..wide as u32 {
                     let v = j * across + i;
                     // Cut the shorter way, so that no fold is bridged.
@@ -285,7 +425,69 @@ fn spread(rings: usize, place: impl Fn(Vec2) -> f32 + Sync, look: impl Fn(Vec2, 
             }
             mesh
         })
-        .collect()
+    }
+}
+
+/// The land seen from above, coarse: for what is worked out over long distances, which are how
+/// much sky a place sees and whether a mountain stands between it and the sun.
+struct Relief {
+    high: Vec<f32>,
+}
+
+impl Relief {
+    const SIDE: usize = 768;
+    const REACH: f32 = 2600.0;
+
+    /// Finer in the middle: a place is as the square of its distance in the picture.
+    fn spot(c: f32) -> f32 {
+        c * (0.12 + 0.88 * c.abs()) * Self::REACH
+    }
+
+    fn cell(x: f32) -> f32 {
+        let far = (x.abs() / Self::REACH).min(1.0);
+        ((0.0144 + 3.52 * far).sqrt() - 0.12) / 1.76 * x.signum()
+    }
+
+    fn new(place: impl Fn(Vec2) -> f32 + Sync) -> Self {
+        let c = |i: usize| Self::spot(i as f32 / (Self::SIDE - 1) as f32 * 2.0 - 1.0);
+        Self { high: on_every_core(Self::SIDE, |j| (0..Self::SIDE).map(|i| place(Vec2::new(c(i), c(j)))).collect::<Vec<_>>()).concat() }
+    }
+
+    fn at(&self, p: Vec2) -> f32 {
+        let c = |x: f32| ((Self::cell(x) * 0.5 + 0.5) * (Self::SIDE - 1) as f32).clamp(0.0, Self::SIDE as f32 - 1.001);
+        let (x, y) = (c(p.x), c(p.y));
+        let (i, j) = (x as usize, y as usize);
+        let h = |i: usize, j: usize| self.high[j * Self::SIDE + i];
+        lerp(lerp(h(i, j), h(i + 1, j), x.fract()), lerp(h(i, j + 1), h(i + 1, j + 1), x.fract()), y.fract())
+    }
+
+    /// How high the skyline stands from a place in one direction, as a slope.
+    fn skyline(&self, from: Vec3, way: Vec2, first: f32, times: f32, steps: usize) -> f32 {
+        let (mut away, mut most) = (first, 0.0f32);
+        for _ in 0..steps {
+            let p = Vec2::new(from.x, from.z) + way * away;
+            most = most.max((self.at(p) - from.y) / away);
+            away *= times;
+        }
+        most
+    }
+
+    /// How much of the sky is open over a place, 0 to 1.
+    fn open(&self, from: Vec3) -> f32 {
+        let shut: f32 = (0..8).map(|k| {
+            let s = self.skyline(from, Vec2::from_angle(k as f32 * PI / 4.0 + 0.3), 7.0, 2.4, 5);
+            s / (1.0 + s * s).sqrt()
+        }).sum();
+        1.0 - shut / 8.0
+    }
+
+    /// How much of the sun is seen from a place, 0 to 1.
+    fn sunlit(&self, from: Vec3, sun: Vec3) -> f32 {
+        let level = Vec2::new(sun.x, sun.z);
+        let up = sun.y / level.length().max(1e-4);
+        let s = self.skyline(from + Vec3::Y * 1.0, level.normalize_or(Vec2::X), 9.0, 1.23, 27);
+        smoothstep(up + 0.035, up - 0.025, s)
+    }
 }
 
 /// What is in the air.
@@ -466,20 +668,22 @@ impl Look {
 
 /// The two materials the ground is made of, what lies on the rock, and how much.
 fn ground_maps(choice: Choice, size: u32) -> (Maps, Maps, Vec3, f32) {
-    let warm = |c: [f32; 3]| Vec3::from(c);
+    let red = |size| lith::sandstone(size, v(0.52, 0.255, 0.14), v(0.27, 0.105, 0.055), 203);
+    let grey = |size, pale: f32| lith::gneiss(size, v(0.165, 0.16, 0.156) * pale, v(0.05, 0.049, 0.053) * pale, 205);
     match (choice.world, choice.late) {
-        (0, false) => (textures::turf(size), textures::strata(size, warm([0.55, 0.53, 0.47]), warm([0.3, 0.29, 0.25]), 201), v(0.05, 0.07, 0.02), 0.8),
-        (0, true) => (textures::salt(size), textures::strata(size, warm([0.5, 0.4, 0.32]), warm([0.24, 0.17, 0.13]), 202), v(0.55, 0.47, 0.4), 0.7),
-        (1, false) => (textures::travertine(size), textures::strata(size, warm([0.52, 0.23, 0.12]), warm([0.24, 0.075, 0.035]), 203), v(0.38, 0.19, 0.1), 0.35),
-        (1, true) => (textures::sand(size, warm([0.5, 0.265, 0.12]), 204), textures::strata(size, warm([0.5, 0.23, 0.12]), warm([0.23, 0.08, 0.04]), 203), v(0.48, 0.26, 0.12), 0.9),
-        (2, false) => (textures::ice(size, 0.72), textures::strata(size, warm([0.2, 0.2, 0.22]), warm([0.07, 0.07, 0.08]), 205), v(0.8, 0.85, 0.9), 1.0),
-        (2, true) => (textures::basalt(size), textures::strata(size, warm([0.13, 0.125, 0.13]), warm([0.05, 0.048, 0.05]), 205), v(0.7, 0.74, 0.78), 0.12),
+        (0, false) => (textures::turf(size), lith::sandstone(size, v(0.55, 0.53, 0.47), v(0.3, 0.29, 0.25), 201), v(0.05, 0.07, 0.02), 0.8),
+        (0, true) => (lith::salt(size), lith::sandstone(size, v(0.5, 0.4, 0.32), v(0.24, 0.17, 0.13), 202), v(0.55, 0.47, 0.4), 0.7),
+        (1, false) => (lith::travertine(size), red(size), v(0.36, 0.185, 0.1), 0.35),
+        (1, true) => (textures::sand(size, v(0.5, 0.265, 0.12), 204), red(size), v(0.48, 0.26, 0.12), 0.75),
+        (2, false) => (textures::ice(size, 0.72), grey(size, 1.0), v(0.8, 0.85, 0.9), 1.0),
+        (2, true) => (lith::basalt(size), grey(size, 0.8), v(0.7, 0.74, 0.78), 0.12),
         (_, late) => {
             let mut dice = Dice::new(choice.ground() + 9);
             let mut hue = |low: f32, high: f32| v(dice.between(low, high), dice.between(low, high), dice.between(low, high));
-            let (a, b) = (hue(0.12, 0.6), hue(0.1, 0.5));
-            let first = if late { textures::salt(size) } else { textures::sand(size, a, choice.ground()) };
-            (first, textures::strata(size, b, b * 0.35, choice.ground() + 1), a, 0.6)
+            let (a, b) = (hue(0.12, 0.6), hue(0.12, 0.5));
+            let first = if late { lith::salt(size) } else { textures::sand(size, a, choice.ground()) };
+            let seed = choice.ground() + 1;
+            (first, if Land::new(choice).bedded() { lith::sandstone(size, b, b * 0.42, seed) } else { lith::gneiss(size, b * 0.8, b * 0.32, seed) }, a, 0.6)
         }
     }
 }
@@ -490,7 +694,19 @@ impl Made {
         let land = Land::new(choice);
         let look = Look::of(choice);
         let environment = look.sky.paint(detail * 4);
-        let ground = spread(RINGS, |p| land.height(p), |p, h| land.cover(p, h));
+        let relief = Relief::new(|p| land.height(p));
+        let sun = look.sky.sun;
+        let dress = |at: Vec3, _: Vec3| {
+            let p = Vec2::new(at.x, at.z);
+            let c = land.cover(p, at.y);
+            // Close by, the hollows of the ground itself.
+            let around = if p.length() < 60.0 { [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].iter().map(|d| land.height(p + *d * 1.6)).sum::<f32>() / 4.0 } else { at.y };
+            let open = relief.open(at) * (1.0 - ((around - at.y) * 1.1).clamp(0.0, 0.55));
+            (Vec3::new(c.x, c.y, open), Vec2::new(relief.sunlit(at, sun), c.z))
+        };
+        let inner = (0..RINGS).find(|j| ring_radius(*j) > OUT).unwrap_or(RINGS);
+        let mut ground = Rows::circles(inner, SPOKES, |p| land.height(p)).cut(dress);
+        ground.extend(Rows::drawn_in(|p| land.height(p)).weathered(|at| land.ledge(at)).cut(dress));
 
         let (level, rock, settled, much) = ground_maps(choice, detail);
         let (normal, finish) = level.together(&rock);
@@ -501,6 +717,7 @@ impl Made {
             normal_strength: 0.0,
             height_scale: 0.0,
             subsurface: much,
+            weathering: if land.bedded() { 1.0 } else { 0.0 },
             emissive: Color::rgb(settled.x, settled.y, settled.z),
             flow: Vec2::new(1.0 / level.across, 1.0 / rock.across),
             ..Default::default()
@@ -512,7 +729,10 @@ impl Made {
             let rings = (0..RINGS).find(|j| ring_radius(*j) > if pools { 420.0 } else { 1800.0 }).unwrap_or(RINGS);
             let deep = if pools { v(0.03, 0.235, 0.235) } else { v(0.008, 0.03, 0.034) };
             let shallow = if pools { v(0.2, 0.42, 0.36) } else { v(0.035, 0.05, 0.045) };
-            let meshes = spread(rings, |p| land.water(p).unwrap(), |p, w| shallow.lerp(deep, smoothstep(0.0, if pools { 0.24 } else { 0.8 }, w - land.height(p))));
+            let meshes = Rows::circles(rings, SPOKES, |p| land.water(p).unwrap()).cut(|at, _| {
+                let p = Vec2::new(at.x, at.z);
+                (shallow.lerp(deep, smoothstep(0.0, if pools { 0.24 } else { 0.8 }, at.y - land.height(p))), p)
+            });
             (meshes, Material { roughness: 0.035, waves: if pools { 0.07 } else { 0.2 }, flow: Vec2::new(0.05, 0.03), ..Default::default() })
         });
 
@@ -551,11 +771,9 @@ impl Made {
         // The stuff of the stones that lie about.
         let maps = match (c.world, c.late) {
             (0, _) => textures::limestone(detail),
-            (1, _) => textures::strata(detail, v(0.5, 0.23, 0.12), v(0.25, 0.085, 0.04), 203),
-            (2, _) => textures::strata(detail, v(0.17, 0.165, 0.17), v(0.06, 0.058, 0.062), 205),
-            _ => textures::strata(detail, v(0.4, 0.36, 0.32), v(0.16, 0.14, 0.12), c.ground()),
+            _ => ground_maps(c, detail).1,
         };
-        let often = 1.0 / maps.across * if c.world == 0 { 1.0 } else { 2.2 };
+        let often = 1.0 / maps.across * if c.world == 0 { 1.0 } else { 1.7 };
         self.rock_images.push(pictures(maps));
 
         let land = self.land;
@@ -568,27 +786,42 @@ impl Made {
             (2, true) => 900,
             _ => 600,
         };
+        let heaped = if land.bedded() && c.world != 0 { 15000 } else { 0 };
         let (old, blocky) = (c.late && c.world == 0, if c.world == 0 { 0.3 } else { 0.85 });
         for kind in 0..6u32 {
             let seed = c.ground() + kind * 17;
             let shape = |splits| stone(splits, blocky, seed);
             let mut at = vec![];
+            let mut put = |dice: &mut Dice, blocks: &mut Vec<(Vec2, f32)>, p: Vec2, size: f32, deep: f32| {
+                if (p.x.abs() < 3.0 + size && p.y > -4.0 && p.y < 26.0) || (c.world == 0 && (p - RING).length() < 24.0 + size) {
+                    return;
+                }
+                let h = land.height(p);
+                // Nothing lies on a wall.
+                let falls = Vec2::new(land.height(p + Vec2::X * 1.5) - h, land.height(p + Vec2::Y * 1.5) - h).length() / 1.5;
+                if falls > 0.85 || land.water(p).is_some_and(|w| h < w - size * 0.35) {
+                    return;
+                }
+                let turn = Quat::from_euler(EulerRot::YXZ, dice.unit() * TAU, dice.between(-0.4, 0.4), dice.between(-0.4, 0.4));
+                at.push(Transform::from_translation(v(p.x, h + size * dice.between(-0.02, 0.24) - deep * size, p.y)).with_rotation(turn).with_scale(v(1.0, dice.between(0.6, 1.0), 1.0) * size));
+                if size > 0.5 && p.length() < 110.0 {
+                    blocks.push((p, size * 0.5));
+                }
+            };
             for _ in 0..count / 6 {
                 let big = dice.unit().powi(5);
                 let away = 5.0 + 330.0 * dice.unit().powf(1.7) * (0.5 + big);
                 let p = Vec2::from_angle(dice.unit() * TAU) * away;
                 let size = lerp(0.12, 0.8, dice.unit().powi(3)) + big * 5.5 * smoothstep(18.0, 60.0, away);
-                if (p.x.abs() < 3.0 + size && p.y > -4.0 && p.y < 26.0) || (c.world == 0 && (p - RING).length() < 24.0 + size) {
-                    continue;
-                }
-                let h = land.height(p);
-                if land.water(p).is_some_and(|w| h < w - size * 0.35) {
-                    continue;
-                }
-                let turn = Quat::from_euler(EulerRot::YXZ, dice.unit() * TAU, dice.between(-0.3, 0.3), dice.between(-0.3, 0.3));
-                at.push(Transform::from_translation(v(p.x, h + size * dice.between(-0.02, 0.24), p.y)).with_rotation(turn).with_scale(v(1.0, dice.between(0.65, 1.0), 1.0) * size));
-                if size > 0.5 {
-                    self.blocks.push((p, size * 0.5));
+                put(&mut dice, &mut self.blocks, p, size, 0.0);
+            }
+            // What fell from the walls lies thickest under them, the largest furthest out.
+            for _ in 0..heaped / 6 {
+                let p = Vec2::from_angle(dice.unit() * TAU) * dice.between(55.0, 340.0);
+                let cover = land.cover(p, land.height(p));
+                if cover.z > 0.25 {
+                    let size = lerp(0.7, 4.8, dice.unit().powi(3)) * lerp(1.15, 0.75, cover.z);
+                    put(&mut dice, &mut self.blocks, p, size, 0.12);
                 }
             }
             self.rock(0, vec![(shape(5), 9.0), (shape(4), 30.0), (shape(3), 110.0), (shape(2), 900.0)], often, Vec3::ONE, (settled, much), 1.0, at);
@@ -701,6 +934,11 @@ impl Made {
                 }
                 for k in 0..4 {
                     let p = middle + Vec2::from_angle(dice.unit() * TAU) * k as f32 * 0.8;
+                    // The plain's ice, not the mountains'.
+                    let h = self.land.height(p);
+                    if (self.land.height(p * 1.06) - h).abs().max((self.land.height(p + p.perp() * 0.06) - h).abs()) > 0.03 * p.length() {
+                        continue;
+                    }
                     let tall = dice.between(1.2, 4.8) / (1.0 + k as f32 * 0.5);
                     let turn = Quat::from_euler(EulerRot::YXZ, dice.unit() * TAU, dice.between(0.05, 0.6), 0.0);
                     at.push(Transform::from_translation(v(p.x, self.land.height(p) - 0.3, p.y)).with_rotation(turn).with_scale(v(tall * 0.3, tall, tall * 0.24)));
@@ -837,6 +1075,23 @@ mod tests {
                 (ab, aa, bb) = (ab + (x - ma) * (y - mb), aa + (x - ma).powi(2), bb + (y - mb).powi(2));
             }
             assert!(ab / (aa * bb).sqrt() > 0.85, "world {world}: {}", ab / (aa * bb).sqrt());
+        }
+    }
+
+    #[test]
+    fn the_land_is_whole() {
+        for choice in all() {
+            let land = Land::new(choice);
+            let relief = Relief::new(|p| land.height(p));
+            assert!(relief.high.iter().all(|h| h.is_finite()), "{choice:?}");
+            for (x, y) in [(3.0, -7.0), (180.0, 40.0), (-900.0, 1300.0)] {
+                assert!((relief.at(Vec2::new(x, y)) - land.height(Vec2::new(x, y))).abs() < 25.0);
+            }
+            let rows = Rows::drawn_in(|p| land.height(p)).weathered(|at| land.ledge(at));
+            let normals = rows.normals();
+            for (at, n) in rows.at.iter().flatten().zip(normals.iter().flatten()) {
+                assert!(at.is_finite() && n.is_finite(), "{choice:?}: {at} {n}");
+            }
         }
     }
 

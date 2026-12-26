@@ -12,10 +12,12 @@
 
 mod camera;
 mod case;
+mod crag;
 mod game;
 mod grass;
 mod hall;
 mod hud;
+mod lith;
 mod mask;
 mod noise;
 mod shapes;

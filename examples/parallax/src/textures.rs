@@ -332,21 +332,6 @@ pub fn turf(size: u32) -> Maps {
     })
 }
 
-/// Bedded rock, seen from the side: layers of their own hardness and shade, broken by joints.
-/// `pale` and `dark` are the beds' colours.
-pub fn strata(size: u32, pale: Vec3, dark: Vec3, seed: u32) -> Maps {
-    Maps::make(size, 6.0, 0.4, |p| {
-        let bend = fractal2(p * 2.0, 2, 4, 0.5, seed) * 0.05;
-        let y = p.y + bend;
-        let bed = gradient2(Vec2::new(0.5, y * 14.0), 14, seed + 1) * 0.6 + gradient2(Vec2::new(0.5, y * 42.0), 42, seed + 2) * 0.4;
-        let joint = smoothstep(0.78, 0.96, ridged2(Vec2::new(p.x * 5.0, p.y * 1.0) + Vec2::splat(bend), 1, 4, 0.55, seed + 3));
-        let chipped = fractal2(p * 14.0, 14, 5, 0.6, seed + 4);
-        let ledge = smoothstep(-0.15, 0.2, bed + chipped * 0.2);
-        let color = dark.lerp(pale, (ledge * 0.75 + bed * 0.4 + chipped * 0.25 + 0.1).clamp(0.0, 1.0)) * (1.0 - joint * 0.45);
-        Texel { color: color.max(Vec3::splat(0.004)), height: (0.3 + ledge * 0.4 + bed * 0.15 + chipped * 0.18 - joint * 0.3).clamp(0.0, 1.0), rough: (0.88 + chipped * 0.1).clamp(0.55, 1.0), metal: 0.0 }
-    })
-}
-
 /// Blown sand: ripples that fork and join, steeper to leeward.
 pub fn sand(size: u32, color: Vec3, seed: u32) -> Maps {
     Maps::make(size, 2.2, 0.03, |p| {
@@ -363,21 +348,6 @@ pub fn sand(size: u32, color: Vec3, seed: u32) -> Maps {
     })
 }
 
-/// A dried sea's crust: plates of salt with raised lips where they press on each other.
-pub fn salt(size: u32) -> Maps {
-    Maps::make(size, 5.0, 0.09, |p| {
-        let bend = Vec2::new(fractal2(p * 6.0, 6, 4, 0.55, 91), fractal2(p * 6.0, 6, 4, 0.55, 92)) * 0.35;
-        let (near, next, own) = cells2(p * 5.0 + bend, 5, 93);
-        let lip = 1.0 - smoothstep(0.0, 0.13, next - near);
-        let split = 1.0 - smoothstep(0.0, 0.018, next - near);
-        let bubbled = fractal2(p * 40.0, 40, 4, 0.6, 94);
-        let dusty = smoothstep(-0.2, 0.5, fractal2(p * 3.0, 3, 4, 0.5, 95) + (unit(own) - 0.5) * 0.5);
-        let color = rgb(0.66, 0.6, 0.54).lerp(rgb(0.36, 0.24, 0.17), dusty * 0.6 * (1.0 - lip * 0.7)) * (1.0 + bubbled * 0.12);
-        let color = color.lerp(rgb(0.12, 0.08, 0.06), split * 0.8);
-        Texel { color, height: (0.3 + lip * 0.45 + bubbled * 0.1 - split * 0.4).clamp(0.0, 1.0), rough: (0.62 + dusty * 0.3 - lip * 0.1 + bubbled * 0.08).clamp(0.3, 1.0), metal: 0.0 }
-    })
-}
-
 /// Old ice, or wind-packed snow: `snow` from 0 to 1.
 pub fn ice(size: u32, snow: f32) -> Maps {
     Maps::make(size, 4.0, 0.06, |p| {
@@ -390,22 +360,6 @@ pub fn ice(size: u32, snow: f32) -> Maps {
         let cover = smoothstep(0.55, 0.35, 1.0 - snow + drift * 0.35 * (1.0 - snow));
         let color = bare.lerp(covered, cover);
         Texel { color, height: (0.5 + drift * 0.35 * cover - crack * 0.12 * (1.0 - cover)).clamp(0.0, 1.0), rough: lerp(0.12 + crack * 0.4, 0.72, cover), metal: 0.0 }
-    })
-}
-
-/// Black lava stone, broken into blocks.
-pub fn basalt(size: u32) -> Maps {
-    Maps::make(size, 3.0, 0.16, |p| {
-        let bend = Vec2::splat(fractal2(p * 5.0, 5, 3, 0.5, 111) * 0.25);
-        let (near, next, own) = cells2(p * 6.0 + bend, 6, 112);
-        let gap = 1.0 - smoothstep(0.0, 0.09, next - near);
-        let grain = fractal2(p * 20.0, 20, 5, 0.6, 113);
-        let bubbles = cells2(p * 60.0, 60, 114);
-        let hole = (1.0 - smoothstep(0.1, 0.28, bubbles.0)) * smoothstep(0.0, 0.4, fractal2(p * 5.0, 5, 3, 0.5, 115));
-        let rust = smoothstep(0.2, 0.7, fractal2(p * 4.0, 4, 4, 0.55, 116));
-        let color = rgb(0.052, 0.052, 0.056) * (0.75 + 0.5 * unit(own) + grain * 0.4);
-        let color = color.lerp(rgb(0.12, 0.065, 0.035), rust * 0.35).max(Vec3::splat(0.006)) * (1.0 - hole * 0.5) * (1.0 - gap * 0.7);
-        Texel { color, height: (0.55 + unit(own) * 0.25 + grain * 0.2 - gap * 0.5 - hole * 0.15).clamp(0.0, 1.0), rough: (0.72 + grain * 0.18).clamp(0.4, 1.0), metal: 0.0 }
     })
 }
 
@@ -425,19 +379,6 @@ pub fn sawn(size: u32) -> Maps {
     })
 }
 
-/// Stone laid down by running water: smooth lobes with fine terraces, cream to rust.
-pub fn travertine(size: u32) -> Maps {
-    Maps::make(size, 3.0, 0.08, |p| {
-        let flow = fractal2(p * 3.0, 3, 5, 0.5, 121);
-        let step = (flow * 9.0).rem_euclid(1.0);
-        let terrace = smoothstep(0.0, 0.25, step) * (1.0 - smoothstep(0.85, 1.0, step));
-        let beads = cells2(p * 50.0, 50, 122);
-        let hue = fractal2(p * 2.0, 2, 4, 0.5, 123) * 0.5 + 0.5;
-        let color = rgb(0.68, 0.6, 0.47).lerp(rgb(0.52, 0.25, 0.09), smoothstep(0.45, 0.85, hue)) * (0.8 + terrace * 0.2 + (0.5 - beads.0) * 0.12);
-        Texel { color, height: (0.3 + terrace * 0.35 + flow * 0.3 - beads.0 * 0.06).clamp(0.0, 1.0), rough: (0.55 + beads.0 * 0.25).clamp(0.2, 1.0), metal: 0.0 }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -446,7 +387,7 @@ mod tests {
     #[test]
     fn every_material_tiles_and_stays_in_range() {
         let warm = Vec3::new(0.5, 0.3, 0.2);
-        let all: [(&str, Maps); 14] = [
+        let all: [(&str, Maps); 11] = [
             ("sawn", sawn(128)),
             ("plating", plating(128)),
             ("bronze", bronze(128)),
@@ -456,11 +397,8 @@ mod tests {
             ("leather", leather(128)),
             ("limestone", limestone(128)),
             ("turf", turf(128)),
-            ("strata", strata(128, warm, warm * 0.5, 5)),
             ("sand", sand(128, warm, 6)),
-            ("salt", salt(128)),
             ("ice", ice(128, 0.5)),
-            ("basalt", basalt(128)),
         ];
         for (name, maps) in &all {
             for t in &maps.texels {
@@ -474,6 +412,5 @@ mod tests {
             let pictures = maps.pictures();
             assert_eq!(pictures.normal.data.len(), pictures.color.data.len());
         }
-        assert!(travertine(64).texels.iter().all(|t| t.color.is_finite()));
     }
 }

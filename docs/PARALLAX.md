@@ -1,8 +1,8 @@
 # Parallax
 
 A demo game. A museum's glass display case stands on a hillside with a gold mask in it. You
-see the hills through it from every side, until its door swings open on the hall of a ship. From the ship's
-desk you choose a place and a time, and go.
+see the hills through it from every side, until its door swings open on the hall of a ship.
+From the ship's desk you choose a place and a time, and go.
 
 ```sh
 cargo run --release -p parallax
@@ -38,15 +38,18 @@ The door opens as you come near.
 
 There is not one picture, model or recording in `examples/parallax`.
 
-- **Materials** (`textures.rs`): stone, brass, wood, cloth, sand, snow and the rest are worked
+- **Materials** (`textures.rs`, `lith.rs`): stone, brass, wood, cloth, sand, snow and the rest are worked
   out texel by texel, with their heights, normals, roughness and shade.
 - **Shapes** (`shapes.rs`, `case.rs`, `hall.rs`): turned, swept and cut in code. The case is
   only in `case.rs`, for whoever wants the ship to look like something else.
 - **The mask** (`mask.rs`, `burnished.wgsl`): Tutankhamun's, at its true size. The face is a
   skin over a solid sculpted from measurements; cloth, collar and beard are strips of inlay
   between gold edges. No scan, model or picture of the real one is in it.
-- **Land** (`worlds.rs`, `ground.wgsl`, `grass.rs`): one height function for each world, the
-  same early and late, so you know where you stand. Grass is made on the graphics card.
+- **Land** (`worlds.rs`, `crag.rs`, `ground.wgsl`, `grass.rs`): one height function for each
+  world, the same early and late, so you know where you stand. Cliffs are split at joints over
+  slopes of rubble, and peaks are cut by gullies: see
+  [how the rock is made](superpowers/specs/2026-12-26-parallax-rock.md). Grass is made on the
+  graphics card.
 - **Skies** (`sky.rs`): light scattered in air and dust, clouds lit by their sun, stars, a
   ringed neighbour. The land and the glass are lit by the same picture.
 - **The traveller** (`traveller.rs`): one skin drawn over a solid, with 20 bones. Nothing is
@@ -61,8 +64,8 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
 
 - **People.** The traveller is covered from head to foot, since a face made this way would
   not pass. The cloth is a skin with a weave on it: it swings, but it does not fold.
-- **Rock and far mountains.** The land is made of metres, not millimetres. Near a cliff its
-  smoothness shows, and its beds repeat.
+- **Rock.** The land is one sheet: nothing overhangs, and within a few metres of a cliff its
+  pieces, about a metre wide, show. Small stones are drawn on the ground, not standing on it.
 - **Light outside** comes from the sky and the sun, with a bounce only from what is on the
   screen. Light does not find its way under things as it does in the hall.
 - **Glass** bends and reflects the sky, but one pane does not show in another.

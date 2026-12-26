@@ -139,6 +139,49 @@ pub fn cells2(p: Vec2, period: i32, seed: u32) -> (f32, f32, u32) {
     (first, second, whose)
 }
 
+/// The scattered point nearest a place on the plane, how much further the next one is, and a
+/// number of its own. Never repeats.
+pub fn nearest2(p: Vec2, seed: u32) -> (Vec2, f32, u32) {
+    let i = p.floor().as_ivec2();
+    let (mut first, mut second, mut site, mut whose) = (f32::MAX, f32::MAX, p, 0);
+    for y in -1..=1 {
+        for x in -1..=1 {
+            let cell = i + IVec2::new(x, y);
+            let h = hash2(cell, seed);
+            let point = cell.as_vec2() + Vec2::new(0.1 + 0.8 * unit(h), 0.1 + 0.8 * unit(mix(h ^ 0x55aa)));
+            let away = point.distance(p);
+            if away < first {
+                (second, first, site, whose) = (first, away, point, h);
+            } else if away < second {
+                second = away;
+            }
+        }
+    }
+    (site, second - first, whose)
+}
+
+/// Gullies cut down a slope: waves that run along `fall`, which is across the way the ground
+/// falls and as long as it is steep, each cell of them with its own phase. How high, -1 to 1,
+/// and how that changes over the plane. Where the ground is level there are none.
+pub fn gullies(p: Vec2, across: Vec2, seed: u32) -> (f32, Vec2) {
+    let i = p.floor().as_ivec2();
+    let f = p - p.floor();
+    let (mut high, mut lean, mut all) = (0.0, Vec2::ZERO, 0.0);
+    for y in -1..=2 {
+        for x in -1..=2 {
+            let o = IVec2::new(x, y);
+            let h = hash2(i + o, seed);
+            let to = f - o.as_vec2() + (Vec2::new(unit(h), unit(mix(h ^ 0x1357))) - 0.5) * 0.9;
+            let weight = (-2.0 * to.length_squared()).exp();
+            let (sin, cos) = (to.dot(across) * std::f32::consts::TAU).sin_cos();
+            high += cos * weight;
+            lean -= across * sin * weight;
+            all += weight;
+        }
+    }
+    (high / all, lean / all)
+}
+
 /// Gradient noise in space, about -1 to 1.
 pub fn gradient3(p: Vec3, seed: u32) -> f32 {
     let base = p.floor();

@@ -11,9 +11,10 @@ names are ours and are not modelled on, tuned toward, or hinted at any film's or
 
 ## The design
 
-**The ship, outside.** An oversized museum display case: a cube of clear glass 2.4 m a side,
-thin brass edges, a low stone plinth and a small blank label. It looks empty, and you see the
-scenery through it as you walk round. One whole wall is the door. Only `case.rs` knows its
+**The ship, outside.** A museum display case, taller than it is wide: 1.7 m by 1.5 m and
+2.6 m tall, whole sheets of clear glass, thin brass edges, a low stone plinth and a small brass
+label. In it, on a slim stand, is Tutankhamun's gold mask, and you see the scenery through the
+glass as you walk round. One whole wall is the door. Only `case.rs` knows its
 shape, so it is easy to swap for another.
 
 **The ship, inside.** Through the open doorway, and only there, is the hall of a spaceship:

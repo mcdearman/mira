@@ -35,6 +35,8 @@ pub enum Do {
     Photo(&'static str, Vec3, Vec3, Space, f32),
     /// One from where the game's own camera is.
     Snap(&'static str),
+    /// One of rock, from so many metres before the face of it, so many degrees wide.
+    Rock(&'static str, f32, f32),
     /// Measures frames for some seconds.
     Measure(&'static str, f32),
     /// Draws the scene at a part of the window's size, as the game does where it is slow.
@@ -71,7 +73,7 @@ const SOMEWHERE: Choice = Choice { world: 3, late: false, seed: 2718 };
 
 /// Where to begin for a set of steps.
 pub fn first(name: &str) -> Choice {
-    match name {
+    match name.trim_start_matches("rock-") {
         "downs-late" => DOWNS_LATE,
         "kharis" => KHARIS,
         "kharis-late" => KHARIS_LATE,
@@ -96,6 +98,7 @@ impl Tour {
         use Do::*;
         use Space::*;
         let world = |name: &'static str, near: &'static str| vec![Walk(1.0, 5.2), Walk(1.2, 6.0), Wait(1.0), Photo(name, v(3.5, 1.75, -7.2), v(0.3, 1.35, 3.0), Outside, 52.0), Look(8.0, 1.0), Wait(1.0), Snap(near)];
+        let rock = |far: &'static str, near: &'static str, close: &'static str| vec![Wait(0.3), Rock(far, 120.0, 50.0), Rock(near, 38.0, 60.0), Rock(close, 5.0, 60.0)];
         let steps = match part {
             "case" => vec![
                 Wait(0.3),
@@ -150,6 +153,12 @@ impl Tour {
             "kharis-late" => world("kharis-late", "kharis-late-near"),
             "ansa" => world("ansa", "ansa-near"),
             "ansa-late" => world("ansa-late", "ansa-late-near"),
+            "rock-downs-late" => rock("rock-downs-late-far", "rock-downs-late", "rock-downs-late-close"),
+            "rock-kharis" => rock("rock-kharis-far", "rock-kharis", "rock-kharis-close"),
+            "rock-kharis-late" => rock("rock-kharis-late-far", "rock-kharis-late", "rock-kharis-late-close"),
+            "rock-ansa" => rock("rock-ansa-far", "rock-ansa", "rock-ansa-close"),
+            "rock-ansa-late" => rock("rock-ansa-late-far", "rock-ansa-late", "rock-ansa-late-close"),
+            "rock-uncharted" => rock("rock-uncharted-far", "rock-uncharted", "rock-uncharted-close"),
             "uncharted" => world("uncharted", "uncharted-near"),
             other => {
                 eprintln!("no part of the tour is called {other}");
@@ -305,7 +314,7 @@ impl Tour {
                         break;
                     }
                 }
-                Do::Photo(..) | Do::Snap(_) => {
+                Do::Photo(..) | Do::Rock(..) | Do::Snap(_) => {
                     if moment > 0 {
                         break;
                     }
@@ -337,7 +346,7 @@ impl Tour {
                     self.done();
                 }
             }
-            if !matches!(step, Do::Photo(..) | Do::Snap(_)) {
+            if !matches!(step, Do::Photo(..) | Do::Rock(..) | Do::Snap(_)) {
                 game.tick(world, dt, asked);
                 game.who.pose(dt);
             }
@@ -345,10 +354,15 @@ impl Tour {
         let _ = asked;
         // What is asked of the drawing itself.
         match self.steps.front().cloned() {
-            Some(step @ (Do::Photo(..) | Do::Snap(_))) => {
+            Some(step @ (Do::Photo(..) | Do::Rock(..) | Do::Snap(_))) => {
                 let name = match step {
                     Do::Photo(name, at, to, space, wide) => {
                         photo = Some((Transform::from_translation(at).looking_at(to, Vec3::Y), space, wide));
+                        name
+                    }
+                    Do::Rock(name, away, wide) => {
+                        let (at, to) = game.here.land.before_a_face(away, crate::worlds::Look::of(game.here.choice).sky.sun);
+                        photo = Some((Transform::from_translation(at).looking_at(to, Vec3::Y), Space::Outside, wide));
                         name
                     }
                     Do::Snap(name) => name,
