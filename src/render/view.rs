@@ -474,7 +474,35 @@ impl ViewBinding {
 
 #[cfg(test)]
 mod tests {
+    use glam::{Mat4, Vec2, Vec3, Vec4, Vec4Swizzles};
+
     use super::ViewMode;
+    use crate::render::Camera;
+
+    /// Which way a point of the picture looks, as `sky.wgsl` finds it.
+    fn toward(back: Mat4, ndc: Vec2) -> Vec3 {
+        let ahead = back * Vec4::new(ndc.x, ndc.y, 0.0, 1.0);
+        let nearer = back.z_axis;
+        (if nearer.w.abs() > 1e-6 { ahead.xyz() * nearer.w.signum() } else { -nearer.xyz() * ahead.w.signum() }).normalize()
+    }
+
+    #[test]
+    fn a_point_of_the_picture_looks_the_same_way_however_far_from_the_middle_the_camera_is() {
+        for camera in [Camera::default(), Camera::orthographic(30.0), Camera { near: 5.0, fov_y: 0.3, ..Default::default() }] {
+            let (projection, looks) = (camera.projection(16.0 / 9.0), Vec3::new(-0.6, -0.2, -0.75));
+            let from = |at: Vec3| (projection * Mat4::look_to_rh(at, looks, Vec3::Y)).inverse();
+            let near = from(Vec3::ZERO);
+            for far in [from(Vec3::new(8_000.0, 50.0, 4_000.0)), from(Vec3::new(-30_000.0, 11.0, 20_000.0))] {
+                for ndc in [Vec2::ZERO, Vec2::new(0.9, -0.8), Vec2::new(-0.3, 0.7)] {
+                    // As the one point is unprojected at two depths.
+                    let at = |z: f32| near.project_point3(ndc.extend(z));
+                    let want = (at(0.5) - at(1.0)).normalize();
+                    assert!(toward(near, ndc).distance(want) < 1e-5, "{} {want}", toward(near, ndc));
+                    assert!(toward(far, ndc).distance(want) < 2e-5, "off by {} at {ndc}", toward(far, ndc).distance(want));
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_shaders_tell_the_view_modes_apart() {

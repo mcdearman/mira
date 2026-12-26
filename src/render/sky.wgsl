@@ -91,11 +91,13 @@ fn beyond_the_air(dir: vec3<f32>, texel: f32) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Two points along the pixel's ray (reversed-Z puts depth 1 on the near plane) give its
-    // direction whether the rays spread from the eye or run side by side.
-    let near = view.inverse_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
-    let beyond = view.inverse_view_proj * vec4<f32>(in.ndc, 0.5, 1.0);
-    let dir = normalize(beyond.xyz / beyond.w - near.xyz / near.w);
+    // Which way the pixel's ray goes, without two places on it to take one from the other: far
+    // from the middle of the world those are told apart too coarsely, and the sky is in shreds.
+    // Endlessly far off, at depth 0, is a direction where the rays spread from the eye; where they
+    // run side by side all go the way that depth falls.
+    let ahead = view.inverse_view_proj * vec4<f32>(in.ndc, 0.0, 1.0);
+    let nearer = view.inverse_view_proj[2];
+    let dir = normalize(select(-nearer.xyz * sign(ahead.w), ahead.xyz * sign(nearer.w), abs(nearer.w) > 1e-6));
     // How much of the sky a pixel takes in, across.
     let texel = max(length(dpdx(dir)), length(dpdy(dir)));
     var color: vec3<f32>;
