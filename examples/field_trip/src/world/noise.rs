@@ -4,6 +4,7 @@
 
 use mira::{
     glam::{Vec2, Vec3},
+    noise::on_every_core,
     render::Image,
 };
 
@@ -61,24 +62,13 @@ fn cells(u: f32, v: f32, count: i32, k: u32) -> (f32, f32) {
     (first, second - first)
 }
 
-/// A picture worked out a row at a time on every core there is.
+/// A picture worked out a row at a time on every core but one.
 fn picture(size: usize, of: impl Fn(f32, f32) -> [f32; 4] + Sync) -> Vec<u8> {
-    let mut data = vec![0u8; size * size * 4];
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let rows = size.div_ceil(threads);
-    std::thread::scope(|scope| {
-        for (part, chunk) in data.chunks_mut(rows * size * 4).enumerate() {
-            let of = &of;
-            scope.spawn(move || {
-                for (n, pixel) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let (x, y) = (n % size, part * rows + n / size);
-                    let value = of((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
-                    *pixel = value.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-                }
-            });
-        }
-    });
-    data
+    let row = |y: usize| -> Vec<u8> {
+        let at = |x: usize| of((x as f32 + 0.5) / size as f32, (y as f32 + 0.5) / size as f32);
+        (0..size).flat_map(|x| at(x).map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect()
+    };
+    on_every_core(size, row).concat()
 }
 
 /// Four noises in one picture: broad, the same again of another shape, fine, and speckled.
