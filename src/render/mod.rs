@@ -1110,23 +1110,26 @@ fn draw_sky(world: &World, pass: &mut wgpu::RenderPass<'_>) {
 
 /// Records the shadow cascades, the main HDR pass and post-processing, then presents.
 fn render(world: &mut World) {
-    let frame = world.resource::<RenderFrame>();
-    if !frame.has_camera {
-        return;
-    }
+    let has_camera = world.resource::<RenderFrame>().has_camera;
     // The order the frame's passes run in, and the targets the graph makes for them.
     let (passes, mut views) = world.resource_scope(|world, graph: &mut RenderGraph| {
         let gpu = world.resource::<Gpu>();
         let scene = world.resource::<RenderFrame>().scene_size;
         (graph.ordered(), graph.views(&gpu.device, (gpu.config.width, gpu.config.height), scene))
     });
-    let passes = match passes {
+    let mut passes = match passes {
         Ok(passes) => passes,
         Err(circle) => {
             log::error!("{circle}; nothing is drawn until one of them is taken out");
             return;
         }
     };
+    // With no camera there is no scene to draw, but a game still loading has something to say,
+    // and what was written to the card this frame must be sent: unsent it is kept, frame upon
+    // frame. Showing the frame also keeps the game to the pace of the display.
+    if !has_camera {
+        passes.retain(|(name, _)| *name == "overlays");
+    }
     let gpu = world.resource::<Gpu>();
     // Without a frame to draw in (the window hidden, or the screen locked), draw off screen
     // instead, so the world still renders and screenshots can still be taken.
@@ -1184,6 +1187,19 @@ fn render(world: &mut World) {
     let mut clock = clock.unwrap_or_else(|| CardClock::new(gpu));
     let on_card = clock.answer();
     clock.begin(&mut context.encoder);
+    if !has_camera {
+        let view = context.view(slots::FRAME).clone();
+        context.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("no camera"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+    }
     let mut took = Vec::with_capacity(passes.len());
     for (name, pass) in passes {
         let began = std::time::Instant::now();
@@ -1210,7 +1226,16 @@ fn render(world: &mut World) {
         .as_ref()
         .and_then(|_| screenshot::copy_to_buffer(gpu, &mut encoder, &frame_texture));
     clock.read_back(&mut encoder);
-    gpu.queue.submit([encoder.finish()]);
+    let sent = gpu.queue.submit([encoder.finish()]);
+    // A window that takes the frames keeps the game from running ahead of the card. One that
+    // is hidden or covered doesn't, so there the frame before must be done first. A host
+    // paces its own frames.
+    if output.is_none() && gpu.surface.is_some() {
+        let before = world.resource::<Sent>().0.replace(Some(sent));
+        if let Some(before) = before {
+            let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None });
+        }
+    }
     clock.sent();
     if let (Some(path), Some(readback)) = (&path, readback) {
         match screenshot::save(gpu, readback, path) {
@@ -1451,6 +1476,10 @@ fn draw_overlays(world: &mut World, cx: &mut PassContext) {
 /// Where frames are drawn while the window can't give us one, or there is no window.
 struct Offscreen(wgpu::Texture);
 
+/// The last frame sent to the card with no window to show it.
+#[derive(Default)]
+struct Sent(std::cell::RefCell<Option<wgpu::SubmissionIndex>>);
+
 /// A device opened by a program that hosts the game inside its own interface, and the size
 /// and format of the frames it wants. See [`App::host`].
 struct Host {
@@ -1585,6 +1614,7 @@ impl Plugin for RenderPlugin {
         // hung before the camera, say, which should not shadow the world below.
         app.world.export_component::<NotShadowCaster>("mira.NotShadowCaster");
         app.world.init_resource::<Overlays>();
+        app.world.init_resource::<Sent>();
         app.world.init_resource::<views::ExtraViews>();
         app.world.init_resource::<DebugLines>();
         app.world.init_resource::<DrawFunctions>();
@@ -1661,5 +1691,33 @@ mod camera_tests {
                 assert!(projection.is_finite() && projection.determinant() != 0.0, "{aspect}: {projection:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Drawn(u32);
+
+    /// A game with no camera yet, one still making its world, say, shows what is drawn over the
+    /// frame, and sends the card what it writes there. Left unsent it piles up for as long as
+    /// there is no camera. Needs a graphics card, so a machine without one has nothing to say.
+    #[test]
+    fn a_game_with_no_camera_still_shows_what_is_drawn_over_it() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut app = App::new();
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        app.world.init_resource::<Drawn>();
+        app.update();
+        app.world.resource_mut::<Overlays>().0.push(|world, _| world.resource_mut::<Drawn>().0 += 1);
+        app.update();
+        app.update();
+        assert_eq!(app.world.resource::<Drawn>().0, 2);
+        assert!(frame_texture(&app.world).is_some());
     }
 }
