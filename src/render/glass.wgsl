@@ -112,7 +112,10 @@ fn fs_main(in: VertexOutput) -> Seen {
         mirrored = mix(ground, sample_sky(vec3<f32>(r.x, abs(r.y), r.z), pane.look.w * 6.0), smoothstep(-0.03, 0.03, r.y));
     }
     let found = traced_reflection(p + n * 0.02, r, 0.0);
-    mirrored = mix(mirrored, found.rgb, found.w * view.screen.z);
+    // Within a room a ray that barely turns at the pane goes on to the glass beyond, which the
+    // last picture shows in shreds: there what the room is known to look like serves better.
+    let barely = select(0.0, smoothstep(-0.1, 0.35, dot(r, -v)), here > 0.5);
+    mirrored = mix(mirrored, found.rgb, found.w * view.screen.z * (1.0 - barely));
     var sun = 0.0;
     let l = view.sun_direction.xyz;
     if dot(n, l) > 0.0 {
