@@ -7,9 +7,9 @@
 #
 # Idyll (MIRA_IDYLL, else `idyll` on the path) builds it with `--target` where it has that;
 # an older Idyll builds it into Cut, and Meadow's Silo builds that for the other system
-# (MIRA_MEADOW, else `meadow` on the path). Either way the phones' runtimes come from a
-# Meadow release that carries them. Android needs the NDK (ANDROID_NDK_HOME or
-# ANDROID_NDK_LATEST_HOME), iOS Xcode. Prints where the library was put.
+# (MIRA_MEADOW, else `meadow` on the path). The phone's runtime comes with Meadow, whose
+# releases carry them; Idyll's own Silo is given it by `silo-runtime.sh`. Android needs the NDK
+# (ANDROID_NDK_HOME or ANDROID_NDK_LATEST_HOME), iOS Xcode. Prints where the library was put.
 set -e
 script=$1
 target=$2
@@ -30,6 +30,14 @@ fi
 idyll="${MIRA_IDYLL:-idyll}"
 # An Idyll that builds for another system itself does, and says where it put the library.
 if "$idyll" build --help 2>&1 | grep -q -- '--target'; then
+    # The Silo it will use, looked for as it looks: the one named, the one idyllup says is its,
+    # the one beside it, or the one on the path.
+    beside=$(dirname "$(command -v "$idyll")")
+    silo=$IDYLL_SILO
+    [ -n "$silo" ] || silo=$(head -n 1 "$beside/idyll.silo" 2>/dev/null || true)
+    [ -n "$silo" ] || silo=$beside/silo
+    [ -x "$silo" ] || silo=$(command -v silo)
+    sh "$here/scripts/silo-runtime.sh" "$silo" "$target"
     built=$("$idyll" build --release --target "$target" "$work/$title" | tail -n 1)
 else
     # One that can't is built for this machine first (only its Cut is wanted): with no iOS
