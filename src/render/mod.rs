@@ -1606,7 +1606,7 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::PreStartup, init_gpu)
             .init_resource::<PointerSight>()
             .add_systems(Stage::PreUpdate, (resize, follow_pointer))
-            .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, anim_graph::run_animation_graphs, gait::walk, reach::reach))
+            .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, anim_graph::run_animation_graphs, crate::physics::walker::pose_rigs, gait::walk, reach::reach))
             .init_resource::<Particles>()
             .add_systems(Stage::Last, particles::simulate)
             .add_systems(Stage::Last, follow_sun)

@@ -177,6 +177,37 @@ impl PhysicsWorld {
     }
 }
 
+impl PhysicsWorld {
+    /// Where a character lifted clear of a step comes down onto its edge: straight below `lifted`,
+    /// as low as it goes without touching. None if there is nothing to step onto `ahead`: no
+    /// ground that can be stood on, no higher than `step` over its feet, which are `feet` below.
+    fn step_up(&self, shape: &Shape, lifted: Vec3, ahead: Vec3, feet: f32, step: f32, entity: Entity) -> Option<Vec3> {
+        let over = self.raycast(lifted + ahead - Vec3::Y * (feet - step - 0.01), Vec3::NEG_Y, step, Some(entity))?;
+        if over.distance <= 1e-4 || over.normal.y < 0.7 {
+            return None;
+        }
+        let mut scratch = Vec::new();
+        let mut free = |high: f32| {
+            let here = Iso::new(Vec3::new(lifted.x, high, lifted.z), Quat::IDENTITY);
+            let bounds = shape.aabb(&here);
+            !self.colliders.iter().filter(|c| !c.sensor && c.entity != entity && c.aabb.overlaps(&bounds)).any(|c| {
+                scratch.clear();
+                collide::contact(shape, &here, &c.shape, &c.iso, &mut scratch);
+                scratch.iter().any(|m| m.points.iter().any(|p| p.1 > 1e-3))
+            })
+        };
+        let (mut low, mut high) = (lifted.y - step, lifted.y);
+        if !free(high) {
+            return None;
+        }
+        for _ in 0..8 {
+            let middle = (low + high) * 0.5;
+            if free(middle) { high = middle } else { low = middle }
+        }
+        Some(Vec3::new(lifted.x, high, lifted.z))
+    }
+}
+
 /// A walking body: a kinematic capsule the game steers by setting `desired_velocity` (the
 /// horizontal part is used). It falls, stands on the ground, walks up steps and gentle slopes,
 /// and slides along walls. Its entity's translation is the capsule's centre.
@@ -293,7 +324,15 @@ pub(super) fn move_characters(
         let lifted = Iso::new(iso.position + Vec3::Y * c.step_height, Quat::IDENTITY);
         let (across, _) = world.slide_among(&shape, lifted, horizontal, Some(entity), |_| false, &solid);
         let fall = (c.vertical_velocity * dt - c.step_height).min(-c.step_height);
-        let (settled, ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
+        let (mut settled, mut ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
+        // Pushed back as it came down: its round foot is on the edge of a step, or against what
+        // is no step. Onto a step it goes, coming down no further than onto that edge.
+        let back = Vec3::new(settled.x - across.x, 0.0, settled.z - across.z);
+        if c.vertical_velocity <= 0.0 && back.length() > horizontal.length() * 0.1 + 1e-4 && horizontal != Vec3::ZERO {
+            if let Some(on) = world.step_up(&shape, across, -back.normalize() * (c.radius + 0.02), c.height * 0.5 + c.step_height, c.step_height, entity) {
+                (settled, ground) = (on, Some(Vec3::Y));
+            }
+        }
         let grounded = ground.is_some() && c.vertical_velocity <= 0.0;
         // Only snap down onto ground within a step; otherwise fall freely from where we were.
         let dropped = across.y - settled.y;

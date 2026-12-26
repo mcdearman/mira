@@ -844,3 +844,31 @@ fn a_shape_slides_among_solid_cells() {
     let (through, _) = world.slide_among(&huge, start, Vec3::NEG_Y, None, |_| false, &floor);
     assert!((through.y - 1.0).abs() < 1e-4, "{through}");
 }
+
+/// A character walks up any step no higher than its own, however slowly it goes and however
+/// round it is, and up none that is higher, nor up what is too steep to stand on.
+#[test]
+fn a_character_walks_up_a_step_at_any_pace() {
+    let climbs = |step: f32, speed: f32, steep: Option<f32>| {
+        let mut sim = Sim::new();
+        sim.ground();
+        let place = match steep {
+            Some(angle) => Transform::from_xyz(0.0, 0.0, 3.0).with_rotation(Quat::from_rotation_x(-angle)),
+            None => Transform::from_xyz(0.0, step - 2.0, 3.0),
+        };
+        sim.world.spawn((place, GlobalTransform(place.matrix()), Collider::cuboid(Vec3::new(4.0, 2.0, 2.0))));
+        let walker = sim.world.spawn((Transform::from_xyz(0.0, 0.9, 0.0), GlobalTransform::default(), CharacterController { desired_velocity: Vec3::Z * speed, ..CharacterController::new(1.8, 0.35) }));
+        sim.run(0.8 / speed + 0.6 / speed);
+        sim.at(walker)
+    };
+    for speed in [0.4, 1.5, 5.0] {
+        for step in [0.08, 0.2, 0.28] {
+            let on = climbs(step, speed, None);
+            assert!((on.y - 0.9 - step).abs() < 0.02 && on.z > 1.3, "a step of {step} at {speed}: {on}");
+        }
+        let on = climbs(0.5, speed, None);
+        assert!(on.y < 1.0 && on.z < 0.7, "a step higher than its own, at {speed}: {on}");
+        let on = climbs(0.0, speed, Some(0.35));
+        assert!(on.y < 1.0, "up a wall that leans, at {speed}: {on}");
+    }
+}

@@ -18,8 +18,8 @@ use glam::{Quat, Vec2, Vec3};
 
 use super::{Animator, Skeleton};
 use crate::{
-    ecs::{Component, Entity, Local, Query, Res},
-    physics::PhysicsWorld,
+    ecs::{Component, Entity, Local, Query, Res, Without},
+    physics::{walker::Led, PhysicsWorld},
     time::Time,
     transform::{GlobalTransform, Parent, Transform},
 };
@@ -202,7 +202,7 @@ impl Component for Gait {}
 /// by a script, or one value of it by an agent) is given back where it was, for the legs that
 /// name the same bones, rather than putting its feet back under the body.
 #[derive(Clone)]
-pub(super) struct Stride {
+pub(crate) struct Stride {
     phase: f32,
     speed: f32,
     last: Option<Vec3>,
@@ -358,10 +358,10 @@ fn smooth(t: f32) -> f32 {
 }
 
 #[allow(clippy::type_complexity)]
-pub(super) fn walk(
+pub(crate) fn walk(
     time: Res<Time>,
     physics: Option<Res<PhysicsWorld>>,
-    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator)>,
+    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator), Without<Led>>,
     mut strides: Local<std::collections::HashMap<Entity, Stride>>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.1);
