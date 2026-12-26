@@ -32,6 +32,9 @@ use crate::{
     transform::{Interpolate, Parent, Placing, Transform},
 };
 
+/// What springs are made for where nobody has said, in metres a second a second.
+const GRAVITY: f32 = 9.81;
+
 /// The most axles one is given.
 pub const MOST_AXLES: usize = 8;
 
@@ -93,6 +96,9 @@ pub struct Vehicle {
     pub pull: f32,
     /// The fastest its engine takes it, in metres a second.
     pub top_speed: f32,
+    /// How hard the engine holds it back once the throttle is let go, as a part of the weight on
+    /// the wheels that it drives.
+    pub engine_brake: f32,
     /// How far the front wheels turn, in radians, and how fast they get there, a second. The
     /// faster it goes, the less far they are turned.
     pub lock: f32,
@@ -138,6 +144,7 @@ impl Vehicle {
             power: 130_000.0,
             pull: 9_500.0,
             top_speed: 55.0,
+            engine_brake: 0.02,
             lock: 0.6,
             steering: 3.2,
             bounce: 1.6,
@@ -165,6 +172,7 @@ impl Vehicle {
             power: 115_000.0,
             pull: 12_000.0,
             top_speed: 42.0,
+            engine_brake: 0.02,
             lock: 0.62,
             steering: 2.4,
             bounce: 1.5,
@@ -192,6 +200,7 @@ impl Vehicle {
             power: 215_000.0,
             pull: 46_000.0,
             top_speed: 32.0,
+            engine_brake: 0.02,
             lock: 0.62,
             steering: 1.5,
             bounce: 1.25,
@@ -203,6 +212,40 @@ impl Vehicle {
             plain: true,
             paint: Color::rgb(0.85, 0.42, 0.02),
         }
+    }
+}
+
+impl Vehicle {
+    /// Where a wheel's hub is at rest, from the middle of the weight. Each axle has its left wheel
+    /// and then its right.
+    pub fn hub(&self, wheel: usize) -> Vec3 {
+        Set::of(self, GRAVITY).hub(wheel).1
+    }
+
+    /// How far below its place at rest a wheel hangs with nothing under it, in metres.
+    pub fn hang(&self) -> f32 {
+        Set::of(self, GRAVITY).sag
+    }
+
+    /// The force on a vehicle in a step, and how that turns it: its springs, its tyres, its engine
+    /// and the air.
+    ///
+    /// For a game that would rather find for itself what the wheels stand on, whose ground is no
+    /// collider or whose tyres are each their own. Its entity then has no [`Vehicle`] on it, or
+    /// it would be driven twice. `stands` has a place for every wheel, and `state` is kept from
+    /// one step to the next.
+    pub fn forces(&self, place: &Transform, body: &RigidBody, stands: &[Option<Stand>], controls: &VehicleControls, state: &mut VehicleState, dt: f32) -> (Vec3, Vec3) {
+        let mut set = Set::of(self, GRAVITY);
+        if body.mass > 0.0 && body.mass.is_finite() {
+            set.mass = body.mass;
+        }
+        if !place.translation.is_finite() || !body.linear_velocity.is_finite() || !body.angular_velocity.is_finite() {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let wheels = set.count * 2;
+        let all: [Option<Stand>; MOST_AXLES * 2] = std::array::from_fn(|n| stands.get(n).copied().flatten());
+        state.wheels.resize(wheels, WheelState::default());
+        forces(place, body, &set, &all[..wheels], &controls.within_reason(), state, dt, |_, _| {})
     }
 }
 
@@ -306,7 +349,7 @@ impl VehicleBody {
 /// saved as it was made.
 fn fit(world: &mut World, entity: Entity) {
     let Some(vehicle) = world.get::<Vehicle>(entity) else { return };
-    let now = VehicleBody::of(&Set::of(vehicle, 9.81));
+    let now = VehicleBody::of(&Set::of(vehicle, GRAVITY));
     let was = world.get::<VehicleBody>(entity).copied().unwrap_or(now);
     // A body that doesn't say what it weighs weighs what the vehicle does.
     if let Some(body) = world.get_mut::<RigidBody>(entity).filter(|body| body.mass == 0.0 || body.mass == was.mass && now.mass != was.mass) {
@@ -436,7 +479,7 @@ fn steer_by_hand(actions: Option<Res<Actions>>, mut driven: Query<(&PlayerDriver
 /// Gives a new vehicle what it lacks.
 fn arrive(world: &mut World, entity: Entity) {
     let Some(vehicle) = world.get::<Vehicle>(entity).cloned() else { return };
-    let set = Set::of(&vehicle, 9.81);
+    let set = Set::of(&vehicle, GRAVITY);
     if !world.has::<Transform>(entity) {
         world.insert(entity, Transform::from_xyz(0.0, set.weight_height + 0.2, 0.0));
     }
@@ -531,6 +574,7 @@ struct Set {
     power: f32,
     pull: f32,
     top_speed: f32,
+    engine_brake: f32,
     lock: f32,
     steering: f32,
     /// How stiff the springs are for each kilogram on them, and how far they give under gravity.
@@ -578,6 +622,7 @@ impl Set {
             power: within(vehicle.power, 0.0, 1e9, car.power),
             pull: within(vehicle.pull, 0.0, mass * 100.0, car.pull),
             top_speed: within(vehicle.top_speed, 0.0, 300.0, car.top_speed),
+            engine_brake: within(vehicle.engine_brake, 0.0, 5.0, car.engine_brake),
             lock: within(vehicle.lock, 0.0, 1.4, car.lock),
             steering: within(vehicle.steering, 0.0, 100.0, car.steering),
             stiff,
@@ -598,18 +643,26 @@ impl Set {
     }
 }
 
-/// What the ground is under a wheel.
-#[derive(Clone, Copy)]
-struct Stand {
+/// What a wheel stands on. A vehicle finds this out for itself; a game whose ground is solid only
+/// to its own reckoning says it, for [`Vehicle::forces`].
+#[derive(Clone, Copy, Debug)]
+pub struct Stand {
     /// How far the wheel is pressed up from hanging free, in metres.
-    pressed: f32,
-    normal: Vec3,
-    /// Where it touches, from the middle of the weight.
-    foot: Vec3,
-    footing: Footing,
-    /// What it stands on, how fast that moves there, and whether it can be pushed.
+    pub pressed: f32,
+    pub normal: Vec3,
+    /// Where it touches, from the middle of the weight and along the scene's own axes.
+    pub foot: Vec3,
+    /// What it is like there, for this wheel: one whose tyre is worn or burst holds less.
+    pub footing: Footing,
+    /// How fast what it stands on is moving there.
+    pub moving: Vec3,
+}
+
+/// What a wheel stands on that is in the world: which thing, and whether it can be pushed.
+#[derive(Clone, Copy)]
+struct Met {
+    stand: Stand,
     what: Entity,
-    moving: Vec3,
     gives: bool,
 }
 
@@ -696,7 +749,7 @@ fn gone_from(world: &World, (on, at, turn): (Entity, Vec3, Quat)) -> bool {
 
 /// What the ground is under a wheel, along the leg it hangs on. The wheel is felt with at its
 /// front, its bottom and its back, so that it rolls up a kerb and doesn't fall into a crack.
-fn stand(world: &World, near: &[&ColliderRecord], set: &Set, hub: Vec3, at: Vec3, turn: Quat) -> Option<Stand> {
+fn stand(world: &World, near: &[&ColliderRecord], set: &Set, hub: Vec3, at: Vec3, turn: Quat) -> Option<Met> {
     let up = turn * Vec3::Y;
     let reach = set.radius * 2.0 + set.sag;
     let mut best: Option<(f32, super::RayHit)> = None;
@@ -724,13 +777,10 @@ fn stand(world: &World, near: &[&ColliderRecord], set: &Set, hub: Vec3, at: Vec3
         (Some(body), Some(place)) => body.linear_velocity + body.angular_velocity.cross(hit.point - place.translation),
         _ => Vec3::ZERO,
     };
-    Some(Stand {
-        pressed,
-        normal: hit.normal,
-        foot: turn * (hub - Vec3::Y * (set.radius + set.sag - pressed)),
-        footing: footing(world, &hit).within_reason(),
+    let foot = turn * (hub - Vec3::Y * (set.radius + set.sag - pressed));
+    Some(Met {
+        stand: Stand { pressed, normal: hit.normal, foot, footing: footing(world, &hit), moving },
         what: hit.entity,
-        moving,
         gives: body.is_some_and(|body| body.kind == BodyKind::Dynamic),
     })
 }
@@ -761,19 +811,12 @@ type Pushed = Vec<(Entity, Vec3, Vec3)>;
 fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, state: &mut VehicleState, dt: f32) -> Option<(Vec3, Vec3, Pushed)> {
     let (transform, body) = (world.get::<Transform>(entity)?, world.get::<RigidBody>(entity)?);
     let (at, turn) = (transform.translation, transform.rotation);
-    let (v, w) = (body.linear_velocity, body.angular_velocity);
-    if !at.is_finite() || !v.is_finite() || !w.is_finite() || !turn.is_normalized() {
+    if !at.is_finite() || !body.linear_velocity.is_finite() || !body.angular_velocity.is_finite() || !turn.is_normalized() {
         return None;
     }
-    let up = turn * Vec3::Y;
-    let forward = turn * Vec3::NEG_Z;
-    let mut force = Vec3::ZERO;
-    let mut torque = Vec3::ZERO;
-    let mut pushed = Pushed::new();
     let wheels = set.count * 2;
     state.wheels.resize(wheels, WheelState::default());
 
-    // ---- What each wheel stands on, and how hard it is pressed there.
     let mine = |other: Entity| other == entity || world.get::<Parent>(other).is_some_and(|parent| parent.0 == entity);
     let legs = (0..wheels).flat_map(|n| {
         let hub = set.hub(n).1;
@@ -782,15 +825,39 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
     let bounds = Aabb::from_points(legs).expand(set.radius);
     let touches = world.get::<Collider>(entity).map_or((1, u32::MAX), |own| (own.layers, own.mask));
     let near = world.get_resource::<PhysicsWorld>()?.near(&bounds, touches, mine);
+    let mut mets: [Option<Met>; MOST_AXLES * 2] = [None; MOST_AXLES * 2];
     let mut stands: [Option<Stand>; MOST_AXLES * 2] = [None; MOST_AXLES * 2];
-    let (mut ground, mut carried, mut down) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
-    for (n, spot) in stands[..wheels].iter_mut().enumerate() {
-        *spot = stand(world, &near, set, set.hub(n).1, at, turn);
-        if let Some(spot) = spot {
-            ground += spot.normal;
-            carried += spot.moving;
-            down += 1.0;
+    for n in 0..wheels {
+        mets[n] = stand(world, &near, set, set.hub(n).1, at, turn);
+        stands[n] = mets[n].map(|met| met.stand);
+        state.wheels[n].on = mets[n].and_then(|met| world.get::<Transform>(met.what).map(|place| (met.what, place.translation, place.rotation)));
+    }
+    let mut pushed = Pushed::new();
+    let (force, torque) = forces(transform, body, set, &stands[..wheels], controls, state, dt, |n, f| {
+        if let (Some(met), Some(stand)) = (mets[n].filter(|met| met.gives), &stands[n]) {
+            pushed.push((met.what, -f, at + stand.foot));
         }
+    });
+    Some((force, torque, pushed))
+}
+
+/// The springs, the tyres, the engine and the air. `each` is told what every wheel that touches
+/// is pushed with.
+#[allow(clippy::too_many_arguments)]
+fn forces(transform: &Transform, body: &RigidBody, set: &Set, stands: &[Option<Stand>], controls: &VehicleControls, state: &mut VehicleState, dt: f32, mut each: impl FnMut(usize, Vec3)) -> (Vec3, Vec3) {
+    let (at, turn) = (transform.translation, transform.rotation);
+    let (v, w) = (body.linear_velocity, body.angular_velocity);
+    let up = turn * Vec3::Y;
+    let forward = turn * Vec3::NEG_Z;
+    let mut force = Vec3::ZERO;
+    let mut torque = Vec3::ZERO;
+    let wheels = stands.len();
+
+    let (mut ground, mut carried, mut down) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
+    for spot in stands.iter().flatten() {
+        ground += spot.normal;
+        carried += spot.moving;
+        down += 1.0;
     }
     let carried = if down > 0.0 { carried / down } else { Vec3::ZERO };
     let speed = (v - carried).dot(forward);
@@ -802,12 +869,13 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
     let most = set.steering * set.lock * dt;
     state.steer += (asked - state.steer).clamp(-most, most);
 
+    // ---- How hard each wheel is pressed on what it stands on.
     let mut loads = [0.0f32; MOST_AXLES * 2];
     for n in 0..wheels {
         let mass = set.mass * set.axles[n / 2].1;
         let wheel = &mut state.wheels[n];
         let Some(spot) = &stands[n] else {
-            (wheel.touching, wheel.load, wheel.up, wheel.held, wheel.on) = (false, 0.0, -set.sag, Vec2::ZERO, None);
+            (wheel.touching, wheel.load, wheel.up, wheel.held) = (false, 0.0, -set.sag, Vec2::ZERO);
             continue;
         };
         let k = mass * set.stiff;
@@ -819,7 +887,6 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
         let load = (spot.pressed * k + past * k * 7.0 + bar + damp * closing * if past > 0.0 { 2.0 } else { 1.0 }).clamp(0.0, mass * 9.81 * 7.0);
         loads[n] = load;
         (wheel.touching, wheel.load, wheel.at) = (true, load, at + spot.foot);
-        wheel.on = world.get::<Transform>(spot.what).map(|place| (spot.what, place.translation, place.rotation));
         wheel.up = (spot.pressed - set.sag).clamp(-set.sag, set.travel);
     }
 
@@ -857,8 +924,9 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
         let side = ahead.cross(normal);
         let slip = v + w.cross(spot.foot) - spot.moving;
         let (along, across) = (slip.dot(ahead), slip.dot(side));
-        let grip = spot.footing.grip * set.grip;
-        let sliding = (spot.footing.sliding / spot.footing.grip).min(1.0);
+        let footing = spot.footing.within_reason();
+        let grip = footing.grip * set.grip;
+        let sliding = (footing.sliding / footing.grip).min(1.0);
         // A force that would more than stop it in a step or two is not a hold but a shake.
         let enough = load / 9.81 / dt * 0.35;
         // Standing, what holds it is what is needed to: that is found bit by bit, and kept, or it
@@ -877,16 +945,23 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
         let (mut fore, mut aside);
         let slid;
         if locked {
-            let most = load * grip * if slow { 1.0 } else { sliding };
-            (fore, aside) = (still(along, most, &mut wheel.held.x), still(across, most, &mut wheel.held.y));
-            let all = fore.hypot(aside);
-            if all > most {
-                (fore, aside) = (fore / all * most, aside / all * most);
+            let speed = along.hypot(across);
+            if slow {
+                let most = load * grip;
+                (fore, aside) = (still(along, most, &mut wheel.held.x), still(across, most, &mut wheel.held.y));
+                let all = fore.hypot(aside);
+                if all > most {
+                    (fore, aside) = (fore / all * most, aside / all * most);
+                }
+            } else {
+                // Straight against the way it slides, whichever way it is turned.
+                let f = (load * grip * sliding).min(speed * enough);
+                (fore, aside) = (-along / speed * f, -across / speed * f);
             }
-            slid = (along.hypot(across) / 6.0).min(1.0);
+            slid = (speed / 6.0).min(1.0);
             wheel.spin = 0.0;
         } else {
-            let slant = across.abs() / (along.abs() + 1.2) / spot.footing.slip;
+            let slant = across.abs() / (along.abs() + 1.2) / footing.slip;
             let most = load * grip;
             let mut want = if brake > 0.0 { still(along, most * 0.85 * brake, &mut wheel.held.x) } else if axle.drives { pull / pullers } else { 0.0 };
             let spun = (want.abs() / most.max(1e-3) - 1.0).max(0.0);
@@ -900,24 +975,21 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
             slid = (((slant - 0.9) / 2.2).clamp(0.0, 1.0) * (along.hypot(across) / 4.0).min(1.0)).max(spinning);
             let rolling = along / set.radius + if spun > 0.0 { want.signum() * (spun * 14.0).min(24.0) } else { 0.0 };
             wheel.spin += (rolling - wheel.spin) * (dt * 14.0).min(1.0);
-            if brake == 0.0 {
-                // What holds back anything that rolls, and with the engine let go, that too.
-                let drag = spot.footing.drag + if axle.drives && throttle == 0.0 { 0.02 } else { 0.0 };
-                if throttle == 0.0 {
-                    fore += still(along, load * drag, &mut wheel.held.x);
-                } else {
-                    fore += (-along * enough).clamp(-load * drag, load * drag);
-                }
-            }
+        }
+        // What holds back anything that rolls or is dragged through it, and with the engine let go,
+        // that too.
+        let drag = load * (footing.drag + if axle.drives && throttle == 0.0 && !locked { set.engine_brake } else { 0.0 });
+        if throttle == 0.0 && brake == 0.0 && !locked {
+            fore += still(along, drag, &mut wheel.held.x);
+        } else {
+            fore += (-along * enough).clamp(-drag, drag);
         }
         wheel.slide += (slid - wheel.slide) * (dt * 16.0).min(1.0);
         wheel.turned = (wheel.turned + wheel.spin * dt) % std::f32::consts::TAU;
         let f = normal * load + ahead * fore + side * aside;
         force += f;
         torque += spot.foot.cross(f);
-        if spot.gives {
-            pushed.push((spot.what, -f, at + spot.foot));
-        }
+        each(n, f);
     }
 
     // ---- A hand on the roof, that lets go of what is over already.
@@ -930,5 +1002,5 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
 
     // ---- The air.
     force -= v * v.length() * 0.36 * set.size.x * (set.size.y - set.clearance);
-    Some((force, torque, pushed))
+    (force, torque)
 }

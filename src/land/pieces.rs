@@ -239,6 +239,17 @@ impl<T> Pieces<T> {
         self.ready
     }
 
+    /// Has [`ready`](Self::ready) wait for all of it once more, for one who is about to be put
+    /// somewhere else.
+    pub fn begin_again(&mut self) {
+        self.ready = false;
+    }
+
+    /// How many are being made.
+    pub fn making(&self) -> usize {
+        self.making.len()
+    }
+
     pub fn len(&self) -> usize {
         self.kept.len()
     }
@@ -249,6 +260,10 @@ impl<T> Pieces<T> {
 
     pub fn get(&self, piece: Piece) -> Option<&T> {
         self.kept.get(&piece).map(|kept| &kept.made)
+    }
+
+    pub fn get_mut(&mut self, piece: Piece) -> Option<&mut T> {
+        self.kept.get_mut(&piece).map(|kept| &mut kept.made)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (Piece, &T)> {
@@ -542,6 +557,26 @@ mod tests {
         let draw = pieces.round(&eyes).draw;
         let mut dice = Dice::new(2);
         eyes.iter().for_each(|eye| covered(&cut, &draw, eye.at, &mut dice));
+    }
+
+    #[test]
+    fn one_who_is_put_far_away_can_wait_for_the_ground_there() {
+        let mut pieces = Pieces::new(Cut::default());
+        let mut wait = |at: Vec2| {
+            for round in 0.. {
+                let make = pieces.round(&[Eye { at, up: 1.0 }]).make;
+                assert_eq!(pieces.making(), make.len());
+                for piece in make {
+                    pieces.came(piece, ());
+                }
+                if pieces.ready() {
+                    pieces.begin_again();
+                    return round;
+                }
+            }
+            0
+        };
+        assert!(wait(Vec2::ZERO) > 3 && wait(Vec2::ZERO) == 0 && wait(Vec2::splat(20_000.0)) > 3);
     }
 
     /// Drives the choosing by hand with three pieces a round, from nothing.
