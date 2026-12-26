@@ -1,0 +1,119 @@
+//! Parallax: a glass case on a hillside with nothing in it, and the ship behind its door.
+//!
+//! ```text
+//! cargo run --release -p parallax
+//! ```
+//!
+//! Everything here is made by the code when it starts: hills, stones, skies, cloth, brass, the
+//! traveller and every sound. See `docs/PARALLAX.md`.
+
+// Meshes, bones and sounds are worked out by index, two or three lists at once.
+#![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::too_many_arguments)]
+
+mod camera;
+mod case;
+mod game;
+mod grass;
+mod hall;
+mod hud;
+mod noise;
+mod shapes;
+mod sky;
+mod sound;
+mod stuff;
+mod textures;
+mod tour;
+mod traveller;
+mod worlds;
+
+use std::time::Duration;
+
+use mira::{
+    prelude::*,
+    render::{Gpu, Multisampling, RayTracingSettings, ScreenTracing, Screenshot},
+};
+use mira_ui::UiPlugin;
+
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let word = |i: usize| args.get(i).map(String::as_str);
+    let mut choice = worlds::Choice { world: 0, late: false, seed: 7 };
+    let tour = match word(0) {
+        Some("tour") => {
+            let part = word(2).unwrap_or("case");
+            choice = tour::first(part);
+            Some(tour::Tour::pictures(word(1).unwrap_or("pictures").into(), part))
+        }
+        Some("film") => Some(tour::Tour::film(word(1).unwrap_or("film").into())),
+        Some("bench") => Some(tour::Tour::bench()),
+        Some("at") => {
+            // Any world, by its name or by a number for one on no chart.
+            choice = match word(1).unwrap_or("downs") {
+                name if name.parse::<u32>().is_ok() => worlds::Choice { world: 3, late: word(2) == Some("late"), seed: name.parse()? },
+                name => tour::first(name),
+            };
+            None
+        }
+        Some(other) => anyhow::bail!("don't know {other}: try no words at all, or `at kharis`, `tour <folder> <part>`, `film <folder>`, `bench`"),
+        None => None,
+    };
+    let number = |name: &str, or: u32| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let size = (number("PARALLAX_WIDTH", 1440), number("PARALLAX_HEIGHT", 810));
+    let mut time = Time::default();
+    let plays = tour.is_none();
+    if let Some(step) = tour.as_ref().and_then(|t| t.even()) {
+        time.set_fixed_step(Some(Duration::from_secs_f32(step)));
+    }
+    let mut app = App::new();
+    app.insert_resource(WindowSettings { title: "Parallax".into(), width: size.0, height: size.1, vsync: plays, ..Default::default() })
+        .insert_resource(Environment::clear_sky(Vec3::Y))
+        .insert_resource(ScreenTracing::all())
+        // Its rays know only one of the two spaces.
+        .insert_resource(RayTracingSettings { enabled: false, ..Default::default() })
+        .insert_resource(Multisampling(false))
+        .insert_resource(ShadowSettings { resolution: 2048, max_distance: 220.0, first_split: 7.0, ..Default::default() })
+        .insert_resource(case::passage())
+        .insert_resource(hud::Words { waiting: Some("Making the hills, the ship and the sounds".into()), ..Default::default() })
+        .insert_resource(game::Making::begin(choice, number("PARALLAX_DETAIL", 1024), tour))
+        .add_plugins(DefaultPlugins)
+        .add_plugins(grass::plugin)
+        .add_plugins(UiPlugin::new(hud::Hud::default).sync(hud::read))
+        .insert_resource(time)
+        .insert_resource(PostProcess { exposure: 0.0, ..Default::default() })
+        .add_systems(Stage::Startup, shaders)
+        .add_systems(Stage::Update, window)
+        .add_systems(Stage::Update, game::make)
+        .add_systems(Stage::Update, game::play);
+    app.run()
+}
+
+fn shaders(mut gpu: ResMut<Gpu>) {
+    for (name, text) in hall::SHADERS.into_iter().chain(worlds::SHADERS).chain(traveller::SHADERS) {
+        gpu.shaders.add_text(name, text);
+    }
+}
+
+/// The mouse is taken when the game is ready, or by a click, and let go with Escape, which leaves when pressed again.
+fn window(window: Res<Window>, keys: Res<ButtonInput<KeyCode>>, buttons: Res<ButtonInput<MouseButton>>, mut focus: EventReader<WindowFocused>, mut exit: EventWriter<AppExit>, mut shot: ResMut<Screenshot>, time: Res<Time>, words: Res<hud::Words>, mut ready: Local<bool>) {
+    if !*ready && words.waiting.is_none() {
+        *ready = true;
+        window.set_cursor_grabbed(true);
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        if window.cursor_grabbed() {
+            window.set_cursor_grabbed(false);
+        } else {
+            exit.send(AppExit);
+        }
+    }
+    if buttons.just_pressed(MouseButton::Left) && !window.cursor_grabbed() {
+        window.set_cursor_grabbed(true);
+    }
+    if focus.read().any(|f| !f.0) && window.cursor_grabbed() {
+        window.set_cursor_grabbed(false);
+    }
+    if keys.just_pressed(KeyCode::F2) {
+        shot.request(format!("parallax-{}.png", time.frame_count()));
+    }
+}
