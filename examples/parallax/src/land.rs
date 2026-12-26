@@ -166,8 +166,10 @@ impl Land {
         if away < 40.0 || close < -0.8 {
             return crag::Crag::default();
         }
+        // They are told apart a little further off than their own size asks for, being so steep.
+        let coarse = cell * 0.4;
         let shape = |p: DVec2| {
-            let much = rolling(p, 230.0, 3, 0.5, cell, self.seed + 40);
+            let much = rolling(p, 230.0, 3, 0.5, coarse, self.seed + 40);
             if spot.side != HOME.side || away > 1200.0 {
                 return much + close;
             }
@@ -175,10 +177,10 @@ impl Land {
             let ahead = smoothstep(0.55, 0.95, p.y as f32 / r.max(1.0)) * smoothstep(20.0, 60.0, r) * smoothstep(900.0, 500.0, r);
             much + smoothstep(45.0, 300.0, r) * 0.55 - 0.55 + close - ahead * 0.45
         };
-        if seen(230.0, cell) <= 0.0 {
+        if seen(230.0, coarse) <= 0.0 {
             // From so far off a country of mesas is only a higher one.
             let much = smoothstep(-0.3, 0.45, close);
-            return crag::Crag { high: high * 0.75 * much, rubble: 0.0, bare: much * 0.8 };
+            return crag::Crag { high: high * 0.75 * much, rubble: 0.0, bare: smoothstep(-0.4, 0.15, close) * 0.95 };
         }
         // None comes nearer the ship than this.
         let clear = if away > 1200.0 { 1e9 } else { away - 92.0 - 22.0 * rolling(spot.at, 70.0, 2, 0.5, cell, self.seed + 41) };

@@ -321,7 +321,7 @@ impl Tour {
                 over( 0.9, 0.0),
                 Helm("down-900m", 0.0, -12.0),
             ],
-            name if name.starts_with("at-") => vec![over(std::env::var("PARALLAX_HIGH").map_or(2.0, |h| h.parse().unwrap()), 0.0), Helm("at", 0.0, -13.0)],
+            name if name.starts_with("at-") => std::env::var("PARALLAX_HIGH").unwrap_or("2".into()).split(',').zip(["at-a", "at-b", "at-c", "at-d"]).flat_map(|(high, name)| [over(high.parse().unwrap(), 0.0), Helm(name, 0.0, -18.0)]).collect(),
             // By the desk to the space over a world, out of the door there, and in again.
             "out-in-space" => vec![
                 Aloft(true),
@@ -430,6 +430,13 @@ impl Tour {
             "walk" => vec![Walk(-3.0, 5.0), Beside(v(0.0, 0.0, 4.2)), Go(None, false, false, 0.0, 0.5), Go(Some(90.0), false, false, 0.0, 2.6), Go(None, false, false, 0.0, 1.0), Go(Some(-90.0), false, false, 0.0, 1.6)],
             "run" => vec![Walk(-3.0, 5.0), Beside(v(0.0, 0.0, 4.6)), Go(Some(90.0), true, false, 0.0, 2.2), Go(Some(90.0), true, true, 0.0, 1.2), Go(None, false, false, 0.0, 1.2)],
             "fly" => vec![Walk(-3.0, 5.0), Beside(v(1.6, 0.4, 5.2)), Go(None, false, true, 1.0, 1.6), Go(Some(90.0), true, false, 0.0, 1.8), Go(None, false, false, 0.0, 1.2), Go(None, false, false, -1.0, 2.6)],
+            // The ship flown down from high up, as whoever is at the monitor sees it.
+            name if name.starts_with("land-") => vec![
+                over(34.0, 0.0),
+                ToHelm(true, 0.0, -20.0),
+                Fly(v(0.0, -1.0, 0.8), true, 17.0),
+                Fly(v(0.0, -1.0, 0.2), false, 7.0),
+            ],
             // Through the pools, and out into the lake.
             "kharis-wade" => vec![Stand(2.0, 9.7, 20.0), Beside(v(2.4, 0.9, -2.6)), Go(Some(20.0), false, false, 0.0, 2.6), Go(Some(20.0), true, false, 0.0, 1.2), Go(None, false, false, 0.0, 1.0)],
             "kharis-lake-wade" => vec![Stand(18.0, 71.0, 10.0), Beside(v(-2.8, 1.1, 1.2)), Go(Some(10.0), false, false, 0.0, 3.2), Go(None, false, false, 0.0, 1.0)],
@@ -439,7 +446,7 @@ impl Tour {
             "downs-coast-plunge" => vec![Stand(-898.7, 6362.0, -8.0), Go(None, false, true, 1.0, 1.2), Beside(v(-4.2, 0.2, 1.8)), Go(None, false, false, 0.0, 0.2), Do::Drop, Go(None, false, false, 0.0, 3.4)],
             _ => vec![Walk(0.7, 2.4), Wait(1.6), Walk(0.0, 0.4), Walk(0.0, -5.2), Walk(3.6, -7.6), Walk(9.0, -10.6), Walk(10.35, -12.35), Beside(v(-3.4, 0.9, 1.2)), Walk(11.45, -14.1), Walk(12.2, -16.1)],
         };
-        Self { acting: true, ..Self::new(Kind::Film(folder), steps) }
+        Self { acting: !part.starts_with("land-"), ..Self::new(Kind::Film(folder), steps) }
     }
 
     /// Films a slow move of the camera, or none, past one part of a place.
