@@ -31,7 +31,9 @@ nothing is stretched, and the grain goes with a thing as it moves.
 | Rust | `MadeOf::new("wood").tinted(Color::rgb(1.2, 1.1, 0.9))` |
 | A scene file | `"mira.MadeOf": {"what": "slate"}` |
 
-With no mesh of its own, a thing is given a block of a metre.
+With no mesh of its own, a thing is given a block of a metre; but not one that has a
+`mira.Model`, a prefab or children, whose parts have the meshes: put it on
+those. (A model's parts are made anew when a scene is loaded, so a game does that as they come.)
 
 | Setting | What it does | As it comes |
 |---|---|---|
@@ -43,10 +45,11 @@ With no mesh of its own, a thing is given a block of a metre.
 | `roughness` | Multiplies how rough it is: less for polished, more for worn | 1 |
 | `detail` | Texels along each side of its pictures, a power of two from 16 to 4096 | 1024 |
 
-It takes over the thing's `mira.Material`: its colour, roughness and pictures. What it has no
+It takes over the thing's `mira.Material`: its colour, roughness, pictures and `alpha_cutoff`. What it has no
 setting for (`weathering`, `emissive`, `subsurface`) is the material's still. A thing with a
-[shader of its own](SHADERS.md) keeps it, and has the pictures to draw with. Taken off, it leaves
-a plain material behind.
+[shader of its own](SHADERS.md) keeps it, and has the pictures to draw with. Taken off, or
+undone, it gives back the material that was there; where that is not known, since the thing came from
+a saved scene, it leaves a plain one.
 
 ## A look of your own
 
@@ -75,7 +78,8 @@ app.add_surface("rust", |size, seed| {
 
 - **It must tile.** Use the noises that repeat, with a whole number for the period and the place
   multiplied by the same number, as `p * 8.0, 8` above ([NOISE.md](NOISE.md)).
-- **A name that is taken is replaced**, so a game can have a `limestone` of its own.
+- **A name that is taken is replaced**, so a game can have a `limestone` of its own. What is
+  made of it already is made again.
 - **Colours are linear**, as light adds up, and darker than they look in a picture: white
   limestone is about 0.4.
 - **The engine's own** are in `src/render/surfaces/stone.rs` and `stuff.rs`, to start from.
@@ -104,5 +108,16 @@ A scene is saved with these names, and makes them again when it is loaded.
 - On the card a surface of 1024 texels takes 16 MB as plain pixels and 4 MB where the card takes
   compressed ones; `detail` of 512 is a quarter of that. `AssetServer::unload_unused` lets go of
   those nothing is made of any more.
-- Drawing one reads nine pictures at each pixel where a plain material reads three.
+- Drawing one reads pictures thirteen times at each pixel, where a plain material reads them
+  three times.
+- Settings changed many times in a row, as by dragging a number, have one set of pictures made
+  after another and not all of them; those passed over on the way stay until they are unloaded.
 - A game with none has an empty list to look at each frame.
+
+## What it doesn't do
+
+- On a figure with a skeleton the grain stays where it is while the skin moves through it.
+- A thing with `Lods` is drawn with each level's own material, not with this.
+- In a traced reflection its colour is laid on by the mesh's own texture coordinates, and its
+  bumps don't show.
+- A decal made of something is as clear as it is low, by the mesh's own texture coordinates.

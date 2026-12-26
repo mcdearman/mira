@@ -170,7 +170,7 @@ pub fn nearest2(p: Vec2, seed: u32) -> (Vec2, f32, u32) {
     (site, second - first, whose)
 }
 
-/// Gullies cut down a slope: waves that run along `fall`, which is across the way the ground
+/// Gullies cut down a slope: waves that run along `across`, which lies across the way the ground
 /// falls and as long as it is steep, each cell of them with its own phase. How high, -1 to 1,
 /// and how that changes over the plane. Where the ground is level there are none.
 pub fn gullies(p: Vec2, across: Vec2, seed: u32) -> (f32, Vec2) {
