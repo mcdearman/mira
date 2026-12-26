@@ -86,6 +86,7 @@ struct ViewUniform {
     room_size: [f32; 4],
     previous: [[f32; 4]; 4],
     screen: [f32; 4],
+    heavens: super::sky::Heavens,
 }
 
 /// Textures the lighting reads that some games have and others don't, each a single empty
@@ -189,7 +190,7 @@ impl ViewBinding {
                 3,
                 wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
                     multisampled: false,
                 },
             ),
@@ -464,6 +465,7 @@ impl ViewBinding {
             room_size: probes[3],
             previous: frame.previous_view_proj.to_cols_array_2d(),
             screen: if frame.traces_now { frame.screen } else { [0.0; 4] },
+            heavens: frame.heavens,
         };
         gpu.queue
             .write_buffer(&self.buffer, 0, bytemuck::bytes_of(&view));

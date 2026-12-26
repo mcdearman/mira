@@ -1,7 +1,7 @@
 # Features: things that work as they come
 
-A feature is something you put down once and it works: a car that drives, a block of stone,
-and in time water, land without end, a sky with the time of day in it. This is what there is, how each is put in a
+A feature is something you put down once and it works: a car that drives, a block of stone, a
+sky with the time of day in it. This is what there is, how each is put in a
 game, and how to write one of your own. Which come next, and why, is in
 [the design](superpowers/specs/2026-12-26-features-design.md).
 
@@ -9,6 +9,7 @@ game, and how to write one of your own. Which come next, and why, is in
 |---|---|---|
 | Car, Van, Bus | A vehicle on sprung wheels, for the player or a script to drive | [VEHICLES.md](VEHICLES.md) |
 | Block | A metre of rock, wood, earth, bronze or cloth, worked out and not photographed; the same can be put on any mesh | [SURFACES.md](SURFACES.md) |
+| Sky | Air, a sun that goes round, clouds, stars and a moon by the time of day, and the light that comes of them | [SKY.md](SKY.md) |
 
 ## Putting one down
 
@@ -21,7 +22,8 @@ game, and how to write one of your own. Which come next, and why, is in
 | C | `api->feature_place(system, MIRA_STR("Car"), &ground)` |
 | A scene file | Its component, by name: `"mira.Vehicle": {}` |
 
-A place is where on the ground it stands; the feature knows how far above that its entity is.
+A place is where on the ground it stands; the feature knows how far above that its entity is. A
+sky is everywhere, wherever it is put.
 
 ## What they have in common
 

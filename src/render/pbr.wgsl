@@ -6,6 +6,30 @@
 const PI: f32 = 3.14159265;
 const CASCADES: u32 = 4u;
 
+// A sky that goes with the hour (`mira.Sky`, see `sky/mod.rs`), all noughts where there is none.
+struct Heavens {
+    // Which layers of the sky's texture its two pictures are on, z: how far it is from the one
+    // to the other, and w: 1 where there is such a sky
+    pictures: vec4<f32>,
+    // xy: the finest mip each of them has, z: the layer a neighbour world is on, or less than
+    // nought for none, w: how large the sun looks
+    sizes: vec4<f32>,
+    // How far the wind has carried the clouds since each was painted, in heights of theirs
+    carried: vec4<f32>,
+    // Toward the sun. w: how bright the stars are
+    sun: vec4<f32>,
+    // Its light at the ground. w: how large the moon looks
+    sun_light: vec4<f32>,
+    // Toward the moon. w: how bright its face is
+    moon: vec4<f32>,
+    // How much of a beam straight down the air stops, as optical depths. w: how bright the
+    // neighbour is
+    air: vec4<f32>,
+    // What the sky turns about, and how the stars have turned about it
+    pole: vec4<f32>,
+    turned: vec4<f32>,
+};
+
 struct View {
     view_proj: mat4x4<f32>,
     inverse_view_proj: mat4x4<f32>,
@@ -54,13 +78,14 @@ struct View {
     // Tracing against the last frame's picture (see screen_trace.rs), each from 0 for none:
     // x: occlusion, y: contact shadows, z: reflections, w: light bounced
     screen: vec4<f32>,
+    heavens: Heavens,
 };
 
 // A storage buffer rather than a uniform: the same group may hold a texture binding array.
 @group(0) @binding(0) var<storage, read> view: View;
 @group(0) @binding(1) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
-@group(0) @binding(3) var sky_texture: texture_2d<f32>;
+@group(0) @binding(3) var sky_texture: texture_2d_array<f32>;
 @group(0) @binding(4) var sky_sampler: sampler;
 
 // Lights with a place (see `lights.rs`). The view is cut into cells, and a fragment goes
@@ -124,8 +149,47 @@ fn sky_uv(direction: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(0.5 + atan2(d.x, -d.z) / (2.0 * PI), acos(clamp(d.y, -1.0, 1.0)) / PI);
 }
 
+// The way in a picture where what is seen toward `d` was, before the clouds had gone this far:
+// the same sum as `before` in `sky/canvas.rs`.
+fn clouds_before(d: vec3<f32>, gone: vec2<f32>) -> vec3<f32> {
+    if d.y <= 0.0 || (gone.x == 0.0 && gone.y == 0.0) {
+        return d;
+    }
+    let q = d.xz / (d.y + 0.045) - gone;
+    let far = dot(q, q);
+    let up = (sqrt(max(1.0 + far - far * 0.002025, 0.0)) - far * 0.045) / (1.0 + far);
+    return vec3<f32>(q.x * (up + 0.045), up, q.y * (up + 0.045));
+}
+
+// What the air leaves of a beam from beyond it, from this far up.
+fn through_air(up: f32) -> vec3<f32> {
+    let height = clamp(up, 0.0, 1.0);
+    let mass = 1.0 / (height + 0.50572 * pow(96.07995 - degrees(acos(height)), -1.6364));
+    return exp(-view.heavens.air.rgb * mass);
+}
+
+// A sky that goes with the hour, and in w how much of the sun or a star shows through it.
+fn painted_sky(d: vec3<f32>, lod: f32) -> vec4<f32> {
+    let p = view.heavens;
+    var seen = textureSampleLevel(sky_texture, sky_sampler, sky_uv(clouds_before(d, p.carried.zw)), i32(p.pictures.y), max(lod, p.sizes.y));
+    if p.pictures.z < 1.0 {
+        let was = textureSampleLevel(sky_texture, sky_sampler, sky_uv(clouds_before(d, p.carried.xy)), i32(p.pictures.x), max(lod, p.sizes.x));
+        // By so much of itself at a time, as light goes at dusk.
+        let light = exp2(mix(log2(max(was.rgb, vec3<f32>(1e-7))), log2(max(seen.rgb, vec3<f32>(1e-7))), p.pictures.z));
+        seen = vec4<f32>(light, mix(was.a, seen.a, p.pictures.z));
+    }
+    if p.sizes.z >= 0.0 && d.y > -0.02 {
+        let world = textureSampleLevel(sky_texture, sky_sampler, sky_uv(d), i32(p.sizes.z), lod);
+        seen = vec4<f32>(seen.rgb + world.rgb * p.air.w * through_air(d.y) * seen.a, seen.a * world.a);
+    }
+    return seen;
+}
+
 fn sample_sky(direction: vec3<f32>, lod: f32) -> vec3<f32> {
-    return textureSampleLevel(sky_texture, sky_sampler, sky_uv(direction), lod).rgb * view.sun_color.w;
+    if view.heavens.pictures.w > 0.0 {
+        return painted_sky(direction, lod).rgb;
+    }
+    return textureSampleLevel(sky_texture, sky_sampler, sky_uv(direction), 0, lod).rgb * view.sun_color.w;
 }
 
 fn sky_irradiance(n: vec3<f32>) -> vec3<f32> {
