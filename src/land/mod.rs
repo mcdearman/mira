@@ -35,7 +35,7 @@ use crate::{
     ecs::{Component, Entity, World},
     feature::Feature,
     ground::Grounds,
-    physics::{Collider, Field, Grown, RigidBody, Shape},
+    physics::{field::within_reach, Collider, Field, Grown, RigidBody, Shape},
     reflect::{NotSaved, Reflect},
     render::{Camera, Gpu, Material, Mesh, Mesh3d, NotShadowCaster, Surface, Vertex},
     tasks::{Mailbox, TaskPool},
@@ -204,6 +204,11 @@ impl Layer {
         let pieces = Pieces::new(Cut::out_to(from.far, from.squares, from.detail));
         Self { from, country, field, pieces, made: Mailbox::default() }
     }
+
+    /// Whether it is what these settings come to, with that shape by their style's name.
+    fn is_of(&self, land: &Land, shape: &Arc<dyn LandShape>) -> bool {
+        self.from == *land && Arc::ptr_eq(&self.country.shape, shape)
+    }
 }
 
 /// Everything a [`Land`] has worked out. Not saved: it is worked out again.
@@ -224,8 +229,10 @@ struct Works {
     gone: Vec<Handle<Mesh>>,
     /// Where each of those who look was last, and how fast it goes.
     eyes: Vec<(Entity, Vec3, Vec3)>,
-    /// The pieces to be drawn.
+    /// The pieces to be drawn, and those of the next once it is what there is: cut to another size
+    /// they are not the same.
     draw: Vec<Piece>,
+    next_draw: Vec<Piece>,
     /// How many pieces were made, and how long they took: together, and the longest.
     took: (u32, f32, f32),
 }
@@ -267,16 +274,18 @@ fn place_of(world: &World, entity: Entity) -> Vec3 {
     if at.is_finite() { at } else { Vec3::ZERO }
 }
 
-/// The shape some settings ask for, or hills, said once, where there is none of that name.
+/// The shape some settings ask for as things stand now, or hills where there is none of that name.
 fn shape_of(world: &mut World, land: &Land) -> Arc<dyn LandShape> {
     world.init_resource::<LandShapes>();
     let shapes = world.resource::<LandShapes>();
-    shapes.get(&land.style).unwrap_or_else(|| {
-        if !land.style.is_empty() {
-            log::warn!("there is no land called `{}`, so it is hills; there are {}", land.style, shapes.names().collect::<Vec<_>>().join(", "));
-        }
-        shapes.get("hills").expect("the engine has hills")
-    })
+    shapes.get(&land.style).unwrap_or_else(|| shapes.get("hills").expect("the engine has hills"))
+}
+
+/// Says so where there is no land of the name that is asked for.
+fn told(world: &World, land: &Land) {
+    if let Some(shapes) = world.get_resource::<LandShapes>().filter(|shapes| !land.style.is_empty() && shapes.get(&land.style).is_none()) {
+        log::warn!("there is no land called `{}`, so it is hills; there are {}", land.style, shapes.names().collect::<Vec<_>>().join(", "));
+    }
 }
 
 /// Makes what is stood on what a layer says, from this moment.
@@ -300,11 +309,12 @@ fn arrive(world: &mut World, entity: Entity) {
         world.insert(entity, Transform::IDENTITY);
     }
     let Some(land) = world.get::<Land>(entity).map(Land::sound) else { return };
+    told(world, &land);
     let shape = shape_of(world, &land);
     let (layer, at) = (Layer::new(land, shape), place_of(world, entity));
     stand(world, entity, &layer, at);
     world.insert(entity, LandState::default());
-    world.insert(entity, Works { layer, next: None, look: None, next_look: None, at, holder: None, sea: None, gone: Vec::new(), eyes: Vec::new(), draw: Vec::new(), took: (0, 0.0, 0.0) });
+    world.insert(entity, Works { layer, next: None, look: None, next_look: None, at, holder: None, sea: None, gone: Vec::new(), eyes: Vec::new(), draw: Vec::new(), next_draw: Vec::new(), took: (0, 0.0, 0.0) });
 }
 
 /// Before land is land no longer.
@@ -393,16 +403,19 @@ impl Works {
     /// Begins again with new settings, beside what is there. While they go on changing, as a
     /// slider is pulled, each set is finished before the next is begun, so that something is seen.
     fn heed(&mut self, world: &mut World, entity: Entity, land: Land) {
-        let latest = self.next.as_ref().map_or(&self.layer, |next| next);
-        if latest.from == land || self.next.is_some() && self.layer.from != land && self.showing() {
+        // A game may add a shape, or put another in its place, after land was made of it.
+        let shape = shape_of(world, &land);
+        let latest = self.next.as_ref().unwrap_or(&self.layer);
+        let back = self.layer.is_of(&land, &shape);
+        if latest.is_of(&land, &shape) || self.next.is_some() && !back && self.showing() {
             return;
         }
-        if self.next.is_some() && self.layer.from == land {
+        if self.next.is_some() && back {
             // Put back as it was.
             self.drop_next(world);
             return;
         }
-        let shape = shape_of(world, &land);
+        told(world, &land);
         let next = Layer::new(land, shape);
         if self.showing() {
             self.next = Some(next);
@@ -437,12 +450,15 @@ impl Works {
         }
     }
 
-    /// Once all of the next is made it is what there is: to stand on, and to see.
+    /// Once all of the next is made it is what there is: to stand on, and to see. With nobody to
+    /// see it there is nothing to wait for.
     fn change_over(&mut self, world: &mut World, entity: Entity) {
         let dressed = self.next_look.as_ref().is_none_or(|look| look.material.is_some());
-        let Some(next) = self.next.take_if(|next| next.pieces.ready() && dressed) else { return };
+        let unseen = !self.showing();
+        let Some(next) = self.next.take_if(|next| next.pieces.ready() && dressed || unseen) else { return };
         stand(world, entity, &next, self.at);
         self.let_go(world, next);
+        self.draw = std::mem::take(&mut self.next_draw);
         if let Some(look) = self.next_look.take() {
             if let Some(old) = self.look.replace(look) {
                 old.let_go(world);
@@ -469,7 +485,7 @@ impl Works {
             });
             let speed = went.unwrap_or(Vec3::ZERO);
             now.push((*who, *at, speed));
-            let place = Vec2::new(from.x, from.z);
+            let place = within_reach(Vec2::new(from.x, from.z));
             let up = from.y - self.layer.country.height(place);
             eyes.push(Eye { at: place, up });
             if speed.length() > 8.0 {
@@ -483,24 +499,29 @@ impl Works {
 
     /// Keeps what it is made of as it should be.
     fn dress(&mut self, world: &mut World) {
-        let old = self.look.as_ref().is_none_or(|look| !look.is_of(&self.layer.country));
-        if old && self.next.is_none() {
-            if let Some(look) = Look::new(world, &self.layer.country) {
-                if let Some(old) = self.look.replace(look) {
-                    old.let_go(world);
-                }
+        let country = self.next.as_ref().unwrap_or(&self.layer).country.clone();
+        if self.look.as_ref().is_some_and(|look| look.is_of(world, &country)) {
+            if let Some(look) = self.next_look.take() {
+                look.let_go(world);
             }
-        }
-        if let Some(next) = &self.next {
-            let same = self.look.as_ref().is_some_and(|look| look.is_of(&next.country));
-            if !same && self.next_look.is_none() {
-                self.next_look = Look::new(world, &next.country);
+        } else if !self.next_look.as_ref().is_some_and(|look| look.is_of(world, &country)) {
+            let look = Look::new(world, &country);
+            if let Some(old) = std::mem::replace(&mut self.next_look, look) {
+                old.let_go(world);
             }
         }
         if let Some(look) = &mut self.next_look {
             look.take_in(world);
         }
-        if self.look.as_mut().is_some_and(|look| look.take_in(world)) {
+        // Other land's is worn once that land is there; this land's own, once it can be seen.
+        let worn = self.look.is_none() || self.next.is_none() && self.next_look.as_ref().is_some_and(|look| look.material.is_some());
+        let changed = worn && self.next_look.is_some();
+        if changed {
+            if let Some(old) = std::mem::replace(&mut self.look, self.next_look.take()) {
+                old.let_go(world);
+            }
+        }
+        if self.look.as_mut().is_some_and(|look| look.take_in(world)) || changed {
             let material = self.material();
             for (_, shown) in self.layer.pieces.iter() {
                 if let Some(entity) = shown.entity.filter(|_| shown.fades.is_none()) {
@@ -511,7 +532,7 @@ impl Works {
     }
 
     fn material(&self) -> Material {
-        self.look.as_ref().and_then(|look| look.material).unwrap_or(Material { color: crate::render::Color::rgb(0.09, 0.12, 0.04), ..Default::default() })
+        self.look.as_ref().and_then(|look| look.material).unwrap_or_else(look::plain)
     }
 
     /// Hands out the making of pieces and takes in those that are done, for both layers.
@@ -547,7 +568,9 @@ impl Works {
                     (piece, mesh, since.elapsed().as_secs_f32() * 1000.0)
                 });
             }
-            if current && dressed {
+            if !current {
+                self.next_draw = round.draw;
+            } else if dressed {
                 self.draw = round.draw;
             }
         }

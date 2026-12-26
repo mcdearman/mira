@@ -146,7 +146,7 @@ impl Recipe {
     }
 
     /// Whether it is that very one, and not another of its name.
-    fn is(&self, other: &Recipe) -> bool {
+    pub(crate) fn is(&self, other: &Recipe) -> bool {
         Arc::ptr_eq(&self.glance, &other.glance)
     }
 }

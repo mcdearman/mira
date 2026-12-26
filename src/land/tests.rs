@@ -566,6 +566,181 @@ fn settings_past_reason_are_brought_within_it() {
     }
 }
 
+/// A slope that goes down along X and then as far up again, over and over.
+fn ramps(place: Vec2, _: u32) -> f32 {
+    ((place.x / 40.0 + 0.5).rem_euclid(2.0) - 1.0).abs() * 18.0
+}
+
+#[test]
+fn one_who_walks_or_runs_is_on_the_ground_up_down_and_across() {
+    use crate::physics::walker::{Walker, WalkerControls, WalkerState};
+    for (style, way) in [("ramps", Vec3::X), ("ramps", Vec3::NEG_X), ("ramps", Vec3::Z), ("hills", Vec3::X), ("hills", Vec3::Z), ("dunes", Vec3::new(0.86, 0.0, 0.51))] {
+        for speed in [1.4, 5.0] {
+            let mut app = app();
+            app.add_land("ramps", ramps);
+            app.world.spawn(Land { clearing: 0.0, ..Land::new(style) });
+            let on = |app: &App, x: f32, z: f32, lift: f32| Vec3::new(x, high(app, x, z) + lift, z);
+            let at = [on(&app, 3.0, 3.0, 0.95), on(&app, 3.0, 9.0, 0.95)];
+            let plain = app.world.spawn((Transform::from_translation(at[0]), CharacterController::new(1.8, 0.35)));
+            let person = app.world.spawn((Transform::from_translation(at[1]), Walker::default()));
+            for _ in 0..30 {
+                app.update();
+            }
+            let (mut off, mut furthest) = ([0; 3], 0.0f32);
+            let steps = 1200;
+            for _ in 0..steps {
+                app.world.get_mut::<CharacterController>(plain).unwrap().desired_velocity = way * speed;
+                *app.world.get_mut::<WalkerControls>(person).unwrap() = WalkerControls { direction: way, speed, ..Default::default() };
+                app.update();
+                off[0] += u32::from(!app.world.get::<CharacterController>(plain).unwrap().grounded);
+                off[1] += u32::from(!app.world.get::<CharacterController>(person).unwrap().grounded);
+                let state = app.world.get::<WalkerState>(person).unwrap();
+                off[2] += u32::from(!state.afoot);
+                for foot in [&state.left, &state.right] {
+                    if foot.down && foot.falls > 0 {
+                        furthest = furthest.max((foot.at.y - high(&app, foot.at.x, foot.at.z)).abs());
+                    }
+                }
+            }
+            let went = [plain, person].map(|who| app.world.get::<Transform>(who).unwrap().translation.distance(at[usize::from(who == person)]));
+            println!("{style} {way} at {speed}: off the ground {off:?} of {steps} steps, a foot {furthest} m from it, went {went:?}");
+            assert!(off.iter().all(|off| *off <= steps / 200), "{style} {way} at {speed}: off the ground {off:?} of {steps} steps");
+            assert!(furthest < 0.06, "{style} {way} at {speed}: a foot is set down {furthest} m from the ground");
+            assert!(went.iter().all(|went| *went > speed * 20.0 * 0.4), "{went:?}");
+        }
+    }
+}
+
+#[test]
+fn one_who_stands_on_a_hill_stays_where_they_are() {
+    use crate::physics::walker::Walker;
+    let mut app = app();
+    app.add_land("ramps", ramps);
+    app.world.spawn(Land { clearing: 0.0, ..Land::new("ramps") });
+    let at = |x: f32, z: f32| Vec3::new(x, ramps(Vec2::new(x, z), 0) + 1.0, z);
+    // On a slope, and at the bottom of two.
+    let mut stand = |x: f32| [app.world.spawn((Transform::from_translation(at(x, 0.0)), CharacterController::new(1.8, 0.35))), app.world.spawn((Transform::from_translation(at(x, 5.0)), Walker::default()))];
+    let all = [stand(5.0), stand(20.0)].concat();
+    for _ in 0..60 {
+        app.update();
+    }
+    let place = |app: &App| all.iter().map(|who| app.world.get::<Transform>(*who).unwrap().translation).collect::<Vec<_>>();
+    let was = place(&app);
+    for _ in 0..1200 {
+        app.update();
+        let on: Vec<bool> = all.iter().map(|who| app.world.get::<CharacterController>(*who).unwrap().grounded).collect();
+        assert!(on == [true; 4], "{on:?} at {:?}", place(&app));
+    }
+    let crept: Vec<f32> = was.iter().zip(place(&app)).map(|(was, now)| was.distance(now)).collect();
+    assert!(crept.iter().all(|crept| *crept < 0.05), "in twenty seconds they crept {crept:?} m");
+}
+
+#[test]
+fn a_shape_added_or_changed_after_land_was_made_of_it_is_taken_up() {
+    let mut app = app();
+    // As in a scene that is loaded before the game has added what it is made of.
+    let land = app.world.spawn(Land { clearing: 0.0, ..Land::new("shelf") });
+    app.update();
+    app.add_land("shelf", |_: Vec2, _: u32| 7.0);
+    app.update();
+    assert_eq!(high(&app, 50.0, 20.0), 7.0);
+    app.add_land("shelf", |_: Vec2, _: u32| 9.0);
+    app.update();
+    assert_eq!(high(&app, 50.0, 20.0), 9.0);
+    // Others added are nothing to it.
+    let was = app.world.get::<Works>(land).unwrap().layer.field.clone();
+    app.add_land("other", |_: Vec2, _: u32| 1.0);
+    app.update();
+    assert!(Arc::ptr_eq(&was, &app.world.get::<Works>(land).unwrap().layer.field));
+}
+
+#[test]
+fn nothing_is_missing_while_its_pieces_become_of_another_size() {
+    for change in [Land { squares: 1.0, ..small("hills") }, Land { squares: 3.0, ..small("hills") }, Land { far: 300.0, ..small("hills") }, Land { far: 1500.0, detail: 1.6, ..small("hills") }] {
+        let mut app = app();
+        let land = app.world.spawn(small("hills"));
+        let eye = Vec3::new(500.0, 40.0, 300.0);
+        camera(&mut app, eye);
+        until_ready(&mut app, land);
+        *app.world.get_mut::<Land>(land).unwrap() = change.clone();
+        let mut dice = Dice::new(3);
+        let mut after = 0;
+        for _ in 0..4000 {
+            app.update();
+            std::thread::sleep(Duration::from_millis(3));
+            let pieces = drawn(&app);
+            for _ in 0..25 {
+                let place = Vec2::new(eye.x, eye.z) + Vec2::from_angle(dice.between(0.0, std::f32::consts::TAU)) * dice.unit().sqrt() * 280.0;
+                // While one fades into another both are there, and the points of each are shared out.
+                assert!(over(&pieces, place) == 1, "{} over {place}, {after} frames after it changed to {change:?}", over(&pieces, place));
+            }
+            // Nor do they begin as nothing, with none that goes beneath them.
+            let all = app.world.storage::<Surface>().unwrap().entities().to_vec();
+            let faint = all.iter().filter(|entity| (0.0001..0.5).contains(&app.world.get::<Material>(**entity).unwrap().translucency)).count();
+            let going = all.iter().filter(|entity| app.world.get::<Material>(**entity).unwrap().translucency >= 2.0).count();
+            assert!(faint == 0 || going > 0, "{faint} pieces come from nothing, {after} frames after");
+            after += usize::from(app.world.get::<Works>(land).unwrap().next.is_none());
+            if after > 30 {
+                break;
+            }
+        }
+        assert!(after > 30, "it was never changed to {change:?}");
+    }
+}
+
+#[test]
+fn settings_changed_with_nobody_looking_are_heeded_too() {
+    let mut app = app();
+    let land = app.world.spawn(Land { far: 200.0, ..Default::default() });
+    let camera = camera(&mut app, Vec3::new(0.0, 4.0, 0.0));
+    until_ready(&mut app, land);
+    let was = high(&app, 300.0, 40.0);
+    app.world.despawn(camera);
+    app.world.get_mut::<Land>(land).unwrap().seed = 5;
+    for _ in 0..200 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_ne!(high(&app, 300.0, 40.0), was);
+}
+
+#[test]
+fn what_is_flung_out_of_all_reason_harms_nothing() {
+    let mut app = app();
+    let land = app.world.spawn(Land { far: 200.0, ..Default::default() });
+    for at in [Vec3::new(1e6, 5.0, -2e6), Vec3::new(3e9, 5.0, 0.0), Vec3::new(-8e9, 5.0, 8e9), Vec3::new(1e12, 0.0, 0.0), Vec3::new(1e30, 1e30, -1e30)] {
+        app.world.spawn((Transform::from_translation(at), RigidBody::dynamic(), Collider::sphere(0.5)));
+        app.world.spawn((Transform::from_translation(at), RigidBody::dynamic(), Collider::cuboid(Vec3::ONE)));
+        app.world.spawn((Transform::from_translation(at), CharacterController::new(1.8, 0.35)));
+        app.world.spawn((Transform::from_translation(at + Vec3::Y * 3.0), LandViewer));
+        assert!(high(&app, at.x, at.z).is_finite());
+        for _ in 0..3 {
+            app.update();
+        }
+    }
+    assert!(app.world.has::<Works>(land));
+}
+
+#[test]
+fn a_ray_without_an_end_ends() {
+    let mut app = app();
+    app.world.spawn(Land { clearing: 1000.0, ..Land::new("plains") });
+    app.add_land("open", |_: Vec2, _: u32| 0.0);
+    app.world.spawn((Transform::from_xyz(0.0, -50.0, 0.0), Land::new("open")));
+    app.update();
+    app.update();
+    let physics = app.world.resource::<PhysicsWorld>();
+    for far in [1e7, f32::MAX, f32::INFINITY] {
+        for way in [Vec3::X, Vec3::new(1.0, 0.0001, 0.3), Vec3::new(1.0, 1e-9, 1e-9), Vec3::Y] {
+            let since = Instant::now();
+            // Whether it meets anything is as it may be; that it is told is not.
+            let hit = physics.raycast(Vec3::new(0.0, 12.0, 0.0), way, far, None);
+            println!("{way} to {far}: {:?} in {:.0?}", hit.map(|hit| hit.distance), since.elapsed());
+            assert!(since.elapsed() < Duration::from_secs(4), "{way} to {far} took {:?}", since.elapsed());
+        }
+    }
+}
+
 /// How far, on a picture 1080 points high that takes in 60 degrees, the ground jumps where a
 /// piece is swapped for finer ones: `cargo test --release --lib land_jumps -- --ignored --nocapture`.
 #[test]

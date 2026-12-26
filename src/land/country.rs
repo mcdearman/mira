@@ -12,7 +12,7 @@ use super::{
 use crate::{
     ground::{Ground, GroundKind},
     noise::smoothstep,
-    physics::Field,
+    physics::{field::within_reach, Field},
     render::Mesh,
 };
 
@@ -112,7 +112,7 @@ pub(super) struct Stood {
 
 impl Stood {
     fn own(&self, place: Vec2) -> Vec2 {
-        place - Vec2::new(self.at.x, self.at.z)
+        within_reach(place - Vec2::new(self.at.x, self.at.z))
     }
 }
 

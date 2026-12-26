@@ -5,11 +5,9 @@
 //! ground's colour and height, whose bumps the shader finds from its heights. `land.wgsl` takes
 //! them apart again.
 
-use std::sync::Arc;
-
 use glam::{Vec2, Vec3};
 
-use super::{country::Country, turf};
+use super::{country::Country, shapes::Usual, turf};
 use crate::{
     asset_server::AssetServer,
     assets::{Assets, Handle},
@@ -39,6 +37,8 @@ struct Painted {
 /// The pictures of one land, and how far they have got.
 pub(super) struct Look {
     made_of: [String; 3],
+    /// What the game had by those names when it was asked.
+    had: [Option<Recipe>; 3],
     pictures: [Handle<Image>; 4],
     done: Mailbox<Result<Painted, String>>,
     /// What it is drawn with, once the first and smallest pictures are there.
@@ -80,19 +80,23 @@ impl Look {
             return None;
         }
         let server = world.get_resource::<AssetServer>()?;
-        let find = |name: &str, or: &str| {
+        let find = |name: &str, or: &str, last: &str| {
             // A game's own of the name comes before those that are only land's.
             let known = |name: &str| server.recipe(name).cloned().or_else(|| turf::recipe(name));
             known(name).or_else(|| {
+                // A shape of the game's own may name one there is none of, too.
+                let (or, found) = [or, last].into_iter().find_map(|name| Some((name, known(name)?)))?;
                 log::warn!("land can't be made of `{name}`, so it is made of {or}; there are {}", server.surfaces().chain(turf::NAMES).collect::<Vec<_>>().join(", "));
-                known(or)
+                Some(found)
             })
         };
+        let any = Usual::default();
         let recipes = [
-            find(&country.made_of[0], country.usual.level)?,
-            find(&country.made_of[1], country.usual.steep)?,
-            find(&country.made_of[2], country.usual.third)?,
+            find(&country.made_of[0], country.usual.level, any.level)?,
+            find(&country.made_of[1], country.usual.steep, any.steep)?,
+            find(&country.made_of[2], country.usual.third, any.third)?,
         ];
+        let had = Self::had(server, country);
         let compress = server.compress;
         let images = world.resource_mut::<Assets<Image>>();
         let pictures = [(); 4].map(|()| images.reserve());
@@ -110,18 +114,35 @@ impl Look {
             }
             painted
         });
-        Some(Self { made_of: country.made_of.clone(), pictures, done, material: None, size: 0 })
+        Some(Self { made_of: country.made_of.clone(), had, pictures, done, material: None, size: 0 })
     }
 
-    /// Whether it is what a country is made of.
-    pub fn is_of(&self, country: &Arc<Country>) -> bool {
-        self.made_of == country.made_of
+    fn had(server: &AssetServer, country: &Country) -> [Option<Recipe>; 3] {
+        country.made_of.each_ref().map(|name| server.recipe(name).cloned())
+    }
+
+    /// Whether it is what a country is made of, by the recipes the game has now: it may add one,
+    /// or put another in its place, after land was made of it.
+    pub fn is_of(&self, world: &World, country: &Country) -> bool {
+        let same = |now: [Option<Recipe>; 3]| now.iter().zip(&self.had).all(|two| match two {
+            (Some(now), Some(had)) => now.is(had),
+            (now, had) => now.is_none() && had.is_none(),
+        });
+        self.made_of == country.made_of && world.get_resource::<AssetServer>().is_none_or(|server| same(Self::had(server, country)))
     }
 
     /// Takes in pictures that are done. Says whether the material is another than it was.
     pub fn take_in(&mut self, world: &mut World) -> bool {
-        // One that failed has been said in the log, and what is there already stays.
-        let Ok(Ok(painted)) = self.done.try_recv() else { return false };
+        let painted = match self.done.try_recv() {
+            Ok(Ok(painted)) => painted,
+            // It has been said in the log, and what is there already stays. Where nothing is, land
+            // of one colour is better than none that can be seen.
+            Ok(Err(_)) if self.material.is_none() => {
+                self.material = Some(plain());
+                return true;
+            }
+            _ => return false,
+        };
         if painted.size <= self.size {
             return false;
         }
@@ -156,6 +177,11 @@ impl Look {
             }
         }
     }
+}
+
+/// Land that there are no pictures for.
+pub(super) fn plain() -> Material {
+    Material { color: Color::rgb(0.09, 0.12, 0.04), ..Default::default() }
 }
 
 /// The sea, where a shape has one: what it is drawn with.
