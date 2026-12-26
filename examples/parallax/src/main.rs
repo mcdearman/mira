@@ -83,7 +83,7 @@ fn main() -> anyhow::Result<()> {
         // Its rays know only one of the two spaces.
         .insert_resource(RayTracingSettings { enabled: false, ..Default::default() })
         .insert_resource(Multisampling(false))
-        .insert_resource(ShadowSettings { resolution: 2048, max_distance: 220.0, first_split: 7.0, ..Default::default() })
+        .insert_resource(ShadowSettings { resolution: 2048, max_distance: 220.0, first_split: 7.0, far_frames: 4, ..Default::default() })
         .insert_resource(case::passage())
         .insert_resource(hud::Words { waiting: Some("Making the hills, the ship and the sounds".into()), ..Default::default() })
         .insert_resource(game::Making::begin(choice, number("PARALLAX_DETAIL", 1024), tour))

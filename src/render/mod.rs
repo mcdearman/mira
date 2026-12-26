@@ -554,6 +554,8 @@ pub struct RenderFrame {
     pub sun_radius: f32,
     pub fog: Fog,
     pub cascades: CascadeData,
+    /// Whether the cascades' maps hold what the last frame drew into them.
+    pub(crate) maps_hold: bool,
     /// The lamps, fires and torches there are, wherever they are.
     pub(crate) lights: Vec<lights::LocalLight>,
     /// What the shadow map of each light that casts shadows is drawn with.
@@ -839,6 +841,7 @@ fn extract(
         frame.view_proj = Mat4::from_translation(Vec3::new(shift.x, -shift.y, 0.0)) * projection * view;
         frame.camera_position = transform.translation();
         frame.camera_forward = transform.forward();
+        let before = frame.cascades;
         frame.cascades = CascadeData::compute(
             &shadow_settings,
             transform.0,
@@ -847,6 +850,11 @@ fn extract(
             camera.near,
             frame.sun_direction,
         );
+        // Only maps that were drawn hold anything, and another view draws them for itself.
+        if std::mem::take(&mut frame.maps_hold) && frame.shadows && frame.through.is_none() {
+            let index = frame.frame_index;
+            frame.cascades.keep(&before, &shadow_settings, index);
+        }
     }
 
     frame.lights.clear();
@@ -1329,7 +1337,7 @@ fn draw_shadows(world: &mut World, cx: &mut PassContext) {
     // The sun's cascades where it casts shadows, and then a map for each light with a place
     // that does. A light's map is spoken of as a cascade after the sun's.
     let cascades = if frame.shadows { shadows.layer_views.len() } else { 0 };
-    let maps = shadows.layer_views.iter().take(cascades).enumerate();
+    let maps = shadows.layer_views.iter().take(cascades).enumerate().filter(|(cascade, _)| frame.cascades.drawn[*cascade]);
     let lights = shadows.light_views.iter().take(frame.light_shadows.len()).enumerate().map(|(light, layer)| (shadow::CASCADES + light, layer));
     for (cascade, layer) in maps.chain(lights) {
         let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1354,6 +1362,9 @@ fn draw_shadows(world: &mut World, cx: &mut PassContext) {
             draw(world, &mut pass);
         }
     }
+    // A frame that is never drawn leaves this unset, and the next draws every map.
+    let frame = world.resource_mut::<RenderFrame>();
+    frame.maps_hold = frame.shadows && frame.through.is_none();
 }
 
 /// The scene itself: everything opaque, the sky, then what is blended over them.

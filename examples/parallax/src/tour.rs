@@ -41,7 +41,6 @@ pub enum Do {
     Measure(&'static str, f32),
     /// Draws the scene at a part of the window's size, as the game does where it is slow.
     Scale(f32),
-    Try(&'static str),
 }
 
 pub struct Tour {
@@ -207,25 +206,6 @@ impl Tour {
                 Scale(0.5),
                 Measure("Kharis, outside", 4.0),
                 Scale(1.0),
-                Walk(0.0, 0.4),
-                Walk(0.0, -5.2),
-                Walk(0.0, -12.9),
-                Travel(DOWNS),
-                Walk(0.0, -5.0),
-                Walk(0.0, 0.5),
-                Walk(0.6, 5.0),
-                Look(10.0, 0.0),
-                Measure("Downs again", 3.0),
-                Try("reflections"),
-                Measure("Downs without reflections", 3.0),
-                Try("screen tracing"),
-                Measure("Downs without screen tracing", 3.0),
-                Try("grass"),
-                Measure("Downs without grass", 3.0),
-                Try("shadows"),
-                Measure("Downs without shadows", 3.0),
-                Try("figure"),
-                Measure("Downs without figure", 3.0),
             ],
         )
     }
@@ -337,29 +317,6 @@ impl Tour {
                     world.resource_mut::<PostProcess>().render_scale = scale;
                     self.done();
                 }
-                Do::Try(what) => {
-                    match what {
-                        "reflections" => world.resource_mut::<mira::render::ScreenTracing>().reflections = 0.0,
-                        "screen tracing" => *world.resource_mut::<mira::render::ScreenTracing>() = Default::default(),
-                        "shadows" => world.resource_mut::<mira::render::ShadowSettings>().enabled = false,
-                        "grass" => crate::grass::grow(world, None),
-                        "mask" => {
-                            let gone: Vec<mira::ecs::Entity> = world.query::<(mira::ecs::Entity, &mira::render::Lods, &Transform)>().iter().filter(|(_, _, t)| t.translation.length() < 2.5 && t.translation.y > 0.8).map(|(e, _, _)| e).collect();
-                            println!("BENCH {} of the mask go", gone.len());
-                            gone.into_iter().for_each(|e| { world.despawn(e); });
-                        }
-                        "figure" => {
-                            let gone: Vec<mira::ecs::Entity> = world.query::<(mira::ecs::Entity, &crate::traveller::Bodily)>().iter().map(|(e, _)| e).collect();
-                            gone.into_iter().for_each(|e| { world.despawn(e); });
-                        }
-                        _ => {
-                            let gone: Vec<mira::ecs::Entity> = world.query::<(mira::ecs::Entity, &mira::render::PointLight)>().iter().map(|(e, _)| e).collect();
-                            println!("BENCH {} lights go", gone.len());
-                            gone.into_iter().for_each(|e| { world.despawn(e); });
-                        }
-                    }
-                    self.done();
-                }
             }
             if !matches!(step, Do::Photo(..) | Do::Rock(..) | Do::Snap(_)) {
                 game.tick(world, dt, asked);
@@ -409,9 +366,6 @@ impl Tour {
                     let window = world.get_resource::<Window>().map_or(Default::default(), |w| w.size());
                     let line = format!("BENCH {name}: {:.1} frames a second, {:.2} ms, at {}x{}, drawn at {:.0}%", 1.0 / each, each * 1000.0, window.x, window.y, world.resource::<PostProcess>().render_scale * 100.0);
                     println!("{line}");
-                    let mut on: Vec<_> = world.resource_mut::<mira::render::RenderGraph>().describe().unwrap_or_default().into_iter().filter_map(|pass| pass.took.map(|took| (took, pass.name))).collect();
-                    on.sort_by(|a, b| b.cmp(a));
-                    println!("BENCH   recording: {:?}", &on[..on.len().min(5)]);
                     // What the card spent it on, where the card says.
                     let mut passes: Vec<_> = world.resource_mut::<mira::render::RenderGraph>().describe().unwrap_or_default().into_iter().filter_map(|pass| pass.on_card.map(|took| (took, pass.name))).collect();
                     passes.sort_by(|a, b| b.cmp(a));
