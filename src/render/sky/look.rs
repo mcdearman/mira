@@ -223,4 +223,11 @@ mod tests {
         let canvas = super::super::canvas::Canvas::new(look.scene(9.0, 0.0, Arc::new(Air::new(look.air))));
         assert!(canvas.toward(Vec3::new(0.3, 0.5, 0.2).normalize()).is_finite());
     }
+
+    #[test]
+    fn any_number_gives_clouds() {
+        let look = Look::of(&Sky { seed: u32::MAX, ..Sky::default() });
+        let canvas = super::super::canvas::Canvas::new(look.scene(9.0, 0.0, Arc::new(Air::new(look.air))));
+        assert!(canvas.toward(Vec3::new(0.3, 0.5, 0.2).normalize()).is_finite());
+    }
 }

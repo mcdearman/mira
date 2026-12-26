@@ -45,7 +45,7 @@ impl Clouds {
     /// How they are pulled about at a place, which changes slowly over it.
     pub(super) fn bend(&self, p: Vec2) -> Vec2 {
         let q = self.laid(p);
-        Vec2::new(fractal2(q * 0.7, 0, 3, 0.5, self.seed + 1), fractal2(q * 0.7, 0, 3, 0.5, self.seed + 2)) * 0.6
+        Vec2::new(fractal2(q * 0.7, 0, 3, 0.5, self.seed.wrapping_add(1)), fractal2(q * 0.7, 0, 3, 0.5, self.seed.wrapping_add(2))) * 0.6
     }
 
     /// How thick they are at a place, 0 for none.
@@ -54,7 +54,7 @@ impl Clouds {
         let q = self.laid(p);
         let billow = fractal2(q + bend, 0, octaves, 0.52, c.seed) * 0.75;
         // Heaped tops: the noise folded, so its valleys are sharp and its hills round.
-        let heaps = 1.0 - (fractal2(q * 2.3 + bend, 0, octaves.saturating_sub(1).max(1), 0.5, c.seed + 3) * 1.9).abs();
+        let heaps = 1.0 - (fractal2(q * 2.3 + bend, 0, octaves.saturating_sub(1).max(1), 0.5, c.seed.wrapping_add(3)) * 1.9).abs();
         let raw = billow * 0.8 + (heaps - 0.55) * 0.35 * (1.0 - c.drawn * 0.7);
         smoothstep(0.0, 0.5, raw - (0.42 - c.cover * 0.85))
     }
