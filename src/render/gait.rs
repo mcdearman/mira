@@ -11,15 +11,24 @@
 //! the feet stand at different heights, as on steps and kerbs. Ground comes from rays into the
 //! `PhysicsWorld` when there is one, or else is level with the entity.
 //!
+//! Two legs may go as people's do instead ([`Gait::person`]): the curves and the footwork of
+//! `mira.Walker`, for a model that something else moves about.
+//!
 //! The clip underneath should leave the legs standing (an idle, breathing and looking about);
 //! the gait supplies all the leg motion, at whatever speed the entity is moved.
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{Animator, Skeleton};
 use crate::{
-    ecs::{Component, Entity, Local, Query, Res},
-    physics::PhysicsWorld,
+    ecs::{Component, Entity, Local, Query, Res, Without},
+    physics::{
+        walker::{
+            body::{turn_between, Body, Build, Ground, Moved, There, DEEP, HIPS, LEG, LEG_LENGTH, TOES},
+            Led,
+        },
+        PhysicsWorld,
+    },
     time::Time,
     transform::{GlobalTransform, Parent, Transform},
 };
@@ -182,6 +191,12 @@ pub struct Gait {
     /// steps it when the clip (or the body's motion) carries it too far. For characters whose
     /// clips already move their feet.
     pub follow_clip: bool,
+    /// Whether two legs go as people's do: down on the heel, over the foot and off the toes, with
+    /// a stride as long as people take at that speed, up and down stairs too. `patterns` and the
+    /// legs' `curl` are for other ways of going, and are not looked at. The model faces +Z.
+    pub person: bool,
+    #[reflect(skip)]
+    walks: Option<Box<Walks>>,
     #[reflect(skip)]
     phase: f32,
     #[reflect(skip)]
@@ -202,12 +217,13 @@ impl Component for Gait {}
 /// by a script, or one value of it by an agent) is given back where it was, for the legs that
 /// name the same bones, rather than putting its feet back under the body.
 #[derive(Clone)]
-pub(super) struct Stride {
+pub(crate) struct Stride {
     phase: f32,
     speed: f32,
     last: Option<Vec3>,
     body_offset: f32,
     legs: Vec<([usize; 4], Leg)>,
+    walks: Option<Box<Walks>>,
 }
 
 impl Stride {
@@ -218,11 +234,13 @@ impl Stride {
             last: gait.last,
             body_offset: gait.body_offset,
             legs: gait.legs.iter().take(MOST_LEGS).map(|leg| (leg.bones(), leg.clone())).collect(),
+            walks: gait.walks.clone(),
         }
     }
 
     fn give_back(&self, gait: &mut Gait) {
         (gait.phase, gait.speed, gait.last, gait.body_offset) = (self.phase, self.speed, self.last, self.body_offset);
+        gait.walks.clone_from(&self.walks);
         for (leg, (bones, was)) in gait.legs.iter_mut().zip(&self.legs) {
             if leg.bones() == *bones {
                 (leg.rest, leg.foot, leg.from, leg.swing, leg.planted, leg.ready, leg.bend) = (was.rest, was.foot, was.from, was.swing, was.planted, was.ready, was.bend);
@@ -252,6 +270,8 @@ impl Gait {
             tolerance: 0.25,
             weight: 1.0,
             follow_clip: false,
+            person: false,
+            walks: None,
             phase: 0.0,
             speed: 0.0,
             last: None,
@@ -299,6 +319,12 @@ impl Gait {
         Gait::new(walk).with_leg(leg("L")).with_leg(leg("R")).with_body(skeleton, &format!("{prefix}Pelvis"))
     }
 
+    /// Going as people do (see [`Gait::person`]).
+    pub fn as_a_person(mut self) -> Self {
+        self.person = true;
+        self
+    }
+
     /// How fast the entity was last measured to move over the ground.
     pub fn speed(&self) -> f32 {
         self.speed
@@ -308,6 +334,7 @@ impl Gait {
     pub fn reset(&mut self) {
         self.last = None;
         self.speed = 0.0;
+        self.walks = None;
         for leg in &mut self.legs {
             leg.ready = false;
         }
@@ -357,11 +384,155 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How the two legs of a person go, and where they have got to.
+#[derive(Clone, Debug)]
+struct Walks {
+    body: Body,
+    /// The bones it was measured by, which of the legs is the left, and how the model was scaled.
+    bones: ([[usize; 4]; 2], Option<usize>),
+    left: usize,
+    scale: f32,
+    /// How many metres one is, in the measure of the walk.
+    size: f32,
+    facing: f32,
+}
+
+/// The ground for a person: fixed scenery and nothing that moves, or level with the entity.
+struct Scenery<'a> {
+    physics: Option<&'a PhysicsWorld>,
+    level: f32,
+    size: f32,
+}
+
+impl Ground for Scenery<'_> {
+    fn there(&self, at: Vec2, height: f32) -> There {
+        let Some(physics) = self.physics else { return There::Floor(self.level / self.size) };
+        const STEP: f32 = 0.42;
+        let from = Vec3::new(at.x, height + STEP, at.y) * self.size;
+        match physics.raycast_where(from, Vec3::NEG_Y, (STEP + DEEP) * self.size, |_, moving| !moving) {
+            Some(hit) if hit.distance <= 1e-5 => There::Wall,
+            Some(hit) if hit.normal.y > 0.35 => There::Floor(hit.point.y / self.size),
+            // Nothing to stand on is as good as level: whatever moves it is not told of edges.
+            _ => There::Floor(self.level / self.size),
+        }
+    }
+}
+
+impl Walks {
+    /// Measured from the skeleton at rest, which stands on the model's own ground.
+    fn new(gait: &Gait, skeleton: &Skeleton, scale: f32, root: Vec3, facing: f32) -> Option<Self> {
+        let rest = skeleton.globals(&skeleton.rest);
+        let at = |bone: usize| rest[bone].w_axis.truncate() * scale;
+        let left = if at(gait.legs[0].upper).x >= at(gait.legs[1].upper).x { 0 } else { 1 };
+        let long = |leg: &Leg| at(leg.upper).distance(at(leg.lower)) + at(leg.lower).distance(at(leg.end));
+        let reach = (long(&gait.legs[0]) + long(&gait.legs[1])) * 0.5;
+        if !(reach.is_finite() && reach > 1e-3) {
+            return None;
+        }
+        let size = reach / LEG_LENGTH;
+        let mut build = Build::default();
+        let middle = (at(gait.legs[0].upper) + at(gait.legs[1].upper)) * 0.5;
+        build.joints[HIPS] = gait.body.map_or(middle, at) / size;
+        let (mut high, mut ball) = (0.0, 0.0);
+        for k in 0..2 {
+            let leg = &gait.legs[if k == 0 { left } else { 1 - left }];
+            for (bone, joint) in [(leg.upper, LEG[k]), (leg.lower, LEG[k] + 1), (leg.end, LEG[k] + 2)] {
+                build.joints[joint] = at(bone) / size;
+            }
+            high += at(leg.end).y / size * 0.5;
+            ball += (at(leg.tip) - at(leg.end)).with_y(0.0).length() / size * 0.5;
+            build.joints[TOES[k]] = if leg.tip == leg.end { build.joints[LEG[k] + 2] + build.ball } else { at(leg.tip) / size };
+        }
+        let ball = if ball > 0.02 { ball } else { build.ball.z };
+        (build.heel, build.ball, build.tip) = (Vec3::new(0.0, -high, -0.38 * ball), Vec3::new(0.0, -high, ball), Vec3::new(0.0, -high, 1.6 * ball));
+        build.stands = high + LEG_LENGTH * 0.9765 + build.joints[HIPS].y - middle.y / size;
+        let bones = ([gait.legs[0].bones(), gait.legs[1].bones()], gait.body);
+        Some(Self { body: Body::new(build, root / size, facing, (root.x * 3.7 + root.z * 5.3).rem_euclid(90.0)), bones, left, scale, size, facing })
+    }
+}
+
+/// Two legs, by the curves people's go by, and the hips over them. What is above the hips stays
+/// as the clip has it.
+fn as_people_do(gait: &mut Gait, animator: &mut Animator, model: Mat4, physics: Option<&PhysicsWorld>, dt: f32) {
+    let root = model.w_axis.truncate();
+    let ahead = model.transform_vector3(Vec3::Z);
+    let facing = if ahead.x.abs() + ahead.z.abs() > 1e-6 { ahead.x.atan2(ahead.z) } else { 0.0 };
+    let scale = model.y_axis.truncate().length();
+    if !root.is_finite() || !(1e-6..1e6).contains(&scale) {
+        return;
+    }
+    // Thrown far off, or for the first time: standing there.
+    let gone = gait.last.map_or(Vec3::ZERO, |last| root - last);
+    let bones = ([gait.legs[0].bones(), gait.legs[1].bones()], gait.body);
+    if gait.last.is_none() || gone.length() / dt > 20.0 || gait.walks.as_ref().is_none_or(|walks| walks.bones != bones || (walks.scale - scale).abs() > 1e-3 * scale) {
+        let Some(walks) = Walks::new(gait, &animator.skeleton, scale, root, facing) else { return };
+        gait.walks = Some(Box::new(walks));
+        (gait.last, gait.speed) = (Some(root), 0.0);
+    }
+    let gone = gait.last.replace(root).map_or(Vec3::ZERO, |last| root - last);
+    let weight = gait.weight;
+    let Some(walks) = &mut gait.walks else { return };
+    let size = walks.size;
+    let second = size.sqrt().recip();
+    let step = dt * second;
+    let went = Vec2::new(gone.x, gone.z) / size / step;
+    let turning = turn_between(walks.facing, facing) / step;
+    walks.facing = facing;
+    let moved = Moved { at: root / size, facing, meant: facing, turning: turning.clamp(-6.5, 6.5), velocity: went, went, climb: 0.0, afoot: true, crouching: false };
+    walks.body.step(step, &moved, &Scenery { physics, level: root.y, size });
+    let stance = walks.body.stance(step);
+    gait.speed = went.length() / second;
+
+    // From the body's own frame to the model's.
+    let inverse = model.inverse();
+    let turn = Quat::from_rotation_y(facing);
+    let place = |p: Vec3| inverse.transform_point3((walks.body.at + turn * p) * size);
+    let into = inverse.to_scale_rotation_translation().1 * turn;
+    let turned = |q: Quat| (into * q * into.inverse()).normalize();
+    let part = |q: Quat| Quat::IDENTITY.slerp(q, weight);
+    let skeleton = animator.skeleton.clone();
+    let rest = skeleton.globals(&skeleton.rest);
+    if let Some(body) = gait.body {
+        // By as much as the walk moves them, over what the clip does.
+        let still = rest[body].w_axis.truncate();
+        animator.shift(body, (place(stance.hips) - still) * weight);
+        let turns = part(turned(stance.turn));
+        animator.turn(body, turns);
+        let bears = |bone: usize| gait.legs.iter().any(|leg| std::iter::successors(Some(leg.upper), |bone| skeleton.parents[*bone]).any(|above| above == bone));
+        for bone in (0..skeleton.parents.len()).filter(|bone| skeleton.parents[*bone] == Some(body)) {
+            if !bears(bone) {
+                animator.turn(bone, turns.inverse());
+            }
+        }
+    }
+    let left = walks.left;
+    for k in 0..2 {
+        let leg = &mut gait.legs[if k == 0 { left } else { 1 - left }];
+        let now = animator.globals();
+        let point = |bone: usize| now[bone].w_axis.truncate();
+        let ankle = point(leg.end).lerp(place(stance.ankles[k]), weight);
+        let bend = into * walks.body.knee_way(k, &stance);
+        let middle = (point(leg.upper) + ankle) * 0.5;
+        animator.reach(leg.upper, leg.lower, leg.end, ankle, middle + bend * point(leg.upper).distance(ankle).max(1e-3));
+        // The foot as it rolls, from how it stands at rest.
+        let own = |bone: usize, of: &[Mat4]| of[bone].to_scale_rotation_translation().1;
+        let sole = turned(stance.soles[k]);
+        let wanted = sole * own(leg.end, &rest);
+        animator.turn(leg.end, part((wanted * own(leg.end, &animator.globals()).inverse()).normalize()));
+        if leg.tip != leg.end && stance.toes[k] > 0.0 {
+            animator.turn(leg.tip, part(sole * turned(Quat::from_rotation_x(-stance.toes[k])) * sole.inverse()));
+        }
+        leg.planted = walks.body.feet[k].swing.is_none();
+        leg.foot = model.transform_point3(animator.globals()[leg.tip].w_axis.truncate());
+    }
+    animator.rebuild();
+}
+
 #[allow(clippy::type_complexity)]
-pub(super) fn walk(
+pub(crate) fn walk(
     time: Res<Time>,
     physics: Option<Res<PhysicsWorld>>,
-    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator)>,
+    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator), Without<Led>>,
     mut strides: Local<std::collections::HashMap<Entity, Stride>>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.1);
@@ -383,6 +554,15 @@ pub(super) fn walk(
         if gait.weight <= 0.0 {
             // Off: forget the feet, so they start afresh from wherever the clip has them.
             gait.reset();
+            continue;
+        }
+        if gait.person && gait.legs.len() == 2 {
+            let model = match (parent, global) {
+                (Some(_), Some(global)) => global.0,
+                _ => transform.matrix(),
+            };
+            as_people_do(gait, &mut animator, model, physics, dt);
+            seen.insert(entity, Stride::of(gait));
             continue;
         }
         // Where each leg's tip rests, for legs walked for the first time (made from data, it
@@ -761,5 +941,84 @@ mod tests {
         }
         assert!(swings >= 4, "{swings} steps");
         assert!(slid < 0.01, "a planted foot slid {slid}");
+    }
+
+    /// Asked to go as people do, two legs land on their heels and leave by their toes, stay
+    /// where they are between, and take longer strides the faster they are taken. The upper body
+    /// is the clip's still.
+    #[test]
+    fn two_legs_asked_to_go_as_a_persons_do() {
+        let skeleton = {
+            let mut own = (*walker()).clone();
+            own.names.push("Chest".into());
+            own.parents.push(Some(0));
+            own.rest.push((Vec3::Y * 0.3, Quat::IDENTITY, Vec3::ONE));
+            let n = own.names.len();
+            (own.order, own.joints, own.inverse_bind) = ((0..n).collect(), (0..n).collect(), vec![Mat4::IDENTITY; n]);
+            Arc::new(own)
+        };
+        let mut strides = vec![];
+        for speed in [1.0f32, 1.6, 4.0] {
+            let mut world = World::new();
+            world.insert_resource(Time::default());
+            let gait = Gait::biped(&skeleton, "", "Toe0", Pattern::default()).as_a_person();
+            let entity = world.spawn((Transform::IDENTITY, gait, Animator::new(skeleton.clone(), Vec::new())));
+            let mut schedule = Schedule::default();
+            schedule.add_systems((|mut a: Query<&mut Animator>| {
+                for mut a in &mut a {
+                    a.update(1.0 / 60.0);
+                }
+            }, walk));
+            schedule.initialize(&mut world);
+            let mut frame = |world: &mut World, speed: f32| {
+                world.get_mut::<Transform>(entity).unwrap().translation.z += speed / 60.0;
+                world.resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+                schedule.run(world);
+            };
+            for _ in 0..90 {
+                frame(&mut world, speed);
+            }
+            let bone = |world: &World, name: &str| world.get::<Transform>(entity).unwrap().matrix() * world.get::<Animator>(entity).unwrap().globals()[skeleton.find(name).unwrap()];
+            let standing = |world: &World| [0, 1].map(|k| world.get::<Gait>(entity).unwrap().legs[k].is_planted());
+            let (mut was, mut landed, mut lands, mut leaves, mut slid) = (standing(&world), vec![], vec![], vec![], 0.0f32);
+            let mut before = ["L Foot", "R Foot"].map(|name| bone(&world, name));
+            for _ in 0..240 {
+                frame(&mut world, speed);
+                for (k, side) in ["L", "R"].into_iter().enumerate() {
+                    let planted = world.get::<Gait>(entity).unwrap().legs[k].is_planted();
+                    let foot = bone(&world, &format!("{side} Foot"));
+                    let toes_up = |foot: Mat4| foot.transform_vector3(Vec3::Z).normalize().y;
+                    if planted && !was[k] {
+                        lands.push(toes_up(foot));
+                        landed.push(foot.w_axis.z);
+                    }
+                    if !planted && was[k] {
+                        leaves.push(toes_up(before[k]));
+                    }
+                    // Flat, in the middle of its bearing: it stays.
+                    if planted && was[k] && toes_up(foot).abs() < 0.02 && toes_up(before[k]).abs() < 0.02 {
+                        slid = slid.max(foot.w_axis.truncate().distance(before[k].w_axis.truncate()));
+                        assert!((bone(&world, &format!("{side} Toe0")).w_axis.y - 0.02).abs() < 0.012);
+                    }
+                    (was[k], before[k]) = (planted, foot);
+                }
+            }
+            assert!(lands.len() > 4 && lands.iter().all(|up| *up > 0.05), "at {speed} they land {lands:?}");
+            assert!(leaves.len() > 4 && leaves.iter().all(|up| *up < -0.3), "at {speed} they leave {leaves:?}");
+            assert!(slid < 0.006, "at {speed} a foot slides {slid} a frame");
+            strides.push(landed.windows(2).map(|pair| pair[1] - pair[0]).sum::<f32>() / (landed.len() - 1) as f32);
+            // What the pelvis turns, the chest doesn't.
+            let chest = bone(&world, "Chest").transform_vector3(Vec3::Z);
+            assert!(chest.z > 0.9999, "{chest}");
+        }
+        assert!(strides[0] < strides[1] - 0.08 && strides[1] < strides[2] - 0.3, "{strides:?}");
+    }
+
+    /// And only where it is asked: a gait saved before there was such a thing is as it was.
+    #[test]
+    fn a_gait_is_no_persons_unless_it_says_so() {
+        use crate::reflect::Reflect;
+        let read = Gait::from_value(&crate::reflect::json::parse(r#"{"legs": []}"#).unwrap()).unwrap();
+        assert!(!read.person && Gait::from_value(&read.as_a_person().to_value()).unwrap().person);
     }
 }

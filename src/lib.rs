@@ -59,6 +59,7 @@ pub mod prelude {
         physics::{
             fluid::{Emitter, ParticleFluid, WaterSurface},
             vehicle::{Axle, Footing, PlayerDriver, Vehicle, VehicleControls, VehicleState, VehicleWheel},
+            walker::{BodyPart, PlayerWalker, WalkerControls, WalkerPart, WalkerState},
             BodyKind, CharacterController, Collider, Joint, JointKind, PhysicsPlugin, PhysicsWorld,
             RigidBody,
         },

@@ -10,6 +10,7 @@ game, and how to write one of your own. Which come next, and why, is in
 | Car, Van, Bus | A vehicle on sprung wheels, for the player or a script to drive | [VEHICLES.md](VEHICLES.md) |
 | Block | A metre of rock, wood, earth, bronze or cloth, worked out and not photographed; the same can be put on any mesh | [SURFACES.md](SURFACES.md) |
 | Sky | Air, a sun that goes round, clouds, stars and a moon by the time of day, and the light that comes of them | [SKY.md](SKY.md) |
+| Person | Someone on foot, who walks, runs, jumps and takes stairs as people do | [WALKING.md](WALKING.md) |
 
 ## Putting one down
 

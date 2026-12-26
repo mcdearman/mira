@@ -11,7 +11,7 @@ use super::{
 use crate::{
     ecs::{Component, Entity, Query, Res, With},
     time::FixedTime,
-    transform::{GlobalTransform, Transform},
+    transform::{GlobalTransform, Parent, Placed, Transform, Within},
 };
 
 /// The most cells of a grid of blocks a moving shape looks at, at once.
@@ -177,9 +177,41 @@ impl PhysicsWorld {
     }
 }
 
+impl PhysicsWorld {
+    /// Where a character lifted clear of a step comes down onto its edge: straight below `lifted`,
+    /// as low as it goes without touching. None if there is nothing to step onto `ahead`: no
+    /// ground that can be stood on, no higher than `step` over its feet, which are `feet` below.
+    fn step_up(&self, shape: &Shape, lifted: Vec3, ahead: Vec3, feet: f32, step: f32, entity: Entity) -> Option<Vec3> {
+        let over = self.raycast(lifted + ahead - Vec3::Y * (feet - step - 0.01), Vec3::NEG_Y, step, Some(entity))?;
+        if over.distance <= 1e-4 || over.normal.y < 0.7 {
+            return None;
+        }
+        let mut scratch = Vec::new();
+        let mut free = |high: f32| {
+            let here = Iso::new(Vec3::new(lifted.x, high, lifted.z), Quat::IDENTITY);
+            let bounds = shape.aabb(&here);
+            !self.colliders.iter().filter(|c| !c.sensor && c.entity != entity && c.aabb.overlaps(&bounds)).any(|c| {
+                scratch.clear();
+                collide::contact(shape, &here, &c.shape, &c.iso, &mut scratch);
+                scratch.iter().any(|m| m.points.iter().any(|p| p.1 > 1e-3))
+            })
+        };
+        let (mut low, mut high) = (lifted.y - step, lifted.y);
+        if !free(high) {
+            return None;
+        }
+        for _ in 0..8 {
+            let middle = (low + high) * 0.5;
+            if free(middle) { high = middle } else { low = middle }
+        }
+        Some(Vec3::new(lifted.x, high, lifted.z))
+    }
+}
+
 /// A walking body: a kinematic capsule the game steers by setting `desired_velocity` (the
 /// horizontal part is used). It falls, stands on the ground, walks up steps and gentle slopes,
-/// and slides along walls. Its entity's translation is the capsule's centre.
+/// and slides along walls. Its entity's place is the capsule's centre, and which way is up is the
+/// world's own, whatever the entity is under.
 #[derive(Clone, Debug, crate::reflect::Reflect)]
 #[reflect(name = "mira.CharacterController")]
 pub struct CharacterController {
@@ -222,13 +254,22 @@ pub const MAX_FALL_SPEED: f32 = 55.0;
 /// A voxel world, if there is one: its blocks, what kinds they are, and which chunks it has.
 type Voxels<'w> = (Option<Res<'w, crate::voxel::VoxelWorld>>, Option<Res<'w, crate::voxel::BlockRegistry>>, Option<Res<'w, crate::voxel::VoxelSettings>>);
 
+/// Whether something round stands just where a character of this height does, or straight over or
+/// under its middle.
+fn in_place_of(other: &ColliderRecord, at: Vec3, height: f32) -> bool {
+    let round = matches!(other.shape, Shape::Capsule { .. } | Shape::Sphere { .. });
+    let off = other.iso.position - at;
+    round && off.x.abs().max(off.z.abs()) < 1e-5 && off.y.abs() < height * 0.5
+}
+
 pub(super) fn move_characters(
     fixed: Res<FixedTime>,
     world: Res<PhysicsWorld>,
     settings: Option<Res<super::PhysicsSettings>>,
     (voxels, blocks, voxel_settings): Voxels,
     viewers: Query<&GlobalTransform, With<crate::voxel::ChunkViewer>>,
-    mut characters: Query<(Entity, &mut Transform, &mut CharacterController)>,
+    placed: Placed,
+    mut characters: Query<(Entity, &mut Transform, &mut CharacterController, Option<&Parent>)>,
 ) {
     let dt = fixed.timestep_secs();
     // A voxel world's blocks are met as boxes: those loaded. A character near space that the
@@ -252,22 +293,22 @@ pub(super) fn move_characters(
         })))
     };
     let gravity = super::PhysicsSettings::of(settings.as_deref()).gravity;
-    for (entity, mut transform, mut c) in &mut characters {
+    let walk = |entity: Entity, at: &mut Vec3, c: &mut CharacterController| {
         let shape = c.shape();
         // As far as it could go this step, and a block more.
         let reach = (c.desired_velocity.length() + c.vertical_velocity.abs() + c.jump_speed) * dt + c.step_height + 1.0;
-        if waiting(shape.aabb(&Iso::new(transform.translation, Quat::IDENTITY)).expand(reach)) {
+        if waiting(shape.aabb(&Iso::new(*at, Quat::IDENTITY)).expand(reach)) {
             c.vertical_velocity = 0.0;
             c.grounded = false;
-            continue;
+            return;
         }
         // Buried in a block (the ground came in around it): it climbs straight out, a block a
         // step, as no face of a block among others pushes it out.
-        if transform.translation.is_finite() && solid(transform.translation.floor().as_ivec3()) {
-            transform.translation.y = transform.translation.y.floor() + 1.0 + c.height * 0.5;
+        if at.is_finite() && solid(at.floor().as_ivec3()) {
+            at.y = at.y.floor() + 1.0 + c.height * 0.5;
             c.vertical_velocity = 0.0;
             c.grounded = false;
-            continue;
+            return;
         }
         if c.grounded && c.jump {
             c.vertical_velocity = c.jump_speed;
@@ -276,7 +317,13 @@ pub(super) fn move_characters(
         // As fast as anything falls through air: falling longer is no faster.
         c.vertical_velocity = (c.vertical_velocity + gravity.y * dt).max(-MAX_FALL_SPEED);
         let horizontal = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z) * dt;
-        let iso = Iso::new(transform.translation, Quat::IDENTITY);
+        // In the very place of another there is no way out from between them: a hair aside there
+        // is, and each goes its own way there.
+        if world.colliders.iter().any(|other| other.entity != entity && !other.sensor && in_place_of(other, *at, c.height)) {
+            let way = glam::Vec2::from_angle(entity.index() as f32 * 2.4) * 1e-3;
+            *at += Vec3::new(way.x, 0.0, way.y);
+        }
+        let iso = Iso::new(*at, Quat::IDENTITY);
         // On the way up it is not looking for ground to stand on: it goes where its speed
         // takes it, and stops rising if something is overhead.
         if c.vertical_velocity > 0.0 {
@@ -285,19 +332,28 @@ pub(super) fn move_characters(
             if free.y - iso.position.y < rise * 0.5 {
                 c.vertical_velocity = 0.0;
             }
-            transform.translation = free;
+            *at = free;
             c.grounded = false;
-            continue;
+            return;
         }
         // Lift by the step height, move across, then settle back down: steps are climbed.
         let lifted = Iso::new(iso.position + Vec3::Y * c.step_height, Quat::IDENTITY);
         let (across, _) = world.slide_among(&shape, lifted, horizontal, Some(entity), |_| false, &solid);
         let fall = (c.vertical_velocity * dt - c.step_height).min(-c.step_height);
-        let (settled, ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
+        let (mut settled, mut ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
+        // Pushed back as it came down: its round foot is on the edge of a step, or against what
+        // is no step. Onto a step it goes, coming down no further than onto that edge; but only
+        // one that was walking does, and none that falls past.
+        let back = Vec3::new(settled.x - across.x, 0.0, settled.z - across.z);
+        if c.grounded && c.vertical_velocity <= 0.0 && back.length() > horizontal.length() * 0.1 + 1e-4 && horizontal != Vec3::ZERO {
+            if let Some(on) = world.step_up(&shape, across, -back.normalize() * (c.radius + 0.02), c.height * 0.5 + c.step_height, c.step_height, entity) {
+                (settled, ground) = (on, Some(Vec3::Y));
+            }
+        }
         let grounded = ground.is_some() && c.vertical_velocity <= 0.0;
         // Only snap down onto ground within a step; otherwise fall freely from where we were.
         let dropped = across.y - settled.y;
-        transform.translation = if grounded || dropped <= c.step_height + 1e-3 {
+        *at = if grounded || dropped <= c.step_height + 1e-3 {
             settled
         } else {
             let (free, _) = world.slide_among(&shape, iso, horizontal + Vec3::Y * c.vertical_velocity * dt, Some(entity), |_| false, &solid);
@@ -306,6 +362,16 @@ pub(super) fn move_characters(
         c.grounded = grounded;
         if grounded {
             c.vertical_velocity = 0.0;
+        }
+    };
+    // Where they are in the world, whatever they are under there.
+    for (entity, mut transform, mut c, parent) in &mut characters {
+        let Some(within) = Within::of(parent, &placed) else { continue };
+        let was = within.out(transform.translation);
+        let mut at = was;
+        walk(entity, &mut at, &mut c);
+        if at != was {
+            transform.translation = within.back(at);
         }
     }
 }

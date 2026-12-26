@@ -199,6 +199,25 @@ first steps, a gait set again (each frame by a script, or one value by an agent)
 where its feet were, a gait naming bones the skeleton hasn't, or with no pattern, does nothing,
 values that are no number are taken as a gait is made, and only the first 16 legs step.
 
+## Gait and walking
+
+`mira.Gait` beside a model has its legs step for themselves as the entity moves, however many
+there are: a planted foot stays where it is, and the clip underneath only has to stand. Its
+`patterns` say how: a horse's walk and trot, a crab's scuttle.
+
+Two legs may go as people's do instead, with `person`: down on the heel and off the toes, with a
+stride as long as people take at that speed, on stairs too. `patterns` are then not looked at, and
+the hips go with the legs while everything above them is the clip's:
+
+```rust
+Gait::biped(&skeleton, "Bip01 ", "Toe0", Pattern::default()).as_a_person()
+```
+
+For someone who is walked about and not only seen to walk, `mira.Walker` does all of it: what
+stops them, what they stand on, their arms and their back, starting, stopping, jumping and
+landing. It takes over a `mira.Gait` beside it, by the bones that names. See
+[WALKING.md](WALKING.md).
+
 ## By hand
 
 `Animator::play(name, fade, offset)` cross-fades from code, and its `pose` can be changed
