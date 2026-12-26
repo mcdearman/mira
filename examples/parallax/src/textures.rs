@@ -238,7 +238,7 @@ pub fn walnut(size: u32) -> Maps {
         let (q, ring) = wear::figure(p);
         let grain = fractal2(Vec2::new(p.x * 6.0, q * 156.0), 6, 3, 0.6, 42);
         let pore = smoothstep(0.21, 0.51, fractal2(Vec2::new(p.x * 14.0, q * 224.0), 14, 2, 0.5, 43));
-        let color = rgb(0.155, 0.084, 0.046).lerp(rgb(0.066, 0.035, 0.021), ring * 0.42 + grain * 0.4 + 0.12).lerp(rgb(0.02, 0.01, 0.006), pore * 0.7);
+        let color = rgb(0.155, 0.084, 0.046).lerp(rgb(0.066, 0.035, 0.021), ring * 0.54 + grain * 0.4 + 0.1).lerp(rgb(0.02, 0.01, 0.006), pore * 0.7);
         Texel { color: color.max(Vec3::splat(0.004)), height: (0.7 + grain * 0.12 - ring * 0.064 - pore * 0.5).clamp(0.0, 1.0), rough: (0.3 + grain * 0.08 + pore * 0.3).clamp(0.15, 0.9), metal: 0.0 }
     })
 }
