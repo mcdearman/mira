@@ -61,7 +61,7 @@ surfaces_setup s user =
       floor = M.spawn sys
       _ = M.setComponentValue sys floor "mira.MadeOf" "{\"what\": \"cut_stone\", \"across\": 2.4}"
       _ = sized sys floor (Vec3 0.0 (0.0 - 0.25) 0.0) (Vec3 40.0 0.5 40.0)
-      _ = L.zipWith (piece sys) (L.range 0 (L.length kinds)) kinds
+      _ = L.zipWith (piece sys) (L.range 0 (L.size kinds)) kinds
   in lookOn sys
 
 -- One of them: a block where its number is even, and a ball where it is odd.
@@ -105,5 +105,5 @@ surfaces_round s user =
   let sys = M.system s user
       round = M.elapsedSeconds sys * 0.0523599
       from = Vec3 (9.5 * F.sin round) 2.2 (9.5 * F.cos round)
-  in M.forEach1 sys (\eye ->
+  in M.forEach1 sys (\_ eye ->
     let _ = M.setTranslation eye from in M.setRotation eye (M.lookingAt from (Vec3 0.0 0.4 0.0)))
