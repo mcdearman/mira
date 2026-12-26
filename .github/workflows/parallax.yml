@@ -84,6 +84,3 @@ jobs:
         name: parallax-macos-pictures
         path: pictures/*.png
         if-no-files-found: ignore
-    - name: For now, the pictures in the log
-      if: always()
-      run: for f in pictures/*.png; do sips -s format jpeg -Z 640 "$f" --out small.jpg >/dev/null; echo "PIC $f"; base64 -i small.jpg; echo; echo ENDPIC; done

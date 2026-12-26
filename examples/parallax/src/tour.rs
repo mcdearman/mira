@@ -37,6 +37,9 @@ pub enum Do {
     Snap(&'static str),
     /// Measures frames for some seconds.
     Measure(&'static str, f32),
+    /// Draws the scene at a part of the window's size, as the game does where it is slow.
+    Scale(f32),
+    Try(&'static str),
 }
 
 pub struct Tour {
@@ -155,13 +158,32 @@ impl Tour {
             vec![
                 Wait(3.0),
                 Measure("the Downs, outside", 6.0),
+                Scale(0.5),
+                Measure("the Downs, outside", 4.0),
+                Scale(1.0),
                 Walk(0.7, 2.4),
                 Wait(1.6),
                 Measure("before the open door", 5.0),
+                Scale(0.5),
+                Measure("before the open door", 4.0),
+                Scale(1.0),
                 Walk(0.0, 0.4),
                 Walk(0.0, -5.2),
                 Look(180.0, 3.0),
                 Measure("the hall", 6.0),
+                Scale(0.5),
+                Measure("the hall", 4.0),
+                Scale(1.0),
+                Try("reflections"),
+                Measure("the hall without reflections", 3.0),
+                Try("screen tracing"),
+                Measure("the hall without screen tracing", 3.0),
+                Try("shadows"),
+                Measure("the hall without shadows", 3.0),
+                Try("figure"),
+                Measure("the hall without figure", 3.0),
+                Try("planets"),
+                Measure("the hall without planets", 3.0),
                 Walk(0.0, -12.9),
                 Travel(KHARIS),
                 Walk(0.0, -5.0),
@@ -169,6 +191,9 @@ impl Tour {
                 Walk(0.6, 5.0),
                 Look(10.0, 0.0),
                 Measure("Kharis, outside", 6.0),
+                Scale(0.5),
+                Measure("Kharis, outside", 4.0),
+                Scale(1.0),
             ],
         )
     }
@@ -276,6 +301,27 @@ impl Tour {
                         break;
                     }
                 }
+                Do::Scale(scale) => {
+                    world.resource_mut::<PostProcess>().render_scale = scale;
+                    self.done();
+                }
+                Do::Try(what) => {
+                    match what {
+                        "reflections" => world.resource_mut::<mira::render::ScreenTracing>().reflections = 0.0,
+                        "screen tracing" => *world.resource_mut::<mira::render::ScreenTracing>() = Default::default(),
+                        "shadows" => world.resource_mut::<mira::render::ShadowSettings>().enabled = false,
+                        "figure" => {
+                            let gone: Vec<mira::ecs::Entity> = world.query::<(mira::ecs::Entity, &crate::traveller::Bodily)>().iter().map(|(e, _)| e).collect();
+                            gone.into_iter().for_each(|e| { world.despawn(e); });
+                        }
+                        _ => {
+                            let gone: Vec<mira::ecs::Entity> = world.query::<(mira::ecs::Entity, &mira::render::PointLight)>().iter().map(|(e, _)| e).collect();
+                            println!("BENCH {} lights go", gone.len());
+                            gone.into_iter().for_each(|e| { world.despawn(e); });
+                        }
+                    }
+                    self.done();
+                }
             }
             if !matches!(step, Do::Photo(..) | Do::Snap(_)) {
                 game.tick(world, dt, asked);
@@ -318,8 +364,11 @@ impl Tour {
                 if let Some(from) = self.started.filter(|s| s.elapsed().as_secs_f32() > long) {
                     let each = from.elapsed().as_secs_f32() / (self.frames - 20) as f32;
                     let window = world.get_resource::<Window>().map_or(Default::default(), |w| w.size());
-                    let line = format!("BENCH {name}: {:.1} frames a second, {:.2} ms, at {}x{}", 1.0 / each, each * 1000.0, window.x, window.y);
+                    let line = format!("BENCH {name}: {:.1} frames a second, {:.2} ms, at {}x{}, drawn at {:.0}%", 1.0 / each, each * 1000.0, window.x, window.y, world.resource::<PostProcess>().render_scale * 100.0);
                     println!("{line}");
+                    let mut on: Vec<_> = world.resource_mut::<mira::render::RenderGraph>().describe().unwrap_or_default().into_iter().filter_map(|pass| pass.took.map(|took| (took, pass.name))).collect();
+                    on.sort_by(|a, b| b.cmp(a));
+                    println!("BENCH   recording: {:?}", &on[..on.len().min(5)]);
                     // What the card spent it on, where the card says.
                     let mut passes: Vec<_> = world.resource_mut::<mira::render::RenderGraph>().describe().unwrap_or_default().into_iter().filter_map(|pass| pass.on_card.map(|took| (took, pass.name))).collect();
                     passes.sort_by(|a, b| b.cmp(a));
