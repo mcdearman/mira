@@ -24,6 +24,26 @@ pub const MIDDLE: Vec3 = Vec3::new(0.0, 0.0, -19.5);
 pub const LAMP: Vec3 = Vec3::new(0.0, 4.4, -19.5);
 /// The middle of the platform the chart desk stands round, on the floor.
 pub const PLATFORM: Vec3 = Vec3::new(0.0, SILL, -12.7);
+/// The monitor the ship is flown by, on the right of the platform as one faces the desk: the middle
+/// of its glass, how far round that is, and how far it leans back.
+const HELM: f32 = 1.6;
+pub fn monitor() -> Vec3 {
+    PLATFORM + out(HELM) * 1.78 + Vec3::Y * 1.36
+}
+const LEANS: f32 = 0.2;
+/// Its glass, wide and high.
+pub const SCREEN: Vec2 = Vec2::new(0.88, 0.55);
+
+/// What the picture on it is drawn on, and the lamp that is its light in the hall.
+pub struct Screen;
+impl Component for Screen {}
+
+/// Where the glass is, facing the platform's middle.
+pub fn screen() -> Transform {
+    let back = Quat::from_axis_angle(Vec3::Y, HELM + PI) * Quat::from_rotation_x(-LEANS);
+    Transform::from_translation(monitor()).with_rotation(back)
+}
+
 /// Where the world chosen is shown, over the desk.
 pub const GLOBE: Vec3 = Vec3::new(0.0, 1.88, -14.95);
 
@@ -444,6 +464,8 @@ impl Hall {
         let inlay = turned(&[Vec2::new(1.62, 0.007), Vec2::new(1.57, 0.007)], 0.0, TAU, 96);
         self.add(&s.brass, &inlay, Mat4::from_translation(PLATFORM));
 
+        self.helm(s);
+
         // Rails both sides, opening out round the platform to the ends of the desk.
         for side in [-1.0f32, 1.0] {
             let line = move |up: f32| {
@@ -458,6 +480,44 @@ impl Hall {
             };
             self.rail_along(s, &line, 7);
         }
+    }
+
+    /// The stand the monitor is on, its case, and two grips under it.
+    fn helm(&mut self, s: &Stuffs) {
+        let glass = screen();
+        let at = Mat4::from_rotation_translation(glass.rotation, glass.translation);
+        let (w, h) = (SCREEN.x, SCREEN.y);
+        let foot = PLATFORM + out(HELM) * 1.95;
+        let neck = glass.translation + glass.rotation * Vec3::new(0.0, -0.1, -0.09);
+        self.add(&s.brass, &tapered(&[(foot, 0.055), (foot + Vec3::Y * 0.06, 0.03), (foot.lerp(neck, 0.6), 0.024), (neck, 0.03)], 16, false), Mat4::IDENTITY);
+        self.add(&s.brass, &turned(&[(0.0, 0.03), (0.13, 0.026), (0.16, 0.012), (0.165, 0.0)].map(Vec2::from), 0.0, TAU, 40), Mat4::from_translation(foot));
+        // A case of walnut, deeper behind, with a brass edge round the glass.
+        let mut wood = Mesh::default();
+        slab(&mut wood, Vec3::new(w + 0.13, h + 0.13, 0.05), 0.012, at * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.037)));
+        slab(&mut wood, Vec3::new(w * 0.72, h * 0.7, 0.07), 0.02, at * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.09)));
+        self.add(&s.walnut, &boxed(&wood), Mat4::IDENTITY);
+        let mut edge = Mesh::default();
+        for (x, y, a, b) in [(0.0, h * 0.5 + 0.012, w + 0.05, 0.024), (0.0, -h * 0.5 - 0.012, w + 0.05, 0.024), (w * 0.5 + 0.012, 0.0, 0.024, h + 0.002), (-w * 0.5 - 0.012, 0.0, 0.024, h + 0.002)] {
+            slab(&mut edge, Vec3::new(a, b, 0.026), 0.005, at * Mat4::from_translation(Vec3::new(x, y, -0.004)));
+        }
+        self.add(&s.brass, &boxed(&edge), Mat4::IDENTITY);
+        for side in [-1.0f32, 1.0] {
+            let root = Vec3::new(side * 0.27, -h * 0.5 - 0.05, -0.02);
+            let line: Vec<Vec3> = [Vec3::ZERO, Vec3::new(0.0, -0.06, 0.05), Vec3::new(side * 0.02, -0.07, 0.13)].map(|p| at.transform_point3(root + p)).to_vec();
+            self.add(&s.brass, &tube(&line, 0.011, 10), Mat4::IDENTITY);
+            let end = root + Vec3::new(side * 0.02, -0.07, 0.17);
+            self.add(&s.leather, &moved(&ball(3), Mat4::from_scale(Vec3::new(0.024, 0.024, 0.055))), at * Mat4::from_translation(end));
+        }
+        for k in 0..5 {
+            let here = at * Mat4::from_translation(Vec3::new(-0.16 + k as f32 * 0.08, -h * 0.5 - 0.045, -0.006)) * Mat4::from_rotation_x(PI * 0.5);
+            self.add(&s.brass, &Mesh::cylinder(0.013, 0.012, 20), here);
+        }
+    }
+
+    /// Where the hands go at the monitor.
+    pub fn grip(side: f32) -> Vec3 {
+        let glass = screen();
+        glass.translation + glass.rotation * Vec3::new(side * 0.29, -SCREEN.y * 0.5 - 0.12, 0.14)
     }
 
     /// The chart desk: a crescent of walnut and brass at the platform's end.
@@ -1391,7 +1451,7 @@ fn up_from_deck(p: Vec3) -> f32 {
 }
 
 /// The hall's own shaders.
-pub const SHADERS: [(&str, &str); 6] = [("parallax::yonder", include_str!("yonder.wgsl")), ("parallax::between", include_str!("between.wgsl")), ("parallax::stars", include_str!("stars.wgsl")), ("parallax::chart", include_str!("chart.wgsl")), ("parallax::globe", include_str!("globe.wgsl")), ("parallax::sun", include_str!("sun.wgsl"))];
+pub const SHADERS: [(&str, &str); 7] = [("parallax::screen", include_str!("screen.wgsl")), ("parallax::yonder", include_str!("yonder.wgsl")), ("parallax::between", include_str!("between.wgsl")), ("parallax::stars", include_str!("stars.wgsl")), ("parallax::chart", include_str!("chart.wgsl")), ("parallax::globe", include_str!("globe.wgsl")), ("parallax::sun", include_str!("sun.wgsl"))];
 
 #[cfg(test)]
 mod tests {

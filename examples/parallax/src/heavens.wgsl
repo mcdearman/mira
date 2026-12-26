@@ -27,10 +27,11 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     var light = vec3<f32>(0.0);
     if above > 0.0 {
         let q = round_by(view.game[4], d);
-        let river = exp(-pow(dot(q, normalize(vec3<f32>(0.45, 0.78, -0.3))) * 3.2, 2.0));
+        let across = dot(q, normalize(vec3<f32>(0.45, 0.78, -0.3))) * 3.2;
+        let river = exp(-across * across);
         let dust = cloudy(q * 5.0 + 9.0);
         var far = river * (0.4 + dust) * smoothstep(0.32, 0.62, dust) * vec3<f32>(0.012, 0.0125, 0.017);
-        far += (specks(q, 34.0, 0.72) * 5.0 + specks(q, 71.0, 0.6) * 2.4 * (0.5 + river));
+        far += (specks(q, 34.0, 0.84) * 5.0 + specks(q, 71.0, 0.72) * 2.0 * (0.5 + river));
         far *= in.emissive.rgb;
         let sun = view.sun_direction.xyz;
         let size = view.sh[0].w;

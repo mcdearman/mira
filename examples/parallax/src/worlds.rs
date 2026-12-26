@@ -136,6 +136,10 @@ struct Shape {
     material: Material,
 }
 
+/// The ball round everything that the sky of space is seen on.
+pub struct Heavens;
+impl Component for Heavens {}
+
 /// Which entities belong to the world outside and go when it does.
 pub struct Scenery;
 impl Component for Scenery {}
@@ -340,7 +344,22 @@ impl Made {
                 Lods(levels.collect())
             })
             .collect();
-        let country = Country::new(self.stock, Paint { ground, water: self.water, shapes }, self.meadow.is_some(), meshes, commands);
+        let country = {
+            let sky = &self.look.sky;
+            let land = self.stock.land;
+            let (dry, ice) = land.climates();
+            let clouds = sky.clouds.map_or(0.0, |clouds| (clouds.cover * 1.5).min(0.85));
+            let thin = if land.globe.radius > 3e6 { 10_000.0 } else { 8000.0 };
+            let above = [sky.air.extend(thin), sky.sunlight.extend(sky.dust), Vec4::new(0.0, clouds, dry, ice)];
+            Country::new(self.stock, Paint { ground, water: self.water, shapes }, self.meadow.is_some(), above, meshes, commands)
+        };
+        // Seen only from high up, and out of the way until then.
+        let mut heavens = crate::shapes::ball(4);
+        crate::shapes::inside_out(&mut heavens);
+        let stars = self.look.sky.stars.max(0.8);
+        let heavens = meshes.add(heavens);
+        borrowed.meshes.push(heavens);
+        commands.spawn((Transform::IDENTITY.with_scale(Vec3::splat(1e-6)), Mesh3d(heavens), Material { emissive: Color::rgb(stars, stars, stars), ..Default::default() }, Surface::new("parallax::heavens"), NotShadowCaster, Heavens, Scenery));
         let (at, light) = self.environment.sun_light();
         commands.spawn((at, light, Scenery));
         commands.insert_resource(self.environment);
@@ -348,7 +367,7 @@ impl Made {
         commands.insert_resource(self.look.shafts);
         commands.insert_resource(self.waves);
         commands.insert_resource(country.values());
-        (Standing { choice: self.choice, country, air: self.look.air, voice: self.look.voice, underfoot: self.look.underfoot, post: self.look.post, fog_base: self.look.fog.base_height, borrowed }, self.meadow)
+        (Standing { choice: self.choice, country, air: self.look.air, voice: self.look.voice, underfoot: self.look.underfoot, post: self.look.post, sky: self.look.sky, fog: self.look.fog, shafts: self.look.shafts, fog_base: self.look.fog.base_height, borrowed }, self.meadow)
     }
 }
 
@@ -465,6 +484,10 @@ pub struct Standing {
     pub voice: Voice,
     pub underfoot: Underfoot,
     pub post: PostProcess,
+    pub sky: SkySpec,
+    /// Its haze and its shafts of light near the ground.
+    pub fog: Fog,
+    pub shafts: VolumetricLight,
     /// How high its haze lies over the low ground.
     pub fog_base: f32,
     pub borrowed: Borrowed,

@@ -421,6 +421,7 @@ impl ViewBinding {
             *dst = v4(src, 0.0);
         }
         sh[0][3] = frame.sun_radius;
+        sh[1][3] = if frame.planet_radius > 0.0 { 0.5 / frame.planet_radius } else { 0.0 };
         let cascades = &frame.cascades;
         // The size the scene is drawn at: what a fragment's place in the picture is counted in.
         let (w, h) = (frame.scene_size.0.max(1) as f32, frame.scene_size.1.max(1) as f32);

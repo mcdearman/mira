@@ -292,7 +292,8 @@ impl Piece {
                     position: p.into(),
                     normal: (n * (1.0 + sunlit)).into(),
                     uv: uv.as_vec2().into(),
-                    color: [stand.rock, stand.wet - stand.rubble, open * (1.0 - (shut * 1.1).clamp(0.0, 0.62))],
+                    // Under water, how deep it is goes on from how wet it is at the shore.
+                    color: [stand.rock, stand.water.filter(|water| *water > stand.high).map_or(stand.wet - stand.rubble, |water| 1.0 + water - stand.high), open * (1.0 - (shut * 1.1).clamp(0.0, 0.62))],
                 });
             }
         }

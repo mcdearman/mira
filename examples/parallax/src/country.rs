@@ -295,15 +295,19 @@ pub struct Country {
     grassy: bool,
     grown: Option<(i32, i32, u32)>,
     frames: u32,
+    /// What the planet's air, its sun and its weather are like from above: see `air.wgsl`.
+    above: [Vec4; 3],
+    /// Seen from so high that its waters are painted on it.
+    aloft: bool,
     /// How many pieces are still wanted, for whoever waits for them.
     pub wanted: usize,
 }
 
 impl Country {
-    pub fn new(stock: Stock, paint: Paint, grassy: bool, meshes: &mut Assets<Mesh>, commands: &mut Commands) -> Self {
+    pub fn new(stock: Stock, paint: Paint, grassy: bool, above: [Vec4; 3], meshes: &mut Assets<Mesh>, commands: &mut Commands) -> Self {
         let Stock { land, frame, sun, relief, pieces, stones } = stock;
         let crew = Crew::new(Plan { land, relief, sun, frame, gone: Vec2::ZERO, number: 0 });
-        let mut country = Self { land, frame, crew, paint, held: HashMap::new(), leaving: vec![], stones: HashMap::new(), blocks: vec![], blocks_for: None, turn: 0, grassy, grown: grassy.then_some((0, 0, 0)), frames: 0, wanted: 0 };
+        let mut country = Self { land, frame, crew, paint, held: HashMap::new(), leaving: vec![], stones: HashMap::new(), blocks: vec![], blocks_for: None, turn: 0, grassy, grown: grassy.then_some((0, 0, 0)), frames: 0, wanted: 0, above, aloft: false };
         for piece in pieces {
             country.hold(piece, meshes);
         }
@@ -336,7 +340,7 @@ impl Country {
         let at = self.set(self.held[&key].shape.middle);
         let held = self.held.get_mut(&key).unwrap();
         let ground = commands.spawn((at, Mesh3d(held.mesh), Material { translucency: comes(t, false), ..self.paint.ground }, Surface::new("parallax::ground"), Scenery)).id();
-        let water = held.water.map(|water| commands.spawn((at, (self.paint.water)(water), Scenery)).id());
+        let water = held.water.filter(|_| !self.aloft).map(|water| commands.spawn((at, (self.paint.water)(water), Scenery)).id());
         held.drawn = Some(Drawn { ground, water, t, leaves: false });
     }
 
@@ -604,6 +608,33 @@ impl Country {
         by
     }
 
+    /// Goes on with a scene that is measured from the ship while the ship flies: everything out of doors is put
+    /// where it now is from there.
+    pub fn carry(&mut self, world: &mut World, frame: Frame) {
+        self.frame = frame;
+        self.crew.shared.plan.write().unwrap().frame = frame;
+        self.replace(world);
+        self.blocks_for = None;
+        // Its waters are drawn as waters only from near by.
+        let high = frame.at.length() - self.land.globe.radius;
+        let aloft = if self.aloft { high > 1250.0 } else { high > 1500.0 };
+        if aloft != self.aloft {
+            self.aloft = aloft;
+            let at: Vec<_> = self.held.iter().filter(|(_, held)| held.drawn.is_some() && held.water.is_some()).map(|(key, held)| (*key, self.set(held.shape.middle))).collect();
+            for (key, at) in at {
+                let held = self.held.get_mut(&key).unwrap();
+                let drawn = held.drawn.as_mut().unwrap();
+                match drawn.water.take() {
+                    Some(water) => {
+                        world.despawn(water);
+                    }
+                    None if !aloft => drawn.water = Some(world.with_commands(|commands| commands.spawn((at, (self.paint.water)(held.water.unwrap()), Scenery)).id())),
+                    None => {}
+                }
+            }
+        }
+    }
+
     /// How far the frame has gone along since the world was first stood in: see [`Meadow`].
     pub fn gone(&self) -> Vec2 {
         self.crew.shared.plan.read().unwrap().gone
@@ -655,7 +686,9 @@ impl Country {
         // How the scene's axes are turned from the chart's, about the way up.
         let turn = near.x.normalize();
         let high = self.frame.at.length() - self.land.globe.radius;
-        SurfaceValues([middle.as_vec3().extend(self.land.globe.radius as f32), Vec4::new(period(&self.land) as f32, turn.x as f32, turn.y as f32, high as f32), Vec4::ZERO, Vec4::ZERO])
+        let turn_back = Quat::from_mat3(&self.frame.turn.as_mat3());
+        let [air, sunlight, kind] = self.above;
+        SurfaceValues([middle.as_vec3().extend(self.land.globe.radius as f32), Vec4::new(period(&self.land) as f32, turn.x as f32, turn.y as f32, high as f32), Vec4::ZERO, Vec4::ZERO, turn_back.into(), kind.with_x(self.aloft as i32 as f32), air, sunlight])
     }
 
     /// Every mesh it holds, to be let go with the world it is of.

@@ -532,6 +532,11 @@ impl Default for Fog {
     }
 }
 
+/// The radius of the planet the ground is part of, in metres, for haze that follows its round as far
+/// as one sees from high up. Nought, as it is unless set, is flat ground without end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlanetRadius(pub f32);
+
 /// What the renderer needs from the world for one frame, collected by `extract`.
 /// The draw code only ever sees this, never the ECS.
 #[derive(Default)]
@@ -561,6 +566,8 @@ pub struct RenderFrame {
     /// How large the sun's disk looks: its radius in radians.
     pub sun_radius: f32,
     pub fog: Fog,
+    /// See `PlanetRadius`.
+    pub planet_radius: f32,
     pub cascades: CascadeData,
     /// Whether the cascades' maps hold what the last frame drew into them.
     pub(crate) maps_hold: bool,
@@ -809,7 +816,7 @@ fn extract(
     gpu: Res<Gpu>,
     time: Res<Time>,
     ambient: Res<AmbientLight>,
-    fog: Res<Fog>,
+    (fog, planet): (Res<Fog>, Res<PlanetRadius>),
     environment: Res<Environment>,
     shadow_settings: Res<ShadowSettings>,
     post: Res<PostProcess>,
@@ -822,6 +829,7 @@ fn extract(
     frame.time = time.elapsed_secs();
     frame.exposure = post.exposure;
     frame.fog = *fog;
+    frame.planet_radius = planet.0;
     frame.ambient_color = ambient.color.to_vec3() * ambient.intensity;
     frame.sh = environment.sh;
     frame.sun_radius = environment.sun_radius.max(1e-4);
@@ -1624,6 +1632,7 @@ impl Plugin for RenderPlugin {
             .init_resource::<Assets<Image>>()
             .init_resource::<AmbientLight>()
             .init_resource::<Fog>()
+            .init_resource::<PlanetRadius>()
             .init_resource::<ShadowSettings>()
             .init_resource::<PostProcess>()
             .init_resource::<Screenshot>()

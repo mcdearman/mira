@@ -302,6 +302,29 @@ impl SkySpec {
         light.extend(clear)
     }
 
+    /// The same place's sky with its sun as high as it stands somewhere else, or at some other hour.
+    pub fn with_sun(&self, sun: Vec3) -> Self {
+        // Where it is night there are stars, and what light there is, is theirs.
+        let night = smoothstep(0.02, -0.16, sun.y);
+        Self { sun, stars: self.stars.max(night), ..self.clone() }
+    }
+
+    /// What lights a thing high over the planet, and shines back from it: black, but for the side
+    /// the planet is on.
+    pub fn from_space(&self) -> Environment {
+        let (width, height) = (256, 128);
+        let lit = (self.land * 0.7 + self.air * 0.6) * self.sunlight * self.sun.y.max(0.0) / std::f32::consts::PI;
+        let pixels: Vec<Vec4> = (0..width * height)
+            .map(|i| {
+                let d = uv_to_direction(Vec2::new(((i % width) as f32 + 0.5) / width as f32, ((i / width) as f32 + 0.5) / height as f32));
+                let below = smoothstep(-0.25, -0.5, d.y);
+                let rim = smoothstep(0.1, 0.0, (d.y + 0.36).abs()) * 0.6;
+                (lit * below + self.air * self.sunlight * rim * smoothstep(-0.3, 0.5, d.dot(self.sun)) * 0.2 + Vec3::splat(0.004)).extend(1.0)
+            })
+            .collect();
+        Environment::painted(width, height, &pixels, self.sun, self.sunlight, self.sun_radius)
+    }
+
     /// Paints it. Takes every core, and a second or two for one 4096 wide.
     pub fn paint(&self, width: u32) -> Environment {
         let height = width / 2;

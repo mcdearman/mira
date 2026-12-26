@@ -154,7 +154,9 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let n = normalize(vec3<f32>(dot(faces.xz, vec2<f32>(turned.x, -turned.y)), dot(faces, up), dot(faces.xz, turned.yx)));
     let often = in.more.zw;
     let sunlit = saturate(length(in.world_normal) - 1.0);
-    let wet = max(in.color.g, 0.0);
+    let wet = saturate(in.color.g);
+    // How deep it is under water, where its waters are painted on it: see `air.wgsl`.
+    let sea = max(in.color.g - 1.0, 0.0) * view.game[5].x;
     let rubble = max(-in.color.g, 0.0);
 
     // The level ground, near and then far off at a longer repeat turned aside, so that no
@@ -338,10 +340,9 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     out.occlusion = min(out.occlusion, 1.0);
     out.subsurface = 0.0;
     out.emissive = vec3<f32>(0.0);
-    if above > 0.0 {
+    if above > 0.0 || sea > 0.0 {
         // From high up all of it is worked out here: the light, the seas, the weather, the air.
         let sun = view.sun_direction.xyz;
-        let sea = view.game[5].x - high;
         let toward = (at - view.camera_position.xyz) / max(away, 1.0);
         var ground_color = color;
         var shines = 0.0;
@@ -353,6 +354,9 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             ground_color = mix(ground_color, vec3<f32>(0.7, 0.76, 0.8), frozen);
             shines = 1.0 - frozen;
             faced = up;
+            // The haze is over the sea, and not over its bed.
+            let eye = eye_height() - high - sea;
+            out.hazed = clamp(eye / max(eye + sea, 1.0), 0.0, 1.0);
         }
         let day = dot(up, sun);
         let beam = sun_through(day, high);
@@ -366,13 +370,18 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         let fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(up, -toward)), 5.0);
         light += beam * shines * (pow(glint, 160.0) * 1.6 + pow(glint, 18.0) * 0.05) * (0.1 + fresnel);
         light *= 1.0 - 0.55 * weather(normalize(way + round_by(view.game[4], sun) * 0.0008)) * smoothstep(9000.0, 45000.0, eye_height());
-        let air = air_along(view.camera_position.xyz, toward, away);
-        light = light * air.clear + air.light;
-        light = clouds_before(light, view.camera_position.xyz, toward, away);
-        out.albedo *= 1.0 - above;
-        out.occlusion *= 1.0 - above;
-        out.roughness = mix(out.roughness, 1.0, above);
-        out.emissive = light * above;
+        if above > 0.0 {
+            let air = air_along(view.camera_position.xyz, toward, away);
+            // Lower down the haze is before it instead.
+            light = light * mix(vec3<f32>(1.0), air.clear, above) + air.light * above;
+            light = clouds_before(light, view.camera_position.xyz, toward, away);
+        }
+        // The seas are all worked out here, and the land by how high one is.
+        let much = select(above, 1.0, sea > 0.0);
+        out.albedo *= 1.0 - much;
+        out.occlusion *= 1.0 - much;
+        out.roughness = mix(out.roughness, 1.0, much);
+        out.emissive = light * much;
     }
     return out;
 }

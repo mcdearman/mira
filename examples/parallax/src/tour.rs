@@ -56,6 +56,14 @@ pub enum Do {
     Drop,
     /// Calls the ship.
     Call,
+    /// Hangs the ship over a spot: the side of the planet, how far over that and how high in kilometres, and which
+    /// way it is turned in degrees; it is done when all that is seen from there has been made.
+    Hang(u8, f64, f64, f64, f32),
+    /// Flies the ship for so many seconds: right, up and ahead, and in a hurry or not; the camera looks where
+    /// it did.
+    Fly(Vec3, bool, f32),
+    /// The view of whoever flies the ship: which way they look in degrees, round and up.
+    Helm(&'static str, f32, f32),
     /// Writes down where the traveller is.
     Tell(&'static str),
     /// Is put down in the hall, at a place and facing a way in degrees.
@@ -103,7 +111,7 @@ const SOMEWHERE: Choice = Choice { world: 3, late: false, seed: 2718 };
 
 /// Where to begin for a set of steps.
 pub fn first(name: &str) -> Choice {
-    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_start_matches("far-").trim_start_matches("dash-").trim_end_matches("-stand").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-plunge").trim_end_matches("-hover").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond") {
+    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_start_matches("far-").trim_start_matches("space-").trim_start_matches("down-").trim_start_matches("at-").trim_start_matches("dash-").trim_end_matches("-stand").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-plunge").trim_end_matches("-hover").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond") {
         "downs-late" => DOWNS_LATE,
         "kharis" => KHARIS,
         "kharis-late" => KHARIS_LATE,
@@ -111,6 +119,15 @@ pub fn first(name: &str) -> Choice {
         "ansa-late" => ANSA_LATE,
         "uncharted" => SOMEWHERE,
         _ => DOWNS,
+    }
+}
+
+/// Hung so many kilometres over a spot, turned by so many degrees. `PARALLAX_OVER=side,x,y` picks another.
+fn over(high: f64, way: f32) -> Do {
+    let at: Vec<f64> = std::env::var("PARALLAX_OVER").map(|at| at.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+    match at[..] {
+        [side, x, y] => Do::Hang(side as u8, x, y, high, way),
+        _ => Do::Hang(0, 60.0, 40.0, high, way),
     }
 }
 
@@ -277,6 +294,29 @@ impl Tour {
                 }
                 steps
             }
+            // From space, and on the way down.
+            name if name.starts_with("space") => vec![
+                over( 1100.0, 0.0),
+                Helm("space", 0.0, -24.0),
+                Helm("space-aside", 70.0, -14.0),
+                Photo("space-lookout", v(10.3, 6.4, -29.9), v(13.8, 5.7, -33.3), Room, 72.0),
+                Photo("space-monitor", v(0.2, 1.85, -12.9), crate::hall::monitor() - Vec3::Y * 0.1, Room, 50.0),
+            ],
+            name if name.starts_with("down") => vec![
+                over( 240.0, 0.0),
+                Helm("down-240km", 0.0, -30.0),
+                over( 45.0, 0.0),
+                Helm("down-45km", 0.0, -24.0),
+                over( 11.0, 0.0),
+                Helm("down-11km", 0.0, -18.0),
+                over( 4.0, 0.0),
+                Helm("down-4km", 0.0, -14.0),
+                over( 1.9, 0.0),
+                Helm("down-1900m", 0.0, -13.0),
+                over( 0.9, 0.0),
+                Helm("down-900m", 0.0, -12.0),
+            ],
+            name if name.starts_with("at-") => vec![over(std::env::var("PARALLAX_HIGH").map_or(2.0, |h| h.parse().unwrap()), 0.0), Helm("at", 0.0, -13.0)],
             // The ship called to where one is, and the ground beyond where the frame has hopped.
             "called" => vec![
                 Stand(1210.0, -940.0, 70.0),
@@ -553,6 +593,35 @@ impl Tour {
                         break;
                     }
                 }
+                Do::Hang(side, x, y, high, way) => {
+                    game.helm = false;
+                    if self.frames == 0 {
+                        game.space = Space::Room;
+                        game.who = crate::motion::Traveller::new(crate::hall::PLATFORM + Vec3::X * 0.8, 1.6);
+                        game.orbit = crate::camera::Orbit::new(0.0);
+                        game.orbit.space = Space::Room;
+                        game.hang(world, crate::globe::Spot::new(side, mira::glam::DVec2::new(x, y) * 1000.0), high * 1000.0, way.to_radians() as f64);
+                    }
+                    self.frames += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    if self.frames > 60 && game.here.country.wanted == 0 && !game.paints() {
+                        self.done();
+                        continue;
+                    }
+                    if moment > 30 {
+                        break;
+                    }
+                }
+                Do::Fly(go, fast, long) => {
+                    if self.t >= long {
+                        game.helm = false;
+                        self.done();
+                        continue;
+                    }
+                    game.helm = true;
+                    asked.go = Vec2::new(go.x, go.z);
+                    (asked.rise, asked.run) = (go.y, fast);
+                }
                 Do::Call => {
                     asked.call = self.frames == 0;
                     self.frames += 1;
@@ -613,7 +682,7 @@ impl Tour {
                         break;
                     }
                 }
-                Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..) => {
+                Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Helm(..) | Do::Snap(_) | Do::Pan(..) => {
                     if moment > 0 {
                         break;
                     }
@@ -628,7 +697,7 @@ impl Tour {
                     self.done();
                 }
             }
-            if !matches!(step, Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..)) {
+            if !matches!(step, Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Helm(..) | Do::Snap(_) | Do::Pan(..)) {
                 game.tick(world, dt, asked);
                 game.who.pose(dt);
             }
@@ -636,7 +705,7 @@ impl Tour {
         let _ = asked;
         // What is asked of the drawing itself.
         match self.steps.front().cloned() {
-            Some(step @ (Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Snap(_))) => {
+            Some(step @ (Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Helm(..) | Do::Snap(_))) => {
                 let name = match step {
                     Do::Photo(name, at, to, space, wide) => {
                         photo = Some((Transform::from_translation(at).looking_at(to, Vec3::Y), space, wide));
@@ -657,6 +726,12 @@ impl Tour {
                         name
                     }
                     Do::Snap(name) => name,
+                    Do::Helm(name, yaw, pitch) => {
+                        game.helm = true;
+                        game.orbit.yaw = yaw.to_radians();
+                        game.orbit.pitch = pitch.to_radians();
+                        name
+                    }
                     _ => unreachable!(),
                 };
                 self.frames += 1;

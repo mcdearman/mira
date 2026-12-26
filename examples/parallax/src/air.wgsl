@@ -2,7 +2,7 @@
 // kind of climate a place has. Put before the shaders of the ground and of the sky over it.
 //
 // view.game[4]: turns the scene's axes to the planet's own, as a quaternion
-// view.game[5]: x: the level of its seas over its round, or far below for none, y: how much cloud
+// view.game[5]: x: one when its waters are painted on the ground, and nought when they are there, y: how much cloud
 //               it has, z: how dry it gets, w: how near to its middle the ice comes (a sine)
 // view.game[6]: what of each colour the air overhead scatters from a beam; w: metres it thins in
 // view.game[7]: the sun's light over the air; w: how much dust there is
@@ -20,7 +20,7 @@ fn eye_height() -> f32 {
 
 // How much is worked out here, and how much is as it is on the ground: by how high the eye is.
 fn from_above() -> f32 {
-    return smoothstep(2500.0, 14000.0, eye_height());
+    return smoothstep(1200.0, 5000.0, eye_height());
 }
 
 fn cloudy(p: vec3<f32>) -> f32 {
@@ -39,7 +39,7 @@ fn weather(way: vec3<f32>) -> f32 {
     let bank = cloudy(q);
     let fine = cloudy(q * 13.0 + 3.0);
     let thick = bank + (fine - 0.5) * 0.3;
-    return smoothstep(0.64 - much * 0.2, 0.84 - much * 0.16, thick);
+    return smoothstep(0.62 - much * 0.22, 0.8 - much * 0.18, thick);
 }
 
 // How far a line from `o`, by the planet's middle, goes to a round of radius `r`: in and out.
@@ -118,7 +118,7 @@ fn air_along(from_eye: vec3<f32>, d: vec3<f32>, far: f32) -> Air {
             depth += within;
         }
     }
-    out.light *= 1.7;
+    out.light *= 1.35;
     out.clear = exp(-depth);
     return out;
 }

@@ -393,6 +393,40 @@ impl Land {
         out
     }
 
+    /// How dry a place is and how cold, each 0 to 1. The same sums as `climate` in `air.wgsl`.
+    pub fn climate(&self, spot: Spot) -> [f32; 2] {
+        let way = self.globe.way(spot).as_vec3();
+        let bend = Vec3::new((way.y * 5.1 + 1.3).sin() + (way.z * 9.7 + 0.4).sin() * 0.5, (way.z * 4.3 + 2.1).sin() + (way.x * 11.3 + 1.9).sin() * 0.5, (way.x * 5.9 + 0.7).sin() + (way.y * 8.9 + 2.6).sin() * 0.5);
+        let q = way + bend * 0.16;
+        let belts = (q.x * 6.3 + 0.9).sin() * (q.y * 7.1 + 2.2).sin() + (q.z * 5.2 + 1.1).sin() * (q.x * 3.9 + 0.3).sin() + (q.y * 19.0 + q.x * 13.0).sin() * 0.18 + (q.z * 31.0 + q.y * 23.0).sin() * 0.1;
+        let lat = way.dot(Vec3::new(0.0, 0.777, 0.629)).abs();
+        let away = smoothstep(0.03, 0.09, way.distance(Vec3::Y));
+        let (dry, ice) = self.climates();
+        [smoothstep(0.1, 0.62, belts - lat * 0.7) * dry * away, smoothstep(ice, ice + 0.07, lat + belts * 0.03) * away]
+    }
+
+    /// How dry it gets on this planet, and how near to its middle the ice comes, as a sine.
+    pub fn climates(&self) -> (f32, f32) {
+        match (self.choice.world, self.choice.late) {
+            (0, false) => (1.0, 0.9),
+            (0, true) => (0.0, 2.0),
+            (1, false) => (0.0, 0.93),
+            (1, true) => (0.0, 0.9),
+            (2, false) => (0.0, 2.0),
+            (2, true) => (0.0, 0.72),
+            _ => (0.0, 0.86),
+        }
+    }
+
+    /// The level of its seas over its round, if it has any that are seen from above.
+    pub fn sea(&self) -> Option<f32> {
+        match (self.choice.world, self.choice.late) {
+            (0, false) => Some(DOWNS_SEA),
+            (1, false) => Some(KHARIS_SEA),
+            _ => None,
+        }
+    }
+
     /// The height of the ground at a spot, in metres over the round of the planet.
     pub fn height(&self, spot: Spot, cell: f32) -> f32 {
         self.stand(spot, cell).high

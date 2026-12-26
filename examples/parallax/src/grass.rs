@@ -78,6 +78,8 @@ fn grows(land: &Land, spot: Spot, stand: &Stand) -> [f32; 4] {
     let drift = n(14.0, 3, 5) * 0.5 + 0.5;
     // Not on rock, nor by the sea, and shorter where the wind is.
     let ground = smoothstep(0.45, 0.2, stand.rock) * stand.water.map_or(1.0, |water| smoothstep(0.6, 2.5, stand.high - water)) * smoothstep(900.0, 500.0, stand.high);
+    let [dry, cold] = land.climate(spot);
+    let ground = ground * (1.0 - smoothstep(0.35, 0.8, dry)) * (1.0 - smoothstep(0.1, 0.5, cold));
     let mut out = [0.97 * ground, 0.1 + drift * 0.25, (0.35 + drift * 0.65) * lerp(1.0, 0.45, smoothstep(120.0, 500.0, stand.high)), 0.5 + 0.5 * (n(9.0, 2, 6) * 0.9 + n(2.0, 2, 8) * 0.5)];
     if spot.side == HOME.side && at.length_squared() < 10_000.0 {
         let p = at.as_vec2();

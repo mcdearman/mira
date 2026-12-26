@@ -5,9 +5,9 @@ use std::sync::mpsc::{channel, Receiver};
 
 use mira::{
     audio::{Audio, Playback, VoiceId},
-    glam::{Mat4, Quat, Vec2, Vec3},
+    glam::{DVec3, Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{Palette, Particles, Passage, Shifted, Space, Surface, Within},
+    render::{EyeIn, Palette, Particles, Passage, PlanetRadius, Shifted, ShownOn, Space, Surface, ViewTarget, Within},
 };
 
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
     case, country,
     door::{Comer, Door},
     globe::{Frame, Spot},
+    flight::{Flight, Steer, AIRLESS},
     grass,
     hall::{self, Hall},
     hud::Words,
@@ -49,6 +50,8 @@ pub struct Asked {
     pub rise: f32,
     /// To have the ship come.
     pub call: bool,
+    /// At the desk: the ground, or the space over it.
+    pub over: bool,
 }
 
 /// Under way, or not.
@@ -80,6 +83,8 @@ pub struct Game {
     lowland: f32,
     hazes: f32,
     sampled: f32,
+    /// How high the eye is over the scene's nought.
+    eye_over: f32,
     voyage: Voyage,
     /// What the desk shows.
     pub choice: Choice,
@@ -117,6 +122,24 @@ pub struct Game {
     /// The ship has been called, and comes.
     coming: Option<Coming>,
     wading: Wading,
+    /// The ship is off the ground.
+    flight: Option<Flight>,
+    /// Whether it is being flown: the monitor's picture is all one sees, and the keys steer.
+    pub helm: bool,
+    /// Whether the desk is set for the space over a place, and not its ground.
+    pub aloft: bool,
+    heaven: Heaven,
+}
+
+/// The sky over the ship as it goes round the planet and up and down over it.
+struct Heaven {
+    /// Toward the sun, from the planet.
+    sun: DVec3,
+    /// How high the sun stands in the sky that was painted last.
+    painted: f32,
+    painting: Option<(f32, Receiver<Environment>)>,
+    /// The painted sky while the ship is in space, and another one is what lights it.
+    ground: Option<Environment>,
 }
 
 /// The ship on its way to one who has called it.
@@ -133,6 +156,8 @@ struct Coming {
 /// nearer, and how near the ship before it is measured from there again.
 const LONG: f32 = 4000.0;
 const HOMEWARD: f32 = 2500.0;
+/// How far one may float from the ship in space.
+const LINE: f32 = 70.0;
 
 /// How long frames take, and the size the scene is drawn at to keep it steady.
 #[derive(Default)]
@@ -154,6 +179,10 @@ struct Between;
 impl Component for Between {}
 struct BetweenLight;
 impl Component for BetweenLight {}
+
+/// The camera of the monitor's picture.
+struct Shows;
+impl Component for Shows {}
 
 /// What is made on other threads before the game can begin.
 pub struct Making {
@@ -251,6 +280,12 @@ pub fn make(world: &mut World) {
             Between,
         ));
         commands.spawn((Transform::from_xyz(0.0, 1.5, 1.1), PointLight { color: Color::rgb(0.6, 0.8, 1.0), intensity: 0.0, range: 9.0, shadows: false }, BetweenLight));
+        // The monitor's glass, and the camera whose picture it shows.
+        let mut glass = Mesh::default();
+        glass.push_quad(Vec3::ZERO, Vec3::Z, Vec3::X * hall::SCREEN.x * 0.5, Vec3::Y * hall::SCREEN.y * 0.5);
+        let picture = images.add(Image::from_rgba(1, 1, vec![0, 0, 0, 255], true));
+        commands.spawn((hall::screen(), Mesh3d(meshes.add(glass)), Material { base_color_texture: Some(picture), emissive: Color::rgb(0.0, 0.0, 0.0), ..Default::default() }, Surface::new("parallax::screen"), Within::Room, NotShadowCaster, hall::Screen));
+        commands.spawn((Transform::IDENTITY, Camera { fov_y: 58f32.to_radians(), near: 0.05, active: false, ..Default::default() }, ShownOn(picture), EyeIn(Space::Outside), Shows));
         commands.spawn((Transform::from_xyz(0.0, 1.7, 7.0), Camera { fov_y: 52f32.to_radians(), near: 0.05, ..Default::default() }));
         (palette, here, meadow)
     });
@@ -262,6 +297,7 @@ pub fn make(world: &mut World) {
     let start = Vec3::new(2.9, here.country.here().height(Vec2::new(2.9, 7.4)), 7.4);
     let facing = (0.0f32 - 2.9).atan2(-1.2 - 7.4);
     let ship = here.country.frame;
+    let (sun, sun_level) = (ship.turn * here.sky.sun.as_dvec3(), here.sky.sun.y.asin());
     let game = Game {
         who: Traveller::new(start, facing),
         palette,
@@ -271,6 +307,7 @@ pub fn make(world: &mut World) {
         lowland: 0.0,
         hazes: 0.0,
         sampled: 0.0,
+        eye_over: 0.0,
         voyage: Voyage::No,
         choice: Choice { world: (here.choice.world + 1) % WORLDS, ..here.choice },
         charting: false,
@@ -298,6 +335,10 @@ pub fn make(world: &mut World) {
         by_ship: true,
         coming: None,
         wading: Wading::default(),
+        flight: None,
+        helm: false,
+        aloft: false,
+        heaven: Heaven { sun, painted: sun_level, painting: None, ground: None },
     };
     world.resource_mut::<Words>().waiting = None;
     world.insert_resource(game);
@@ -342,6 +383,7 @@ fn listen(world: &World, game: &Game) -> Asked {
     asked.back = now(KeyCode::KeyQ) || now(KeyCode::Backspace);
     asked.eyes = now(KeyCode::KeyV);
     asked.call = now(KeyCode::KeyR);
+    asked.over = now(KeyCode::KeyF);
     asked
 }
 
@@ -528,7 +570,8 @@ impl Game {
         self.come(world, dt, call);
         self.haze(world, dt);
         let eye = if self.space == Space::Outside { self.who.at + Vec3::Y * 1.6 } else { hall::lookout() };
-        let speed = if self.space == Space::Outside { self.who.velocity.length().max(self.who.climb.abs()) } else { 0.0 };
+        let flown = self.flight.as_ref().map_or(0.0, |flight| flight.velocity.length() as f32);
+        let speed = if self.space == Space::Outside { self.who.velocity.length().max(self.who.climb.abs()) } else { flown };
         if let Some(meadow) = self.here.country.follow(world, eye, speed, dt) {
             grass::grow(world, Some(meadow));
         }
@@ -550,12 +593,32 @@ impl Game {
         world.resource_mut::<Particles>().shift(by);
         world.insert_resource(Shifted(Some(by)));
         world.insert_resource(self.here.country.values());
-        // The sun is where it was over the planet.
-        let turn = Quat::from_mat4(&by);
-        let ahead = turn * Vec3::Z;
-        world.resource_mut::<Environment>().turn(ahead.x.atan2(ahead.z));
-        let mut q = world.query::<(&mut Transform, &DirectionalLight)>();
-        q.iter_mut().for_each(|(mut at, _)| at.rotation = turn * at.rotation);
+        self.shine(world);
+    }
+
+    /// Has the sun stand where it is over the planet, and the painted sky with it.
+    fn shine(&mut self, world: &mut World) {
+        let sun = (self.here.country.frame.turned() * self.heaven.sun).as_vec3().normalize();
+        let sky = world.resource_mut::<Environment>();
+        let level = |v: Vec3| v.x.atan2(v.z);
+        let by = level(sun) - level(sky.sun_direction);
+        if by.abs() > 1e-5 {
+            sky.turn(by);
+        }
+        // From high up the light has not come through the air.
+        let high = self.here.country.frame.high(&self.here.country.land.globe) as f32;
+        let out = smoothstep(1500.0, 40_000.0, high);
+        let (_, painted) = match &self.heaven.ground {
+            Some(ground) => ground.sun_light(),
+            None => world.resource::<Environment>().sun_light(),
+        };
+        let light = (painted.color.to_vec3() * painted.intensity).lerp(self.here.sky.sunlight, out);
+        let strong = light.max_element().max(1e-6);
+        let mut q = world.query::<(&mut Transform, &mut DirectionalLight)>();
+        q.iter_mut().for_each(|(mut at, mut lamp)| {
+            at.rotation = Transform::IDENTITY.looking_at(-sun, if sun.y.abs() > 0.99 { Vec3::X } else { Vec3::Y }).rotation;
+            (lamp.color, lamp.intensity) = (Color::rgb(light.x / strong, light.y / strong, light.z / strong), strong);
+        });
     }
 
     /// The haze lies on the low ground of wherever one is, and not as high as where one stands.
@@ -580,7 +643,134 @@ impl Game {
         let want = self.lowland - high;
         // At once where one has been put somewhere else.
         self.hazes = if (want - self.hazes).abs() > 400.0 { want } else { self.hazes + (want - self.hazes) * (1.0 - (-0.5 * dt).exp()) };
-        world.resource_mut::<Fog>().base_height = self.here.fog_base + self.hazes;
+        // From high up the air is worked out along each line of sight instead: see `air.wgsl`.
+        let eye = high + self.eye_over;
+        let near = (1.0 - smoothstep(1200.0, 5000.0, eye)).powi(2);
+        world.resource_mut::<PlanetRadius>().0 = self.here.country.land.globe.radius as f32;
+        *world.resource_mut::<Fog>() = Fog { base_height: self.here.fog_base + self.hazes, density: self.here.fog.density * near, ..self.here.fog };
+        *world.resource_mut::<VolumetricLight>() = VolumetricLight { density: self.here.shafts.density * near, base_height: self.hazes.min(0.0), enabled: self.here.shafts.enabled && near > 0.01, ..self.here.shafts };
+        let far = if eye > 1100.0 { 6.0 * self.here.country.land.globe.radius as f32 } else { 1e-6 };
+        let mut q = world.query::<(&mut Transform, &crate::worlds::Heavens)>();
+        q.iter_mut().for_each(|(mut at, _)| at.scale = Vec3::splat(far));
+    }
+
+    /// Flies the ship, if it is off the ground: the scene is measured from it, and the planet goes by.
+    fn fly(&mut self, world: &mut World, dt: f32, asked: &Asked) {
+        self.sky_for(world);
+        let land = self.here.country.land;
+        // Asked to rise, it leaves the ground.
+        if self.helm && self.flight.is_none() && asked.rise > 0.0 {
+            self.flight = Some(Flight::new(self.ship));
+            self.says = ("", 0.0);
+            grass::grow(world, None);
+            world.resource::<Audio>().play_with(&self.sounds.lights, Playback { volume: 0.4, pitch: 0.6, ..Default::default() });
+        }
+        let Some(flight) = &mut self.flight else { return };
+        let steer = if self.helm { Steer { go: Vec3::new(asked.go.x, asked.rise, asked.go.y), fast: asked.run } } else { Steer::default() };
+        let lowest = if self.heaven.painting.is_some() && flight.level.high(&land.globe) >= AIRLESS - 1.0 { AIRLESS } else { -1e9 };
+        let down = flight.step(dt, &land, steer, self.orbit.yaw, lowest);
+        let mut pressed = None;
+        if steer.go.y < 0.0 && flight.may_set_down() {
+            let ahead = flight.level.turn * DVec3::new(self.orbit.yaw.sin() as f64, 0.0, self.orbit.yaw.cos() as f64);
+            let spot = land.globe.spot(flight.level.at.normalize());
+            let next = land.globe.spot((flight.level.at.normalize() + ahead * 1e-6).normalize());
+            let toward = if next.side == spot.side { (next.at - spot.at).normalize_or(mira::glam::DVec2::Y).as_vec2() } else { Vec2::Y };
+            match strew::level_ground(&land, spot, 0.0, toward) {
+                Some((spot, high)) => {
+                    // As it is turned now, on the chart's own ways.
+                    let level = Frame::standing(&land.globe, spot, high as f64, 0.0);
+                    let z = level.turn.transpose() * (flight.level.turn * DVec3::Z);
+                    let heading = z.x.atan2(z.z);
+                    let land = land.with_pad(Some(Pad { spot, high, heading: heading as f32 }));
+                    flight.set_down(Frame::standing(&land.globe, spot, high as f64, heading));
+                    pressed = Some(land);
+                }
+                None => self.says = ("There is nowhere level and dry to set down here", 3.0),
+            }
+        }
+        let frame = flight.frame(&land.globe);
+        if let Some(land) = pressed {
+            self.here.country.press(world, land);
+            world.resource::<Audio>().play_with(&self.sounds.comes, Playback { volume: 0.5, ..Default::default() });
+        }
+        self.ship = frame;
+        if down {
+            self.flight = None;
+            self.measure_from(world, frame);
+            self.orbit.shake = 0.5;
+            self.title = 7.0;
+            world.resource::<Audio>().play_with(&self.sounds.lands, Playback { volume: 0.8, ..Default::default() });
+            return;
+        }
+        self.by_ship = true;
+        self.moor = Mat4::IDENTITY;
+        self.here.country.carry(world, frame);
+        world.insert_resource(self.here.country.values());
+        self.shine(world);
+    }
+
+    /// Whether the ship stands on the ground, or hangs still enough to be left.
+    fn may_be_left(&self) -> bool {
+        self.flight.as_ref().is_none_or(|flight| flight.still())
+    }
+
+    /// Whether what is out of doors is space.
+    fn in_space(&self) -> bool {
+        self.flight.as_ref().is_some_and(|flight| flight.over > 25_000.0)
+    }
+
+    /// Paints the sky anew where the sun stands higher or lower than in the last one, and changes
+    /// it for the light of space high up, where no sky is seen.
+    fn sky_for(&mut self, world: &mut World) {
+        let country = &self.here.country;
+        let high = country.frame.high(&country.land.globe);
+        let up = country.frame.at.normalize();
+        let level = up.dot(self.heaven.sun).clamp(-1.0, 1.0).asin() as f32;
+        if let Some((for_level, done)) = &self.heaven.painting {
+            match done.try_recv() {
+                Ok(sky) => {
+                    self.heaven.painted = *for_level;
+                    self.heaven.painting = None;
+                    if self.heaven.ground.is_some() {
+                        self.heaven.ground = Some(sky);
+                    } else {
+                        world.insert_resource(sky);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.heaven.painting = None,
+                Err(_) => {}
+            }
+        } else if self.flight.is_some() && high < 160_000.0 && (level - self.heaven.painted).abs() > 0.03 && (high > 9000.0 || (level - self.heaven.painted).abs() > 0.1) {
+            let sky = self.here.sky.with_sun(Vec3::new(0.0, level.sin(), level.cos()));
+            let (send, done) = channel();
+            let width = self.detail * 4;
+            std::thread::spawn(move || send.send(sky.paint(width)));
+            self.heaven.painting = Some((level, done));
+        }
+        let space = if self.heaven.ground.is_some() { high > AIRLESS * 0.985 } else { high > AIRLESS * 1.015 };
+        if space != self.heaven.ground.is_some() {
+            if space {
+                let lit = self.here.sky.with_sun(Vec3::new(0.0, level.sin(), level.cos())).from_space();
+                let sky = world.remove_resource::<Environment>();
+                world.insert_resource(lit);
+                self.heaven.ground = sky;
+            } else if let Some(sky) = self.heaven.ground.take() {
+                world.insert_resource(sky);
+            }
+            self.shine(world);
+        }
+    }
+
+    /// Hangs the ship at a height over a spot, for the tour.
+    pub fn hang(&mut self, world: &mut World, spot: Spot, high: f64, heading: f64) {
+        self.flight = Some(Flight::new(Frame::standing(&self.here.country.land.globe, spot, high, heading)));
+        grass::grow(world, None);
+        self.fly(world, 0.0, &Asked::default());
+    }
+
+    /// Whether a sky is still being painted, for the tour.
+    pub fn paints(&self) -> bool {
+        self.heaven.painting.is_some()
     }
 
     /// Measures the scene from any spot of the planet, for the tour.
@@ -636,6 +826,7 @@ impl Game {
     fn set_down(&mut self, world: &mut World, frame: Frame, land: Land, meadow: Option<grass::Meadow>) {
         self.here.country.press(world, land);
         self.ship = frame;
+        self.flight = None;
         self.door = Door::default();
         self.measure_from(world, frame);
         if let Some(meadow) = meadow {
@@ -657,7 +848,17 @@ impl Game {
         self.space == Space::Room && self.who.afoot() && Vec2::new(self.who.at.x - hall::PLATFORM.x, self.who.at.z - hall::PLATFORM.z).length() < 1.5
     }
 
+    /// At the monitor, and turned to it.
+    fn at_the_monitor(&self) -> bool {
+        let to = hall::monitor() - self.who.at;
+        let way = self.orbit.way();
+        self.at_the_desk() && Vec2::new(to.x, to.z).normalize_or_zero().dot(Vec2::new(way.x, way.z).normalize_or_zero()) > 0.72
+    }
+
     fn by_the_door(&self) -> bool {
+        if !self.may_be_left() {
+            return false;
+        }
         let p = Vec2::new(self.who.at.x, self.who.at.z);
         self.by_ship && p.distance(Vec2::new(0.0, 0.0)) < if self.space == Space::Room { 3.4 } else { 3.1 } && (self.space == Space::Room || p.y > 0.0)
     }
@@ -675,8 +876,8 @@ impl Game {
         // The door.
         let near = self.by_the_door();
         let was = self.door.turned;
-        let comer = self.comer().filter(|_| !self.away());
-        self.door.step(dt, comer.unwrap_or(Comer { at: Vec3::Y * 1e4, going: Vec3::ZERO, within: false }), near, !self.away());
+        let comer = self.comer().filter(|_| !self.away() && self.may_be_left());
+        self.door.step(dt, comer.unwrap_or(Comer { at: Vec3::Y * 1e4, going: Vec3::ZERO, within: false }), near, !self.away() && self.may_be_left());
         let audio = world.resource::<Audio>();
         let ear = self.ear(Vec3::new(0.0, 1.4, 0.0));
         if was < 0.02 && self.door.turned >= 0.02 {
@@ -688,7 +889,8 @@ impl Game {
         // Walking.
         let ahead = Vec2::new(self.orbit.yaw.sin(), self.orbit.yaw.cos());
         let right = Vec2::new(-ahead.y, ahead.x);
-        let go = if self.charting { Vec2::ZERO } else { ahead * asked.go.y + right * asked.go.x };
+        let busy = self.charting || self.helm;
+        let go = if busy { Vec2::ZERO } else { ahead * asked.go.y + right * asked.go.x };
         let mut go = if self.who.afoot() { self.guided(go) } else { go };
         // One who makes for the open door is led in through the middle of it.
         let mut in_at = false;
@@ -702,11 +904,26 @@ impl Game {
                 self.who.climb += led.y * dt;
             }
         }
-        let wish = Wish { in_at, go, run: asked.run, leap: asked.leap && !self.charting, rise: if self.charting { 0.0 } else { asked.rise } };
+        let wish = Wish { in_at, go, run: asked.run, leap: asked.leap && !busy, rise: if busy { 0.0 } else { asked.rise } };
         let before = self.who.at;
         let mut who = std::mem::replace(&mut self.who, Traveller::new(Vec3::ZERO, 0.0));
         let room = self.space == Space::Room;
         let place = Ground { floor: &|p, y| self.floor(p, y), free: &|p, y| self.free(p, y), clear: &|p| self.clear(p), tread: &|p, y| if room && p.y < -4.0 { hall::tread(p, y) } else { None }, water: &|p| if room { None } else { self.water(p) } };
+        // Nobody falls in space: past the plinth one floats, on a line to the door.
+        let floats = self.in_space() && !room;
+        if floats && !case::on_plinth(Vec2::new(who.at.x, who.at.z)) {
+            if !who.flying() {
+                who.way = motion::Way::Flying(1.0);
+                who.climb *= 0.3;
+            }
+            let from = who.at + Vec3::Y - Vec3::new(0.0, 1.2, 0.0);
+            let over = from.length() - LINE;
+            if over > 0.0 {
+                let back = from.normalize() * (over * 2.5).min(12.0);
+                who.velocity -= Vec2::new(back.x, back.z) * dt * 2.0;
+                who.climb -= back.y * dt * 2.0;
+            }
+        }
         let falls = who.step(dt, wish, &place);
         let lit = who.flying() && !self.burning;
         self.burning = who.flying();
@@ -723,8 +940,9 @@ impl Game {
         // They look where the camera does, as far as a neck turns.
         let turn = |from: f32, to: f32| (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         let aside = turn(self.who.facing, self.orbit.yaw);
-        self.who.gaze = if self.charting { Vec2::new(0.0, 0.08) } else if aside.abs() < 1.9 { Vec2::new(aside, self.orbit.pitch * 0.7) } else { Vec2::ZERO };
+        self.who.gaze = if busy { Vec2::new(0.0, 0.08) } else if aside.abs() < 1.9 { Vec2::new(aside, self.orbit.pitch * 0.7) } else { Vec2::ZERO };
 
+        self.fly(world, dt, &asked);
         self.roam(world, dt, asked.call);
         self.weather(world, dt);
         self.blast(world, dt);
@@ -736,7 +954,9 @@ impl Game {
         self.spin += self.rate * dt;
         self.globe += (1.0 - self.globe) * (1.0 - (-7.0 * dt).exp());
         self.title = (self.title - dt).max(0.0);
-        if self.charting {
+        if self.helm {
+            self.who.reach = [Some(Hall::grip(-1.0)), Some(Hall::grip(1.0))];
+        } else if self.charting {
             // A hand on the levers, and both of them while it goes.
             let desk = |side: f32| hall::PLATFORM + Vec3::new(side * 0.42, 1.13, -1.62);
             self.who.reach = [Some(desk(-1.0) + Vec3::Y * 0.02 * (self.clock * 0.7).sin()), Some(desk(1.0) + Vec3::Y * 0.02 * (self.clock * 0.9).cos())];
@@ -765,7 +985,21 @@ impl Game {
         let click = |game: &Self, world: &World, pitch: f32| {
             world.resource::<Audio>().play_with(&game.sounds.click, Playback { volume: 0.5, pitch, ..Default::default() });
         };
+        if self.helm {
+            if asked.back || asked.act {
+                self.helm = false;
+                // Back in the hall, one looks at the monitor.
+                let to = hall::monitor() - self.who.at;
+                (self.orbit.yaw, self.orbit.pitch) = (to.x.atan2(to.z), -0.1);
+                click(self, world, 0.8);
+            }
+            return;
+        }
         if self.charting {
+            if asked.over {
+                self.aloft = !self.aloft;
+                click(self, world, if self.aloft { 1.3 } else { 0.9 });
+            }
             if asked.back {
                 self.charting = false;
                 return;
@@ -788,14 +1022,22 @@ impl Game {
                 }
             }
             if asked.act {
-                if self.choice.same(self.here.choice) {
+                if self.choice.same(self.here.choice) && self.aloft == self.in_space() {
                     return;
                 }
                 click(self, world, 0.6);
                 self.go(world);
             }
         } else if asked.act {
-            if self.at_the_desk() && !self.away() {
+            if self.at_the_monitor() && !self.away() {
+                self.helm = true;
+                let to = hall::monitor() - self.who.at;
+                self.who.facing = to.x.atan2(to.z);
+                self.who.velocity = Vec2::ZERO;
+                (self.orbit.yaw, self.orbit.pitch) = (0.0, if self.in_space() { -0.5 } else { -0.12 });
+                self.orbit.first = false;
+                click(self, world, 1.1);
+            } else if self.at_the_desk() && !self.away() {
                 self.charting = true;
                 self.orbit.yaw = std::f32::consts::PI;
                 click(self, world, 1.2);
@@ -818,6 +1060,7 @@ impl Game {
         });
         world.resource::<Audio>().play_with(&self.sounds.voyage, Playback { volume: 0.9, ..Default::default() });
         self.door.wanted = false;
+        self.helm = false;
         self.voyage = Voyage::Yes { t: 0.0, coming: Some(coming), made: None, swapped: false, landed: false };
     }
 
@@ -875,7 +1118,14 @@ impl Game {
         // The ship is where this world is measured from.
         self.ship = self.here.country.frame;
         self.coming = None;
+        self.flight = None;
+        let sun = self.here.sky.sun;
+        self.heaven = Heaven { sun: self.ship.turn * sun.as_dvec3(), painted: sun.y.asin(), painting: None, ground: None };
         self.measure_from(world, self.ship);
+        if self.aloft {
+            self.flight = Some(Flight::over_all(&self.here.country.land, self.ship));
+            self.fly(world, 0.0, &Asked::default());
+        }
     }
 
     fn passage(&self, world: &World) -> Passage {
@@ -981,7 +1231,7 @@ impl Game {
     /// What is in the air outside.
     fn weather(&mut self, world: &mut World, dt: f32) {
         let mist = self.mist();
-        if mist > 0.3 || self.here.air == Air::Clear {
+        if mist > 0.3 || self.here.air == Air::Clear || self.flight.is_some() {
             return;
         }
         // About the eye, or before the door when that is all that is seen of the outside.
@@ -1033,7 +1283,11 @@ impl Game {
         };
         let v = self.here.voice;
         let gust = 0.8 + 0.2 * (self.clock * 0.23).sin();
-        let wants = [v.wind * 0.5 * out * gust, v.howl * 0.4 * out, v.water * 0.42 * out, v.birds * 0.75 * out, within * 0.55 * (1.0 - 0.5 * self.way_on()), 0.0, 0.0];
+        // What lives and runs down there is soon out of hearing, and in space there is nothing to hear.
+        let over = self.flight.as_ref().map_or(0.0, |flight| flight.over as f32);
+        let (near, air) = (smoothstep(400.0, 20.0, over), smoothstep(40_000.0, 8000.0, over));
+        let rush = self.flight.as_ref().map_or(0.0, |flight| smoothstep(5.0, 90.0, flight.velocity.length() as f32)) * air * through;
+        let wants = [(v.wind * 0.5 * gust * air + rush * 0.6) * out, v.howl * 0.4 * out * air, v.water * 0.42 * out * near, v.birds * 0.75 * out * near, within * 0.55 * (1.0 - 0.5 * self.way_on()), 0.0, 0.0];
         let audio = world.resource::<Audio>();
         for (l, want) in self.loops.iter_mut().zip(wants).take(5) {
             l.loud += (want - l.loud) * (1.0 - (-3.0 * dt).exp());
@@ -1076,11 +1330,16 @@ impl Game {
         camera.rotation *= Quat::from_euler(EulerRot::YXZ, wobble(7.3) * much, wobble(9.1) * much, wobble(5.7) * much * 0.7);
         self.orbit = orbit;
         let mut eye = self.orbit.space;
+        if self.helm {
+            // What the monitor shows, all round one: the case from behind, and where it goes.
+            (camera, eye) = (self.from_the_helm(self.orbit.way(), 1.0), Space::Outside);
+        }
         let hurry = smoothstep(6.0, 16.0, self.who.velocity.length());
         let mut fov = lerp(52.0, 62.0, if self.orbit.first { 1.0 } else { 0.0 }) + 9.0 * hurry;
         if let Some((at, space, wide)) = photo {
             (camera, eye, fov) = (at, space, wide);
         }
+        self.eye_over = camera.translation.y;
 
         // The eye grows used to the hall's lamps, and to daylight again.
         // In the lookout there is some of both.
@@ -1110,8 +1369,9 @@ impl Game {
         q.iter_mut().filter(|(within, _)| **within != body).for_each(|(mut within, _)| *within = body);
         let mut q = world.query::<(&mut Transform, &mut Within, &traveller::PackLamp)>();
         q.iter_mut().for_each(|(mut at, mut within, _)| (*at, *within) = (Transform::from_translation(lamp), space.into()));
-        let mut q = world.query::<(&mut Transform, &mut Camera)>();
-        q.iter_mut().for_each(|(mut at, mut lens)| (*at, lens.fov_y) = (camera, fov.to_radians()));
+        let mut q = world.query::<(&mut Transform, &mut Camera, Option<&Shows>)>();
+        q.iter_mut().filter(|(.., shows)| shows.is_none()).for_each(|(mut at, mut lens, _)| (*at, lens.fov_y) = (camera, fov.to_radians()));
+        self.on_the_monitor(world, &camera, eye);
 
         let (fire, burns) = (self.who.on(self.palette.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), motion::CHEST, Vec3::new(0.0, 0.42, -0.85)), self.who.burns());
         let mut q = world.query::<(&mut Transform, &mut PointLight, &mut Within, &traveller::Fire)>();
@@ -1153,6 +1413,45 @@ impl Game {
         self.speak(world, dt);
     }
 
+    /// Has the monitor show what is outside, while there is anyone there to look at it: it costs
+    /// as much as the rest of the frame.
+    fn on_the_monitor(&self, world: &mut World, camera: &Transform, eye: Space) {
+        let screen = hall::monitor();
+        let to = screen - camera.translation;
+        let on = eye == Space::Room && !self.helm && !self.away() && to.length() < 5.0 && (camera.rotation * Vec3::NEG_Z).dot(to.normalize_or_zero()) > 0.35;
+        let which = {
+            let q = world.query::<(Entity, &Shows, Option<&ViewTarget>)>();
+            q.iter().next().map(|(e, _, target)| (e, target.is_some()))
+        };
+        let Some((which, was)) = which else { return };
+        // Ahead and a little down on it, as far as the planet's edge is.
+        let high = self.here.country.frame.high(&self.here.country.land.globe).max(0.0) as f32;
+        let down = lerp(0.1, 0.42, smoothstep(2000.0, 200_000.0, high));
+        let way = Vec3::new(0.0, -down.sin(), down.cos());
+        *world.get_mut::<Transform>(which).unwrap() = self.from_the_helm(way, 1.0);
+        if on != was {
+            world.with_commands(|commands| {
+                if on {
+                    commands.entity(which).insert(ViewTarget::new(448, 280));
+                } else {
+                    commands.entity(which).remove::<ViewTarget>();
+                }
+            });
+        }
+        let mut q = world.query::<(&mut Material, &hall::Screen)>();
+        q.iter_mut().for_each(|(mut look, _)| look.emissive.r += (on as i32 as f32 - look.emissive.r) * if on { 0.2 } else { 0.5 });
+    }
+
+    /// The view of the ship and what is before it, from so far behind, as one looks.
+    fn from_the_helm(&self, way: Vec3, near: f32) -> Transform {
+        let middle = self.moor.transform_point3(Vec3::new(0.0, 1.35, -0.75));
+        let mut at = middle - way * (9.5 - 3.0 * near) + Vec3::Y * 0.7;
+        let here = self.here.country.here();
+        let p = Vec2::new(at.x, at.z);
+        at.y = at.y.max(here.height(p).max(here.water(p).unwrap_or(f32::MIN)) + 0.6);
+        Transform::from_translation(at).looking_at(at + way, Vec3::Y)
+    }
+
     /// Marks where the ship is on the screen once one has gone some way from it.
     fn point_out(&self, world: &mut World, camera: &Transform, fov: f32) {
         let size = world.get_resource::<mira::window::Window>().map_or(Vec2::new(16.0, 9.0), |window| window.size().as_vec2());
@@ -1180,8 +1479,12 @@ impl Game {
             ""
         } else if self.says.1 > 0.0 {
             self.says.0
+        } else if self.helm {
+            if self.flight.is_none() { "Space: up off the ground    Q: leave the monitor" } else { "W A S D: over the planet    Space: up    C: down, and land    Shift: faster    Q: leave the monitor" }
         } else if self.charting {
-            "A and D: where    W and S: when    E: go    Q: leave the desk"
+            "A and D: where    W and S: when    F: its ground, or space over it    E: go    Q: leave the desk"
+        } else if self.at_the_monitor() {
+            "E: the monitor, to fly the ship"
         } else if self.at_the_desk() {
             "E: the chart desk"
         } else if self.who.flying() {
@@ -1200,16 +1503,34 @@ impl Game {
         self.hinted += (if hint.is_empty() { 0.0 } else { 1.0 } - self.hinted) * (1.0 - (-6.0 * dt).exp());
         words.hinted = self.hinted;
         words.title = [self.here.choice.place(), self.here.choice.time().into()];
+        words.gauge = self.gauge();
         words.shown = smoothstep(0.0, 1.6, self.title) * smoothstep(8.0, 6.6, self.title);
         if self.quiet {
             words.shown = 0.0;
         }
         words.cards = if self.charting && !self.away() && !self.quiet {
-            (0..WORLDS).map(|world| Choice { world, ..self.choice }).map(|c| (c.place(), c.time().into())).collect()
+            (0..WORLDS).map(|world| Choice { world, ..self.choice }).map(|c| (c.place(), if self.aloft { format!("{}, from space", c.time()) } else { c.time().into() })).collect()
         } else {
             vec![]
         };
         words.chosen = self.choice.world;
+    }
+
+    /// What the monitor says under its picture: how high, how fast, and what is below.
+    fn gauge(&self) -> Vec<(&'static str, String)> {
+        if !self.helm {
+            return vec![];
+        }
+        let long = |m: f64| if m < 1000.0 { format!("{m:.0} m") } else if m < 100_000.0 { format!("{:.1} km", m / 1000.0) } else { format!("{:.0} km", m / 1000.0) };
+        match &self.flight {
+            None => vec![("HEIGHT", "on the ground".into())],
+            Some(flight) if flight.setting.is_some() => vec![("HEIGHT", "setting down".into())],
+            Some(flight) => {
+                let speed = flight.velocity.length() * 3.6;
+                let speed = if speed < 1000.0 { format!("{speed:.0} km/h") } else { format!("{:.1} km/s", speed / 3600.0) };
+                vec![("HEIGHT", long(flight.over)), ("SPEED", speed)]
+            }
+        }
     }
 
     /// Draws the scene smaller when frames take too long, and larger again when they don't.
