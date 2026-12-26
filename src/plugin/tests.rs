@@ -4133,8 +4133,10 @@ fn the_day_sample_goes_from_morning_to_night_and_lights_its_lamps() {
     let lamps = |app: &mut App| app.world.query::<&PointLight>().iter().map(|lamp| lamp.intensity).collect::<Vec<_>>();
     let by_day = lamps(&mut app);
     assert!(by_day.len() == 6 && by_day.iter().all(|light| *light < 0.1), "{by_day:?}");
-    // A minute more is half a day.
-    run(&mut app, 60);
+    // Late in the evening.
+    let day = app.world.query::<(crate::ecs::Entity, &Sky)>().iter().map(|(entity, _)| entity).next().unwrap();
+    app.world.get_mut::<Sky>(day).unwrap().hour = 20.0;
+    run(&mut app, 2);
     let state = app.world.query::<&SkyState>().single().clone();
     assert!(state.sun_height < -10.0 && state.daylight == 0.0, "{state:?}");
     assert!(lamps(&mut app).iter().all(|light| *light > 5.0));

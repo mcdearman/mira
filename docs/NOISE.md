@@ -123,5 +123,5 @@ way from one number to another. `on_every_core` shares work out among the cores,
 each, say, and gives the answers in order. It comes back when all is done, so call it from a thread
 in the background and not from a system.
 
-Noise costs: a `gradient2` is about 40 nanoseconds, so a picture 1,024 across with six octaves takes a
-core a quarter of a second. Make it once and keep it.
+Noise costs: a `gradient2` is some 40 to 60 nanoseconds, so a square picture 1,024 across with six
+octaves takes a core about a third of a second. Make it once and keep it.

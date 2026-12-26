@@ -62,7 +62,7 @@ fn cover(part: f32, drawn: f32) -> f32 {
     let part_in = part.clamp(0.004, 0.985);
     let cut = 0.064 - 0.045 * drawn - 0.122 * (part_in / (1.0 - part_in)).ln() / 1.702 - 0.07;
     // The last of the gaps close as it comes to be all cloud.
-    let cut = cut - 0.3 * smoothstep(0.82, 1.0, part);
+    let cut = cut - 0.36 * smoothstep(0.82, 1.0, part);
     (0.42 - cut) / 0.85
 }
 

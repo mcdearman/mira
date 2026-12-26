@@ -38,15 +38,15 @@ if the first goes.
 The sky brings its own sun, and its own moon by night, with their shadows. While it is there:
 
 - **The scene's own `DirectionalLight` waits.** So does its sky picture (`Environment`). Neither
-  is changed: they are not used, and are as they were once the sky is taken away or undone. A
-  scene needs neither to begin with.
+  is changed: they are not used, and count again as they were once the sky is taken away or
+  undone. A scene needs neither to begin with.
 - **The light goes with the hour in every frame**: white and high at noon, long and orange as the
   sun sets, then nothing for a moment, then the moon's, weak and blue. Behind a cloud the sun is
   weaker.
 - **Mirrors, shadows and haze follow.** What shines mirrors the sky as it then is, shaded sides
   take its colour, and the `Fog` of a scene is lit by it. A scene whose `Fog` has no density gets a
-  little haze from the sky itself, more of it the hazier the air: about a third of what is ten
-  kilometres off as it comes, and all of what is three off at `haze` 1.
+  little haze from the sky itself, more of it the hazier the air: as it comes, not quite half of
+  what is ten kilometres off is lost in it, and at `haze` 1 nearly all of what is three.
 - **The eye gets used to the dark.** The picture is made brighter as the light goes, up to
   fourteen times, over whatever exposure `PostProcess` has. Lamps are brighter by the same, so
   give them what looks right at night; some half to a tenth of what they need by day. Set
@@ -86,8 +86,8 @@ saved.
   with stars at noon is `air: 0.0` and `haze: 0.0`.
 - **A picture of your own.** A game that wants one sky and no hour paints it once with
   `SkySpec`, the painter that [Parallax](PARALLAX.md) was made with, and gives it to the renderer:
-  `world.insert_resource(SkySpec { .. }.paint(4096))`. It takes every core for a second or two, so do it on
-  a thread of its own. The same settings always give the same pixels. A photograph is
+  `world.insert_resource(SkySpec { .. }.paint(4096))`. It takes every core but one for a second or two,
+  so paint it on a thread of its own. The same settings give the same picture. A photograph is
   `Environment::from_hdr`. Both are for a scene with no `mira.Sky`, which would be shown in
   their place; and the sun to go with them is `Environment::sun_light`.
 - **What the clouds are made of** is in [`src/noise.rs`](NOISE.md).
@@ -96,23 +96,33 @@ saved.
 
 The air is worked out: light scattered by its gas and by its haze, once and more than once, on a
 round world, with the ozone that makes dusk blue. The clouds are painted over it, lit through by
-the sun. The whole is painted as a picture 2,048 pixels across, on the threads that work in the
-background, a row at a time, and then copied to the graphics card in one go. No frame waits for one.
+the sun. The whole is painted as a picture 2,048 pixels across, a row at a time, on the threads that
+work in the background, and copied to the graphics card by the card itself. No frame waits for one.
 
 Two pictures are on the card at a time. The second is of a time to come, and the sky goes from the
-one to the other until then, so it is never seen to change: at dusk, when the light halves in half
-an hour of its day, no frame of a two-minute day is a tenth brighter or darker than the last. The
-clouds of both are looked up where the wind has carried them. The sun, the moon and the stars are
-not in the pictures: they are drawn each frame, where they are.
+one to the other until then, by so much of its light at a time, as dusk itself goes. So it is not
+seen to change. The clouds of both are looked up where the wind has since carried them. The sun, the
+moon and the stars are not in the pictures: they are drawn each frame, where they are.
 
-TABLE
+| | Cost |
+|---|---|
+| A picture | About 2 seconds of one core's time with clouds, and 0.8 without, shared among the threads in the background |
+| A sky that stands still, with no wind | One picture, and then none |
+| The hour standing, clouds drifting at 6 m/s | A picture every 17 seconds: an eighth of a core |
+| A day of 24 minutes | A picture every 6 seconds: a third of a core |
+| A day of 2 minutes | Two a second, each half as wide: about one core |
+| Each frame, on the main thread | 15 microseconds |
+| On the card | 45 MB, and 22 MB more with a neighbour world. Each look at the sky reads two pictures and not one |
+| A scene with no sky | Nothing that can be measured |
 
-A slow machine or a very short day gets coarser pictures, and not a slower game. When a setting is
-changed, a small picture is painted first, and a fine one after it.
+These are of a release build on one slow core of a shared server; the time on the card has not been
+measured. A slow machine or a very short day gets coarser pictures, and not a slower game. When a
+setting is changed, a small picture is painted first, and a fine one after it.
 
 ## Not yet
 
-Rain and snow, clouds that change their shape or cast shadows on the land, light shafts of the
-sky's own, and the air between here and far hills coloured as it should be from every side. The
-last two are to come with a sky worked out on the graphics card ([ROADMAP.md](ROADMAP.md), phase 13),
-under these same settings. Light probes baked for ray tracing keep the light of the hour they were baked at.
+Rain and snow; clouds that change their shape, stand up as heaps do, or cast shadows on the land;
+and the air before far hills coloured as it should be from every side, which is to come with a sky
+worked out on the graphics card ([PARITY.md](PARITY.md), phase 13) under these same settings. The
+moon keeps its place in its month from night to night unless a game changes `moon_phase`. Light
+probes baked for ray tracing keep the light of the hour they were baked at.

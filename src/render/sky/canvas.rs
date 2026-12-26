@@ -93,7 +93,7 @@ impl Lit {
     /// that looks this far up: what has been turned about in them till it comes out below, the
     /// same from every side. It is all the light there is under a sky with no gap in it.
     fn below(&self, thick: f32, depth: f32, up: f32) -> Vec3 {
-        let through = (1.0 + 2.0 * up) / 2.4 / (1.0 + thick * (0.5 + 4.5 * depth));
+        let through = (1.0 + 2.0 * up) / 2.4 / (1.0 + thick * (0.4 + 3.4 * depth));
         self.on_clouds * (self.lamp.toward.y.max(0.04) / PI * through) + self.around * lerp(1.0, 0.1, thick * (0.4 + 0.6 * depth))
     }
 }

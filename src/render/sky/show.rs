@@ -257,7 +257,7 @@ impl Painted {
         if let Some(had) = had {
             for level in 0..LEVELS {
                 let of = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
-                encoder.copy_texture_to_texture(of(&had.texture), of(&there.texture), wgpu::Extent3d { width: FULL >> level, height: FULL / 2 >> level, depth_or_array_layers: 2 });
+                encoder.copy_texture_to_texture(of(&had.texture), of(&there.texture), wgpu::Extent3d { width: FULL >> level, height: (FULL / 2) >> level, depth_or_array_layers: 2 });
             }
         }
         show.reel.put(&mut encoder, &there.texture);

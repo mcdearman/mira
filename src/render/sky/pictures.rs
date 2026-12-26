@@ -174,11 +174,11 @@ impl Sheet {
         let buffer = buffer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(buffer) = buffer.as_ref() else { return };
         let mut at = 0;
-        let bytes = |level: u32| u64::from(row_of(FULL >> level)) * u64::from(FULL / 2 >> level);
+        let bytes = |level: u32| u64::from(row_of(FULL >> level)) * u64::from((FULL / 2) >> level);
         // It begins at whichever size makes the rest of them come out.
         let floor = (0..LEVELS).find(|floor| (*floor..LEVELS).map(bytes).sum::<u64>() == buffer.size()).unwrap_or(LEVELS);
         for level in floor..LEVELS {
-            let (width, height) = (FULL >> level, FULL / 2 >> level);
+            let (width, height) = (FULL >> level, (FULL / 2) >> level);
             encoder.copy_buffer_to_texture(
                 wgpu::TexelCopyBufferInfo { buffer, layout: wgpu::TexelCopyBufferLayout { offset: at, bytes_per_row: Some(row_of(width)), rows_per_image: Some(height) } },
                 wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d { x: 0, y: 0, z: layer }, aspect: wgpu::TextureAspect::All },
