@@ -1088,3 +1088,64 @@ fn long_steps_miss_no_footfall() {
     let (often, seldom) = (count(1.0 / 60.0), count(0.1));
     assert!(often > 9 && often.abs_diff(seldom) <= 1, "{often} and {seldom}");
 }
+
+// ---- What a second pair of eyes found.
+
+/// One who comes down on an edge that they are making for gets up onto it. They hung there in
+/// the air: put off it, and coming back.
+#[test]
+fn one_who_lands_on_an_edge_goes_the_way_they_mean_to() {
+    for (toward, speed) in [(true, 0.8), (true, 1.5), (true, 3.0), (false, 1.5), (false, 0.0)] {
+        for out in [0.02f32, 0.1, 0.2] {
+            let mut app = app();
+            block(&mut app, Vec3::new(-3.0, 0.0, -20.0), Vec3::new(3.0, 3.0, 0.0));
+            let person = put(&mut app, Vec3::new(0.0, 3.4, out));
+            app.update();
+            ask(&mut app, person, if toward { AHEAD } else { -AHEAD }, speed);
+            run(&mut app, 3.0, |_| {});
+            let at = feet(&app, person);
+            assert!(state(&app, person).afoot, "toward it {toward} at {speed}, {out} off it: in the air still at {at}");
+            assert!(if toward { at.y > 2.99 && at.z < -0.5 } else { at.y < 0.01 }, "toward it {toward} at {speed}, {out} off it: {at}");
+        }
+    }
+}
+
+/// A step of no time at all, which the clock may be set to, is no step.
+#[test]
+fn a_step_of_no_time_changes_nothing() {
+    let mut app = app();
+    let person = put(&mut app, Vec3::ZERO);
+    run(&mut app, 0.5, |_| {});
+    ask(&mut app, person, AHEAD, 1.5);
+    let falls = state(&app, person).left.falls;
+    app.world.resource_mut::<FixedTime>().timestep = Duration::ZERO;
+    run(&mut app, 0.5, |_| {});
+    let state = state(&app, person);
+    assert!(state.speed == 0.0 && state.left.falls == falls && feet(&app, person).is_finite(), "{state:?}");
+}
+
+/// Whoever jumps on a cart that goes comes down on it where they were.
+#[test]
+fn a_jump_from_what_moves_goes_along_with_it() {
+    let mut app = app_at(60.0, 60.0);
+    let cart = app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.0), Collider::cuboid(Vec3::new(2.0, 0.5, 2.0)), RigidBody::kinematic().with_velocity(Vec3::X * 3.0)));
+    app.world.spawn((Transform::IDENTITY, Collider::ground()));
+    let person = put(&mut app, Vec3::Y);
+    run(&mut app, 0.5, |_| {});
+    let own = |app: &App| feet(app, person) - app.world.get::<Transform>(cart).unwrap().translation;
+    let was = own(&app);
+    leap(&mut app, person);
+    let (mut top, mut facing) = (0.0f32, 1.0f32);
+    run(&mut app, 1.5, |app| {
+        top = top.max(own(app).y - was.y);
+        facing = facing.min(-(app.world.get::<Transform>(person).unwrap().rotation * AHEAD).z);
+    });
+    assert!(top > 0.5 && own(&app).distance(was) < 0.1, "{was} of it, up {top}, and then {}", own(&app));
+    assert!(facing > 0.99, "and they did not turn to where the cart goes: {facing}");
+    // And off it, onto what stands still, they stop.
+    ask(&mut app, person, -AHEAD, 3.0);
+    run(&mut app, 2.0, |_| {});
+    ask(&mut app, person, Vec3::ZERO, 0.0);
+    run(&mut app, 1.0, |_| {});
+    assert!(state(&app, person).afoot && state(&app, person).speed < 1e-3 && feet(&app, person).y < 0.01, "{:?}", state(&app, person));
+}

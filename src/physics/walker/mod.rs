@@ -362,9 +362,11 @@ struct Figure {
     /// steers a character does so by that, and is heard.
     written: Option<Vec3>,
     steered: Vec3,
-    /// What it stands on, and where that was: it is taken along.
+    /// What it stands on, and where that was: it is taken along, and goes on so in the air.
     on: Option<(Entity, Vec3, Quat)>,
     ride: Vec2,
+    /// Which way it was last asked to go, and how fast.
+    wants: Vec2,
     /// Where to go, its middle being over an edge.
     slips: Vec2,
     /// Whether a jump was asked for last step, and for how long one asked for is still meant.
@@ -589,6 +591,7 @@ fn arrive(world: &mut World, entity: Entity) {
         steered: Vec3::ZERO,
         on: None,
         ride: Vec2::ZERO,
+        wants: Vec2::ZERO,
         slips: Vec2::ZERO,
         asked: false,
         meant: 0.0,
@@ -629,7 +632,7 @@ pub(super) fn think(world: &mut World) {
     if walkers.is_empty() {
         return;
     }
-    let Some(dt) = world.get_resource::<FixedTime>().map(FixedTime::timestep_secs) else { return };
+    let Some(dt) = world.get_resource::<FixedTime>().map(FixedTime::timestep_secs).filter(|dt| *dt > 0.0) else { return };
     let gravity = -PhysicsSettings::of(world.get_resource::<PhysicsSettings>()).gravity.y;
     for entity in walkers {
         fit(world, entity);
@@ -657,7 +660,10 @@ fn think_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, 
     }
 
     // What they stand on has gone somewhere: they go with it, and so do their feet.
-    figure.ride = Vec2::ZERO;
+    // Off it, they go on as it took them until they are down again.
+    if figure.on.is_some() || figure.body.afoot() {
+        figure.ride = Vec2::ZERO;
+    }
     if let Some((on, was, turn)) = figure.on {
         match place_of(world, on) {
             Some((now, turned)) if now.distance(was) < 2.0 => {
@@ -693,6 +699,8 @@ fn think_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, 
         figure.meant = 0.15;
     }
     figure.asked = jump;
+
+    figure.wants = wish;
 
     let second = figure.second();
     let (step, wish) = (dt * second, wish * second);
@@ -745,7 +753,7 @@ pub(super) fn walk(world: &mut World) {
     if walkers.is_empty() {
         return;
     }
-    let Some(dt) = world.get_resource::<FixedTime>().map(FixedTime::timestep_secs) else { return };
+    let Some(dt) = world.get_resource::<FixedTime>().map(FixedTime::timestep_secs).filter(|dt| *dt > 0.0) else { return };
     for entity in walkers {
         let Some(set) = world.get::<Walker>(entity).map(Set::of) else { continue };
         with_figure(world, entity, |world, figure| walk_one(world, entity, &set, figure, dt));
@@ -772,7 +780,9 @@ fn walk_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, d
     if afoot && beneath.is_none() {
         let around: Vec<(Vec2, bool)> = (0..8).map(|n| Vec2::from_angle(n as f32 * PI / 4.0)).map(|way| (way, ground.meet(level(feet) + way * controller.radius * 0.8, feet.y).is_ok())).collect();
         let held: Vec2 = around.iter().filter(|(_, held)| *held).map(|(way, _)| *way).sum();
-        if around.iter().any(|(_, held)| *held) {
+        // But one who is on their way to where it is held gets up there.
+        let getting_up = held.length() > 0.1 && figure.wants.dot(held) > 0.0;
+        if !getting_up && around.iter().any(|(_, held)| *held) {
             afoot = false;
             let away = if held.length() > 0.1 { -held.normalize() } else { ahead_of(figure.mover.facing) };
             // Unless they are off that way already.
