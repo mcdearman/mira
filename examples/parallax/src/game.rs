@@ -870,7 +870,7 @@ impl Game {
         let wet = !room && self.water(p).is_some_and(|water| water > floor);
         let floor = if wet { self.water(p).unwrap_or(floor) } else { floor };
         if wet {
-            wading::jets(world, at, floor, burns * smoothstep(5.0, 0.5, at.y + 0.5 - floor), dt);
+            wading::jets(world, at, floor, burns * smoothstep(6.0, 0.8, at.y + 0.5 - floor), dt);
         }
         let high = at.y + 0.5 - floor;
         let (color, much) = match self.underfoot() {

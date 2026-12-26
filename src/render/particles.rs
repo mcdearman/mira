@@ -270,7 +270,8 @@ impl Instance {
         let grow = 1.0 - (-p.age * 1.2).exp();
         let radius = p.size * (1.0 + (p.spread - 1.0) * (grow * 0.7 + t * 0.3));
         let fade_in = (p.age / 0.15).min(1.0);
-        let opacity = p.opacity * fade_in * (1.0 - t).powf(1.5) / (1.0 + t * 2.0);
+        // What falls is there all the way down; what hangs in the air thins away.
+        let opacity = p.opacity * if p.fall > 0.0 { 1.0 - t.powi(4) } else { fade_in * (1.0 - t).powf(1.5) / (1.0 + t * 2.0) };
         Self {
             position: [p.position.x, p.position.y, p.position.z, radius],
             color: [p.color.x, p.color.y, p.color.z, opacity],

@@ -138,7 +138,7 @@ impl Wading {
                     let ahead = Vec3::new(who.velocity.x, 0.0, who.velocity.y);
                     let (a, b, c) = (particles.random() - 0.5, particles.random(), particles.random());
                     let puff = particles.puff(at.with_y(water + 0.02) + ahead.normalize_or_zero() * 0.08, ahead * (0.5 + 0.5 * b) + Vec3::new(a * 1.4, 0.7 + 1.5 * c, a * -1.1));
-                    particles.emit(drop_like(puff, 0.006 + 0.012 * b * b));
+                    particles.emit(drop_like(puff, 0.006 + 0.014 * b * b));
                 }
             }
         }
@@ -212,7 +212,7 @@ impl Wading {
 
 /// A drop of water in the air.
 fn drop_like(puff: Particle, size: f32) -> Particle {
-    Particle { life: 0.7, size, spread: 1.0, color: Vec3::splat(0.95), opacity: 0.8, rise: 0.0, drag: 0.3, fall: 9.81, ..puff }
+    Particle { life: 0.12 + puff.velocity.y.max(0.0) * 0.21, size, spread: 1.0, color: Vec3::splat(0.95), opacity: 0.75, rise: 0.0, drag: 0.3, fall: 9.81, ..puff }
 }
 
 /// The pack's jets on the water beneath them: they press it into a bowl, and tear drops and mist
@@ -222,11 +222,20 @@ pub fn jets(world: &mut World, at: Vec3, water: f32, much: f32, dt: f32) {
         return;
     }
     let under = Vec3::new(at.x, water, at.z);
-    let ripples = world.resource_mut::<Ripples>();
-    ripples.about = Some(under);
-    ripples.press(under, 0.55, 26.0 * much);
+    world.resource_mut::<Ripples>().about = Some(under);
+    // Two jets, each torn about by its own noise: the bowl never holds still, and rings leave it.
+    let much = much.sqrt();
+    let mut jitter = [0.0f32; 6];
     let particles = world.resource_mut::<Particles>();
-    let many = much * dt * 150.0;
+    jitter.iter_mut().for_each(|j| *j = particles.random() - 0.5);
+    let ripples = world.resource_mut::<Ripples>();
+    for k in 0..2 {
+        let [x, z, hard] = [jitter[k * 3], jitter[k * 3 + 1], jitter[k * 3 + 2]];
+        let side = if k == 0 { 0.22 } else { -0.22 };
+        ripples.press(under + Vec3::new(side + x * 0.34, 0.0, z * 0.5), 0.34, 62.0 * much * (1.0 + 1.5 * hard));
+    }
+    let particles = world.resource_mut::<Particles>();
+    let many = much * dt * 520.0;
     for _ in 0..(many + particles.random()) as usize {
         let turn = particles.random() * std::f32::consts::TAU;
         let (sin, cos) = turn.sin_cos();
@@ -236,10 +245,10 @@ pub fn jets(world: &mut World, at: Vec3, water: f32, much: f32, dt: f32) {
         if b < 0.3 {
             // Mist, blown out low over the water.
             let puff = particles.puff(from, out * (2.4 + 3.0 * a) + Vec3::Y * (0.35 + 0.6 * a));
-            particles.emit(Particle { life: 0.8 + 0.9 * a, size: 0.1 + 0.1 * a, spread: 5.5, color: Vec3::splat(0.85), opacity: 0.13 * much, rise: 0.05, drag: 2.2, ..puff });
+            particles.emit(Particle { life: 0.8 + 0.9 * a, size: 0.16 + 0.16 * a, spread: 4.5, color: Vec3::splat(0.95), opacity: 0.6 * much, rise: 0.05, drag: 2.2, ..puff });
         } else {
             let puff = particles.puff(from, out * (1.6 + 3.4 * a) + Vec3::Y * (0.8 + 2.6 * b * a));
-            particles.emit(drop_like(puff, 0.005 + 0.011 * a * b));
+            particles.emit(drop_like(puff, 0.006 + 0.016 * a * b));
         }
     }
 }

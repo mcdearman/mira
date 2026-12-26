@@ -274,7 +274,7 @@ fn waters_of(choice: Choice) -> (fn(Handle<Mesh>) -> Water, Waves) {
         // Out over the open Atlantic, with a swell from far off.
         (0, _) => (|mesh| Water::sea(mesh), Waves { wind: 6.5, toward: wind, swell: 0.8, swell_length: 46.0, gusts: 0.55 }),
         // Springs full of lime, milky where they are deep, in pools the wind hardly gets down to.
-        (1, _) => (|mesh| Water { waves: 0.75, ..Water::clear(mesh).colored(Color::rgb(0.42, 0.88, 0.87), Color::rgb(0.03, 0.2, 0.22), 0.24) }, Waves { wind: 1.6, toward: wind, gusts: 0.8, ..Default::default() }),
+        (1, _) => (|mesh| Water { waves: 0.75, ..Water::clear(mesh).colored(Color::rgb(0.5, 0.875, 0.86), Color::rgb(0.045, 0.19, 0.205), 0.24) }, Waves { wind: 1.6, toward: wind, gusts: 0.8, ..Default::default() }),
         // Melted snow over black rock.
         (2, _) => (|mesh| Water::clear(mesh), Waves { wind: 2.6, toward: -wind, gusts: 0.7, ..Default::default() }),
         _ => (|mesh| Water::lake(mesh), Waves { wind: 3.5, toward: wind, ..Default::default() }),

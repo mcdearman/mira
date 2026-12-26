@@ -80,7 +80,7 @@ impl Ripples {
     /// Air or water is blown down on the surface, as under a jet: how wide, and how hard, in
     /// metres a second every second.
     pub fn press(&mut self, at: Vec3, radius: f32, strength: f32) {
-        self.take(Push { at, radius, press: strength, foam: (strength / 60.0).min(1.0), ..Default::default() });
+        self.take(Push { at, radius, press: strength, foam: (strength / 110.0).clamp(0.0, 0.8), ..Default::default() });
     }
 
     /// Froth is left on the water, 0 to 1.
@@ -111,7 +111,7 @@ impl Ripples {
 pub(crate) fn throw_spray(mut ripples: ResMut<Ripples>, mut particles: ResMut<Particles>) {
     let ripples = &mut *ripples;
     for Splash { at, radius, strength } in ripples.splashes.drain(..) {
-        let drops = (strength * 26.0 * (radius / 0.25).clamp(0.2, 3.0)).min(220.0) as u32;
+        let drops = (strength * 95.0 * (radius / 0.25).clamp(0.15, 3.0)).min(800.0) as u32;
         for k in 0..drops {
             ripples.drips = ripples.drips.wrapping_add(1);
             let turn = k as f32 * 2.399_963 + particles.random();
@@ -121,13 +121,13 @@ pub(crate) fn throw_spray(mut ripples: ResMut<Ripples>, mut particles: ResMut<Pa
             let up = strength * (0.18 + 0.5 * a * a);
             let out = strength * (0.1 + 0.26 * b);
             let from = at + way * radius * (0.7 + 0.5 * c);
-            let fine = k % 4 == 0;
+            let fine = k % 5 == 0;
             let puff = particles.puff(from, way * out + Vec3::Y * up);
             particles.emit(if fine {
                 // A veil of fine ones.
-                Particle { life: 0.45 + 0.4 * b, size: 0.05 + 0.05 * c, spread: 3.4, color: Vec3::splat(0.85), opacity: 0.16, rise: 0.0, drag: 1.6, fall: 7.0, ..puff }
+                Particle { life: 0.35 + 0.05 * strength + 0.3 * b, size: (0.05 + 0.07 * c) * (0.4 + 0.1 * strength).min(1.3), spread: 3.2, color: Vec3::splat(0.9), opacity: 0.32, rise: -0.3, drag: 3.2, ..puff }
             } else {
-                Particle { life: 0.5 + up * 0.22, size: 0.007 + 0.013 * c * c, spread: 1.0, color: Vec3::splat(0.95), opacity: 0.85, rise: 0.0, drag: 0.25, fall: 9.81, ..puff }
+                Particle { life: 0.12 + up * 0.21, size: 0.007 + 0.022 * c * c * c, spread: 1.0, color: Vec3::splat(1.0), opacity: 0.9, rise: 0.0, drag: 0.25, fall: 9.81, ..puff }
             });
         }
     }

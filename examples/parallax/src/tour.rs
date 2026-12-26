@@ -294,10 +294,10 @@ impl Tour {
             // Through the pools, and out into the lake.
             "kharis-wade" => vec![Stand(2.0, 9.7, 20.0), Beside(v(2.4, 0.9, -2.6)), Go(Some(20.0), false, false, 0.0, 2.6), Go(Some(20.0), true, false, 0.0, 1.2), Go(None, false, false, 0.0, 1.0)],
             "kharis-lake-wade" => vec![Stand(18.0, 71.0, 10.0), Beside(v(-2.8, 1.1, 1.2)), Go(Some(10.0), false, false, 0.0, 3.2), Go(None, false, false, 0.0, 1.0)],
-            "kharis-hover" => vec![Stand(18.0, 76.0, 10.0), Go(None, false, true, 1.0, 0.9), Beside(v(-3.6, 0.7, 1.6)), Go(None, false, false, 0.0, 1.4), Go(Some(100.0), false, false, -0.4, 1.6)],
+            "kharis-hover" => vec![Stand(18.0, 76.0, 10.0), Go(None, false, true, 1.0, 0.9), Beside(v(-3.4, 1.7, -3.0)), Go(None, false, false, 0.0, 1.4), Go(Some(100.0), false, false, -0.4, 1.6)],
             // In from the beach, and swimming; still; and down into the sea from above.
             "downs-coast-swim" => vec![Stand(-898.7, 6351.0, -8.0), Go(Some(-8.0), false, false, 0.0, 5.0), Beside(v(-3.0, 0.6, 1.8)), Go(Some(-8.0), false, false, 0.0, 4.0), Go(None, false, false, 0.0, 2.4)],
-            "downs-coast-plunge" => vec![Stand(-898.7, 6362.0, -8.0), Go(None, false, true, 1.0, 1.2), Beside(v(-4.2, -0.4, 1.8)), Go(None, false, false, 0.0, 0.2), Do::Drop, Go(None, false, false, 0.0, 3.4)],
+            "downs-coast-plunge" => vec![Stand(-898.7, 6362.0, -8.0), Go(None, false, true, 1.0, 1.2), Beside(v(-4.2, 0.2, 1.8)), Go(None, false, false, 0.0, 0.2), Do::Drop, Go(None, false, false, 0.0, 3.4)],
             _ => vec![Walk(0.7, 2.4), Wait(1.6), Walk(0.0, 0.4), Walk(0.0, -5.2), Walk(3.6, -7.6), Walk(9.0, -10.6), Walk(10.35, -12.35), Beside(v(-3.4, 0.9, 1.2)), Walk(11.45, -14.1), Walk(12.2, -16.1)],
         };
         Self { acting: true, ..Self::new(Kind::Film(folder), steps) }
@@ -614,7 +614,10 @@ impl Tour {
         }
         if let Some(by) = self.beside.filter(|_| photo.is_none()) {
             let to = game.who.at + Vec3::Y * 0.95;
-            photo = Some((Transform::from_translation(to + by).looking_at(to, Vec3::Y), game.space, 40.0));
+            // Never from under the water.
+            let p = to + by;
+            let from = p.with_y(p.y.max(game.here.country.here().water(Vec2::new(p.x, p.z)).filter(|_| game.space == Space::Outside).map_or(f32::MIN, |water| water + 0.35)));
+            photo = Some((Transform::from_translation(from).looking_at(to, Vec3::Y), game.space, 40.0));
         }
         if let (Kind::Film(folder), true) = (&self.kind, if self.watching { photo.is_some() } else if self.acting { self.beside.is_some() && !self.steps.is_empty() } else { !self.steps.is_empty() }) {
             self.shot += 1;
