@@ -26,8 +26,8 @@ the promise that one component is enough. So a feature is:
 3. **Settings are kept, workings are not.** What is worked out lives in a second component
    (`mira.VehicleState`), read by name and never saved. What the player or a driver asks for is
    a third, small one (`mira.VehicleControls`), so that steering never rewrites settings.
-4. **It is there and costs nothing.** Its plugin is among `DefaultPlugins`; its systems find
-   nothing to do until there is one. `require` stays for parts that change how the whole game
+4. **It is there and costs nothing.** Its plugin comes with the part of the engine it is made of
+   (vehicles with `PhysicsPlugin`); its systems find nothing to do until there is one. `require` stays for parts that change how the whole game
    is drawn or stored, as voxels do.
 5. **It is listed.** The plugin says once what the feature is called, what it is and what is
    put down (`App::add_feature`). The editor's Place panel and the agents' `mira_features` tool
@@ -38,8 +38,8 @@ the promise that one component is enough. So a feature is:
 |---|---|
 | Rust | `commands.spawn((Transform::from_xyz(0.0, 1.0, 0.0), Vehicle::default(), PlayerDriver::default()))` |
 | The editor | Place, Car; Play |
-| Idyll | `M.setComponentValue sys car "mira.Vehicle" "{}"`, then `M.drive sys car go steer handbrake` |
-| An agent | `mira_features`, then `mira_spawn` with `{"mira.Vehicle": {}}` |
+| Idyll | `M.place sys "Car" ground`, then `M.drive sys car throttle steer brake handbrake` |
+| An agent | `mira_features`, then `mira_place` with `Car` |
 | A scene file | `"mira.Vehicle": {}` |
 
 ## What is lifted, and what stays

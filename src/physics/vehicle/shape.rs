@@ -143,16 +143,20 @@ pub(super) fn body(set: &Set) -> Body {
         into.quad([last[n], last[n + 1], left(last[n + 1]), left(last[n])], Color::WHITE);
     }
 
-    // Lamps.
+    // Lamps, each in a dark surround so that a red one shows on a red car.
     let mut trim = trim.mesh();
-    let up = high * if tall { 0.33 } else { 0.47 } - set.weight_height;
+    let (white, red) = (Color::rgb(0.95, 0.93, 0.85), Color::rgb(0.5, 0.008, 0.008));
+    let (ahead, behind, sunk) = if tall { (0.35, 0.33, 0.035) } else { (0.415, 0.56, 0.06) };
     for side in [-1.0, 1.0] {
-        for (at, color) in [(0.045, Color::rgb(0.95, 0.93, 0.85)), (long - 0.02, Color::rgb(0.55, 0.01, 0.01))] {
-            let mut lamp = Mesh::rounded_box(Vec3::new(wide * 0.17, high * 0.075, 0.07), 0.025);
-            for v in &mut lamp.vertices {
-                v.color = [color.r, color.g, color.b];
+        for (z, up, out, color) in [(sunk, ahead, -1.0, white), (long - 0.025, behind, 1.0, red)] {
+            let size = Vec3::new(wide * 0.17, high * 0.07, 0.07);
+            for (size, out, color) in [(size + Vec3::new(0.03, 0.03, 0.0), 0.0, DARK), (size, out * 0.008, color)] {
+                let mut lamp = Mesh::rounded_box(size, 0.02);
+                for v in &mut lamp.vertices {
+                    v.color = [color.r, color.g, color.b];
+                }
+                trim.append(&lamp, Mat4::from_translation(Vec3::new(side * wide * 0.32, up * high - set.weight_height, front + z + out)));
             }
-            trim.append(&lamp, Mat4::from_translation(Vec3::new(side * wide * 0.32, up, front + at)));
         }
     }
     Body { paint: paint.mesh(), glass: glass.mesh(), trim }

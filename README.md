@@ -253,6 +253,9 @@ Saved games: [docs/SAVES.md](docs/SAVES.md).
 
 Finding the way round a level: [docs/NAVIGATION.md](docs/NAVIGATION.md).
 
+Things to put in a game that work as they come: [docs/FEATURES.md](docs/FEATURES.md); cars, vans
+and buses: [docs/VEHICLES.md](docs/VEHICLES.md).
+
 Flat games and pixel art: [docs/FLAT.md](docs/FLAT.md).
 
 AI agents driving a running game over MCP: [docs/MCP.md](docs/MCP.md).
