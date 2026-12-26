@@ -100,6 +100,8 @@ struct Part {
     mesh: Mesh,
     /// The name of the shader that draws it, where it has one of its own.
     surface: Option<&'static str>,
+    /// Many small things, whose shadows nobody would miss: see `Hall::small`.
+    small: bool,
 }
 
 /// The hall as it is made, before it is on the card: safe to make on another thread.
@@ -107,6 +109,9 @@ pub struct Hall {
     parts: Vec<Part>,
     lamps: Vec<(Vec3, PointLight)>,
     glass: Vec<(Mat4, Mesh)>,
+    /// What is added now is small and casts no shadow: the lamp's are drawn six ways, every
+    /// frame, so what goes into them is dear.
+    small: bool,
 }
 
 impl Hall {
@@ -115,11 +120,12 @@ impl Hall {
     }
 
     fn drawn(&mut self, stuff: &Stuff, surface: Option<&'static str>, mesh: &Mesh, at: Mat4) {
-        let same = |p: &Part| p.surface == surface && p.stuff.color == stuff.color && p.stuff.across == stuff.across && p.stuff.material.emissive == stuff.material.emissive && p.stuff.material.base_color_texture.map(|h| h.id()) == stuff.material.base_color_texture.map(|h| h.id());
+        let small = self.small;
+        let same = |p: &Part| p.small == small && p.surface == surface && p.stuff.color == stuff.color && p.stuff.across == stuff.across && p.stuff.material.emissive == stuff.material.emissive && p.stuff.material.base_color_texture.map(|h| h.id()) == stuff.material.base_color_texture.map(|h| h.id());
         let index = match self.parts.iter().position(same) {
             Some(i) => i,
             None => {
-                self.parts.push(Part { stuff: *stuff, mesh: Mesh::default(), surface });
+                self.parts.push(Part { stuff: *stuff, mesh: Mesh::default(), surface, small });
                 self.parts.len() - 1
             }
         };
@@ -127,7 +133,7 @@ impl Hall {
     }
 
     pub fn make(stuffs: &Stuffs) -> Self {
-        let mut hall = Self { parts: vec![], lamps: vec![], glass: vec![] };
+        let mut hall = Self { parts: vec![], lamps: vec![], glass: vec![], small: false };
         hall.shell(stuffs);
         hall.decks(stuffs);
         hall.vestibule(stuffs);
@@ -177,7 +183,7 @@ impl Hall {
         inside_out(&mut skin);
         self.add(&s.plating, &skin, Mat4::IDENTITY);
 
-        let (mut ribs, mut strips) = (Mesh::default(), Mesh::default());
+        let (mut ribs, mut strips, mut rivets) = (Mesh::default(), Mesh::default(), Mesh::default());
         for i in 0..RIBS {
             let a = bay(i) + PI / RIBS as f32;
             let line = |inward: f32| (0..=72).map(|k| along_hull(a, 0.002 + 0.985 * k as f32 / 72.0, inward)).collect::<Vec<_>>();
@@ -187,11 +193,11 @@ impl Hall {
             ribs.append(&swept(&line(0.47), &bar(0.38, 0.07, 0.014)), Mat4::IDENTITY);
             strips.append(&swept(&line(0.515), &bar(0.1, 0.025, 0.006)), Mat4::IDENTITY);
             // Rivets down both flanges.
-            let rivet = Mesh::uv_sphere(0.02, 8, 5);
+            let rivet = Mesh::uv_sphere(0.02, 7, 4);
             for k in 0..70 {
                 let (p, x, y) = along_hull(a, 0.01 + 0.96 * k as f32 / 70.0, 0.5);
                 for side in [-0.135, 0.135] {
-                    strips.append(&rivet, Mat4::from_translation(p + x * side + y * 0.004));
+                    rivets.append(&rivet, Mat4::from_translation(p + x * side + y * 0.004));
                 }
             }
         }
@@ -209,6 +215,9 @@ impl Hall {
         }
         self.add(&s.bronze, &ribs, Mat4::IDENTITY);
         self.add(&s.brass, &strips, Mat4::IDENTITY);
+        self.small = true;
+        self.add(&s.brass, &rivets, Mat4::IDENTITY);
+        self.small = false;
 
         // The crown: a ring that the ribs run into, and a lens that looks out among stars.
         let top = hull(1.0).y;
@@ -632,6 +641,7 @@ impl Hall {
         slab(&mut wood, Vec3::new(wide + 0.16, 0.1, deep + 0.1), 0.02, Mat4::from_translation(Vec3::new(0.0, high + 0.05, 0.0)));
         self.add(&s.walnut, &boxed(&wood), here);
         let spines = [Vec3::new(1.4, 0.75, 0.5), Vec3::new(0.5, 0.9, 0.8), Vec3::new(0.9, 0.5, 0.35), Vec3::new(0.45, 0.55, 0.9), Vec3::new(2.2, 1.9, 1.5)];
+        self.small = true;
         for shelf in 0..7 {
             let floor = 0.10 + shelf as f32 * 0.47;
             for part in 0..3 {
@@ -643,7 +653,7 @@ impl Hall {
                         let r = dice.between(0.07, 0.13);
                         match dice.next() % 3 {
                             0 => self.add(&s.brass, &hoop(r, 0.008, 28, 6), here * Mat4::from_rotation_translation(Quat::from_rotation_x(1.2), Vec3::new(x, floor + r, 0.02))),
-                            1 => self.add(&s.limestone, &boxed(&stone(3, 0.6, dice.next())), here * Mat4::from_translation(Vec3::new(x, floor + r * 0.8, 0.0)) * Mat4::from_scale(Vec3::splat(r * 2.0))),
+                            1 => self.add(&s.limestone, &boxed(&stone(2, 0.6, dice.next())), here * Mat4::from_translation(Vec3::new(x, floor + r * 0.8, 0.0)) * Mat4::from_scale(Vec3::splat(r * 2.0))),
                             _ => self.add(&s.bronze, &turned(&[(0.05, 0.0), (0.08, 0.04), (0.09, 0.12), (0.05, 0.2), (0.035, 0.24), (0.045, 0.26), (0.02, 0.26), (0.0, 0.2)].map(Vec2::from), 0.0, TAU, 24), here * Mat4::from_translation(Vec3::new(x, floor, 0.0))),
                         }
                     }
@@ -665,6 +675,7 @@ impl Hall {
                 }
             }
         }
+        self.small = false;
         let lamp = at(a, 14.7, SILL + 3.9);
         self.add(&s.brass, &tube(&[at(a, 15.6, SILL + 3.55), at(a, 15.3, SILL + 3.95), lamp], 0.012, 8), Mat4::IDENTITY);
         self.add(&Stuff::glowing(Vec3::ONE, Vec3::new(26.0, 14.0, 5.5)), &tube(&[lamp - Vec3::Y.cross(out(a)) * 0.3, lamp + Vec3::Y.cross(out(a)) * 0.3], 0.018, 10), Mat4::IDENTITY);
@@ -805,6 +816,9 @@ impl Hall {
             let mut made = commands.spawn((Transform::IDENTITY, Mesh3d(mesh), part.stuff.material, Within::Room));
             if let Some(name) = part.surface {
                 made.insert(Surface::new(name));
+            }
+            if part.small {
+                made.insert(mira::render::NotShadowCaster);
             }
         }
         for (at, light) in self.lamps {

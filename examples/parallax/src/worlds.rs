@@ -590,7 +590,7 @@ impl Made {
                     self.blocks.push((p, size * 0.5));
                 }
             }
-            self.rock(0, vec![(shape(5), 22.0), (shape(4), 70.0), (shape(3), 900.0)], often, Vec3::ONE, (settled, much), 1.0, at);
+            self.rock(0, vec![(shape(5), 9.0), (shape(4), 30.0), (shape(3), 110.0), (shape(2), 900.0)], often, Vec3::ONE, (settled, much), 1.0, at);
         }
 
         match c.world {
@@ -635,7 +635,7 @@ impl Made {
                 crate::shapes::smooth(&mut mesh);
                 mesh
             };
-            let lods = vec![(shape(6), 26.0), (shape(5), 80.0), (shape(4), 2000.0)];
+            let lods = vec![(shape(6), 7.0), (shape(5), 24.0), (shape(4), 2000.0)];
             let h = self.land.height(p);
             let up = if old { tall * lerp(0.28, 0.6, gone) * 0.2 } else { tall * 0.5 - 0.35 };
             let place = Transform::from_translation(v(p.x, h + up, p.y)).with_rotation(Quat::from_rotation_y(PI * 0.5 - a + turn) * Quat::from_rotation_z(lean));
@@ -659,7 +659,7 @@ impl Made {
                 };
                 if capped && dice.unit() > 0.12 {
                     let top = self.land.height(q) + 3.62 + 0.36;
-                    self.rock(0, vec![(shape(5), 30.0), (shape(4), 2000.0)], often, Vec3::ONE, moss, 1.0, vec![Transform::from_translation(v(q.x, top, q.y)).with_rotation(Quat::from_rotation_y(PI * 0.5 - b))]);
+                    self.rock(0, vec![(shape(5), 24.0), (shape(4), 2000.0)], often, Vec3::ONE, moss, 1.0, vec![Transform::from_translation(v(q.x, top, q.y)).with_rotation(Quat::from_rotation_y(PI * 0.5 - b))]);
                 }
             }
         }

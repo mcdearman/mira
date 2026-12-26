@@ -148,7 +148,7 @@ pub fn make(world: &mut World) {
             let (send, receive) = channel();
             let lit = hall.clone();
             std::thread::spawn(move || {
-                let figure = Figure::make(&stuffs, 0.0085);
+                let figure = Figure::make(&stuffs, 0.0105);
                 let light = lit.light();
                 drop(lit);
                 let _ = send.send((light, figure));
