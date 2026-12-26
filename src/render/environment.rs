@@ -11,12 +11,15 @@ use std::{
 };
 
 use anyhow::Context;
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, Vec4};
 use half::f16;
 
 /// Cut-out radius around the sun, in radians. The visible disk is 0.27°; the extra takes the
 /// glare around it, which in a real camera is part of what lights the scene.
 const SUN_RADIUS: f32 = 0.06;
+
+/// The radius our own sun's disk looks to have, in radians.
+const SUN_LOOKS: f32 = 0.0047;
 
 /// Tells skies apart, so the renderer notices when the resource is replaced.
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -36,6 +39,8 @@ pub struct Environment {
     pub rotation: f32,
     /// Multiplies the sky's brightness, background and lighting alike.
     pub intensity: f32,
+    /// How large the sun's disk looks: its radius, in radians. Our own sun's is 0.0047.
+    pub sun_radius: f32,
     /// For a built-in sky, where the sun it was made for is.
     follows: Option<Vec3>,
     pub(crate) generation: u64,
@@ -250,6 +255,26 @@ impl Environment {
             }
         }
 
+        Self::lit_by(width, height, pixels, sun, rotation, sun_illuminance)
+    }
+
+    /// A sky painted by the game: linear radiance for every direction, in the layout
+    /// [`uv_to_direction`] gives, without its sun, and the sun apart from it: where it is,
+    /// what it gives a surface facing it, and its radius in radians. The sky draws the disk,
+    /// as much of it as each pixel's fourth number says shows there: less through a cloud, and
+    /// nothing behind a moon.
+    pub fn painted(width: u32, height: u32, pixels: &[Vec4], sun_direction: Vec3, sun_illuminance: Vec3, sun_radius: f32) -> Self {
+        assert_eq!(pixels.len(), (width * height) as usize, "a painted sky has a colour for each of its pixels");
+        let colors = pixels.iter().map(|p| p.truncate()).collect();
+        let mut sky = Self::lit_by(width, height, colors, sun_direction.normalize_or(Vec3::Y), 0.0, sun_illuminance);
+        for (texel, p) in sky.mips[0].2.iter_mut().zip(pixels) {
+            texel[3] = f16::from_f32(p.w.clamp(0.0, 1.0));
+        }
+        sky.sun_radius = sun_radius;
+        sky
+    }
+
+    fn lit_by(width: u32, height: u32, pixels: Vec<Vec3>, sun: Vec3, rotation: f32, sun_illuminance: Vec3) -> Self {
         let mips = build_mips(width, height, &pixels);
 
         // Project a small copy onto spherical harmonics, convolved with the cosine lobe.
@@ -303,6 +328,7 @@ impl Environment {
             sun_illuminance,
             rotation,
             intensity: 1.0,
+            sun_radius: SUN_LOOKS,
             follows: None,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         }
@@ -313,7 +339,7 @@ impl Environment {
     }
 }
 
-fn build_mips(width: u32, height: u32, pixels: &[Vec3]) -> Vec<(u32, u32, Vec<[f16; 4]>)> {
+pub(crate) fn build_mips(width: u32, height: u32, pixels: &[Vec3]) -> Vec<(u32, u32, Vec<[f16; 4]>)> {
     let to_half = |c: Vec3| {
         let c = c.min(Vec3::splat(60_000.0));
         [f16::from_f32(c.x), f16::from_f32(c.y), f16::from_f32(c.z), f16::ONE]
@@ -440,5 +466,17 @@ mod tests {
         assert!(env.sun_illuminance.x > 0.0);
         // The light from above is bluer than the light from the ground below.
         assert!(env.sh[1].z > env.sh[1].x);
+    }
+
+    #[test]
+    fn a_painted_sky_keeps_the_sun_it_was_given() {
+        let mut pixels = vec![Vec4::new(0.1, 0.2, 0.4, 1.0); 64 * 32];
+        pixels[5].w = 0.25;
+        let sun = Vec3::new(1.0, 1.0, 0.0).normalize();
+        let sky = Environment::painted(64, 32, &pixels, sun, Vec3::splat(2.0), 0.1);
+        assert!(sky.sun_direction.distance(sun) < 1e-6);
+        assert_eq!((sky.sun_illuminance, sky.sun_radius), (Vec3::splat(2.0), 0.1));
+        assert_eq!((sky.mips[0].2[5][3].to_f32(), sky.mips[0].2[6][3].to_f32()), (0.25, 1.0));
+        assert!((sky.sh[0].z * 0.282_095 - 0.4).abs() < 0.01, "an even sky lights evenly");
     }
 }

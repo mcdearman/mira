@@ -81,6 +81,7 @@ impl ShaderLibrary {
         let mut library = Self::default();
         library
             .add(PBR, crate::shader!("lighting.wgsl"))
+            .add("mira::passage", crate::shader!("passage.wgsl"))
             .add("mira::pbr::core", crate::shader!("pbr.wgsl"))
             .add("mira::pbr::traced", crate::shader!("rt_on.wgsl"))
             .add("mira::pbr::untraced", crate::shader!("rt_off.wgsl"));

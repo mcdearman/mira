@@ -45,6 +45,17 @@ pub struct Commands<'w, 's> {
     world: &'w World,
 }
 
+impl World {
+    /// Runs what is written for a system's [`Commands`] from code that has the whole world,
+    /// and applies them when it is done.
+    pub fn with_commands<R>(&mut self, f: impl FnOnce(&mut Commands) -> R) -> R {
+        let mut queue = CommandQueue::default();
+        let out = f(&mut Commands { queue: &mut queue, world: self });
+        queue.apply(self);
+        out
+    }
+}
+
 impl Commands<'_, '_> {
     /// Spawns an entity. Its id is valid immediately; its components arrive when commands apply.
     pub fn spawn<B: Bundle>(&mut self, bundle: B) -> EntityCommands<'_> {
@@ -165,5 +176,21 @@ impl SystemParam for Commands<'_, '_> {
 
     fn discard(state: &mut CommandQueue, world: &mut World) {
         state.discard(world);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_given_by_whoever_has_the_world_are_applied_at_once() {
+        struct Name(&'static str);
+        impl Component for Name {}
+        let mut world = World::new();
+        let entity = world.with_commands(|commands| commands.spawn((Name("first"),)).id());
+        assert_eq!(world.get::<Name>(entity).map(|n| n.0), Some("first"));
+        world.with_commands(|commands| commands.entity(entity).insert((Name("second"),)).id());
+        assert_eq!(world.get::<Name>(entity).map(|n| n.0), Some("second"));
     }
 }

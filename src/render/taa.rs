@@ -249,6 +249,11 @@ impl Taa {
         write
     }
 
+    /// What the last frame was blended into, for the next to be traced against.
+    pub(crate) fn last(&self) -> Option<&wgpu::TextureView> {
+        self.history.as_ref().filter(|_| self.valid).map(|(_, _, views)| &views[self.current])
+    }
+
     /// Forgets the history, as after a cut to a new view.
     pub(crate) fn reset(&mut self) {
         self.valid = false;

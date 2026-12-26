@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use glam::{Mat4, Vec3, Vec4};
 
-use super::{gpu::Gpu, motion, renderer::BatchKey, Material};
+use super::{gpu::Gpu, motion, passage::Within, renderer::BatchKey, Material};
 use crate::ecs::Entity;
 
 /// Where an instance is, as the mesh shaders read it: the first three rows of its model
@@ -46,10 +46,12 @@ pub(crate) struct LookRaw {
     more: [f32; 4],
     /// The part of the textures shown: offset in xy, size in zw.
     region: [f32; 4],
+    /// x: which space it is in, beside a passage.
+    space: [f32; 4],
 }
 
 impl LookRaw {
-    fn new(m: &Material) -> Self {
+    fn new(m: &Material, within: Within) -> Self {
         Self {
             color: m.color.to_array(),
             params: [
@@ -67,6 +69,7 @@ impl LookRaw {
             ],
             more: [m.puddles, m.waves, m.flow.x, m.flow.y],
             region: m.texture_region.map_or([0.0, 0.0, 1.0, 1.0], |r| r.to_array()),
+            space: [within.number(), 0.0, 0.0, 0.0],
         }
     }
 }
@@ -84,7 +87,8 @@ pub(crate) struct SightRaw {
     seen: [f32; 2],
     /// Which batch it is drawn in: see [`Instances::batch_number`].
     batch: u32,
-    /// Bit 0: there is such an instance. Bit 1: it casts a shadow.
+    /// Bit 0: there is such an instance. Bit 1: it casts a shadow. Bits 2 and 3: it casts
+    /// it outside, and in the room (see `passage.rs`).
     flags: u32,
 }
 
@@ -98,6 +102,7 @@ pub(crate) struct Part {
     /// How far the camera may be from the entity for this part to be drawn: from, and up to.
     pub seen: (f32, f32),
     pub casts_shadow: bool,
+    pub within: Within,
 }
 
 /// A part as it is kept.
@@ -123,6 +128,7 @@ struct Sight {
     moved: u64,
     casts_shadow: bool,
     decal: bool,
+    within: Within,
 }
 
 impl Sight {
@@ -135,6 +141,7 @@ impl Sight {
             moved: 0,
             casts_shadow: part.casts_shadow,
             decal: part.material.decal,
+            within: part.within,
         }
     }
 }
@@ -167,6 +174,10 @@ pub(crate) struct Viewpoint {
     /// What each shadow map of a light with a place takes in. Only where the card decides
     /// what is seen: see `cull.rs`.
     pub lights: Vec<Mat4>,
+    /// Which of those are of lights in the room of a passage, a bit for each.
+    pub rooms: u32,
+    /// Which spaces the eye may see any of: see [`Passage::seen`](super::Passage).
+    pub spaces: u32,
 }
 
 /// A part in the traced scene: what rays are traced against.
@@ -302,7 +313,7 @@ impl Instances {
             radius: self.card_sights[at].radius,
             seen: [part.seen.0, part.seen.1],
             batch,
-            flags: 1 | (part.casts_shadow as u32) << 1,
+            flags: 1 | (part.casts_shadow as u32) << 1 | part.within.mask() << 2,
         };
         if self.sized[at] != part.key.mesh() {
             // One whose radius is negative already is waiting for its size.
@@ -351,7 +362,7 @@ impl Instances {
             let (Some(slot), sight) = (&self.slots[number as usize], &self.sight[number as usize]) else { continue };
             let away = camera.distance(sight.origin);
             if sight.moved == self.frame && self.frame != 0 && !sight.decal && away >= sight.seen.0 && away < sight.seen.1 {
-                moved.push(motion::Moved { mesh: slot.part.key.mesh(), model: slot.part.model, was: slot.was });
+                moved.push(motion::Moved { mesh: slot.part.key.mesh(), model: slot.part.model, was: slot.was, within: slot.part.within });
             }
         }
         moved
@@ -422,7 +433,7 @@ impl Instances {
 
     fn take(&mut self, part: Part) -> u32 {
         let slot = Slot { part, was: part.model };
-        let (place, look, sight) = (PlaceRaw::new(part.model), LookRaw::new(&part.material), Sight::of(&part));
+        let (place, look, sight) = (PlaceRaw::new(part.model), LookRaw::new(&part.material, part.within), Sight::of(&part));
         let number = match self.free.pop() {
             Some(number) => {
                 self.slots[number as usize] = Some(slot);
@@ -468,7 +479,7 @@ impl Instances {
         slot.part = part;
         // Only what is different is sent again: a thing that moves keeps its look, and one
         // that changes colour stays where it is.
-        let (place, look) = (PlaceRaw::new(part.model), LookRaw::new(&part.material));
+        let (place, look) = (PlaceRaw::new(part.model), LookRaw::new(&part.material, part.within));
         if std::mem::replace(&mut self.on_card[number as usize], place) != place {
             self.stale.push(number);
         }
@@ -605,13 +616,13 @@ impl Instances {
                 let sized = sight.radius >= 0.0;
                 let (center, radius) = (sight.center, sight.radius);
                 let inside = |planes: &[(Vec3, f32); 5]| !sized || !planes.iter().any(|p| p.0.dot(center) + p.1 < -radius);
-                let in_view = inside(&planes);
-                let casts = sight.casts_shadow && (!sized || center.distance(from.camera) - radius <= from.shadow_reach);
+                let in_view = sight.within.mask() & from.spaces != 0 && inside(&planes);
+                let casts = sight.casts_shadow && sight.within != Within::Room && (!sized || center.distance(from.camera) - radius <= from.shadow_reach);
                 if in_view {
                     seen.numbers.push(number);
                     if from.blended && sight.moved == self.frame && self.frame != 0 && !sight.decal {
                         let slot = self.slots[number as usize].as_ref().expect("a batch's instance is there");
-                        seen.moved.push(motion::Moved { mesh: key.mesh(), model: slot.part.model, was: slot.was });
+                        seen.moved.push(motion::Moved { mesh: key.mesh(), model: slot.part.model, was: slot.was, within: slot.part.within });
                     }
                 }
                 if casts {
@@ -725,7 +736,7 @@ mod tests {
 
     fn part(mesh: u32, at: Vec3) -> Part {
         let material = Material::default();
-        Part { key: BatchKey::new(mesh, &material, 0), model: Mat4::from_translation(at), material, seen: (0.0, f32::INFINITY), casts_shadow: true }
+        Part { key: BatchKey::new(mesh, &material, 0), model: Mat4::from_translation(at), material, seen: (0.0, f32::INFINITY), casts_shadow: true, within: Within::Outside }
     }
 
     /// Looking down -z from the origin, with everything in reach of the shadows.
@@ -733,7 +744,7 @@ mod tests {
         let projection = Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1);
         // One cascade: a box forty metres square about the origin, looked into along -z.
         let cascade = Mat4::orthographic_rh(-20.0, 20.0, -20.0, 20.0, 0.0, 100.0) * Mat4::from_translation(Vec3::new(0.0, 0.0, -50.0));
-        Viewpoint { view_proj: projection, camera: Vec3::ZERO, cascades: vec![cascade], shadow_reach: 1000.0, blended: true, lights: vec![] }
+        Viewpoint { view_proj: projection, camera: Vec3::ZERO, cascades: vec![cascade], shadow_reach: 1000.0, blended: true, lights: vec![], rooms: 0, spaces: 3 }
     }
 
     fn unit_sphere(_: u32) -> Option<(Vec3, f32)> {
@@ -914,8 +925,8 @@ mod tests {
         assert_eq!(scene.batch_numbers(), 2);
         assert_eq!(scene.card_sights[0].batch, scene.card_sights[2].batch);
         assert_ne!(scene.card_sights[0].batch, scene.card_sights[1].batch);
-        assert_eq!((scene.card_sights[1].seen, scene.card_sights[1].flags), ([20.0, 80.0], 1));
-        assert_eq!(scene.card_sights[0].flags, 3);
+        assert_eq!((scene.card_sights[1].seen, scene.card_sights[1].flags), ([20.0, 80.0], 5));
+        assert_eq!(scene.card_sights[0].flags, 7);
         // A mesh's size is not known until it is on the card: asked for until it is, then given
         // to every instance of it, and those are sent again.
         assert!(scene.card_sights.iter().all(|sight| sight.radius < 0.0));

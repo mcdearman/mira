@@ -36,6 +36,8 @@ struct Look {
     more: vec4<f32>,
     // The part of the textures shown, for a sprite sheet: offset in xy, size in zw.
     region: vec4<f32>,
+    // x: which space it is in, beside a passage: 0 the outside, 1 the room, 2 both
+    space: vec4<f32>,
 };
 
 @group(2) @binding(0) var<storage, read> places: array<Place>;
@@ -52,6 +54,7 @@ struct VertexOutput {
     @location(5) @interpolate(flat) emissive: vec4<f32>,
     @location(6) @interpolate(flat) extra: vec4<f32>,
     @location(7) @interpolate(flat) more: vec4<f32>,
+    @location(8) @interpolate(flat) within: f32,
 };
 
 @vertex
@@ -77,6 +80,7 @@ fn vs_main(vertex: VertexInput, @builtin(instance_index) at: u32) -> VertexOutpu
     out.emissive = instance.emissive;
     out.extra = instance.extra;
     out.more = instance.more;
+    out.within = instance.space.x;
     return out;
 }
 
@@ -197,6 +201,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // Derivatives first, while control flow is uniform.
     let ddx_uv = dpdx(in.uv);
     let ddy_uv = dpdy(in.uv);
+    if passage_hides(in.within, in.world_position) {
+        discard;
+    }
     let relief = parallax(in.uv, n, in.world_position, in.extra.x, ddx_uv, ddy_uv);
     let uv = relief.uv;
     let self_shadow = relief_shadow(relief, n, ddx_uv, ddy_uv);

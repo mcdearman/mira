@@ -23,6 +23,7 @@ struct Look {
     extra: vec4<f32>,
     more: vec4<f32>,
     region: vec4<f32>,
+    space: vec4<f32>,
 };
 
 @group(2) @binding(0) var<storage, read> places: array<Place>;
