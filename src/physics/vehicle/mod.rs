@@ -509,7 +509,7 @@ impl Plugin for VehiclePlugin {
         app.world.export_component::<VehicleControls>("mira.VehicleControls");
         let feature = |name: &str, about: &str, vehicle: Vehicle| {
             let lift = vehicle.weight_height + 0.05;
-            Feature::new(name, about).with(vehicle).with_first(PlayerDriver::default()).lifted(lift)
+            Feature::new(name, about).with(vehicle).with_first(PlayerDriver::default()).lifted(lift).leaning()
         };
         app.add_feature(feature("Car", "A car that is quick and forgiving. The first one put down is the player's to drive (W A S D and Space, or a controller); the rest go by their mira.VehicleControls.", Vehicle::car()))
             .add_feature(feature("Van", "A tall delivery van that leans in its turns.", Vehicle::van()))

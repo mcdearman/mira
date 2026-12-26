@@ -24,7 +24,8 @@ game, and how to write one of your own. Which come next, and why, is in
 | C | `api->feature_place(system, MIRA_STR("Car"), &ground)` |
 | A scene file | Its component, by name: `"mira.Vehicle": {}` |
 
-A place is where on the ground it stands; the feature knows how far above that its entity is. A
+A place is where on the ground it stands; the feature knows how far above that its entity is. Where
+[land](LAND.md) is higher than the place that is given, it stands on the land. A
 sky is everywhere, wherever it is put.
 
 ## What they have in common
@@ -44,11 +45,13 @@ Whatever a game puts down more than once can be listed beside the engine's:
 app.add_feature(
     Feature::new("Hearse", "Long, black and in no hurry.")
         .with(Vehicle { top_speed: 12.0, paint: Color::rgb(0.01, 0.01, 0.012), ..Vehicle::van() })
-        .lifted(0.9),
+        .lifted(0.9)
+        .leaning(),
 );
 ```
 
 `with` gives a component to each one that is put down, and `with_first` to the first only, as a
-player's controls are. `lifted` is how far above the ground its entity is. The components have to
+player's controls are. `lifted` is how far above the ground its entity is, and
+`leaning` has it lie along a hillside, as what has wheels must. The components have to
 be registered (`App::register_type`). One of the same name as another takes its place in the
 list, so a game can have a "Car" of its own.

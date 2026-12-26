@@ -1780,13 +1780,10 @@ fn handle(app: &mut App, request: &Value) -> Answer {
                 None | Some(Value::Null) => None,
                 Some(degrees) => Some(degrees.as_f64().ok_or("`facing` is a number of degrees")?),
             };
-            let entity = crate::feature::place(&mut app.world, text(request, "feature")?, placed_at(request)?)?;
-            if let Some(degrees) = facing {
-                if let Some(transform) = app.world.get_mut::<crate::transform::Transform>(entity) {
-                    // Clockwise from north, which is -Z, as on a compass.
-                    transform.rotation = glam::Quat::from_rotation_y(-(degrees as f32).to_radians());
-                }
-            }
+            // Clockwise from north, which is -Z, as on a compass.
+            let turned = facing.map_or(glam::Quat::IDENTITY, |degrees| glam::Quat::from_rotation_y(-(degrees as f32).to_radians()));
+            let ground = crate::transform::Transform::from_translation(placed_at(request)?).with_rotation(turned);
+            let entity = crate::feature::place_turned(&mut app.world, text(request, "feature")?, ground)?;
             Ok(Value::Int(entity.to_bits() as i64))
         }
         "spawn_prefab" => {

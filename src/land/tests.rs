@@ -890,6 +890,39 @@ fn what_is_put_down_on_land_stands_on_it_and_not_in_a_hill() {
 }
 
 #[test]
+fn a_car_put_down_on_a_hillside_stands_there_on_its_wheels() {
+    let mut app = app();
+    app.world.spawn(Land { seed: 3, ..Default::default() });
+    app.update();
+    let mut fallen = Vec::new();
+    let all = (0..60).map(|n| Vec2::from_angle(n as f32) * (300.0 + 30.0 * n as f32)).chain([Vec2::new(7992.05, 3995.61)]);
+    for (n, place) in all.enumerate() {
+        let here = ground::at(&app.world, place).unwrap();
+        // Steeper than that it would not stay however it was put there.
+        if here.normal.y < 0.8 {
+            continue;
+        }
+        let ground = crate::transform::Transform { rotation: Quat::from_rotation_y(n as f32), ..Transform::from_xyz(place.x, -1000.0, place.y) };
+        let car = crate::feature::place_turned(&mut app.world, "Car", ground).unwrap();
+        let facing = app.world.get::<Transform>(car).unwrap().rotation * Vec3::NEG_Z;
+        assert!(Vec2::new(facing.x, facing.z).normalize().dot(Vec2::new(-(n as f32).sin(), -(n as f32).cos())) > 0.9, "it faces the way it was asked to");
+        let (mut leans, mut hops) = (0.0f32, 0.0f32);
+        for _ in 0..60 {
+            app.update();
+            let now = *app.world.get::<Transform>(car).unwrap();
+            let there = ground::at(&app.world, Vec2::new(now.translation.x, now.translation.z)).unwrap();
+            leans = leans.max((now.rotation * Vec3::Y).angle_between(here.normal).to_degrees());
+            hops = hops.max(now.translation.y - there.height);
+        }
+        if leans > 25.0 || hops > 1.4 {
+            fallen.push(format!("{n}, on a slope of {:.0} degrees: {leans:.0} from it and {hops:.1} m over it", here.normal.angle_between(Vec3::Y).to_degrees()));
+        }
+        app.world.despawn(car);
+    }
+    assert!(fallen.is_empty(), "{fallen:#?}");
+}
+
+#[test]
 fn what_is_left_on_a_hill_comes_to_rest_and_stays_there() {
     let mut app = app();
     app.add_land("ramps", |place: Vec2, seed: u32| ramps(place, seed) * 0.5);
