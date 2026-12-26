@@ -32,13 +32,14 @@ fn stars(d: vec3<f32>, texel: f32) -> vec3<f32> {
         let q = d * scale;
         let cell = floor(q);
         let h = hash31(cell);
-        if h > 0.975 {
+        if h > 0.955 {
             let at = cell + 0.2 + 0.6 * vec3<f32>(hash31(cell + 17.3), hash31(cell + 41.7), hash31(cell + 73.1));
             // As small as a pixel shows, and no brighter for being drawn larger.
             let size = max(texel * 0.62, 0.0005) * scale;
             let away = distance(normalize(at) * scale, q) / size;
-            let bright = pow(hash31(cell + 5.9), 7.0) * 2.4 + 0.12;
-            let tint = mix(vec3<f32>(1.15, 0.9, 0.7), vec3<f32>(0.72, 0.86, 1.2), hash31(cell + 97.9));
+            // Few are bright, and most only just seen.
+            let bright = pow(hash31(cell + 5.9), 16.0) * 3.0 + 0.045;
+            let tint = mix(vec3<f32>(1.08, 0.95, 0.84), vec3<f32>(0.84, 0.93, 1.12), hash31(cell + 97.9));
             light += tint * bright * select(0.35, 1.0, layer == 0u) * exp(-away * away) * min(1.0, 0.0011 / max(texel, 0.0005));
         }
     }
@@ -48,7 +49,7 @@ fn stars(d: vec3<f32>, texel: f32) -> vec3<f32> {
     if band > 0.02 {
         let cloud = noise3d(d * 5.0) * 0.5 + noise3d(d * 11.0) * 0.3 + noise3d(d * 27.0) * 0.2;
         let dust = noise3d(d * 7.0 + 3.0) * 0.6 + noise3d(d * 19.0) * 0.4;
-        light += vec3<f32>(0.0068, 0.0060, 0.0066) * band * cloud * cloud * 2.0 * (1.0 - 0.85 * smoothstep(0.42, 0.7, dust) * exp(-across * across * 90.0));
+        light += vec3<f32>(0.0052, 0.0054, 0.0062) * band * cloud * cloud * 2.0 * (1.0 - 0.85 * smoothstep(0.42, 0.7, dust) * exp(-across * across * 90.0));
     }
     return light;
 }

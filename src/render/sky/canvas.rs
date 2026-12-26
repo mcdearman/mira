@@ -23,6 +23,10 @@ const VEIL_HIGH: f32 = 9_000.0;
 const BENDS: f32 = 0.045;
 const VEIL_BENDS: f32 = 0.12;
 
+/// How much brighter the air is painted than it works out to be. A photograph of a sky has it
+/// so, between its film and whoever took it, and a scene's shadows are the better for the light.
+const PAINTED_UP: f32 = 1.6;
+
 /// What lights the sky: which way it is, and its light above the air.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Lamp {
@@ -89,7 +93,7 @@ impl Lit {
     /// that looks this far up: what has been turned about in them till it comes out below, the
     /// same from every side. It is all the light there is under a sky with no gap in it.
     fn below(&self, thick: f32, depth: f32, up: f32) -> Vec3 {
-        let through = (1.0 + 2.0 * up) / 2.4 / (1.0 + thick * (1.0 + 4.0 * depth));
+        let through = (1.0 + 2.0 * up) / 2.4 / (1.0 + thick * (0.5 + 4.5 * depth));
         self.on_clouds * (self.lamp.toward.y.max(0.04) / PI * through) + self.around * lerp(1.0, 0.1, thick * (0.4 + 0.6 * depth))
     }
 }
@@ -100,12 +104,12 @@ impl Canvas {
             let glow = scene.air.glow(lamp.toward);
             let comes = |height: f32| lamp.light * scene.air.through(height, lamp.toward.y);
             let away = Vec3::new(-lamp.toward.x, 0.35, -lamp.toward.z).normalize();
-            let above = lamp.light * glow.toward(Vec3::Y);
+            let above = lamp.light * glow.toward(Vec3::Y) * PAINTED_UP;
             Lit {
                 ground: comes(0.0),
                 on_clouds: comes(HIGH),
                 on_veil: comes(VEIL_HIGH),
-                around: above * 1.1 + lamp.light * glow.toward(away) * 0.6,
+                around: above * 1.1 + lamp.light * glow.toward(away) * PAINTED_UP * 0.6,
                 above,
                 lamp,
                 glow,
@@ -123,7 +127,7 @@ impl Canvas {
 
     /// The air's light, and under cloud its greyness, more of it the further it is seen through.
     fn glow(&self, d: Vec3) -> Vec3 {
-        let air = self.lit.iter().fold(self.night(d.y), |sum, lit| sum + lit.lamp.light * lit.glow.toward(d));
+        let air = self.lit.iter().fold(self.night(d.y), |sum, lit| sum + lit.lamp.light * lit.glow.toward(d) * PAINTED_UP);
         air.lerp(self.grey, self.scene.overcast)
     }
 

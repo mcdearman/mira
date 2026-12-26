@@ -62,7 +62,7 @@ fn cover(part: f32, drawn: f32) -> f32 {
     let part_in = part.clamp(0.004, 0.985);
     let cut = 0.064 - 0.045 * drawn - 0.122 * (part_in / (1.0 - part_in)).ln() / 1.702 - 0.07;
     // The last of the gaps close as it comes to be all cloud.
-    let cut = cut - 0.45 * smoothstep(0.82, 1.0, part);
+    let cut = cut - 0.3 * smoothstep(0.82, 1.0, part);
     (0.42 - cut) / 0.85
 }
 
@@ -129,11 +129,14 @@ impl Look {
         (1.0 - self.sun(hour).dot(self.moon(hour))) * 0.5
     }
 
-    /// The sun's light above the air, and the moon's, which the night brings up: by day it
+    /// What there is to light it: the sun's light above the air, and the moon's, which the night brings up: by day it
     /// would not be seen.
     pub fn lamps(&self, hour: f64) -> [Lamp; 2] {
         let (sun, moon) = (self.sun(hour), self.moon(hour));
-        let dark = 1.0 - smoothstep(-0.14, -0.035, sun.y);
+        let dark = 1.0 - smoothstep(-0.2, -0.08, sun.y);
+        // Dusk is drawn out: a picture has not the reach of an eye, which sees the last of it
+        // for as long as the sun is within some twelve degrees of the horizon.
+        let sun = if sun.y < 0.0 { sun.with_y(sun.y * 0.55).normalize() } else { sun };
         [Lamp { toward: sun, light: self.sunlight }, Lamp { toward: moon, light: self.moonlight * self.moon_lit(hour).powf(1.5) * dark }]
     }
 
@@ -141,7 +144,7 @@ impl Look {
     pub fn scene(&self, hour: f64, carried: f64, air: Arc<Air>) -> Scene {
         let [sun, moon] = self.lamps(hour);
         // One so far down that nothing of it is left is not worth the time.
-        let lamps = [sun, moon].into_iter().filter(|lamp| lamp.light != Vec3::ZERO && lamp.toward.y > -0.31).collect();
+        let lamps = [sun, moon].into_iter().filter(|lamp| lamp.light != Vec3::ZERO && lamp.toward.y > -0.2).collect();
         Scene { air, lamps, night: self.night, clouds: self.clouds, overcast: self.overcast, veil: self.veil, wind: self.wind, carried: carried as f32, land: self.land }
     }
 }
@@ -194,7 +197,7 @@ mod tests {
         assert!((half.moon_lit(18.0) - 0.5).abs() < 0.01 && half.moon(18.0).y > half.moon(16.0).y && half.moon(18.0).y > half.moon(20.0).y);
         // By day it gives nothing, and there is one lamp to paint by; at night, only it.
         let lamps = |hour| full.scene(hour, 0.0, Arc::new(Air::new(full.air))).lamps.len();
-        assert_eq!([12.0, 18.3, 0.0].map(lamps), [1, 2, 1]);
+        assert_eq!([12.0, 18.7, 0.0].map(lamps), [1, 2, 1]);
     }
 
     #[test]

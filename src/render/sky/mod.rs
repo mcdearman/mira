@@ -154,14 +154,14 @@ impl Default for Sky {
             sun_size: 1.0,
             air: 1.0,
             air_color: Color::rgb(0.175, 0.41, 1.0),
-            haze: 0.16,
+            haze: 0.22,
             haze_color: Color::rgb(1.0, 0.95, 0.88),
             clouds: 0.35,
             cloud_size: 1_600.0,
             cloud_thickness: 0.6,
-            cloud_streaks: 0.1,
+            cloud_streaks: 0.05,
             high_clouds: 0.3,
-            wind: 8.0,
+            wind: 6.0,
             wind_toward: 70.0,
             seed: 12,
             stars: 1.0,
@@ -178,12 +178,12 @@ impl Default for Sky {
 impl Sky {
     /// Not a cloud in it, and little haze.
     pub fn clear() -> Self {
-        Self { clouds: 0.0, high_clouds: 0.12, haze: 0.08, ..Self::default() }
+        Self { clouds: 0.0, high_clouds: 0.12, haze: 0.12, ..Self::default() }
     }
 
     /// The sun a little above the horizon, and the clouds lit by it.
     pub fn evening() -> Self {
-        Self { hour: 17.6, clouds: 0.4, high_clouds: 0.5, haze: 0.2, ..Self::default() }
+        Self { hour: 17.6, clouds: 0.4, high_clouds: 0.5, haze: 0.28, ..Self::default() }
     }
 
     /// Grey from one side to the other.

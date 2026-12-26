@@ -313,7 +313,7 @@ mod tests {
 
     /// What the whole sky gives level ground, for a sun that gives a surface facing it 1
     /// above the air.
-    fn light_from(sky: impl Fn(f32, f32) -> Vec3) -> f32 {
+    fn light_from(sky: &impl Fn(f32, f32) -> Vec3) -> f32 {
         let many = 4_000;
         (0..many).map(|n| {
             let height = (n as f32 + 0.5) / many as f32;
@@ -340,7 +340,7 @@ mod tests {
         assert!(luminance(level) > luminance(above) * 1.8, "{level} {above}");
         assert!(level.z < level.x * 1.9, "{level}");
         // The ground under it gets some tenth as much from the sky as from the sun.
-        let part = light_from(sky) / (luminance(Air::new(AirSpec::default()).through(0.0, sine(45.0))) * sine(45.0));
+        let part = light_from(&sky) / (luminance(Air::new(AirSpec::default()).through(0.0, sine(45.0))) * sine(45.0));
         assert!((0.08..0.3).contains(&part), "{part}");
     }
 
@@ -352,7 +352,7 @@ mod tests {
         assert!(above.z > above.x * 1.4 && above.z > above.y, "{above}");
         assert!(luminance(there) > luminance(behind) * 4.0, "{there} {behind}");
         // And it goes on getting darker, a great deal, till it is night.
-        let light = |sun| light_from(super::tests::sky(AirSpec::default(), sun));
+        let light = |sun| light_from(&super::tests::sky(AirSpec::default(), sun));
         let fell = [2.0, -2.0, -6.0, -12.0].map(light);
         assert!(fell.windows(2).all(|two| two[1] < two[0] * 0.6), "{fell:?}");
         assert!(fell[3] < fell[0] * 1e-3);

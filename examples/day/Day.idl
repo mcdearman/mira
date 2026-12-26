@@ -173,7 +173,7 @@ day_lamps s user =
 shine : System -> Entity -> Float -> Vec3 -> () ! Process
 shine sys top dark (Vec3 r g b) =
   let light =
-        "{\"color\": {\"r\": 1.0, \"g\": 0.66, \"b\": 0.34, \"a\": 1.0}, \"range\": 14.0, \"intensity\": ${dark * 9.0}}"
+        "{\"color\": {\"r\": 1.0, \"g\": 0.66, \"b\": 0.34, \"a\": 1.0}, \"range\": 14.0, \"intensity\": ${dark * 3.5}}"
       _ = M.setComponentValue sys top "mira.PointLight" light
   in M.setMaterial sys top (M.rgb 0.8 0.8 0.75) (M.rgb r g b) 0.5 0.0
 

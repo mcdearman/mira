@@ -11,7 +11,7 @@ use super::{
         gpu::Gpu,
         Fog,
     },
-    canvas::HIGH,
+    canvas::{Lamp, HIGH},
     look::{self, within, Look},
     paint::{Neighbour, SkySpec},
     pictures::{self, Moment, Pace, Reel, Sheet, FULL, LEVELS},
@@ -20,9 +20,9 @@ use super::{
 use crate::{ecs::Pool, noise::smoothstep, tasks::Mailbox};
 
 /// The light on level ground below which the eye begins to open to it, and how far it goes.
-const DIM: f32 = 0.55;
+const DIM: f32 = 1.0;
 const OPENS: f32 = 0.72;
-const MOST: f32 = 9.0;
+const MOST: f32 = 14.0;
 /// How bright the moon's face is by day, and what is left of that, and of a neighbour world,
 /// as the eye opens at night: a part of what it opens by.
 const MOON: f32 = 0.16;
@@ -101,8 +101,7 @@ impl SkyShow {
             return;
         }
         let clock = Instant::now();
-        // A frame that was held up doesn't hurry the sky on.
-        let passed = self.last.replace(clock).map_or(0.0, |last| (clock - last).as_secs_f64()).min(0.1);
+        let passed = self.last.replace(clock).map_or(0.0, |last| (clock - last).as_secs_f64());
         self.speed = match (seconds > 0.0, self.speed > 0.0) {
             (false, _) => 0.0,
             (true, false) => 1.0,
@@ -117,7 +116,8 @@ impl SkyShow {
         while let Ok(picture) = self.done.try_recv() {
             self.reel.take(picture);
         }
-        if let Some((order, stop)) = self.reel.step(passed, &look, now, pace) {
+        // A frame that was held up doesn't hurry the sky on.
+        if let Some((order, stop)) = self.reel.step(passed.min(0.1), &look, now, pace) {
             pictures::paint(order, stop, card.cloned(), self.done.sender.clone());
         }
         self.portray(sky, &look, now, card);
@@ -136,6 +136,7 @@ impl SkyShow {
             return;
         };
         let [sun, _] = look.lamps(now.hour);
+        let sun = Lamp { toward: look.sun(now.hour), ..sun };
         // Two degrees more of the sun's way changes nothing that is seen.
         let same = portrait.of.is_some_and(|(was, light, toward)| was == neighbour && light == sun.light && toward.dot(sun.toward) > 0.9994);
         if same || portrait.at_work {
@@ -151,7 +152,7 @@ impl SkyShow {
 
     fn lighting(&self, sky: &Sky, look: &Look, now: Moment) -> Option<Lighting> {
         let shown = self.reel.shown()?;
-        let [sun, moon] = look.lamps(now.hour);
+        let ([sun, moon], sun_is) = (look.lamps(now.hour), look.sun(now.hour));
         let [sun_left, moon_left] = shown.left([sun.toward.y, moon.toward.y]);
         let lights = [(sun.toward, sun.light * sun_left), (moon.toward, moon.light * moon_left)];
         let brighter = usize::from(lights[1].1.max_element() > lights[0].1.max_element());
@@ -174,17 +175,17 @@ impl SkyShow {
         let gone = |picture: &pictures::Picture| look.wind * ((now.carried - picture.moment.carried) as f32 / HIGH);
         let (from, to): (Vec2, Vec2) = (gone(shown.from), gone(shown.to));
         let size = |size: f32, looks: f32| within(size, 0.0, 200.0, 1.0) * looks;
-        // The stars go out as the sky about them gets light; without air they never do.
-        let overhead = bright(sh[0] * 0.282_095 + sh[1] * 0.488_603) * exposure;
-        let stars = within(sky.stars, 0.0, 100.0, 1.0) * (1.0 - smoothstep(0.02, 0.09, overhead));
+        // The stars go out as the air about them gets light; without air they never do.
+        let lit = smoothstep(-0.24, -0.09, sun_is.y) * ((air.scatters.y + air.haze) * 12.0).min(1.0);
+        let stars = within(sky.stars, 0.0, 100.0, 1.0) * (1.0 - lit);
         // What shines by the sun is as bright by night: the eye opens to all else.
         let shines = exposure.powf(-0.55) * brightness;
         let heavens = Heavens {
             pictures: [shown.layers[0] as f32, shown.layers[1] as f32, shown.part, 1.0],
             sizes: [shown.from.floor() as f32, shown.to.floor() as f32, if self.portrait.there || self.portrait.putting.is_some() { 2.0 } else { -1.0 }, size(sky.sun_size, 0.0047).max(1e-4)],
             carried: Vec4::new(from.x, from.y, to.x, to.y).to_array(),
-            sun: four(sun.toward, stars),
-            sun_light: four(sun.light * shown.to.air.through(0.0, sun.toward.y.max(-0.002)), size(sky.moon_size, 0.0045)),
+            sun: four(sun_is, stars),
+            sun_light: four(sun.light * shown.to.air.through(0.0, sun_is.y.max(-0.002)), size(sky.moon_size, 0.0045)),
             moon: four(moon.toward, MOON * shines),
             air: four(air.scatters + Vec3::splat(air.haze), NEIGHBOUR * shines),
             pole: four(look.pole(), 0.0),

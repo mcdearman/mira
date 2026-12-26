@@ -31,16 +31,18 @@ use super::{
 };
 use crate::ecs::Pool;
 
-/// How wide a picture is at its finest, the coarsest one that is shown for long, and one that
-/// is painted while a setting is being changed.
+/// How wide a picture is at its finest, the coarsest that is shown for long, and the first there
+/// is, before it is known how long one takes. While a setting is being changed they are as wide
+/// as the coarsest, where that takes no longer than this many seconds.
 pub(crate) const FULL: u32 = 2_048;
 const LEAST: u32 = 512;
 const QUICK: u32 = 256;
+const SOON: f64 = 0.2;
 /// How many sizes the finest is on the card at, each half the last.
 pub(crate) const LEVELS: u32 = 9;
 
-/// How far the sun goes from one picture to the next, in hours: two degrees of its way.
-const STEP: f64 = 0.133;
+/// How far the sun goes from one picture to the next, in hours: a degree and a half of its way.
+const STEP: f64 = 0.1;
 /// How far the wind carries the clouds from one to the next, in metres: four degrees overhead.
 const DRIFT: f64 = 100.0;
 /// And the longest one is left, in seconds.
@@ -91,6 +93,10 @@ pub(super) struct Order {
     pub look: Look,
     pub moment: Moment,
     pub width: u32,
+    /// Whether it is only to be seen until there is a finer one.
+    quick: bool,
+    /// Whether it is of a time to come, for a day that goes by.
+    ahead: bool,
     /// The air of the last one, which is worked out already if it is the same.
     pub air: Option<Arc<Air>>,
 }
@@ -101,6 +107,8 @@ pub(super) struct Picture {
     pub look: Look,
     pub moment: Moment,
     width: u32,
+    quick: bool,
+    ahead: bool,
     sheet: Sheet,
     pub sh: [Vec3; 9],
     pub air: Arc<Air>,
@@ -241,7 +249,7 @@ impl Easel {
     }
 
     fn done(&self) -> Picture {
-        let Order { number, look, moment, width, .. } = self.order;
+        let Order { number, look, moment, width, quick, ahead, .. } = self.order;
         let cost = self.began.elapsed().as_secs_f64() / f64::from(width * width / 2);
         let pixels: Vec<Vec4> = self.rows.iter().filter_map(OnceLock::get).flatten().copied().collect();
         let mut sh = [Vec3::ZERO; 9];
@@ -251,7 +259,7 @@ impl Easel {
             }
         });
         let open = look.lamps(moment.hour).map(|Lamp { toward, .. }| if toward.y > -0.05 { self.canvas.open(toward) } else { 0.0 });
-        Picture { number, look, moment, width, sheet, sh, air: self.air.clone(), open, cost }
+        Picture { number, look, moment, width, quick, ahead, sheet, sh, air: self.air.clone(), open, cost }
     }
 }
 
@@ -335,10 +343,15 @@ impl Reel {
             return;
         }
         self.cost = picture.cost;
-        if picture.width > QUICK {
+        if !picture.quick {
             self.width = picture.width;
         }
         self.next = Some(Arc::new(picture));
+    }
+
+    /// How many seconds one this wide takes, going by the last.
+    fn takes_to_paint(&self, width: u32) -> f64 {
+        self.cost * f64::from(width) * f64::from(width / 2)
     }
 
     /// How fine a picture there is time for when one is wanted this often, and how often that
@@ -348,19 +361,43 @@ impl Reel {
             return (FULL, 0.0);
         }
         let lasts = pace.lasts();
-        let takes = |width: u32| self.cost * f64::from(width) * f64::from(width / 2);
+        let takes = |width: u32| self.takes_to_paint(width);
+        if pace.hours == 0.0 && takes(FULL) < LONGEST {
+            // With only the wind to follow, one may be left a good deal longer sooner than be
+            // coarse: its clouds go on where they should.
+            return (FULL, lasts.max(takes(FULL) * 1.4));
+        }
         // One already as fine as this goes on being so, and is not put up for a moment's ease.
         let there_is_time = |width: u32| takes(width) < lasts * if width <= self.width { 0.7 } else { 0.4 };
         let width = [FULL, FULL / 2].into_iter().find(|width| there_is_time(*width)).unwrap_or(LEAST);
         (width, lasts.max(takes(width) * 1.4))
     }
 
+    /// Whether one of this time is still of use now, and if it isn't, whether that is only
+    /// because the day was stopped on the way to it.
+    fn fits(&self, moment: Moment, ahead: bool, now: Moment, pace: Pace) -> (bool, bool) {
+        let off = moment.hours_to(&now).abs();
+        let near = off < STEP * 3.0;
+        if pace.hours == 0.0 { (off < 0.002, ahead && near) } else { (off < STEP * 3.0 + pace.hours.abs() * 4.0 * self.takes.max(1.0), false) }
+    }
+
     /// Goes on by so many seconds of the clock, and answers with a picture to be painted when
     /// one is wanted.
     pub fn step(&mut self, seconds: f64, look: &Look, now: Moment, pace: Pace) -> Option<(Order, Arc<AtomicBool>)> {
         self.part = if self.takes > 0.0 { (self.part + seconds / self.takes).min(1.0) } else { 1.0 };
+        // What is no longer wanted goes. But while a setting is dragged, each quick one is
+        // shown before the next is begun.
+        let wanted = |look_then: &Look, moment, ahead| look_then == look && self.fits(moment, ahead, now, pace).0;
+        let drop_asked = self.asked.as_ref().is_some_and(|(order, _)| !order.quick && !wanted(&order.look, order.moment, order.ahead));
+        let drop_next = self.next.as_ref().is_some_and(|next| !next.quick && !wanted(&next.look, next.moment, next.ahead));
+        if let Some((_, stop)) = self.asked.take_if(|_| drop_asked) {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if drop_next {
+            self.next = None;
+        }
         if let Some(next) = &self.next {
-            if self.to.as_ref().is_none_or(|to| to.look != next.look || next.width <= QUICK) && self.takes > CHANGE {
+            if self.takes > CHANGE && self.to.as_ref().is_none_or(|to| to.look != next.look || !next.ahead) {
                 // One that shows a change is not kept waiting: the rest of the way is hurried.
                 self.takes = CHANGE;
             }
@@ -379,29 +416,18 @@ impl Reel {
                 }
             }
         }
-        // One that is no longer wanted; but while a setting is dragged, each quick one is
-        // shown before the next is begun.
-        if let Some((_, stop)) = self.asked.take_if(|(order, _)| order.look != *look && order.width > QUICK) {
-            stop.store(true, Ordering::Relaxed);
-        }
-        if self.asked.is_some() {
-            return None;
-        }
-        if self.next.as_ref().is_some_and(|next| next.look == *look) {
+        if self.asked.is_some() || self.next.as_ref().is_some_and(|next| !next.quick || next.look == *look && self.fits(next.moment, false, now, pace).0) {
             return None;
         }
         let last = self.to.as_ref();
-        let off = last.map_or(0.0, |last| last.moment.hours_to(&now).abs());
-        let slack = STEP * 1.2 + pace.hours.abs() * 4.0 * self.takes.max(1.0);
-        let (width, moment) = match last.filter(|last| last.look == *look && off <= slack) {
-            // A change, or the first of all.
-            None => (QUICK, now),
-            Some(last) => {
+        let (fits, stopped) = last.filter(|last| last.look == *look).map_or((false, false), |last| self.fits(last.moment, last.ahead, now, pace));
+        let (width, moment) = match last {
+            Some(last) if fits || stopped => {
                 let (width, lasts) = self.fineness(pace);
-                // The day was stopped on its way to this one.
-                let stopped = pace.hours == 0.0 && off > 0.002;
-                if last.width <= QUICK || stopped {
-                    (width, now.after(self.cost * f64::from(width) * f64::from(width / 2) * 1.2 + CHANGE, pace))
+                if stopped {
+                    (width, now)
+                } else if last.quick {
+                    (width, now.after(self.takes_to_paint(width) * 1.2 + CHANGE, pace))
                 } else if pace.stands() {
                     return None;
                 } else {
@@ -411,9 +437,12 @@ impl Reel {
                     (width, if late { soon } else { on })
                 }
             }
+            // A change, or the first of all.
+            _ => (if self.cost > 0.0 && self.takes_to_paint(LEAST) < SOON { LEAST } else { QUICK }, now),
         };
+        let quick = !fits && !stopped;
         self.numbers += 1;
-        let order = Order { number: self.numbers, look: *look, moment, width, air: last.map(|last| last.air.clone()) };
+        let order = Order { number: self.numbers, look: *look, moment, width, quick, ahead: !pace.stands() && !quick, air: last.map(|last| last.air.clone()) };
         let stop = Arc::new(AtomicBool::new(false));
         self.asked = Some((order.clone(), stop.clone()));
         Some((order, stop))
@@ -486,7 +515,7 @@ mod tests {
     #[test]
     fn a_picture_is_painted_in_the_background_as_it_would_be_at_once() {
         let look = Look::of(&Sky::default());
-        let order = Order { number: 1, look, moment: Moment { hour: 10.0, carried: 0.0 }, width: 256, air: None };
+        let order = Order { number: 1, look, moment: Moment { hour: 10.0, carried: 0.0 }, width: 256, quick: true, ahead: false, air: None };
         let picture = painted(&order, 256, 1.0);
         assert_eq!(picture.sizes().iter().map(Vec::len).collect::<Vec<_>>(), [32_768, 8_192, 2_048, 512, 128, 32]);
         assert_eq!((picture.floor(), picture.floor() + picture.sizes().len() as u32), (3, LEVELS));
@@ -502,7 +531,10 @@ mod tests {
     #[test]
     fn a_sky_that_stands_still_is_painted_quickly_once_and_finely_once() {
         let orders = show(&Sky::default(), Pace::default(), 5.0, 0.7, |_, _| {});
-        assert_eq!(orders.iter().map(|order| order.width).collect::<Vec<_>>(), [QUICK, FULL]);
+        assert_eq!(orders.iter().map(|order| (order.width, order.quick)).collect::<Vec<_>>(), [(QUICK, true), (FULL, false)]);
+        // Nor does one with clouds that drift get coarser for a painter who takes ten seconds.
+        let orders = show(&Sky::default(), Pace { hours: 0.0, metres: 6.0 }, 40.0, 10.0, |_, _| {});
+        assert!(orders.len() > 2 && orders[1..].iter().all(|order| order.width == FULL), "{:?}", orders.iter().map(|order| order.width).collect::<Vec<_>>());
     }
 
     #[test]
@@ -561,6 +593,28 @@ mod tests {
     }
 
     #[test]
+    fn a_day_that_is_stopped_is_shown_where_it_stopped_with_nothing_coarse_between() {
+        let (sky, pace) = (Sky { hour: 9.0, clouds: 0.0, high_clouds: 0.0, ..Sky::default() }, Pace { hours: 0.01, metres: 0.0 });
+        let (look, mut reel, mut now) = (Look::of(&sky), Reel::default(), Moment { hour: 9.0, carried: 0.0 });
+        let run = |reel: &mut Reel, now: &mut Moment, pace: Pace, frames: u32| {
+            let mut widths = Vec::new();
+            for _ in 0..frames {
+                *now = now.after(0.1, pace);
+                if let Some((order, _)) = reel.step(0.1, &look, *now, pace) {
+                    widths.push(order.width);
+                    reel.take(painted(&order, 128, 1e-8));
+                }
+            }
+            widths
+        };
+        assert_eq!(run(&mut reel, &mut now, pace, 200)[0], QUICK);
+        let widths = run(&mut reel, &mut now, Pace::default(), 100);
+        assert!(widths.iter().all(|width| *width == FULL) && !widths.is_empty(), "{widths:?}");
+        assert!(reel.shown().unwrap().to.moment.hours_to(&now).abs() < 0.002);
+        assert_eq!(run(&mut reel, &mut now, Pace::default(), 100), [0u32; 0], "and it is left at that");
+    }
+
+    #[test]
     fn a_changed_setting_shows_at_once_and_what_was_under_way_is_dropped() {
         let (sky, pace) = (Sky::default(), Pace::default());
         let mut reel = Reel::default();
@@ -572,20 +626,25 @@ mod tests {
         // The clouds are changed while it is being painted.
         let changed = Look::of(&Sky { clouds: 0.9, ..sky });
         let (order, _) = reel.step(0.0, &changed, now, pace).expect("a quick one of the change");
-        assert!(stop.load(Ordering::Relaxed) && order.width == QUICK && order.look == changed);
+        assert!(stop.load(Ordering::Relaxed) && order.quick && order.look == changed);
         reel.take(painted(&order, 128, 1e-7));
         for _ in 0..30 {
             reel.step(1.0 / 60.0, &changed, now, pace);
         }
         let shown = reel.shown().unwrap();
         assert!(shown.to.look == changed && shown.part == 1.0);
-        // One a little further on, as when a day is stopped, is not worth a coarse one first.
-        let later = Moment { hour: 10.1, ..now };
-        let (order, _) = (0..3).find_map(|_| reel.step(0.1, &changed, later, pace)).or(reel.asked.clone()).expect("it is painted again");
-        assert_eq!((order.width, order.moment.hour), (FULL, 10.0), "the fine one of the change first");
+        // Another hour is a change as well: the fine one that was under way is of no use then.
+        let (_, stop) = reel.asked.clone().or_else(|| reel.step(0.1, &changed, now, pace)).expect("a fine one of the change");
+        let evening = Moment { hour: 18.0, ..now };
+        let (order, _) = (0..3).find_map(|_| reel.step(0.1, &changed, evening, pace)).expect("a quick one of the evening");
+        assert!(stop.load(Ordering::Relaxed) && order.quick && order.moment.hour == 18.0);
         reel.take(painted(&order, 128, 1e-7));
-        let (order, _) = (0..30).find_map(|_| reel.step(0.1, &changed, later, pace)).expect("and then the later one");
-        assert_eq!((order.width, order.moment.hour), (FULL, 10.1));
+        let (order, _) = (0..30).find_map(|_| reel.step(0.1, &changed, evening, pace)).expect("and a fine one of it");
+        reel.take(painted(&order, 128, 1e-7));
+        // So it is dragged there and back, however little at a time.
+        let now = Moment { hour: 18.05, ..now };
+        let (order, _) = (0..30).find_map(|_| reel.step(0.1, &changed, now, pace)).expect("a little later");
+        assert_eq!((order.quick, order.moment.hour), (true, 18.05));
         // Another hour is another picture, and midnight is not a day away from it.
         assert!(Moment { hour: 23.9, carried: 0.0 }.hours_to(&Moment { hour: 0.1, carried: 0.0 }) < 0.21);
     }
