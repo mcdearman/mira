@@ -102,6 +102,19 @@ impl Tour {
                 Photo("case", v(3.1, 1.6, -6.2), v(-0.4, 1.2, 1.0), Outside, 50.0),
                 Photo("case-front", v(-3.4, 1.5, 4.8), v(0.2, 1.1, -1.4), Outside, 46.0),
             ],
+            "mask" => {
+                // Its middle, and pictures from outside the glass and from within it.
+                let m = v(0.0, 1.55, -0.62);
+                vec![
+                    Wait(0.3),
+                    Photo("mask-front", v(0.0, 1.62, 1.75), m, Outside, 17.0),
+                    Photo("mask-face", v(0.06, 1.66, 0.62), v(0.0, 1.65, -0.58), Outside, 13.0),
+                    Photo("mask-three-quarter", v(-1.25, 1.66, 1.15), m, Outside, 18.0),
+                    Photo("mask-side", v(-2.5, 1.62, -0.6), m, Outside, 18.0),
+                    Photo("mask-back", v(0.35, 1.68, -2.95), m, Outside, 18.0),
+                    Photo("mask-case", v(1.5, 1.62, 3.3), v(0.0, 1.2, -0.7), Outside, 44.0),
+                ]
+            }
             "door" => vec![
                 Walk(0.7, 2.4),
                 Wait(2.2),

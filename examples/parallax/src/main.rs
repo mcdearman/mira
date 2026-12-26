@@ -16,6 +16,7 @@ mod game;
 mod grass;
 mod hall;
 mod hud;
+mod mask;
 mod noise;
 mod shapes;
 mod sky;

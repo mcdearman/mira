@@ -16,6 +16,7 @@ use crate::{
     grass,
     hall::{self, Hall},
     hud::Words,
+    mask::Mask,
     noise::{lerp, smoothstep},
     sound::{Sounds, LANDS, VOYAGE},
     stuff::{RawStuffs, Stuffs},
@@ -112,7 +113,7 @@ impl Component for BetweenLight {}
 
 /// What is made on other threads before the game can begin.
 pub struct Making {
-    raw: Receiver<(RawStuffs, Made, Sounds)>,
+    raw: Receiver<(RawStuffs, Made, Sounds, Mask)>,
     then: Option<(Receiver<(mira::render::RoomLight, Figure)>, Box<Waiting>)>,
     pub tour: Option<Tour>,
     detail: u32,
@@ -123,16 +124,18 @@ struct Waiting {
     hall: std::sync::Arc<Hall>,
     made: Made,
     sounds: Sounds,
+    mask: Mask,
 }
 
 impl Making {
     pub fn begin(choice: Choice, detail: u32, tour: Option<Tour>) -> Self {
         let (send, raw) = channel();
         std::thread::spawn(move || {
+            let mask = std::thread::spawn(move || Mask::make(detail / 2));
             let stuffs = RawStuffs::make(detail);
             let sounds = Sounds::make();
             let made = Made::new(choice, detail);
-            let _ = send.send((stuffs, made, sounds));
+            let _ = send.send((stuffs, made, sounds, mask.join().expect("the mask's thread stopped")));
         });
         Self { raw, then: None, tour, detail }
     }
@@ -142,7 +145,7 @@ impl Making {
 pub fn make(world: &mut World) {
     let Some(mut making) = world.remove_resource::<Making>() else { return };
     if making.then.is_none() {
-        if let Ok((raw, made, sounds)) = making.raw.try_recv() {
+        if let Ok((raw, made, sounds, mask)) = making.raw.try_recv() {
             let stuffs = Stuffs::new(raw, world.resource_mut::<Assets<Image>>());
             let hall = std::sync::Arc::new(Hall::make(&stuffs));
             let (send, receive) = channel();
@@ -153,7 +156,7 @@ pub fn make(world: &mut World) {
                 drop(lit);
                 let _ = send.send((light, figure));
             });
-            making.then = Some((receive, Box::new(Waiting { stuffs, hall, made, sounds })));
+            making.then = Some((receive, Box::new(Waiting { stuffs, hall, made, sounds, mask })));
         }
         world.insert_resource(making);
         return;
@@ -163,7 +166,7 @@ pub fn make(world: &mut World) {
         world.insert_resource(making);
         return;
     };
-    let Waiting { stuffs, hall, made, sounds } = *making.then.take().unwrap().1;
+    let Waiting { stuffs, hall, made, sounds, mask } = *making.then.take().unwrap().1;
     let mut hall = hall;
     // The other thread lets go of it a moment after it has sent.
     let hall = loop {
@@ -176,6 +179,7 @@ pub fn make(world: &mut World) {
     world.insert_resource(light);
     let (palette, here, meadow) = world.resource_scope_all(|commands, meshes, images| {
         case::build(commands, meshes, &stuffs);
+        mask.stand(commands, meshes, images, &stuffs);
         hall.stand(commands, meshes, &stuffs);
         let palette = figure.stand(commands, meshes);
         let (here, meadow) = made.stand(commands, meshes, images);
