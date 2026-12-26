@@ -58,14 +58,24 @@ impl Meadow {
     pub fn about(land: &Land, frame: &Frame, middle: Vec2, gone: Vec2) -> Self {
         let count = (SIDE * SIDE) as usize;
         let first = middle - (SIDE - 1) as f32 * STEP * 0.5;
-        let (mut heights, mut cover) = (Vec::with_capacity(count), Vec::with_capacity(count * 4));
-        for i in 0..count {
-            let p = first + Vec2::new((i as u32 % SIDE) as f32, (i as u32 / SIDE) as f32) * STEP;
-            let (spot, level) = frame.over(&land.globe, p);
-            let stand = land.stand(spot, STEP * 0.4);
-            heights.push((stand.high as f64 - level) as f32);
-            cover.extend(grows(land, spot, &stand).map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
-        }
+        let (mut heights, mut cover) = (vec![0.0; count], vec![[0u8; 4]; count]);
+        // In four parts at once: it is some seconds of work for one.
+        let part = count.div_ceil(4);
+        std::thread::scope(|scope| {
+            for (n, (heights, cover)) in heights.chunks_mut(part).zip(cover.chunks_mut(part)).enumerate() {
+                scope.spawn(move || {
+                    for (k, (height, cover)) in heights.iter_mut().zip(cover).enumerate() {
+                        let i = (n * part + k) as u32;
+                        let p = first + Vec2::new((i % SIDE) as f32, (i / SIDE) as f32) * STEP;
+                        let (spot, level) = frame.over(&land.globe, p);
+                        let stand = land.stand(spot, STEP * 0.4);
+                        *height = (stand.high as f64 - level) as f32;
+                        *cover = grows(land, spot, &stand).map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                    }
+                });
+            }
+        });
+        let cover = cover.into_flattened();
         Self { spec: MeadowSpec::downs(), middle, gone, heights, cover }
     }
 }

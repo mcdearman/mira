@@ -572,18 +572,24 @@ impl Game {
         let eye = if self.space == Space::Outside { self.who.at + Vec3::Y * 1.6 } else { hall::lookout() };
         let flown = self.flight.as_ref().map_or(0.0, |flight| flight.velocity.length() as f32);
         let speed = if self.space == Space::Outside { self.who.velocity.length().max(self.who.climb.abs()) } else { flown };
-        if let Some(meadow) = self.here.country.follow(world, eye, speed, dt) {
+        let flies = self.flight.as_ref().is_some_and(|flight| !flight.still());
+        if let Some(meadow) = self.here.country.follow(world, eye, speed, flies, dt) {
             grass::grow(world, Some(meadow));
         }
+        // How high the ground is here, and whether its waters are painted on it.
+        world.insert_resource(self.here.country.values());
     }
 
     /// Measures the scene from somewhere else. Nothing is seen of it.
     fn measure_from(&mut self, world: &mut World, frame: Frame) {
         let by = self.here.country.reframe(world, frame);
         grass::carry(world, by, self.here.country.gone());
-        self.who.shift(by);
-        self.wading.shift(by);
-        self.orbit.shift(by);
+        // The hall is where it was, and who is in it.
+        if self.space == Space::Outside {
+            self.who.shift(by);
+            self.wading.shift(by);
+            self.orbit.shift(by);
+        }
         self.by_ship = frame == self.ship;
         self.moor = if self.by_ship { Mat4::IDENTITY } else { country::shift(&self.ship, &frame) };
         self.orbit.alone = !self.by_ship;
@@ -644,7 +650,7 @@ impl Game {
         // At once where one has been put somewhere else.
         self.hazes = if (want - self.hazes).abs() > 400.0 { want } else { self.hazes + (want - self.hazes) * (1.0 - (-0.5 * dt).exp()) };
         // From high up the air is worked out along each line of sight instead: see `air.wgsl`.
-        let eye = high + self.eye_over;
+        let eye = high + self.eye_over - self.here.country.low();
         let near = (1.0 - smoothstep(1200.0, 5000.0, eye)).powi(2);
         world.resource_mut::<PlanetRadius>().0 = self.here.country.land.globe.radius as f32;
         *world.resource_mut::<Fog>() = Fog { base_height: self.here.fog_base + self.hazes, density: self.here.fog.density * near, ..self.here.fog };
@@ -670,7 +676,8 @@ impl Game {
         let lowest = if self.heaven.painting.is_some() && flight.level.high(&land.globe) >= AIRLESS - 1.0 { AIRLESS } else { -1e9 };
         let down = flight.step(dt, &land, steer, self.orbit.yaw, lowest);
         let mut pressed = None;
-        if steer.go.y < 0.0 && flight.may_set_down() {
+        // One look for a place takes a while, and is not taken again while it says that there was none.
+        if steer.go.y < 0.0 && flight.may_set_down() && self.says.1 <= 0.0 {
             let ahead = flight.level.turn * DVec3::new(self.orbit.yaw.sin() as f64, 0.0, self.orbit.yaw.cos() as f64);
             let spot = land.globe.spot(flight.level.at.normalize());
             let next = land.globe.spot((flight.level.at.normalize() + ahead * 1e-6).normalize());
@@ -685,10 +692,11 @@ impl Game {
                     flight.set_down(Frame::standing(&land.globe, spot, high as f64, heading));
                     pressed = Some(land);
                 }
-                None => self.says = ("There is nowhere level and dry to set down here", 3.0),
+                None => self.says = ("There is nowhere level and dry to set down here", 2.0),
             }
         }
         let frame = flight.frame(&land.globe);
+        let flight_still = flight.still();
         if let Some(land) = pressed {
             self.here.country.press(world, land);
             world.resource::<Audio>().play_with(&self.sounds.comes, Playback { volume: 0.5, ..Default::default() });
@@ -702,7 +710,13 @@ impl Game {
             world.resource::<Audio>().play_with(&self.sounds.lands, Playback { volume: 0.8, ..Default::default() });
             return;
         }
-        self.by_ship = true;
+        // Left hanging in the air, it stays there, and whoever went far off is not drawn back to it.
+        if !self.by_ship {
+            return;
+        }
+        if !flight_still {
+            self.here.country.leaves_grass(world);
+        }
         self.moor = Mat4::IDENTITY;
         self.here.country.carry(world, frame);
         world.insert_resource(self.here.country.values());
@@ -784,8 +798,12 @@ impl Game {
 
     /// The ship comes to one who calls it, to level ground near by.
     fn come(&mut self, world: &mut World, dt: f32, call: bool) {
-        if call && self.coming.is_none() && self.space == Space::Outside && self.off_ship().length() > 14.0 {
-            let country = &self.here.country;
+        let country = &self.here.country;
+        let high = country.frame.to_planet(self.who.at).length() - country.land.globe.radius - country.low() as f64;
+        if call && self.coming.is_none() && self.space == Space::Outside && high > 900.0 {
+            // It comes to the ground, and from so far up that would be to be left alone.
+            self.says = (if self.in_space() { "The line leads back to the ship" } else { "The ship comes when you are nearer the ground" }, 4.0);
+        } else if call && self.coming.is_none() && self.space == Space::Outside && self.off_ship().length() > 14.0 {
             let (spot, _) = country.frame.under(&country.land.globe, self.who.at);
             // By the chart's own ways: ahead of where they look.
             let near = country.frame.chart(&country.land.globe, Vec2::new(self.who.at.x, self.who.at.z));
@@ -816,25 +834,29 @@ impl Game {
         let t = coming.t;
         if t > sound::COMES - 0.15 && !coming.came {
             coming.came = true;
-            let (frame, land, meadow) = (coming.frame, coming.land, coming.meadow.take());
-            self.set_down(world, frame, land, meadow.and_then(|meadow| meadow.try_recv().ok()));
+            let (frame, land) = (coming.frame, coming.land);
+            self.set_down(world, frame, land);
         }
-        if t > sound::COMES + 1.6 {
+        // The grass there, now or as soon as it has grown.
+        if let Some(meadow) = self.coming.as_ref().filter(|coming| coming.came).and_then(|coming| coming.meadow.as_ref()?.try_recv().ok()) {
+            self.coming.as_mut().unwrap().meadow = None;
+            if self.by_ship && self.flight.is_none() {
+                self.here.country.has_grown(Vec2::ZERO);
+                grass::grow(world, Some(meadow));
+            }
+        }
+        if t > sound::COMES + 1.6 && self.coming.as_ref().is_some_and(|coming| coming.meadow.is_none() || t > sound::COMES + 12.0) {
             self.coming = None;
         }
     }
 
-    /// Stands the ship somewhere, on land pressed level for it, with the grass that was grown for that.
-    fn set_down(&mut self, world: &mut World, frame: Frame, land: Land, meadow: Option<grass::Meadow>) {
+    /// Stands the ship somewhere, on land pressed level for it.
+    fn set_down(&mut self, world: &mut World, frame: Frame, land: Land) {
         self.here.country.press(world, land);
         self.ship = frame;
         self.flight = None;
         self.door = Door::default();
         self.measure_from(world, frame);
-        if let Some(meadow) = meadow {
-            self.here.country.has_grown(Vec2::ZERO);
-            grass::grow(world, Some(meadow));
-        }
         self.orbit.shake = 0.35;
         // What it blows off the ground.
         let particles = world.resource_mut::<Particles>();
@@ -1130,6 +1152,7 @@ impl Game {
         self.measure_from(world, self.ship);
         if self.aloft {
             self.flight = Some(Flight::over_all(&self.here.country.land, self.ship));
+            self.here.country.leaves_grass(world);
             self.fly(world, 0.0, &Asked::default());
         }
     }

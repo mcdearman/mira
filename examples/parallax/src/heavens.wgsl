@@ -4,7 +4,7 @@
 // moon or the like, is in the painted one only.
 //
 // The material's emissive is how bright the stars are.
-fn specks(d: vec3<f32>, size: f32, few: f32) -> vec3<f32> {
+fn specks(d: vec3<f32>, size: f32, few: f32, point: f32) -> vec3<f32> {
     let q = d * size;
     let cell = floor(q);
     let h = hash31(cell + 3.7);
@@ -14,7 +14,7 @@ fn specks(d: vec3<f32>, size: f32, few: f32) -> vec3<f32> {
     let at = cell + 0.25 + 0.5 * vec3<f32>(hash31(cell + 11.0), hash31(cell + 23.0), hash31(cell + 31.0));
     let off = q - at;
     // As wide as a point of the picture at least, and dimmer for it.
-    let wide = max(0.028, length(fwidth(q)) * 0.6);
+    let wide = max(0.028, point * size * 0.6);
     let warm = mix(vec3<f32>(0.75, 0.88, 1.25), vec3<f32>(1.3, 0.95, 0.68), hash31(cell + 5.0));
     return warm * exp(-dot(off, off) / (wide * wide)) * pow((h - few) / (1.0 - few), 3.0) * (0.035 / wide);
 }
@@ -24,6 +24,8 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let eye = view.camera_position.xyz;
     let d = normalize(in.world_position - eye);
     let above = from_above();
+    // How wide a point of the picture is, found before anything is left out for some of them.
+    let point = length(fwidth(d));
     var light = vec3<f32>(0.0);
     if above > 0.0 {
         let q = round_by(view.game[4], d);
@@ -31,7 +33,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         let river = exp(-across * across);
         let dust = cloudy(q * 5.0 + 9.0);
         var far = river * (0.4 + dust) * smoothstep(0.32, 0.62, dust) * vec3<f32>(0.012, 0.0125, 0.017);
-        far += (specks(q, 34.0, 0.84) * 5.0 + specks(q, 71.0, 0.72) * 2.0 * (0.5 + river));
+        far += (specks(q, 34.0, 0.84, point) * 5.0 + specks(q, 71.0, 0.72, point) * 2.0 * (0.5 + river));
         far *= in.emissive.rgb;
         let sun = view.sun_direction.xyz;
         let size = view.sh[0].w;

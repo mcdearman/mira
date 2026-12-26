@@ -89,7 +89,8 @@ impl Ripples {
     }
 
     /// Something has struck the water: how wide it is, and how fast it was, in metres a second.
-    /// A hollow with a rim, froth, and drops that are thrown up and fall back.
+    /// A hollow with a rim, froth, and drops that are thrown up and fall back. The drops come wherever
+    /// it is called: whether there is water there is for the caller to know.
     pub fn splash(&mut self, at: Vec3, radius: f32, strength: f32) {
         let strength = strength.clamp(0.0, 20.0);
         let hollow = (radius * 0.5 * strength / (1.0 + 0.2 * strength)).min(0.45);

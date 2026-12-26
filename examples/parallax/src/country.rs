@@ -74,6 +74,8 @@ struct Crew {
 
 impl Drop for Crew {
     fn drop(&mut self) {
+        // Under the lock, so that none is between looking and waiting.
+        let _work = self.shared.work.lock();
         self.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.shared.wake.notify_all();
     }
@@ -299,6 +301,8 @@ pub struct Country {
     above: [Vec4; 3],
     /// Seen from so high that its waters are painted on it.
     aloft: bool,
+    /// How high the ground or the water under the eye is, over the round of the planet.
+    low: f32,
     /// How many pieces are still wanted, for whoever waits for them.
     pub wanted: usize,
 }
@@ -307,7 +311,8 @@ impl Country {
     pub fn new(stock: Stock, paint: Paint, grassy: bool, above: [Vec4; 3], meshes: &mut Assets<Mesh>, commands: &mut Commands) -> Self {
         let Stock { land, frame, sun, relief, pieces, stones } = stock;
         let crew = Crew::new(Plan { land, relief, sun, frame, gone: Vec2::ZERO, number: 0 });
-        let mut country = Self { land, frame, crew, paint, held: HashMap::new(), leaving: vec![], stones: HashMap::new(), blocks: vec![], blocks_for: None, turn: 0, grassy, grown: grassy.then_some((0, 0, 0)), frames: 0, wanted: 0, above, aloft: false };
+        let mut country = Self { land, frame, crew, paint, held: HashMap::new(), leaving: vec![], stones: HashMap::new(), blocks: vec![], blocks_for: None, turn: 0, grassy, grown: grassy.then_some((0, 0, 0)), frames: 0, wanted: 0, above, aloft: false, low: 0.0 };
+        country.low = country.under(country.frame.at);
         for piece in pieces {
             country.hold(piece, meshes);
         }
@@ -367,9 +372,10 @@ impl Country {
     }
 
     /// Goes on with it all, for an eye in the scene that moves at some speed.
-    pub fn follow(&mut self, world: &mut World, eye: Vec3, speed: f32, dt: f32) -> Option<Meadow> {
+    pub fn follow(&mut self, world: &mut World, eye: Vec3, speed: f32, flies: bool, dt: f32) -> Option<Meadow> {
         self.turn += 1;
         let mut meadow = None;
+        self.waters_for(world, self.frame.to_planet(eye), dt);
         let number = self.crew.shared.plan.read().unwrap().number;
         // What has been made. The rest waits where it is, and is taken in next time.
         let mut handed = 0;
@@ -452,7 +458,7 @@ impl Country {
         jobs.extend(ask.iter().map(|(_, key)| Job::Ground(*key)));
         // The nearest stones before the last of the ground.
         jobs.extend(lay.iter().rev().take(2).map(|(_, kind, key)| Job::Strew(*kind, *key)));
-        if let Some(job) = self.grass_about(eye) {
+        if let Some(job) = self.grass_about(eye, flies) {
             jobs.push(job);
         }
         self.crew.ask(jobs);
@@ -508,12 +514,15 @@ impl Country {
     /// Takes away the stones that are too far off, and finds the ones that are in the way.
     fn stones_about(&mut self, world: &mut World, eye: DVec3) {
         let land = &self.land;
+        // As far as they are asked for by, and a little more: see `about`.
+        let way = eye.normalize();
+        let up = (eye.length() - land.globe.radius - land.height(land.globe.spot(way), 8.0) as f64).max(0.0);
         let far: Vec<_> = self
             .stones
             .keys()
             .filter(|(kind, key)| {
-                let middle = land.globe.way(key.middle(land)) * land.globe.radius;
-                middle.distance(eye) - key.size(land) > KINDS[*kind].1 * 1.2 + 400.0 * (*kind as f64 / 2.0)
+                let away = (land.globe.way(key.middle(land)).distance(way) * land.globe.radius).hypot(up);
+                away - key.size(land) > KINDS[*kind].1 * 1.2 + 400.0 * (*kind as f64 / 2.0)
             })
             .copied()
             .collect();
@@ -531,9 +540,9 @@ impl Country {
     }
 
     /// Whether the grass that is grown is too far behind, and where it should be grown.
-    fn grass_about(&self, eye: Vec3) -> Option<Job> {
+    fn grass_about(&self, eye: Vec3, flies: bool) -> Option<Job> {
         const EVERY: f32 = 32.0;
-        if !self.grassy {
+        if !self.grassy || flies {
             return None;
         }
         let to = ((eye.x / EVERY).round() as i32 * EVERY as i32, (eye.z / EVERY).round() as i32 * EVERY as i32);
@@ -615,8 +624,24 @@ impl Country {
         self.crew.shared.plan.write().unwrap().frame = frame;
         self.replace(world);
         self.blocks_for = None;
-        // Its waters are drawn as waters only from near by.
-        let high = frame.at.length() - self.land.globe.radius;
+    }
+
+    /// How high the ground or the water under a place is, over the round of the planet.
+    fn under(&self, at: DVec3) -> f32 {
+        let stand = self.land.stand(self.land.globe.spot(at.normalize()), 8.0);
+        stand.high.max(stand.water.unwrap_or(f32::MIN)).max(0.0)
+    }
+
+    /// The same under the eye, which follows it over hills at its ease.
+    pub fn low(&self) -> f32 {
+        self.low
+    }
+
+    /// Its waters are drawn as waters only from near by.
+    fn waters_for(&mut self, world: &mut World, eye: DVec3, dt: f32) {
+        let low = self.under(eye);
+        self.low = if (low - self.low).abs() > 3000.0 { low } else { self.low + (low - self.low) * (1.0 - (-1.5 * dt).exp()) };
+        let high = eye.length() - self.land.globe.radius - self.low as f64;
         let aloft = if self.aloft { high > 1250.0 } else { high > 1500.0 };
         if aloft != self.aloft {
             self.aloft = aloft;
@@ -644,6 +669,13 @@ impl Country {
     pub fn has_grown(&mut self, gone: Vec2) {
         self.crew.shared.plan.write().unwrap().gone = gone;
         self.grown = self.grassy.then_some((0, 0, self.frames));
+    }
+
+    /// The ship goes, and the grass does not go with it.
+    pub fn leaves_grass(&mut self, world: &mut World) {
+        if self.grown.take().is_some() {
+            crate::grass::grow(world, None);
+        }
     }
 
     pub fn grassy(&self) -> bool {
@@ -682,13 +714,10 @@ impl Country {
     /// What the ground's shader is told of the planet.
     pub fn values(&self) -> SurfaceValues {
         let middle = self.frame.middle();
-        let near = self.frame.chart(&self.land.globe, Vec2::ZERO);
-        // How the scene's axes are turned from the chart's, about the way up.
-        let turn = near.x.normalize();
         let high = self.frame.at.length() - self.land.globe.radius;
         let turn_back = Quat::from_mat3(&self.frame.turn.as_mat3());
         let [air, sunlight, kind] = self.above;
-        SurfaceValues([middle.as_vec3().extend(self.land.globe.radius as f32), Vec4::new(period(&self.land) as f32, turn.x as f32, turn.y as f32, high as f32), Vec4::ZERO, Vec4::ZERO, turn_back.into(), kind.with_x(self.aloft as i32 as f32), air, sunlight])
+        SurfaceValues([middle.as_vec3().extend(self.land.globe.radius as f32), Vec4::new(period(&self.land) as f32, self.low, 0.0, high as f32), Vec4::ZERO, Vec4::ZERO, turn_back.into(), kind.with_x(self.aloft as i32 as f32), air, sunlight])
     }
 
     /// Every mesh it holds, to be let go with the world it is of.
