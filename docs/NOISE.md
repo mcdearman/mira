@@ -2,14 +2,15 @@
 
 [`mira::noise`](../src/noise.rs) is what land, rock, clouds and grass are made from when nobody
 draws them: numbers that look like chance, change smoothly from place to place, and are always the
-same for the same place and seed, on every machine. A saved seed is a saved world.
+same for the same place and seed, on every machine (`gullies` but for its last digits). A saved
+seed is a saved world.
 
 ```rust
 use mira::{glam::{Vec2, Vec3}, noise::*};
 ```
 
-Most take a place and a `seed`. Those on the plane also take a `period`: what is made repeats after
-so many units and so tiles without a seam. 0 never repeats. One unit is about the size of the
+Most take a place and a `seed`. Those on the plane, but for `nearest2` and `gullies`, also take a
+`period`: what is made repeats after so many units and so tiles without a seam. 0 never repeats. One unit is about the size of the
 largest thing in it, so divide a place in metres by how large you want things to be.
 
 | | It looks like | Good for |

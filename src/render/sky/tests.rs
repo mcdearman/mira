@@ -151,6 +151,35 @@ fn a_setting_changed_while_the_game_is_stopped_is_shown() {
 }
 
 #[test]
+fn a_sky_from_a_prefab_and_one_stepped_back_to_are_as_they_were() {
+    use crate::{live::History, prefab::{PrefabInstance, PrefabPlugin, Prefabs}, transform::Transform};
+    let mut app = app();
+    app.add_plugins(PrefabPlugin);
+    let evening = Scene::from_json(r#"{"version": 1, "entities": [{"id": 1, "components": {"mira.Transform": {}, "mira.Sky": {"hour": 17.0, "day_minutes": 1.0}}}]}"#).unwrap();
+    app.world.resource_mut::<Prefabs>().insert("evening", evening);
+    let placed = app.world.spawn((Transform::IDENTITY, PrefabInstance::new("evening")));
+    let now = |app: &mut App| (app.world.query::<&Sky>().single().hour, app.world.query::<&SkyState>().single().sun_height);
+    (0..3).for_each(|_| app.update());
+    let then = now(&mut app);
+    assert!(then.0 > 17.0 && then.0 < 17.1 && then.1 > 0.0, "{then:?}");
+    crate::transform::despawn_recursive(&mut app.world, placed);
+    assert_eq!(app.world.query::<&SkyState>().iter().count(), 0);
+
+    app.world.init_resource::<History>();
+    app.world.spawn(Sky { hour: 17.0, day_minutes: 1.0, ..Sky::default() });
+    (0..3).for_each(|_| app.update());
+    let then = now(&mut app);
+    History::snapshot(&mut app.world);
+    (0..100).for_each(|_| app.update());
+    assert!(now(&mut app).1 < 0.0, "it has set");
+    History::rewind_to(&mut app.world, u64::MAX).expect("a moment to go back to");
+    app.world.resource_mut::<Time>().set_fixed_step(Some(Duration::ZERO));
+    app.update();
+    let back = now(&mut app);
+    assert!((back.0 - then.0).abs() < 1e-5 && (back.1 - then.1).abs() < 1e-2, "{back:?} and not {then:?}");
+}
+
+#[test]
 fn a_sky_that_stands_still_is_not_said_to_have_changed() {
     #[derive(Default)]
     struct Times(u32);

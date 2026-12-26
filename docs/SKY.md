@@ -48,10 +48,13 @@ The sky brings its own sun, and its own moon by night, with their shadows. While
   little haze from the sky itself, more of it the hazier the air: as it comes, not quite half of
   what is ten kilometres off is lost in it, and at `haze` 1 nearly all of what is three.
 - **The eye gets used to the dark.** The picture is made brighter as the light goes, up to
-  fourteen times, over whatever exposure `PostProcess` has. Lamps are brighter by the same, so
-  give them what looks right at night; some half to a tenth of what they need by day. Set
+  fourteen times, over whatever exposure `PostProcess` has. Lamps are brighter by the same, and
+  so is the light a room was baked with (`RoomLight`), so give them what looks right at night; some
+  half to a tenth of what they need by day. Set
   `night_sight` to 0 for a night as dark as it is.
 - `AmbientLight`, `VolumetricLight` and lamps are the scene's own and are left alone.
+- **Until there is a picture of it**, for a tenth of a second or so after it is put down or loaded,
+  the scene has the light and the sky it would have without it.
 
 ## Settings
 

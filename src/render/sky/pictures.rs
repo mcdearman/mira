@@ -8,7 +8,7 @@
 //! A picture is painted a row at a time on the threads that work in the background. How fine
 //! it is goes by how soon the next is wanted and how long the last one took: a slow machine or
 //! a short day gets coarser ones, and never a frame that waits. When a setting is changed a
-//! small one is painted first, which takes a few milliseconds, and a fine one after it.
+//! small one is painted first, which takes less than a tenth of a second, and a fine one after it.
 
 use std::{
     sync::{
