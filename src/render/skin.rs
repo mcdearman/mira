@@ -2,7 +2,10 @@
 //! palette, writing the posed vertices straight into the mesh's own vertex buffer. Drawing,
 //! the shadow cascades and the ray-traced scene then all see the posed figure.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    sync::Arc,
+};
 
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
@@ -158,11 +161,14 @@ impl Skinner {
     /// ball it goes by only ever grows, to take each new pose in, so it soon stays as it is.
     pub(crate) fn bound(&mut self, renderer: &mut MeshRenderer, meshes: &Assets<Mesh>, jobs: &[SkinJob]) {
         for job in jobs {
-            if !self.reaches.contains_key(&job.source) {
-                let Some(mesh) = meshes.get_by_id(job.source) else { continue };
-                self.reaches.insert(job.source, reaches(mesh, &job.weights));
-            }
-            if let Some((middle, radius)) = posed(&self.reaches[&job.source], &job.palette).filter(|(at, r)| at.is_finite() && r.is_finite()) {
+            let reaches = match self.reaches.entry(job.source) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => match meshes.get_by_id(job.source) {
+                    Some(mesh) => new.insert(reaches(mesh, &job.weights)),
+                    None => continue,
+                },
+            };
+            if let Some((middle, radius)) = posed(reaches, &job.palette).filter(|(at, r)| at.is_finite() && r.is_finite()) {
                 renderer.hold(job.mesh, middle, radius);
             }
         }

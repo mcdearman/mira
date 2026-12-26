@@ -27,6 +27,12 @@ What the eye can see nothing of is left out of the frame.
 leaf is the outside: shut, it hides the room and shows the scenery. From within, one looks out
 through it.
 
+The room may have a window besides: a `Porthole` in the passage's `window`, a ball that the
+room's wall cuts through, of which the part beyond the wall is glass. From the room, and from
+within the ball, the outside is seen through it whichever way one looks, from where it is; the
+sun and the sky light the room by it. From outside there is no window. Give the glass itself a
+`Glass`, and let the room's own shapes hide the edges.
+
 There is one passage at a time, and it is not for scenes with ray tracing: those rays know one
 space. Set `RayTracingSettings { enabled: false, .. }` with it.
 

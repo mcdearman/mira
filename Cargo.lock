@@ -837,6 +837,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "field_trip"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "env_logger",
+ "log",
+ "mira",
+ "wgpu",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

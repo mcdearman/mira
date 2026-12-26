@@ -6,7 +6,7 @@ edition = "2021"
 [workspace]
 # Bare `cargo run` is the engine app; `cargo run --example <name>` finds the engine's examples.
 default-members = [".", "crates/mira_app"]
-members = ["crates/mira_app", "crates/mira_ecs", "crates/mira_plugin", "crates/mira_derive", "crates/mira_ui", "plugins/wave", "plugins/scoreboard", "android/tail_lights", "android/retro_dunk", "android/nine_greens", "ios/retro_dunk", "examples/parallax"]
+members = ["crates/mira_app", "crates/mira_ecs", "crates/mira_plugin", "crates/mira_derive", "crates/mira_ui", "plugins/wave", "plugins/scoreboard", "android/tail_lights", "android/retro_dunk", "android/nine_greens", "ios/retro_dunk", "examples/parallax", "examples/field_trip"]
 
 [dependencies]
 mira_plugin = { path = "crates/mira_plugin" }
