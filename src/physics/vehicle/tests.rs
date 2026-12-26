@@ -240,6 +240,36 @@ fn it_goes_no_faster_than_its_top_speed() {
 }
 
 #[test]
+fn with_its_wheels_locked_it_slides_on_the_way_it_was_going() {
+    let mut app = app();
+    let mut car = Vehicle::car();
+    car.axles.iter_mut().for_each(|axle| axle.handbrake = true);
+    let car = put(&mut app, car, Vec3::Y * 0.55);
+    run(&mut app, 1.0, |_, _| {});
+    let going = Vec3::new(4.0, 0.0, -12.0);
+    app.world.get_mut::<RigidBody>(car).unwrap().linear_velocity = going;
+    run(&mut app, 0.8, |world, _| *world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { handbrake: 1.0, ..Default::default() });
+    let v = velocity(&app, car);
+    assert!((2.0..11.0).contains(&v.length()), "{v}");
+    assert!((v.x / -v.z - 4.0 / 12.0).abs() < 0.03, "it was going {going} and slides {v}");
+}
+
+#[test]
+fn a_touch_of_the_brake_never_has_it_roll_further() {
+    let rolled = |brake: f32| {
+        let mut app = app_at(60.0);
+        ground(&mut app, Some(Footing::sand()));
+        let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.55);
+        run(&mut app, 1.0, |_, _| {});
+        push_to(&mut app, car, 12.0);
+        run(&mut app, 2.0, |world, _| *world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { brake, ..Default::default() });
+        -at(&app, car).z
+    };
+    let (let_go, touched, pressed) = (rolled(0.0), rolled(0.1), rolled(0.4));
+    assert!(pressed < touched - 0.5 && touched < let_go - 0.5, "{let_go} {touched} {pressed}");
+}
+
+#[test]
 fn steering_right_turns_it_right() {
     let mut app = app();
     let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);

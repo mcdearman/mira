@@ -877,13 +877,20 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
         let (mut fore, mut aside);
         let slid;
         if locked {
-            let most = load * grip * if slow { 1.0 } else { sliding };
-            (fore, aside) = (still(along, most, &mut wheel.held.x), still(across, most, &mut wheel.held.y));
-            let all = fore.hypot(aside);
-            if all > most {
-                (fore, aside) = (fore / all * most, aside / all * most);
+            let speed = along.hypot(across);
+            if slow {
+                let most = load * grip;
+                (fore, aside) = (still(along, most, &mut wheel.held.x), still(across, most, &mut wheel.held.y));
+                let all = fore.hypot(aside);
+                if all > most {
+                    (fore, aside) = (fore / all * most, aside / all * most);
+                }
+            } else {
+                // Straight against the way it slides, whichever way it is turned.
+                let f = (load * grip * sliding).min(speed * enough);
+                (fore, aside) = (-along / speed * f, -across / speed * f);
             }
-            slid = (along.hypot(across) / 6.0).min(1.0);
+            slid = (speed / 6.0).min(1.0);
             wheel.spin = 0.0;
         } else {
             let slant = across.abs() / (along.abs() + 1.2) / spot.footing.slip;
@@ -900,14 +907,12 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
             slid = (((slant - 0.9) / 2.2).clamp(0.0, 1.0) * (along.hypot(across) / 4.0).min(1.0)).max(spinning);
             let rolling = along / set.radius + if spun > 0.0 { want.signum() * (spun * 14.0).min(24.0) } else { 0.0 };
             wheel.spin += (rolling - wheel.spin) * (dt * 14.0).min(1.0);
-            if brake == 0.0 {
-                // What holds back anything that rolls, and with the engine let go, that too.
-                let drag = spot.footing.drag + if axle.drives && throttle == 0.0 { 0.02 } else { 0.0 };
-                if throttle == 0.0 {
-                    fore += still(along, load * drag, &mut wheel.held.x);
-                } else {
-                    fore += (-along * enough).clamp(-load * drag, load * drag);
-                }
+            // What holds back anything that rolls, and with the engine let go, that too.
+            let drag = spot.footing.drag + if axle.drives && throttle == 0.0 { 0.02 } else { 0.0 };
+            if throttle == 0.0 && brake == 0.0 {
+                fore += still(along, load * drag, &mut wheel.held.x);
+            } else {
+                fore += (-along * enough).clamp(-load * drag, load * drag);
             }
         }
         wheel.slide += (slid - wheel.slide) * (dt * 16.0).min(1.0);
