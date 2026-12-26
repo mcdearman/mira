@@ -11,6 +11,7 @@ pub mod asset_server;
 pub mod assets;
 /// The entity component system, which is a crate of its own: `mira_ecs`.
 pub use mira_ecs as ecs;
+pub mod feature;
 pub mod gamepad;
 pub mod input;
 pub mod live;
@@ -49,12 +50,14 @@ pub mod prelude {
         assets::{Assets, Handle},
         audio::{Audio, AudioListener, AudioSource, Playback, Sound},
         ecs::prelude::*,
+        feature::{Feature, Features},
         gamepad::{Gamepads, PadAxis, PadButton},
         input::{ButtonInput, KeyCode, Mouse, MouseButton},
         live::{Failure, FrameStats, History, Live},
         nav::{NavGrid, Navigator, Walker},
         physics::{
             fluid::{Emitter, ParticleFluid, WaterSurface},
+            vehicle::{Axle, Footing, PlayerDriver, Vehicle, VehicleControls, VehicleState, VehicleWheel},
             BodyKind, CharacterController, Collider, Joint, JointKind, PhysicsPlugin, PhysicsWorld,
             RigidBody,
         },
