@@ -54,6 +54,8 @@ pub enum Do {
     Near(&'static str, Vec3, Vec3, f32),
     /// Lets the pack go out in the air.
     Drop,
+    /// Calls the ship.
+    Call,
     /// Writes down where the traveller is.
     Tell(&'static str),
     /// Is put down in the hall, at a place and facing a way in degrees.
@@ -275,6 +277,16 @@ impl Tour {
                 }
                 steps
             }
+            // The ship called to where one is, and the ground beyond where the frame has hopped.
+            "called" => vec![
+                Stand(1210.0, -940.0, 70.0),
+                Snap("alone"),
+                Call,
+                Wait(0.5),
+                Snap("called"),
+                Near("called-from", v(4.5, 1.7, 3.5), v(0.0, 1.0, 0.0), 55.0),
+                Near("called-sun", v(-5.0, 1.7, -4.0), v(4.0, 1.0, 4.0), 60.0),
+            ],
             // In at the door and out again, at a walk, at a run and flying, straight and aslant.
             "in-and-out" => {
                 let mut steps = vec![];
@@ -539,6 +551,14 @@ impl Tour {
                     }
                     if moment > 30 {
                         break;
+                    }
+                }
+                Do::Call => {
+                    asked.call = self.frames == 0;
+                    self.frames += 1;
+                    if self.t > crate::sound::COMES + 2.0 {
+                        self.done();
+                        continue;
                     }
                 }
                 Do::Tell(name) => {

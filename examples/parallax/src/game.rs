@@ -549,6 +549,8 @@ impl Game {
         world.insert_resource(self.here.country.values());
         // The sun is where it was over the planet.
         let turn = Quat::from_mat4(&by);
+        let ahead = turn * Vec3::Z;
+        world.resource_mut::<Environment>().turn(ahead.x.atan2(ahead.z));
         let mut q = world.query::<(&mut Transform, &DirectionalLight)>();
         q.iter_mut().for_each(|(mut at, _)| at.rotation = turn * at.rotation);
     }
