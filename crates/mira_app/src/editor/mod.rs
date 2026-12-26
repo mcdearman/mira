@@ -134,6 +134,8 @@ pub enum Message {
     SceneView(bool),
     /// Something new is put in the scene.
     Place(Placed),
+    /// One of the game's features is put in the scene, by its name: a car, say.
+    PlaceFeature(String),
     /// A model file is put in the scene, by the name the asset server knows it by.
     PlaceModel(String),
     /// A program is run for a panel (the panel's name, and which of its programs), its
@@ -938,6 +940,20 @@ impl Editor {
         self.chosen = Some(entity);
         let made = self.whole(entity);
         self.remember(entity, None, Some(made));
+    }
+
+    /// Puts one of the game's features in the scene, standing on the ground in the middle of
+    /// the picture, and chooses it.
+    fn put_in_feature(&mut self, name: &str) {
+        let at = self.before_the_eye();
+        match mira::feature::place(&mut self.game.world, name, at) {
+            Ok(entity) => {
+                self.chosen = Some(entity);
+                let made = self.whole(entity);
+                self.remember(entity, None, Some(made));
+            }
+            Err(why) => self.told = why,
+        }
     }
 
     /// The folder asset names are counted from: the asset server's, or where the app runs.
@@ -2773,6 +2789,7 @@ impl App for Editor {
             Message::RenameInScript => self.rename_in_script(),
             Message::SceneView(own) => self.look_through(own),
             Message::Place(what) => self.put_in(what),
+            Message::PlaceFeature(name) => self.put_in_feature(&name),
             Message::PlaceModel(name) => self.put_in_model(&name),
             Message::RunFor(panel, which) => self.run_for(&panel, which),
             Message::StopFor(panel) => self.stop_for(&panel),
@@ -4556,6 +4573,33 @@ mod tests {
         editor.update(press(at));
         editor.update(Message::Input(ViewportEvent::Moved(Point::new(10.0, 10.0))));
         assert_eq!(place(&editor, carried), before);
+    }
+
+    #[test]
+    fn a_feature_of_the_games_is_put_in_and_taken_back() {
+        use mira::prelude::*;
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin)
+            .add_plugins(mira::transform::TransformPlugin)
+            .add_plugins(mira::physics::PhysicsPlugin);
+        let mut editor = Editor::new(game);
+        let vehicles = |editor: &mut Editor| {
+            let world = &mut editor.game_mut().world;
+            world.query::<&Vehicle>().iter().count()
+        };
+        editor.update(Message::PlaceFeature("Car".to_owned()));
+        let car = editor.chosen().expect("the car is chosen");
+        assert!(editor.game().world.has::<Vehicle>(car));
+        // It has run, and been given what it needs, by the time it is taken back.
+        editor.game_mut().update();
+        editor.update(Message::Undo);
+        assert_eq!((vehicles(&mut editor), editor.chosen()), (0, None));
+        editor.update(Message::Redo);
+        assert_eq!(vehicles(&mut editor), 1);
+        // One the game has not got is said to be missing, and nothing is made.
+        editor.update(Message::PlaceFeature("Dragon".to_owned()));
+        assert_eq!(vehicles(&mut editor), 1);
+        assert!(editor.told.contains("Dragon"), "{}", editor.told);
     }
 
     #[test]
