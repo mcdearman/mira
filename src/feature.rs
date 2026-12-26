@@ -194,5 +194,8 @@ mod tests {
         let entity = Entity::from_bits(made.as_f64().expect("the entity") as u64);
         assert!(app.world.has::<Vehicle>(entity) && app.world.get::<Transform>(entity).unwrap().translation.x == 3.0);
         assert!(json::to_string(&ask(&mut app, "{'cmd': 'place', 'feature': 'Dragon'}")).contains("Car"));
+        let there = app.world.entity_count();
+        assert!(json::to_string(&ask(&mut app, "{'cmd': 'place', 'feature': 'Car', 'facing': 'east'}")).contains("facing"));
+        assert_eq!(app.world.entity_count(), there, "nothing is put down facing nowhere");
     }
 }

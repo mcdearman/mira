@@ -27,8 +27,8 @@ A place is where on the ground it stands; the feature knows how far above that i
 - One component is enough, and `{}` is a good one: every setting has a default.
 - It brings what it needs (a body, a collider, a plain look) and leaves alone what the entity
   has already.
-- The settings are saved with the scene. What is worked out from them as the game runs is in
-  other components and is not.
+- The settings are saved with the scene, and so is what it was given (its body, say), which goes
+  on following them. What it is doing as the game runs is in other components and is not.
 - It costs nothing in a game that has none.
 
 ## Your own

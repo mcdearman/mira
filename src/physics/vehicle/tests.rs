@@ -93,8 +93,32 @@ fn what_the_entity_has_already_is_left_alone() {
     let own = Collider::cuboid(Vec3::new(1.0, 0.5, 3.0)).with_friction(0.77);
     let body = RigidBody::dynamic().with_velocity(Vec3::X * 2.0);
     let car = app.world.spawn((Transform::from_xyz(0.0, 1.0, 0.0), body, own, Vehicle::car()));
-    assert_eq!(app.world.get::<Collider>(car).unwrap().friction, 0.77);
     assert_eq!(velocity(&app, car), Vec3::X * 2.0);
+    run(&mut app, 3.0, |_, _| {});
+    assert_eq!(app.world.get::<Collider>(car).unwrap().friction, 0.77);
+    // Its body said nothing of its mass: that is the vehicle's, and it stands as any car does.
+    assert_eq!(app.world.get::<RigidBody>(car).unwrap().mass, Vehicle::car().mass);
+    assert!((at(&app, car).y - Vehicle::car().weight_height).abs() < 0.04, "{}", at(&app, car).y);
+}
+
+#[test]
+fn it_rides_as_high_whatever_its_own_body_weighs() {
+    let mut app = app();
+    let car = app.world.spawn((Transform::from_xyz(0.0, 0.8, 0.0), RigidBody::dynamic().with_mass(5000.0), Vehicle::car()));
+    run(&mut app, 3.0, |_, _| {});
+    assert_eq!(app.world.get::<RigidBody>(car).unwrap().mass, 5000.0);
+    assert!((at(&app, car).y - Vehicle::car().weight_height).abs() < 0.04, "{}", at(&app, car).y);
+}
+
+#[test]
+fn a_collider_given_to_it_later_is_its_own_too() {
+    let mut app = app();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
+    app.world.insert(car, Collider::cuboid(Vec3::new(0.5, 0.3, 0.7)));
+    run(&mut app, 0.1, |_, _| {});
+    app.world.get_mut::<Vehicle>(car).unwrap().size.z = 6.0;
+    run(&mut app, 0.1, |_, _| {});
+    assert!((reach(&app, car) - 0.7).abs() < 1e-3, "{}", reach(&app, car));
 }
 
 // ---- Standing.
@@ -140,6 +164,38 @@ fn left_alone_it_goes_to_sleep_and_driven_it_wakes() {
 }
 
 // ---- Driving.
+
+/// Asleep, and what kept it there is let go, or goes.
+#[test]
+fn asleep_on_a_slope_it_rolls_when_the_handbrake_is_let_off() {
+    let mut app = app_at(60.0);
+    let slope = Quat::from_rotation_x(0.15);
+    app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0).with_rotation(slope), Collider::cuboid(Vec3::new(20.0, 0.5, 80.0))));
+    let car = app.world.spawn((Transform::from_translation(slope * (Vec3::Y * 1.1)).with_rotation(slope), Vehicle::car()));
+    app.world.get_mut::<VehicleControls>(car).unwrap().handbrake = 1.0;
+    run(&mut app, 8.0, |_, _| {});
+    assert!(app.world.get::<RigidBody>(car).unwrap().is_sleeping(), "it moves at {}", velocity(&app, car));
+    let parked = at(&app, car);
+    app.world.get_mut::<VehicleControls>(car).unwrap().handbrake = 0.0;
+    run(&mut app, 4.0, |_, _| {});
+    assert!(at(&app, car).distance(parked) > 3.0, "it has rolled {}", at(&app, car).distance(parked));
+}
+
+#[test]
+fn asleep_on_a_lift_it_goes_where_the_lift_does() {
+    for way in [-1.0, 1.0] {
+        let mut app = app_at(60.0);
+        let lift = app.world.spawn((Transform::from_xyz(0.0, 5.0, 0.0), Collider::cuboid(Vec3::new(5.0, 0.25, 5.0)), RigidBody::kinematic()));
+        let car = put(&mut app, Vehicle::car(), Vec3::Y * 5.85);
+        run(&mut app, 5.0, |_, _| {});
+        assert!(app.world.get::<RigidBody>(car).unwrap().is_sleeping());
+        let over = at(&app, car).y - at(&app, lift).y;
+        app.world.get_mut::<RigidBody>(lift).unwrap().linear_velocity = Vec3::Y * way;
+        run(&mut app, 3.0, |_, _| {});
+        let now = at(&app, car).y - at(&app, lift).y;
+        assert!((now - over).abs() < 0.08, "going {way} it is {now} over the lift, and was {over}");
+    }
+}
 
 #[test]
 fn it_pulls_away_forward_and_brakes_to_a_stop() {
@@ -342,6 +398,61 @@ fn a_scene_keeps_the_vehicle_and_none_of_its_workings() {
     assert!(scene.contains("mira.Vehicle\""), "{scene}");
     assert!(!scene.contains("mira.VehicleState"));
     assert_eq!(scene.matches("\"mira.Transform\"").count(), 2, "the ground and the car, and none of its parts: {scene}");
+    let mut app = loaded(&scene);
+    let car = only(&mut app);
+    let from = at(&app, car);
+    run(&mut app, 1.0, |world, _| ask(world, car, 1.0, 0.0));
+    assert!(at(&app, car).distance(from) > 2.0, "it drives on in the scene it was saved to");
+}
+
+fn loaded(scene: &str) -> App {
+    let mut app = app_at(60.0);
+    let scene = Scene::from_json(scene).unwrap();
+    app.world.resource_scope(|world, registry: &mut TypeRegistry| scene.spawn(world, registry));
+    app
+}
+
+fn only(app: &mut App) -> Entity {
+    let all: Vec<Entity> = app.world.query::<(Entity, &Vehicle)>().iter().map(|(entity, _)| entity).collect();
+    assert_eq!(all.len(), 1);
+    all[0]
+}
+
+/// Changed while the game stands still, as in the editor, or in the scene's file by hand.
+#[test]
+fn made_a_bus_with_no_step_taken_it_is_a_bus_when_the_scene_is_loaded() {
+    let mut app = app();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 1.4);
+    *app.world.get_mut::<Vehicle>(car).unwrap() = Vehicle::bus();
+    let scene = Scene::capture(&app.world, app.world.resource::<TypeRegistry>()).to_json();
+    let mut app = loaded(&scene);
+    run(&mut app, 4.0, |_, _| {});
+    let bus = only(&mut app);
+    assert_eq!(app.world.get::<RigidBody>(bus).unwrap().mass, Vehicle::bus().mass);
+    assert!(reach(&app, bus) > 4.0, "a bus's body: {}", reach(&app, bus));
+    assert!((at(&app, bus).y - Vehicle::bus().weight_height).abs() < 0.04, "{}", at(&app, bus).y);
+}
+
+#[test]
+fn one_vehicle_put_in_place_of_another_is_all_of_the_new_one() {
+    let mut app = app();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 1.4);
+    run(&mut app, 0.1, |_, _| {});
+    app.world.remove::<Vehicle>(car);
+    app.world.insert(car, Vehicle::bus());
+    run(&mut app, 4.0, |_, _| {});
+    assert_eq!(app.world.get::<RigidBody>(car).unwrap().mass, Vehicle::bus().mass);
+    assert!((at(&app, car).y - Vehicle::bus().weight_height).abs() < 0.04, "{}", at(&app, car).y);
+}
+
+/// Wheels go through what the body goes through.
+#[test]
+fn it_does_not_stand_on_what_it_does_not_touch() {
+    let mut app = app();
+    app.world.spawn((Transform::from_xyz(0.0, 1.0, 0.0), Collider::cuboid(Vec3::new(5.0, 0.2, 5.0)).with_layers(4, 4)));
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 2.0);
+    run(&mut app, 3.0, |_, _| {});
+    assert!(at(&app, car).y < 0.7, "{}", at(&app, car).y);
 }
 
 #[test]
@@ -397,6 +508,17 @@ fn a_new_paint_is_put_on_without_making_it_again() {
     run(&mut app, 0.1, |_, _| {});
     assert_eq!(parts(&app, car), made);
     assert!(made.iter().any(|e| app.world.get::<Material>(*e).unwrap().color.g == 1.0));
+}
+
+/// A setting that is no number is never equal to itself.
+#[test]
+fn with_a_setting_that_is_no_number_it_is_not_made_again_every_frame() {
+    let mut app = drawn();
+    let car = put(&mut app, Vehicle { size: Vec3::new(f32::NAN, 1.4, 4.0), wheel_width: f32::NAN, paint: Color::rgb(f32::NAN, 0.0, 0.0), ..Vehicle::car() }, Vec3::Y * 0.6);
+    run(&mut app, 0.1, |_, _| {});
+    let made = parts(&app, car);
+    run(&mut app, 0.1, |_, _| {});
+    assert!(!made.is_empty() && parts(&app, car) == made);
 }
 
 #[test]
@@ -473,6 +595,18 @@ fn the_player_drives_it_with_the_usual_keys() {
 }
 
 #[test]
+fn with_its_driver_gone_it_is_not_driven_on() {
+    let mut app = app();
+    app.init_resource::<ButtonInput<KeyCode>>();
+    let car = app.world.spawn((Transform::from_xyz(0.0, 0.6, 0.0), Vehicle::car()));
+    *app.world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { throttle: 1.0, ..Default::default() };
+    app.world.insert(car, PlayerDriver::default());
+    app.world.get_mut::<VehicleControls>(car).unwrap().throttle = 1.0;
+    app.world.remove::<PlayerDriver>(car);
+    assert_eq!(*app.world.get::<VehicleControls>(car).unwrap(), VehicleControls::default());
+}
+
+#[test]
 fn keys_a_game_gave_the_same_actions_are_left_as_they_are() {
     let mut app = app();
     app.init_resource::<Actions>();
@@ -504,6 +638,6 @@ fn made_longer_and_heavier_it_is_bumped_into_and_weighs_as_it_looks() {
     }
     run(&mut app, 0.1, |_, _| {});
     assert!((reach(&app, car) - was - 1.0).abs() < 1e-3, "{was} and then {}", reach(&app, car));
-    assert_eq!(app.world.get::<RigidBody>(car).unwrap().mass, 3000.0);
+    assert_eq!([car, own].map(|entity| app.world.get::<RigidBody>(entity).unwrap().mass), [3000.0; 2]);
     assert!((reach(&app, own) - 0.7).abs() < 1e-3, "the game's own collider was changed");
 }

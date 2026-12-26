@@ -29,8 +29,15 @@ commands.spawn((Transform::from_xyz(0.0, 0.6, 0.0), Vehicle::car(), PlayerDriver
 It is given a collider, a body and a plain look, unless the entity has its own. The first car put
 down from the list also has a `mira.PlayerDriver`; the ones after it wait to be told.
 
+What it was given follows its settings: change `size` and the collider is made again, change
+`mass` and it weighs that. A collider or a mass of the entity's own is never changed, and its
+springs are fitted to what it does weigh.
+
 A vehicle faces -Z, and its entity's place is the middle of its weight. It has to be at the top of
-the scene and not under another entity, as every moving body does.
+the scene and not under another entity, as every moving body does. So a vehicle saved as a prefab
+will not drive where the prefab is placed, since what is in a prefab is put under the entity it
+is placed as; the log says so. List it as a [feature of the game's own](FEATURES.md#your-own)
+instead.
 
 ## Driving it
 

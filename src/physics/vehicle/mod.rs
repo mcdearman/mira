@@ -17,18 +17,18 @@ mod tests;
 
 use glam::{Quat, Vec2, Vec3};
 
-use super::{BodyKind, Collider, Iso, PhysicsSettings, PhysicsWorld, RigidBody, Shape};
+use super::{query, shape::Aabb, BodyKind, Collider, ColliderRecord, Iso, PhysicsSettings, PhysicsWorld, RigidBody, Shape};
 use crate::{
     actions::Actions,
     app::{App, Plugin, Stage},
-    ecs::{Component, Entity, IntoSystems, Query, Res, World},
+    ecs::{Component, Entity, Query, Res, World},
     feature::Feature,
     gamepad::{PadAxis, PadButton},
     input::KeyCode,
     reflect::Reflect,
     render::Color,
     time::FixedTime,
-    transform::{Interpolate, Parent, Transform},
+    transform::{Interpolate, Parent, Placing, Transform},
 };
 
 /// The most axles one is given.
@@ -233,9 +233,12 @@ pub struct VehicleState {
     pub steer: f32,
     /// For each axle, front to back as they are given, its left wheel and then its right.
     pub wheels: Vec<WheelState>,
-    /// The settings its collider and mass were made from, if they were made here.
+    /// What it was last asked for: asleep, it wakes when that changes.
     #[reflect(skip)]
-    made_as: Option<Box<Vehicle>>,
+    asked: VehicleControls,
+    /// Its owner has been told that it cannot drive where it is.
+    #[reflect(skip)]
+    told: bool,
 }
 
 impl Component for VehicleState {}
@@ -258,6 +261,63 @@ pub struct WheelState {
     /// What holds it where it stands: ahead and aside, in newtons.
     #[reflect(skip)]
     held: Vec2,
+    /// What it stands on, and where that was: asleep, it wakes when that moves or goes.
+    #[reflect(skip)]
+    on: Option<(Entity, Vec3, Quat)>,
+}
+
+/// What a vehicle's collider and its body's mass were last made from. They are kept in step with
+/// its settings for as long as they are still what these made, and are the game's own once they
+/// are not. Saved beside them, so that they are known again in a scene that is loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(name = "mira.VehicleBody", default)]
+pub struct VehicleBody {
+    size: Vec3,
+    clearance: f32,
+    mass: f32,
+    weight_height: f32,
+    weight_forward: f32,
+}
+
+impl Component for VehicleBody {}
+
+impl VehicleBody {
+    fn of(set: &Set) -> Self {
+        Self { size: set.size, clearance: set.clearance, mass: set.mass, weight_height: set.weight_height, weight_forward: set.weight_forward }
+    }
+
+    /// The body as things bump into it: low and broad below, and narrower above.
+    fn collider(&self) -> Collider {
+        let (low, high) = (self.clearance, self.size.y);
+        let waist = low + (high - low) * 0.55;
+        let block = |low: f32, high: f32, long: f32, wide: f32| {
+            let half = Vec3::new(self.size.x * wide, high - low, self.size.z * long) * 0.5;
+            (Iso::new(Vec3::new(0.0, (low + high) * 0.5 - self.weight_height, self.weight_forward), Quat::IDENTITY), Shape::cuboid(half.max(Vec3::splat(0.01))))
+        };
+        // A long one is as long above as below; a car's cabin is shorter than it.
+        let cabin = if self.size.z > self.size.x * 2.6 { 0.98 } else { 0.62 };
+        Collider::compound(vec![block(low, waist, 1.0, 1.0), block(waist, high, cabin, 0.9)]).with_friction(0.25).with_restitution(0.08)
+    }
+}
+
+/// Keeps a vehicle's collider and its mass as its settings have them, where they are its own to
+/// keep. Done each frame as well as each step, so that one changed while the game stands still is
+/// saved as it was made.
+fn fit(world: &mut World, entity: Entity) {
+    let Some(vehicle) = world.get::<Vehicle>(entity) else { return };
+    let now = VehicleBody::of(&Set::of(vehicle, 9.81));
+    let was = world.get::<VehicleBody>(entity).copied().unwrap_or(now);
+    // A body that doesn't say what it weighs weighs what the vehicle does.
+    if let Some(body) = world.get_mut::<RigidBody>(entity).filter(|body| body.mass == 0.0 || body.mass == was.mass && now.mass != was.mass) {
+        body.mass = now.mass;
+    }
+    if was == now {
+        return;
+    }
+    if world.get::<Collider>(entity).is_some_and(|own| own.to_value() == was.collider().to_value()) {
+        world.insert(entity, now.collider());
+    }
+    world.insert(entity, now);
 }
 
 /// What a collider is like to drive on. What doesn't say is a good road.
@@ -379,33 +439,52 @@ fn arrive(world: &mut World, entity: Entity) {
     if !world.has::<Transform>(entity) {
         world.insert(entity, Transform::from_xyz(0.0, set.weight_height + 0.2, 0.0));
     }
-    let collider = set.collider();
-    // One saved in a scene with it is its own as much as one made here.
-    let given = world.get::<Collider>(entity).is_none_or(|own| own.to_value() == collider.to_value());
-    if given {
-        world.insert(entity, collider);
+    let made = VehicleBody::of(&set);
+    if !world.has::<Collider>(entity) {
+        world.insert(entity, made.collider());
     }
     if !world.has::<RigidBody>(entity) {
         let mut body = RigidBody::dynamic().with_mass(set.mass);
         (body.angular_damping, body.linear_damping) = (0.35, 0.0);
         world.insert(entity, body);
     }
+    // One that is there already was saved with it, or is another vehicle's that it was.
+    if !world.has::<VehicleBody>(entity) {
+        world.insert(entity, made);
+    }
+    fit(world, entity);
     if !world.has::<Interpolate>(entity) {
         world.insert(entity, Interpolate::default());
     }
     if !world.has::<VehicleControls>(entity) {
         world.insert(entity, VehicleControls::default());
     }
-    world.insert(entity, (VehicleState { made_as: given.then(|| Box::new(vehicle)), ..Default::default() }, look::Look::default()));
-    if world.has::<Parent>(entity) {
-        log::warn!("vehicle {entity:?} is below another entity: bodies move only at the top, so it will not drive");
-    }
+    world.insert(entity, (VehicleState::default(), look::Look::default()));
 }
 
 fn leave(world: &mut World, entity: Entity) {
     look::take_off(world, entity);
     world.remove::<VehicleState>(entity);
     world.remove::<VehicleControls>(entity);
+}
+
+/// A driver who leaves lets go of everything.
+fn unseated(world: &mut World, entity: Entity) {
+    if let Some(controls) = world.get_mut::<VehicleControls>(entity) {
+        *controls = VehicleControls::default();
+    }
+}
+
+/// Every frame, before it is worked out where things are.
+fn follow(world: &mut World) {
+    for entity in all(world) {
+        fit(world, entity);
+    }
+    look::follow(world);
+}
+
+fn all(world: &World) -> Vec<Entity> {
+    world.storage::<Vehicle>().map_or(Vec::new(), |all| all.entities().to_vec())
 }
 
 pub(super) struct VehiclePlugin;
@@ -416,13 +495,16 @@ impl Plugin for VehiclePlugin {
             .register_type::<Footing>()
             .register_unsaved_type::<VehicleControls>()
             .register_unsaved_type::<VehicleState>()
+            .register_type::<VehicleBody>()
             .register_type::<VehicleWheel>()
             .register_type::<PlayerDriver>()
             .on_add::<Vehicle>(arrive)
             .on_remove::<Vehicle>(leave)
             .on_add::<PlayerDriver>(seated)
-            .add_systems(Stage::PreUpdate, steer_by_hand)
-            .add_systems(Stage::PostUpdate, look::follow.before("transforms"));
+            .on_remove::<PlayerDriver>(unseated)
+            .init_resource::<Placing>()
+            .add_systems(Stage::PreUpdate, steer_by_hand);
+        app.world.resource_mut::<Placing>().0.push(follow);
         app.world.export_component::<VehicleControls>("mira.VehicleControls");
         let feature = |name: &str, about: &str, vehicle: Vehicle| {
             let lift = vehicle.weight_height + 0.05;
@@ -513,19 +595,6 @@ impl Set {
         let side = if wheel.is_multiple_of(2) { -0.5 } else { 0.5 };
         (axle, Vec3::new(axle.track * side, self.radius - self.weight_height, axle.z))
     }
-
-    /// The body as things bump into it: low and broad below, and narrower above.
-    fn collider(&self) -> Collider {
-        let (low, high) = (self.clearance, self.size.y);
-        let waist = low + (high - low) * 0.55;
-        let block = |low: f32, high: f32, long: f32, wide: f32| {
-            let half = Vec3::new(self.size.x * wide, high - low, self.size.z * long) * 0.5;
-            (Iso::new(Vec3::new(0.0, (low + high) * 0.5 - self.weight_height, self.weight_forward), Quat::IDENTITY), Shape::cuboid(half.max(Vec3::splat(0.01))))
-        };
-        // A long one is as long above as below; a car's cabin is shorter than it.
-        let cabin = if self.size.z > self.size.x * 2.6 { 0.98 } else { 0.62 };
-        Collider::compound(vec![block(low, waist, 1.0, 1.0), block(waist, high, cabin, 0.9)]).with_friction(0.25).with_restitution(0.08)
-    }
 }
 
 /// What the ground is under a wheel.
@@ -537,9 +606,10 @@ struct Stand {
     /// Where it touches, from the middle of the weight.
     foot: Vec3,
     footing: Footing,
-    /// How fast what it stands on moves there, and what that is, if it can be pushed.
+    /// What it stands on, how fast that moves there, and whether it can be pushed.
+    what: Entity,
     moving: Vec3,
-    on: Option<Entity>,
+    gives: bool,
 }
 
 /// How a tyre's hold goes with its slip, both as parts of what they are at their best: it
@@ -555,31 +625,38 @@ fn hold(slip: f32, sliding: f32) -> f32 {
 
 /// One step for every vehicle: before the physics' own, which moves them.
 pub(super) fn drive(world: &mut World) {
-    let vehicles: Vec<Entity> = world.storage::<Vehicle>().map_or(Vec::new(), |all| all.entities().to_vec());
+    let vehicles = all(world);
     if vehicles.is_empty() {
         return;
     }
     let Some(dt) = world.get_resource::<FixedTime>().map(FixedTime::timestep_secs) else { return };
     let gravity = PhysicsSettings::of(world.get_resource::<PhysicsSettings>()).gravity.length();
     for entity in vehicles {
+        fit(world, entity);
         let Some(controls) = world.get::<VehicleControls>(entity).copied().map(VehicleControls::within_reason) else { continue };
-        let Some(vehicle) = world.get::<Vehicle>(entity) else { continue };
-        let set = Set::of(vehicle, gravity);
-        let Some(body) = world.get_mut::<RigidBody>(entity) else { continue };
-        if body.sleeping {
-            if controls.throttle == 0.0 && controls.steer == 0.0 {
-                continue;
-            }
-            body.wake();
-        }
-        let resting = body.idle > 0.0;
+        let below = world.has::<Parent>(entity);
         let Some(mut state) = world.get_mut::<VehicleState>(entity).map(std::mem::take) else { continue };
-        if state.made_as.as_deref().is_some_and(|made| Some(made) != world.get::<Vehicle>(entity)) {
-            state.made_as = world.get::<Vehicle>(entity).cloned().map(Box::new);
-            world.insert(entity, set.collider());
-            if let Some(body) = world.get_mut::<RigidBody>(entity) {
-                body.mass = set.mass;
+        if below && !std::mem::replace(&mut state.told, true) {
+            log::warn!("vehicle {entity:?} is below another entity: bodies move only at the top of the scene, so it will not drive");
+        }
+        let changed = std::mem::replace(&mut state.asked, controls) != controls;
+        let roused = changed || controls.throttle != 0.0 || state.wheels.iter().any(|wheel| wheel.on.is_some_and(|on| gone_from(world, on)));
+        let (mut resting, mut sleeping) = (false, true);
+        if let Some(body) = world.get_mut::<RigidBody>(entity) {
+            if body.sleeping && roused {
+                body.wake();
             }
+            (resting, sleeping) = (body.idle > 0.0, body.sleeping);
+        }
+        let Some(mut set) = world.get::<Vehicle>(entity).filter(|_| !sleeping && !below).map(|vehicle| Set::of(vehicle, gravity)) else {
+            if let Some(kept) = world.get_mut::<VehicleState>(entity) {
+                *kept = state;
+            }
+            continue;
+        };
+        // Its springs are for what it does weigh, should its body be the game's own.
+        if let Some(body) = world.get::<RigidBody>(entity).filter(|body| body.mass > 0.0 && body.mass.is_finite()) {
+            set.mass = body.mass;
         }
         let moved = step(world, entity, &set, &controls, &mut state, dt);
         if let Some(kept) = world.get_mut::<VehicleState>(entity) {
@@ -611,19 +688,22 @@ impl VehicleControls {
     }
 }
 
+/// Whether what a wheel stands on is no longer where it was.
+fn gone_from(world: &World, (on, at, turn): (Entity, Vec3, Quat)) -> bool {
+    !world.has::<Collider>(on) || world.get::<Transform>(on).is_none_or(|now| now.translation.distance_squared(at) > 1e-8 || now.rotation.dot(turn).abs() < 1.0 - 1e-7)
+}
+
 /// What the ground is under a wheel, along the leg it hangs on. The wheel is felt with at its
 /// front, its bottom and its back, so that it rolls up a kerb and doesn't fall into a crack.
-fn stand(world: &World, own: Entity, set: &Set, hub: Vec3, at: Vec3, turn: Quat) -> Option<Stand> {
-    let physics = world.get_resource::<PhysicsWorld>()?;
+fn stand(world: &World, near: &[&ColliderRecord], set: &Set, hub: Vec3, at: Vec3, turn: Quat) -> Option<Stand> {
     let up = turn * Vec3::Y;
-    let mine = |entity: Entity| entity == own || world.get::<Parent>(entity).is_some_and(|parent| parent.0 == own);
     let reach = set.radius * 2.0 + set.sag;
     let mut best: Option<(f32, super::RayHit)> = None;
     for along in [0.0f32, -0.6, 0.6] {
         // How much higher the wheel's edge is there than at its bottom.
         let higher = set.radius * (1.0 - (1.0 - along * along).sqrt());
         let from = at + turn * (hub + Vec3::new(0.0, set.radius, along * set.radius));
-        let Some(hit) = physics.raycast_where(from, -up, reach - higher, |entity, _| !mine(entity)) else { continue };
+        let Some(hit) = query::first_met(near.iter().copied(), from, -up, reach - higher) else { continue };
         // A wall is not stood on.
         if hit.normal.dot(up) < 0.35 {
             continue;
@@ -648,8 +728,9 @@ fn stand(world: &World, own: Entity, set: &Set, hub: Vec3, at: Vec3, turn: Quat)
         normal: hit.normal,
         foot: turn * (hub - Vec3::Y * (set.radius + set.sag - pressed)),
         footing: world.get::<Footing>(hit.entity).copied().unwrap_or_default().within_reason(),
+        what: hit.entity,
         moving,
-        on: body.is_some_and(|body| body.kind == BodyKind::Dynamic).then_some(hit.entity),
+        gives: body.is_some_and(|body| body.kind == BodyKind::Dynamic),
     })
 }
 
@@ -681,10 +762,18 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
     state.wheels.resize(wheels, WheelState::default());
 
     // ---- What each wheel stands on, and how hard it is pressed there.
+    let mine = |other: Entity| other == entity || world.get::<Parent>(other).is_some_and(|parent| parent.0 == entity);
+    let legs = (0..wheels).flat_map(|n| {
+        let hub = set.hub(n).1;
+        [hub + Vec3::Y * set.radius, hub - Vec3::Y * (set.radius + set.sag)].map(|end| at + turn * end)
+    });
+    let bounds = Aabb::from_points(legs).expand(set.radius);
+    let touches = world.get::<Collider>(entity).map_or((1, u32::MAX), |own| (own.layers, own.mask));
+    let near = world.get_resource::<PhysicsWorld>()?.near(&bounds, touches, mine);
     let mut stands: [Option<Stand>; MOST_AXLES * 2] = [None; MOST_AXLES * 2];
     let (mut ground, mut carried, mut down) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
     for (n, spot) in stands[..wheels].iter_mut().enumerate() {
-        *spot = stand(world, entity, set, set.hub(n).1, at, turn);
+        *spot = stand(world, &near, set, set.hub(n).1, at, turn);
         if let Some(spot) = spot {
             ground += spot.normal;
             carried += spot.moving;
@@ -706,7 +795,7 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
         let mass = set.mass * set.axles[n / 2].1;
         let wheel = &mut state.wheels[n];
         let Some(spot) = &stands[n] else {
-            (wheel.touching, wheel.load, wheel.up, wheel.held) = (false, 0.0, -set.sag, Vec2::ZERO);
+            (wheel.touching, wheel.load, wheel.up, wheel.held, wheel.on) = (false, 0.0, -set.sag, Vec2::ZERO, None);
             continue;
         };
         let k = mass * set.stiff;
@@ -718,6 +807,7 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
         let load = (spot.pressed * k + past * k * 7.0 + bar + damp * closing * if past > 0.0 { 2.0 } else { 1.0 }).clamp(0.0, mass * 9.81 * 7.0);
         loads[n] = load;
         (wheel.touching, wheel.load, wheel.at) = (true, load, at + spot.foot);
+        wheel.on = world.get::<Transform>(spot.what).map(|place| (spot.what, place.translation, place.rotation));
         wheel.up = (spot.pressed - set.sag).clamp(-set.sag, set.travel);
     }
 
@@ -813,8 +903,8 @@ fn step(world: &World, entity: Entity, set: &Set, controls: &VehicleControls, st
         let f = normal * load + ahead * fore + side * aside;
         force += f;
         torque += spot.foot.cross(f);
-        if let Some(on) = spot.on {
-            pushed.push((on, -f, at + spot.foot));
+        if spot.gives {
+            pushed.push((spot.what, -f, at + spot.foot));
         }
     }
 

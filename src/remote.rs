@@ -1776,8 +1776,12 @@ fn handle(app: &mut App, request: &Value) -> Answer {
         }
         "features" => Ok(crate::feature::told(&app.world)),
         "place" => {
+            let facing = match request.field("facing") {
+                None | Some(Value::Null) => None,
+                Some(degrees) => Some(degrees.as_f64().ok_or("`facing` is a number of degrees")?),
+            };
             let entity = crate::feature::place(&mut app.world, text(request, "feature")?, placed_at(request)?)?;
-            if let Some(degrees) = request.field("facing").and_then(Value::as_f64) {
+            if let Some(degrees) = facing {
                 if let Some(transform) = app.world.get_mut::<crate::transform::Transform>(entity) {
                     // Clockwise from north, which is -Z, as on a compass.
                     transform.rotation = glam::Quat::from_rotation_y(-(degrees as f32).to_radians());

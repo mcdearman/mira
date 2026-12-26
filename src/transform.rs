@@ -2,7 +2,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::{
     app::{App, Plugin, Stage},
-    ecs::{IntoSystems, Changed, Commands, Component, Entity, EntityCommands, Local, Query, Res, ResMut, With, Without, World},
+    ecs::{Changed, Commands, Component, Entity, EntityCommands, Local, Query, Res, ResMut, With, Without, World},
     reflect::Reflect,
     relation::{self, Related, Relation},
     time::FixedTime,
@@ -383,6 +383,19 @@ fn propagate_transforms(
     }
 }
 
+/// What puts the parts of things in their places each frame (a vehicle its wheels) just before
+/// it is worked out where everything is. They are run from here, and not as systems that must
+/// come first: those would hold that back, and what reads it, until after what other plugins
+/// add in between.
+#[derive(Default)]
+pub(crate) struct Placing(pub Vec<fn(&mut World)>);
+
+fn place_children(world: &mut World) {
+    for place in world.get_resource::<Placing>().map_or(Vec::new(), |all| all.0.clone()) {
+        place(world);
+    }
+}
+
 pub struct TransformPlugin;
 
 impl Plugin for TransformPlugin {
@@ -398,19 +411,19 @@ impl Plugin for TransformPlugin {
             log::warn!("Transform has an unexpected layout here; native plugins can't use it");
         }
         app.world.init_resource::<Unsettled>();
+        app.world.init_resource::<Placing>();
         app.world.on_remove::<Parent>(unparented);
         app.add_systems(Stage::FixedFirst, restore_simulated_transforms)
             .add_systems(Stage::FixedLast, record_simulated_transforms)
             .add_systems(
                 Stage::PostUpdate,
                 (
+                    place_children,
                     interpolate_transforms,
                     add_global_transforms,
                     relation::sync::<Parent>,
                     propagate_transforms,
-                )
-                    // What moves a child before it is drawn runs `.before("transforms")`.
-                    .in_set("transforms"),
+                ),
             );
     }
 }
@@ -419,6 +432,26 @@ impl Plugin for TransformPlugin {
 mod tests {
     use super::*;
     use crate::app::App;
+
+    /// Whatever plugins come after: animation reads where things are this frame, not last.
+    #[test]
+    fn where_things_are_is_known_to_what_is_added_after_whatever_places_children() {
+        #[derive(Default)]
+        struct Seen(f32);
+        fn read(children: Query<&GlobalTransform, With<Parent>>, mut seen: ResMut<Seen>) {
+            seen.0 = children.iter().next().map_or(0.0, |place| place.0.w_axis.x);
+        }
+        let mut app = App::new();
+        app.add_plugins(crate::time::TimePlugin).add_plugins(TransformPlugin).init_resource::<Seen>();
+        app.add_systems(Stage::PostUpdate, read).add_plugins(crate::physics::PhysicsPlugin);
+        let parent = app.world.spawn(Transform::IDENTITY);
+        app.world.spawn((Transform::IDENTITY, Parent(parent)));
+        for x in 1..4 {
+            app.world.get_mut::<Transform>(parent).unwrap().translation.x = x as f32;
+            app.update();
+            assert_eq!(app.world.resource::<Seen>().0, x as f32);
+        }
+    }
 
     /// Looking straight down (along `up`), or at the point it is at, is a rotation, never NaN.
     #[test]

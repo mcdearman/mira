@@ -3,7 +3,7 @@
 
 use glam::{Quat, Vec3};
 
-use super::{shape, Set, Vehicle, VehicleState, VehicleWheel};
+use super::{shape, Axle, Set, Vehicle, VehicleBody, VehicleState, VehicleWheel, MOST_AXLES};
 use crate::{
     asset_server::Model,
     assets::{Assets, Handle},
@@ -25,8 +25,9 @@ pub(super) struct Look {
 impl Component for Look {}
 
 struct Made {
-    /// What it was made from.
-    from: Vehicle,
+    /// What it was made from, and how it was painted.
+    from: Shape,
+    paint: [u32; 3],
     painted: Entity,
     parts: Vec<Entity>,
     meshes: Vec<Handle<Mesh>>,
@@ -38,10 +39,24 @@ fn has_own(world: &World, vehicle: Entity, made: &[Entity]) -> bool {
     shows(vehicle) || world.get::<Children>(vehicle).is_some_and(|below| below.iter().any(|entity| !made.contains(&entity) && (shows(entity) || world.has::<VehicleWheel>(entity))))
 }
 
-/// The same but for its paint.
-fn alike(a: &Vehicle, b: &Vehicle) -> bool {
-    let shape = |v: &Vehicle| (v.size, v.clearance, v.weight_height, v.weight_forward, v.wheel_radius, v.wheel_width);
-    shape(a) == shape(b) && a.axles == b.axles
+/// All of a vehicle that its plain look is made from but its paint: numbers, all of them, so
+/// that one is always the same as itself.
+#[derive(Clone, Copy, PartialEq)]
+struct Shape {
+    body: VehicleBody,
+    axles: [(Axle, f32); MOST_AXLES],
+    count: usize,
+    wheel: (f32, f32),
+}
+
+impl Shape {
+    fn of(vehicle: &Vehicle) -> Self {
+        let set = Set::of(vehicle, 9.81);
+        let width = if vehicle.wheel_width.is_nan() { 0.2 } else { vehicle.wheel_width.clamp(0.02, 10.0) };
+        // How heavy it is doesn't show.
+        let body = VehicleBody { mass: 0.0, ..VehicleBody::of(&set) };
+        Self { body, axles: set.axles, count: set.count, wheel: (set.radius, width) }
+    }
 }
 
 fn undo(world: &mut World, made: Made) {
@@ -65,7 +80,8 @@ pub(super) fn take_off(world: &mut World, entity: Entity) {
 fn make(world: &mut World, entity: Entity, vehicle: &Vehicle) -> Option<Made> {
     let set = Set::of(vehicle, 9.81);
     let body = shape::body(&set);
-    let tyre = shape::wheel(set.radius, vehicle.wheel_width.clamp(0.02, 10.0));
+    let from = Shape::of(vehicle);
+    let tyre = shape::wheel(from.wheel.0, from.wheel.1);
     let meshes = world.get_resource_mut::<Assets<Mesh>>()?;
     let [paint, glass, trim, tyre] = [body.paint, body.glass, body.trim, tyre].map(|mesh| meshes.add(mesh));
     let mut part = |name: &str, mesh: Handle<Mesh>, material: Material| world.spawn((Transform::IDENTITY, Parent(entity), Name::new(name), NotSaved, Mesh3d(mesh), material));
@@ -80,7 +96,11 @@ fn make(world: &mut World, entity: Entity, vehicle: &Vehicle) -> Option<Made> {
         world.insert(*wheel, VehicleWheel { wheel: n as u32 });
     }
     parts.extend(wheels);
-    Some(Made { from: vehicle.clone(), painted, parts, meshes: vec![paint, glass, trim, tyre] })
+    Some(Made { from, paint: bits(vehicle), painted, parts, meshes: vec![paint, glass, trim, tyre] })
+}
+
+fn bits(vehicle: &Vehicle) -> [u32; 3] {
+    [vehicle.paint.r, vehicle.paint.g, vehicle.paint.b].map(f32::to_bits)
 }
 
 fn painting(vehicle: &Vehicle) -> Material {
@@ -121,13 +141,13 @@ fn dress(world: &mut World, entity: Entity) {
     let vehicle = world.get::<Vehicle>(entity).cloned().unwrap_or_default();
     if std::mem::replace(&mut look.seen, true) {
         let wanted = vehicle.plain && !has_own(world, entity, look.made.as_ref().map_or(&[], |made| &made.parts));
-        if let Some(made) = look.made.take_if(|made| !wanted || !alike(&made.from, &vehicle)) {
+        if let Some(made) = look.made.take_if(|made| !wanted || made.from != Shape::of(&vehicle)) {
             undo(world, made);
         }
         match &mut look.made {
-            Some(made) if made.from.paint != vehicle.paint => {
+            Some(made) if made.paint != bits(&vehicle) => {
                 world.insert(made.painted, painting(&vehicle));
-                made.from.paint = vehicle.paint;
+                made.paint = bits(&vehicle);
             }
             // A game that draws nothing keeps no meshes.
             None if wanted && world.contains_resource::<Assets<Mesh>>() => look.made = make(world, entity, &vehicle),
