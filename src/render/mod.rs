@@ -32,6 +32,7 @@ mod screenshot;
 mod shaders;
 mod shadow;
 mod skin;
+pub mod surfaces;
 mod taa;
 mod texture;
 mod view;
@@ -75,6 +76,7 @@ pub use probes::ProbeGrid;
 pub use volumetric::VolumetricLight;
 pub use renderer::MeshRenderer;
 pub use screenshot::Screenshot;
+pub use surfaces::MadeOf;
 pub use shadow::{shadow_depth_state, CascadeData, ShadowMaps, ShadowSettings, CASCADES};
 pub use texture::TextureArray;
 pub use view::{ViewBinding, ViewMode};
@@ -1614,6 +1616,7 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::Extract, (sync_instances, extract_beside, extract, extract_skins, glass::extract_glass))
             .add_systems(Stage::Prepare, (prepare_beside, prepare, particles::prepare))
             .add_systems(Stage::Render, render);
+        app.add_plugins(surfaces::SurfacesPlugin);
         app.world.insert_resource(frame_graph());
         // What an entity draws is kept on the card, so the card is told when it stops.
         app.world.init_resource::<Undrawn>();
