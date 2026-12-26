@@ -253,6 +253,14 @@ pub const MAX_FALL_SPEED: f32 = 55.0;
 /// A voxel world, if there is one: its blocks, what kinds they are, and which chunks it has.
 type Voxels<'w> = (Option<Res<'w, crate::voxel::VoxelWorld>>, Option<Res<'w, crate::voxel::BlockRegistry>>, Option<Res<'w, crate::voxel::VoxelSettings>>);
 
+/// Whether something round stands just where a character of this height does, or straight over or
+/// under its middle.
+fn within(other: &ColliderRecord, at: Vec3, height: f32) -> bool {
+    let round = matches!(other.shape, Shape::Capsule { .. } | Shape::Sphere { .. });
+    let off = other.iso.position - at;
+    round && off.x.abs().max(off.z.abs()) < 1e-5 && off.y.abs() < height * 0.5
+}
+
 pub(super) fn move_characters(
     fixed: Res<FixedTime>,
     world: Res<PhysicsWorld>,
@@ -307,6 +315,12 @@ pub(super) fn move_characters(
         // As fast as anything falls through air: falling longer is no faster.
         c.vertical_velocity = (c.vertical_velocity + gravity.y * dt).max(-MAX_FALL_SPEED);
         let horizontal = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z) * dt;
+        // In the very place of another there is no way out from between them: a hair aside there
+        // is, and each goes its own way there.
+        if world.colliders.iter().any(|other| other.entity != entity && !other.sensor && within(other, transform.translation, c.height)) {
+            let way = glam::Vec2::from_angle(entity.index() as f32 * 2.4) * 1e-3;
+            transform.translation += Vec3::new(way.x, 0.0, way.y);
+        }
         let iso = Iso::new(transform.translation, Quat::IDENTITY);
         // On the way up it is not looking for ground to stand on: it goes where its speed
         // takes it, and stops rising if something is overhead.
@@ -326,9 +340,10 @@ pub(super) fn move_characters(
         let fall = (c.vertical_velocity * dt - c.step_height).min(-c.step_height);
         let (mut settled, mut ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
         // Pushed back as it came down: its round foot is on the edge of a step, or against what
-        // is no step. Onto a step it goes, coming down no further than onto that edge.
+        // is no step. Onto a step it goes, coming down no further than onto that edge; but only
+        // one that was walking does, and none that falls past.
         let back = Vec3::new(settled.x - across.x, 0.0, settled.z - across.z);
-        if c.vertical_velocity <= 0.0 && back.length() > horizontal.length() * 0.1 + 1e-4 && horizontal != Vec3::ZERO {
+        if c.grounded && c.vertical_velocity <= 0.0 && back.length() > horizontal.length() * 0.1 + 1e-4 && horizontal != Vec3::ZERO {
             if let Some(on) = world.step_up(&shape, across, -back.normalize() * (c.radius + 0.02), c.height * 0.5 + c.step_height, c.step_height, entity) {
                 (settled, ground) = (on, Some(Vec3::Y));
             }

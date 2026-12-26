@@ -872,3 +872,38 @@ fn a_character_walks_up_a_step_at_any_pace() {
         assert!(on.y < 1.0, "up a wall that leans, at {speed}: {on}");
     }
 }
+
+/// Only one that walks is put up onto a step. One that falls close by an edge, on its way toward
+/// it, falls past as it would if it were not a step's height below.
+#[test]
+fn a_character_falling_past_an_edge_is_not_taken_up_onto_it() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let place = Transform::from_xyz(0.0, 3.0, -10.0);
+    sim.world.spawn((place, GlobalTransform(place.matrix()), Collider::cuboid(Vec3::new(3.0, 3.0, 10.0))));
+    for (above, out) in [(0.1, 0.36), (1.0, 0.44), (3.0, 0.52)] {
+        let faller = sim.world.spawn((Transform::from_xyz(0.0, 6.9 + above, out), GlobalTransform::default(), CharacterController { desired_velocity: Vec3::Z * -0.3, ..CharacterController::new(1.8, 0.35) }));
+        sim.run(3.0);
+        assert!((sim.at(faller).y - 0.9).abs() < 0.02, "from {above} above it: {}", sim.at(faller));
+    }
+}
+
+/// Two in the very same place, as when one is copied there, have no way between them to be
+/// pushed. They go apart over the ground, and not into it.
+#[test]
+fn characters_in_one_place_come_apart_on_the_ground() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let one = |sim: &mut Sim, x: f32| sim.world.spawn((Transform::from_xyz(x, 0.9, 0.0), GlobalTransform::default(), Collider::capsule(1.8, 0.3), RigidBody::animated(), CharacterController::new(1.8, 0.3)));
+    let all = [one(&mut sim, 0.0), one(&mut sim, 0.0), one(&mut sim, 0.0)];
+    for _ in 0..120 {
+        sim.run(1.0 / 60.0);
+        for each in all {
+            assert!((sim.at(each).y - 0.9).abs() < 0.02, "{}", sim.at(each));
+        }
+    }
+    for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+        let apart = sim.at(all[a]).distance(sim.at(all[b]));
+        assert!(apart > 0.58 && apart < 3.0, "{apart}");
+    }
+}
