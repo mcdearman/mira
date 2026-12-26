@@ -54,6 +54,8 @@ pub enum Do {
     Near(&'static str, Vec3, Vec3, f32),
     /// Lets the pack go out in the air.
     Drop,
+    /// Writes down where the traveller is.
+    Tell(&'static str),
     /// Is put down in the hall, at a place and facing a way in degrees.
     Put(Vec3, f32),
     /// From now on the camera stands off from the traveller by so much, however they turn.
@@ -270,6 +272,30 @@ impl Tour {
                 for (spot, names) in [(Spot(4, 812.0, -433.0, 40.0), ["far-a", "far-a-back", "far-a-high"]), (Spot(1, -1405.0, 220.0, 200.0), ["far-b", "far-b-back", "far-b-high"]), (Spot(5, 95.0, 1710.0, 120.0), ["far-c", "far-c-back", "far-c-high"])] {
                     steps.push(spot);
                     steps.extend(look(names));
+                }
+                steps
+            }
+            // In at the door and out again, at a walk, at a run and flying, straight and aslant.
+            "in-and-out" => {
+                let mut steps = vec![];
+                for (name, x, z, run, fly) in [("walked in", 0.0f32, 7.0f32, false, false), ("walked in from the left", -5.0, 4.0, false, false), ("walked in from the right", 5.0, 4.0, false, false), ("ran in", 1.0, 14.0, true, false), ("ran in from the left", -10.0, 6.0, true, false), ("ran in from the right", 10.0, 7.0, true, false), ("flew in", 0.0, 40.0, true, true), ("flew in from the left", -24.0, 26.0, true, true), ("flew in from the right", 24.0, 24.0, true, true)] {
+                    let way = (-x).atan2(-z).to_degrees();
+                    let far = Vec2::new(x, z).length();
+                    steps.push(Stand(x, z, way));
+                    if fly {
+                        steps.extend([Go(None, false, true, 1.0, 0.8), Go(Some(way), true, false, 0.0, far / 13.0 + 1.3)]);
+                    } else {
+                        steps.push(Go(Some(way), run, false, 0.0, far / if run { 4.2 } else { 1.5 } + 1.2));
+                    }
+                    steps.push(Tell(name));
+                }
+                for (name, z, run, fly) in [("walked out", -4.0, false, false), ("ran out", -6.8, true, false), ("flew out", -6.8, true, true)] {
+                    steps.push(Put(v(0.0, crate::case::SILL, z), 0.0));
+                    steps.push(Wait(0.1));
+                    if fly {
+                        steps.push(Go(None, false, true, 1.0, 0.5));
+                    }
+                    steps.extend([Go(Some(0.0), run, false, 0.0, if run { 3.0 } else { 5.0 }), Tell(name)]);
                 }
                 steps
             }
@@ -501,6 +527,7 @@ impl Tour {
                         let here = game.here.country.here();
                         let high = here.height(p).max(here.water(p).map_or(f32::MIN, |water| water - crate::motion::FLOATS));
                         game.who = crate::motion::Traveller::new(Vec3::new(x, high, z), way.to_radians());
+                        game.space = Space::Outside;
                         game.orbit = crate::camera::Orbit::new(way.to_radians());
                     }
                     self.frames += 1;
@@ -513,6 +540,11 @@ impl Tour {
                     if moment > 30 {
                         break;
                     }
+                }
+                Do::Tell(name) => {
+                    println!("{name}: {:?}, door at {:.2}, {}", game.space, game.open(), game.who.tell());
+                    self.done();
+                    continue;
                 }
                 Do::Drop => {
                     game.who.way = crate::motion::Way::Aloft(-9.0);

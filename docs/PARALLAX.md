@@ -21,6 +21,8 @@ says it protected the PC: press More info, then Run anyway.
 | Shift | run |
 | Space | jump; held in the air, light the pack |
 | Space, C | in flight: up, and down to land |
+| Shift | in flight: fast, and faster the longer it is held and the higher you are |
+| R | far from the ship: it comes to you |
 | Mouse | look |
 | E | at the desk: choose where to go; again: go |
 | A D, W S | at the desk: which world, and when |
@@ -30,10 +32,12 @@ says it protected the PC: press More info, then Run anyway.
 | F4 | how it is drawn: as it sees fit, always sharp, always quick |
 | Esc | let go of the mouse; again: quit |
 
-The door opens as you come near. In the hall a stair climbs from the deck, on the right as you
+The door opens as you come near, sooner and faster the faster you come. In the hall a stair climbs from the deck, on the right as you
 come in, to the balcony; further round is a lookout, a bubble of glass that shows where the ship
 stands from two floors up, and on a voyage what goes by.
-On the pack you can go anywhere within a hundred metres of the ship, seventy up, and in the hall.
+There is no edge to the land. Each world is a globe of true size, and you can go on over it, on
+foot or on the pack, in any direction and for as long as you like. A small mark shows where the
+ship is once you are away from it, and R has it come and stand by you.
 
 | World | Early | Late |
 |---|---|---|
@@ -53,11 +57,16 @@ There is not one picture, model or recording in `examples/parallax`.
 - **The mask** (`mask.rs`, `burnished.wgsl`): Tutankhamun's, at its true size. The face is a
   skin over a solid sculpted from measurements; cloth, collar and beard are strips of inlay
   between gold edges. No scan, model or picture of the real one is in it.
-- **Land** (`worlds.rs`, `crag.rs`, `ground.wgsl`, `grass.rs`): one height function for each
-  world, the same early and late, so you know where you stand. Cliffs are split at joints over
+- **Land** (`land.rs`, `globe.rs`, `crag.rs`, `ground.wgsl`): what a place is like is worked out
+  from where it is on the globe and nothing else, the same early and late, so you know where you
+  stand. Whole lands and seas, moors, mountains, mesas, dunes, springs and ice each have their
+  regions. Cliffs are split at joints over
   slopes of rubble, and peaks are cut by gullies: see
-  [how the rock is made](superpowers/specs/2026-12-26-parallax-rock.md). Grass is made on the
-  graphics card.
+  [how the rock is made](superpowers/specs/2026-12-26-parallax-rock.md).
+- **Country** (`pieces.rs`, `country.rs`, `strew.rs`, `grass.rs`): the globe is cut into squares, small
+  under your feet and large far off, which other threads make as you go. New ones come in dot by
+  dot over a third of a second. Loose stones come with them, and grass is made on the graphics
+  card. See [worlds one can walk round](superpowers/specs/2026-12-26-parallax-globes.md).
 - **Skies** (`sky.rs`): light scattered in air and dust, clouds lit by their sun, stars, a
   ringed neighbour. The land and the glass are lit by the same picture.
 - **The traveller** (`traveller.rs`): one skin drawn over a solid, with 28 bones, the pack's
