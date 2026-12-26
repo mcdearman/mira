@@ -39,8 +39,9 @@ figure are as tall, the feet staying where they are, with the game running or pa
 or a collider of the entity's own is never changed.
 
 Someone on foot faces -Z, and their entity's place is the middle of their height, as a character
-controller's is. They have to be at the top of the scene and not under another entity. How tall
-they are is `height`, and not the entity's scale.
+controller's is. They walk about the world wherever they are kept in the scene, so one saved as a
+prefab walks where the prefab is placed. How tall they are is `height`, and not the entity's scale,
+nor that of anything it is under.
 
 ## Having them walk
 
@@ -83,7 +84,7 @@ is a step to be heard, a print or a splash. Its strength is about a third at a w
 and up to 1.6 for a hard landing.
 
 ```rust
-fn steps(walkers: Query<&WalkerState>, mut heard: Local<u32>) {
+fn steps(walkers: Query<&WalkerState, With<PlayerWalker>>, mut heard: Local<u32>) {
     for state in &walkers {
         if state.left.falls != *heard {
             *heard = state.left.falls;
@@ -114,10 +115,12 @@ They may be changed while someone walks.
 Whatever the physics says is solid: colliders of any shape, moving things, and a voxel world's
 blocks. On a stair each foot goes to a tread, two at a time at a run; before a kerb it stops short
 and on an edge it holds on. Feet lie along a slope. What moves takes them along: a lift, a cart or
-a turntable, by however it is moved. Walking off an edge they fall, and land on their feet.
+a turntable, by however it is moved, and they go on with it through a jump. Walking off an edge
+they fall, and land on their feet.
 
 A `CharacterController` of the game's own now walks up any step no higher than its `step_height`
-too, however slowly it goes; it used to stop at one that met it below its round foot.
+too, however slowly it goes; it used to stop at one that met it below its round foot. In the air it
+goes as it did. It too walks about the world, whatever it is under.
 
 ## A look of your own
 
@@ -150,9 +153,10 @@ For another height they are in proportion. The plain figure is not drawn once an
 there, or a mesh or a model is. Set `plain` to false to have none at all, and `color` for what
 colour it is.
 
-**A model that something else moves**, an actor or a figure in a film, can have the legs without
-the rest: `person` on its [`mira.Gait`](ANIMATION.md#gait-and-walking) has two legs go by the same
-curves, wherever the entity is taken, and leaves the clip everything above the hips.
+**A model that something else moves**, an actor or a figure in a film, can have the legs without the
+rest (a `mira.Actor` moves its own entity, which a `mira.Walker` on it would hold where it is):
+`person` on its [`mira.Gait`](ANIMATION.md#gait-and-walking) has two legs go by the same curves,
+wherever the entity is taken, and leaves the clip everything above the hips.
 
 ## What one costs
 

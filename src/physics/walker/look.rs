@@ -84,13 +84,24 @@ struct Rig {
     size: f32,
 }
 
+/// How an entity is sized, by itself and by all it is under.
+fn scale_of(world: &World, mut entity: Entity) -> Vec3 {
+    let mut scale = Vec3::ONE;
+    for _ in 0..64 {
+        scale *= world.get::<Transform>(entity).map_or(Vec3::ONE, |own| own.scale);
+        let Some(parent) = world.get::<Parent>(entity) else { break };
+        entity = parent.0;
+    }
+    scale
+}
+
 /// From a model's own space to that of a walker it is on or below, in metres and turned as it is.
 fn put_on(world: &World, walker: Entity, mut entity: Entity) -> Option<Mat4> {
     let mut put = Mat4::IDENTITY;
     for _ in 0..8 {
         let place = world.get::<Transform>(entity)?;
         if entity == walker {
-            return Some(Mat4::from_scale(place.scale) * put);
+            return Some(Mat4::from_scale(scale_of(world, walker)) * put);
         }
         put = place.matrix() * put;
         entity = world.get::<Parent>(entity)?.0;
@@ -405,8 +416,7 @@ pub(super) fn follow(world: &mut World) {
             let figure = figure(world, walker)?;
             let height = world.get::<CharacterController>(walker)?.height;
             // Scaled to nothing, it is nothing whatever its parts are.
-            let scale = world.get::<Transform>(walker).map_or(Vec3::ONE, |own| own.scale);
-            let scale = Vec3::from_array(scale.to_array().map(|s| if s.is_finite() && s.abs() > 1e-6 { s } else { 1.0 }));
+            let scale = Vec3::from_array(scale_of(world, walker).to_array().map(|s| if s.is_finite() && s.abs() > 1e-6 { s } else { 1.0 }));
             let made = world.get::<Look>(walker).is_some_and(|look| look.made.contains(&entity));
             let at = figure.local(figure.shown.place[bone], height) / scale;
             Some((at, ROUND * figure.shown.turn[bone] * ROUND.inverse(), made.then_some(Vec3::splat(figure.size) / scale)))

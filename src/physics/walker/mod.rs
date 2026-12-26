@@ -35,7 +35,7 @@ use crate::{
     reflect::Reflect,
     render::Color,
     time::FixedTime,
-    transform::{GlobalTransform, Interpolate, Parent, Placing, Transform},
+    transform::{Interpolate, Placing, Transform, Within},
     voxel::{BlockRegistry, VoxelWorld},
 };
 use body::{ahead_of, turn_between, Body, Build, Footfall, Ground, Manner, Moved, Pose, There, DEEP};
@@ -372,7 +372,6 @@ struct Figure {
     /// Whether a jump was asked for last step, and for how long one asked for is still meant.
     asked: bool,
     meant: f32,
-    told: bool,
 }
 
 /// Taken out while a step works on it, and put back.
@@ -500,13 +499,10 @@ impl Ground for Under<'_> {
     }
 }
 
-/// Where something is that one may stand on.
+/// Where something is in the world, and how it is turned there, whatever it is under.
 fn place_of(world: &World, entity: Entity) -> Option<(Vec3, Quat)> {
-    if world.has::<Parent>(entity) {
-        let (_, turn, at) = world.get::<GlobalTransform>(entity)?.0.to_scale_rotation_translation();
-        return Some((at, turn));
-    }
-    world.get::<Transform>(entity).map(|place| (place.translation, place.rotation))
+    let (place, within) = (world.get::<Transform>(entity)?, Within::at(world, entity)?);
+    Some((within.out(place.translation), within.turn_out(place.rotation)))
 }
 
 /// Keeps a walker's controller and collider as its settings have them, where they are its own to
@@ -514,6 +510,8 @@ fn place_of(world: &World, entity: Entity) -> Option<(Vec3, Quat)> {
 /// changed while the game stands still is seen, and saved, as it was made.
 fn fit(world: &mut World, entity: Entity) {
     let Some(walker) = world.get::<Walker>(entity) else { return };
+    // Under something that has only just come: no saying yet which way is up.
+    let Some(within) = Within::at(world, entity) else { return };
     let set = Set::of(walker);
     let now = set.body;
     let was = world.get::<WalkerBody>(entity).copied().unwrap_or(now);
@@ -530,11 +528,12 @@ fn fit(world: &mut World, entity: Entity) {
             }
         }
         if higher != 0.0 {
+            let higher = within.back(Vec3::Y * higher) - within.back(Vec3::ZERO);
             if let Some(at) = world.get_mut::<Transform>(entity) {
-                at.translation.y += higher;
+                at.translation += higher;
             }
             if let Some(between) = world.get_mut::<Interpolate>(entity) {
-                between.shift(Vec3::Y * higher);
+                between.shift(higher);
             }
         }
         world.insert(entity, now);
@@ -595,7 +594,6 @@ fn arrive(world: &mut World, entity: Entity) {
         slips: Vec2::ZERO,
         asked: false,
         meant: 0.0,
-        told: false,
     };
     world.insert(entity, (WalkerState::default(), Kept(Some(Box::new(figure))), look::Look::default()));
     fit(world, entity);
@@ -642,20 +640,17 @@ pub(super) fn think(world: &mut World) {
 }
 
 fn think_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, dt: f32, gravity: f32) {
-    let Some(place) = world.get::<Transform>(entity).copied() else { return };
+    let Some((at, turned)) = place_of(world, entity) else { return };
     let Some(controller) = world.get::<CharacterController>(entity).cloned() else { return };
-    if world.has::<Parent>(entity) && !std::mem::replace(&mut figure.told, true) {
-        log::warn!("walker {entity:?} is below another entity: characters walk only at the top of the scene");
-    }
-    let feet = place.translation - Vec3::Y * controller.height * 0.5;
+    let feet = at - Vec3::Y * controller.height * 0.5;
     // Put somewhere else by the game, or here for the first time: they stand there.
     if !feet.is_finite() {
         return;
     }
     if figure.stood.is_none_or(|stood| stood.distance(feet) > 0.5) {
-        figure.stand_at(feet, facing_of(place.rotation));
-    } else if figure.turned.dot(place.rotation).abs() < 1.0 - 1e-5 {
-        let facing = facing_of(place.rotation);
+        figure.stand_at(feet, facing_of(turned));
+    } else if figure.turned.dot(turned).abs() < 1.0 - 1e-5 {
+        let facing = facing_of(turned);
         (figure.mover.facing, figure.mover.meant, figure.mover.turning) = (facing, facing, 0.0);
     }
 
@@ -761,10 +756,10 @@ pub(super) fn walk(world: &mut World) {
 }
 
 fn walk_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, dt: f32) {
-    let Some(place) = world.get::<Transform>(entity).copied() else { return };
+    let Some((place, _)) = place_of(world, entity) else { return };
     let Some(controller) = world.get::<CharacterController>(entity).cloned() else { return };
     let Some(before) = figure.stood else { return };
-    let feet = place.translation - Vec3::Y * controller.height * 0.5;
+    let feet = place - Vec3::Y * controller.height * 0.5;
     if !feet.is_finite() {
         return;
     }
@@ -824,8 +819,9 @@ fn walk_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, d
         mover.velocity *= 1.0 - (0.09 * set.manner.landing * (hit - 3.0)).clamp(0.0, 0.75);
     }
     figure.turned = turn_of(mover.facing);
+    let turned = Within::at(world, entity).map_or(figure.turned, |within| within.turn_back(figure.turned));
     if let Some(at) = world.get_mut::<Transform>(entity) {
-        at.rotation = figure.turned;
+        at.rotation = turned;
     }
     if let Some(state) = world.get_mut::<WalkerState>(entity) {
         state.afoot = afoot;
@@ -859,12 +855,12 @@ fn follow(world: &mut World) {
         };
         // By a scene that was put back, say, while the game stands still.
         let put_anew = world.get::<Interpolate>(entity).is_some_and(Interpolate::is_new);
-        let place = world.get::<Transform>(entity).copied().unwrap_or_default();
+        let Some((at, turned)) = place_of(world, entity) else { continue };
         let height = world.get::<CharacterController>(entity).map_or(TALL, |own| own.height);
         if let Some(figure) = figure_mut(world, entity) {
             // Not yet stepped, or the game stands still: they stand where they were put.
             if figure.stood.is_none() || put_anew {
-                figure.stand_at(place.translation - Vec3::Y * height * 0.5, facing_of(place.rotation));
+                figure.stand_at(at - Vec3::Y * height * 0.5, facing_of(turned));
                 figure.stood = None;
             }
             figure.shown = figure.was.pose.toward(&figure.now.pose, part);

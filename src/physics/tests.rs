@@ -907,3 +907,34 @@ fn characters_in_one_place_come_apart_on_the_ground() {
         assert!(apart > 0.58 && apart < 3.0, "{apart}");
     }
 }
+
+/// One under another entity, as what is in a prefab is, walks in the world and not in that one's
+/// own space; and one the game moves is where it is seen to be, to what it meets.
+#[test]
+fn characters_and_what_the_game_moves_are_in_the_world_wherever_they_hang() {
+    use crate::{app::App, time::{Time, TimePlugin}, transform::{Parent, TransformPlugin}};
+    let mut app = App::new();
+    app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(super::PhysicsPlugin);
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    app.world.spawn((Transform::IDENTITY, Collider::ground()));
+    app.world.spawn((Transform::from_xyz(10.0, 1.0, -3.0), Collider::cuboid(Vec3::new(4.0, 1.0, 0.5))));
+    let group = app.world.spawn(Transform::from_xyz(10.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(2.0)));
+    let walker = app.world.spawn((Transform::from_xyz(0.0, 0.9, 0.0), Parent(group), CharacterController { desired_velocity: Vec3::Z * -1.5, ..CharacterController::new(1.8, 0.3) }));
+    // One with nothing to say where it is is as good as none.
+    let nowhere = app.world.spawn(());
+    let other = app.world.spawn((Transform::from_xyz(-5.0, 0.9, 0.0), Parent(nowhere), CharacterController { desired_velocity: Vec3::X, ..CharacterController::new(1.8, 0.3) }));
+    let group = app.world.spawn(Transform::from_xyz(0.0, 0.0, 20.0).with_rotation(Quat::from_rotation_y(2.0)));
+    let pusher = app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.0), Parent(group), Collider::cuboid(Vec3::splat(0.5)), RigidBody::animated()));
+    let turned = Quat::from_rotation_y(2.0);
+    let crate_at = Vec3::new(0.0, 0.0, 20.0) + turned * Vec3::X * 2.0 + Vec3::Y * 0.5;
+    let pushed = app.world.spawn((Transform::from_translation(crate_at).with_rotation(turned), Collider::cuboid(Vec3::splat(0.5)), RigidBody::dynamic()));
+    for _ in 0..180 {
+        app.world.get_mut::<Transform>(pusher).unwrap().translation.x += 0.01;
+        app.update();
+    }
+    let at = |entity| app.world.get::<GlobalTransform>(entity).unwrap().translation();
+    assert!(at(walker).distance(Vec3::new(10.0, 0.9, -2.2)) < 0.02, "by the wall: {}", at(walker));
+    assert!((at(other).x - -2.0).abs() < 0.05, "{}", at(other));
+    let gone = turned.inverse() * (at(pushed) - crate_at);
+    assert!((gone.x - 0.8).abs() < 0.1 && gone.z.abs() < 0.05, "the crate was pushed by {gone}");
+}

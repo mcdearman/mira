@@ -16,7 +16,7 @@ use crate::{
     reflect::{json, Scene, TypeRegistry},
     render::{Animator, Camera, Gait, Material, Mesh, Mesh3d, Skeleton},
     time::{FixedTime, Time, TimePlugin},
-    transform::{Children, Name, TransformPlugin},
+    transform::{Children, GlobalTransform, Name, Parent, TransformPlugin},
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -1223,5 +1223,74 @@ fn one_scaled_to_nothing_is_none_the_worse_for_it() {
             let head = if bones { bone_at(&app, person, MIXAMO[4]) } else { app.world.get::<GlobalTransform>(part(&app, person, BodyPart::Head)).unwrap().translation() };
             assert!((1.45..1.65).contains(&head.y), "at {scale} with bones {bones}, and then its own size: a head at {head}");
         }
+    }
+}
+
+/// A walker saved as a prefab walks where the prefab is placed, however that is turned and sized
+/// and whatever it is in: on the ground that is there, stopped by the walls that are there, and
+/// in the way of others there.
+#[test]
+fn one_in_a_prefab_walks_where_it_is_placed() {
+    use crate::prefab::{PrefabInstance, PrefabPlugin, Prefabs};
+    let person = {
+        let mut app = app();
+        let person = put(&mut app, Vec3::ZERO);
+        app.world.resource_scope(|world, registry: &mut TypeRegistry| Scene::capture_tree(world, registry, person))
+    };
+    for (size, within) in [(1.0, false), (1.0, true), (2.0, false)] {
+        let mut app = app();
+        app.init_resource::<Assets<Mesh>>();
+        app.add_plugins(PrefabPlugin).add_plugins(crate::nav::NavPlugin);
+        app.world.resource_mut::<Prefabs>().insert("person", person.clone());
+        block(&mut app, Vec3::new(10.0, 0.0, -10.0), Vec3::new(30.0, 2.0, 10.0));
+        block(&mut app, Vec3::new(10.0, 2.0, -1.2), Vec3::new(30.0, 5.0, -1.0));
+        let turned = Quat::from_rotation_y(0.7);
+        let place = |at: Vec3| Transform { translation: at, rotation: turned, scale: Vec3::splat(size) };
+        let instance = if within {
+            let group = app.world.spawn(place(Vec3::new(20.0, 2.0, 0.0)));
+            app.world.spawn((Transform::from_xyz(0.0, 0.0, 3.0), Parent(group), PrefabInstance::new("person")))
+        } else {
+            app.world.spawn((place(Vec3::new(20.0, 2.0 - 0.89 * (size - 1.0), 3.0)), PrefabInstance::new("person")))
+        };
+        app.update();
+        let walker = app.world.get::<PrefabInstance>(instance).unwrap().entities()[0];
+        let set_down = app.world.get::<GlobalTransform>(walker).unwrap().translation();
+        run(&mut app, 0.5, |_| {});
+        let at = |app: &App| app.world.get::<GlobalTransform>(walker).unwrap().translation();
+        assert!(at(&app).distance(set_down) < 0.03 && state(&app, walker).afoot, "{size} {within}: put down at {set_down}, it stands at {}", at(&app));
+        assert!((app.world.get::<GlobalTransform>(part(&app, walker, BodyPart::Head)).unwrap().translation().y - 3.52).abs() < 0.03);
+        // Along x in the world, and turned to it.
+        ask(&mut app, walker, Vec3::X, 1.5);
+        run(&mut app, 2.0, |_| {});
+        let gone = at(&app) - set_down;
+        assert!(gone.x > 2.4 && gone.z.abs() < 0.05 && gone.y.abs() < 0.03, "{size} {within}: gone {gone}");
+        assert!(app.world.get::<GlobalTransform>(walker).unwrap().forward().x > 0.99);
+        // Into the wall, and no further.
+        ask(&mut app, walker, AHEAD, 4.0);
+        run(&mut app, 3.0, |_| {});
+        let z = at(&app).z;
+        assert!((z - -0.72).abs() < 0.02, "{size} {within}: by the wall at {z}");
+        // It is where it is to the rest of the physics.
+        let seen = app.world.resource::<PhysicsWorld>().colliders.iter().find(|other| other.entity == walker).unwrap().iso.position;
+        assert!(seen.distance(at(&app)) < 0.05, "{size} {within}: others meet it at {seen}");
+        // Made taller while the game stands still, its feet stay on the ground.
+        hold_still(&mut app, true);
+        app.world.get_mut::<Walker>(walker).unwrap().height = 1.9;
+        run(&mut app, 0.1, |_| {});
+        assert!((at(&app).y - 2.95).abs() < 0.01, "{size} {within}: taller, at {}", at(&app));
+        // Sent by a navigator, it goes where that is in the world.
+        hold_still(&mut app, false);
+        app.insert_resource(NavGrid::flat(Vec2::new(10.0, -1.0), 0.5, 40, 18, 2.0));
+        ask(&mut app, walker, Vec3::ZERO, 0.0);
+        let mut navigator = Navigator::new(1.5);
+        navigator.go_to(Vec3::new(18.0, 2.0, 5.0));
+        app.world.insert(walker, navigator);
+        run(&mut app, 6.0, |_| {});
+        assert!(at(&app).with_y(2.0).distance(Vec3::new(18.0, 2.0, 5.0)) < 0.6, "{size} {within}: sent, it is at {}", at(&app));
+        // And taken along when what it is under is moved.
+        let before = at(&app);
+        app.world.get_mut::<Transform>(instance).unwrap().translation.x -= 0.2;
+        run(&mut app, 0.1, |_| {});
+        assert!(at(&app).distance(before) > 0.1, "{size} {within}");
     }
 }

@@ -5,7 +5,8 @@
 //! Put a `Collider` on an entity to make it solid. Add a `RigidBody` to make it move: dynamic
 //! bodies are moved by forces and collisions; kinematic ones by setting their velocity, pushing
 //! dynamic ones aside and never pushed back. Colliders without a body are static. Bodies must
-//! be root entities (no `Parent`); add `Interpolate` for smooth motion between steps.
+//! be root entities (no `Parent`), but for those the game moves by their `Transform`; add
+//! `Interpolate` for smooth motion between steps.
 //!
 //! Each fixed step gathers every collider, finds candidate pairs by sweep and prune along X,
 //! finds contacts (see `collide`), and solves contacts and joints together with sequential
@@ -35,7 +36,7 @@ use crate::{
     ecs::{Component, Entity, Query, Res, ResMut, Without},
     reflect::Reflect,
     time::FixedTime,
-    transform::{GlobalTransform, Parent, Transform},
+    transform::{GlobalTransform, Parent, Placed, Transform, Within},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
@@ -506,7 +507,8 @@ fn step(
     fixed: Res<FixedTime>,
     settings: Option<Res<PhysicsSettings>>,
     mut world: ResMut<PhysicsWorld>,
-    mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider)>,
+    placed: Placed,
+    mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider, Option<&Parent>)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
     joints: Query<(Entity, &Joint)>,
 ) {
@@ -522,7 +524,7 @@ fn step(
     let mut list: Vec<Body> = Vec::new();
     let mut index: HashMap<Entity, usize> = HashMap::new();
     let mut records: Vec<ColliderRecord> = Vec::new();
-    for (entity, mut transform, mut body, collider) in &mut bodies {
+    for (entity, mut transform, mut body, collider, parent) in &mut bodies {
         // A rotation that is not one (all zeros, or scaled) is made one.
         let length = transform.rotation.length();
         if !(length.is_finite() && (length - 1.0).abs() < 1e-3) {
@@ -560,22 +562,26 @@ fn step(
         body.torque = Vec3::ZERO;
         body.impulse = Vec3::ZERO;
         let follows = body.kind == BodyKind::Kinematic && body.follows_transform;
+        let (mut at, mut turn) = (transform.translation, transform.rotation);
         if follows {
+            // Wherever it hangs, it is where it is seen to be; and nowhere until that is known.
+            let Some(within) = Within::of(parent, &placed) else { continue };
+            (at, turn) = (within.out(at), within.turn_out(turn));
             // Smoothed, as the game may move it once for several steps (or several for one).
-            let measured = body.last_position.map_or(Vec3::ZERO, |last| (transform.translation - last) / dt);
+            let measured = body.last_position.map_or(Vec3::ZERO, |last| (at - last) / dt);
             let measured = if measured.length() > 30.0 { Vec3::ZERO } else { measured };
             v = body.linear_velocity * 0.5 + measured * 0.5;
             body.linear_velocity = v;
-            body.last_position = Some(transform.translation);
+            body.last_position = Some(at);
             w = Vec3::ZERO;
         }
         let i = list.len();
         index.insert(entity, i);
-        let r = Mat3::from_quat(transform.rotation);
+        let r = Mat3::from_quat(turn);
         list.push(Body {
             kind: body.kind,
-            position: transform.translation,
-            rotation: transform.rotation,
+            position: at,
+            rotation: turn,
             v,
             w,
             inv_mass,
@@ -583,7 +589,7 @@ fn step(
             sleeping: body.sleeping && body.kind == BodyKind::Dynamic,
             follows,
         });
-        let base = Iso::new(transform.translation, transform.rotation);
+        let base = Iso::new(at, turn);
         push_records(&mut records, entity, collider, &base, Some(i), v, dt);
     }
     for (entity, transform, global, parent, collider) in &statics {
@@ -813,7 +819,7 @@ fn step(
     world.cache = new_cache;
 
     // ---- Integrate positions and write back.
-    for (entity, mut transform, mut body, _) in &mut bodies {
+    for (entity, mut transform, mut body, ..) in &mut bodies {
         let Some(&i) = index.get(&entity) else { continue };
         let b = &list[i];
         if b.sleeping {

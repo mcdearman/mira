@@ -34,7 +34,7 @@ What it was given follows its settings: change `size` and the collider is made a
 springs are fitted to what it does weigh.
 
 A vehicle faces -Z, and its entity's place is the middle of its weight. It has to be at the top of
-the scene and not under another entity, as every moving body does. So a vehicle saved as a prefab
+the scene and not under another entity, as every body that forces move does. So a vehicle saved as a prefab
 will not drive where the prefab is placed, since what is in a prefab is put under the entity it
 is placed as; the log says so. List it as a [feature of the game's own](FEATURES.md#your-own)
 instead.

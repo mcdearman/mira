@@ -196,6 +196,53 @@ impl Relation for Parent {
     }
 }
 
+/// The space an entity's `Transform` is in: that of the one it is under, or the world itself at
+/// the top of the scene. For what moves an entity about the world, wherever it hangs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Within(Option<(Mat4, Mat4, Quat)>);
+
+/// What says where an entity is that others are under, to a system: see [`Within::of`].
+pub(crate) type Placed<'w> = (Query<'w, &'static GlobalTransform>, Query<'w, Entity, (With<Transform>, Without<GlobalTransform>)>);
+
+impl Within {
+    /// By what it is under, as that was last worked out. None where there is no saying: that one
+    /// has only just come, and is given its place at the end of the frame, or is scaled to nothing.
+    pub fn of(parent: Option<&Parent>, (placed, unplaced): &Placed) -> Option<Self> {
+        let Some(Parent(parent)) = parent.copied() else { return Some(Self(None)) };
+        Self::under(placed.get(parent), unplaced.contains(parent))
+    }
+
+    /// The same, of an entity of a world.
+    pub fn at(world: &World, entity: Entity) -> Option<Self> {
+        let Some(Parent(parent)) = world.get::<Parent>(entity).copied() else { return Some(Self(None)) };
+        Self::under(world.get::<GlobalTransform>(parent), world.has::<Transform>(parent))
+    }
+
+    fn under(placed: Option<&GlobalTransform>, to_come: bool) -> Option<Self> {
+        let Some(place) = placed else { return (!to_come).then_some(Self(None)) };
+        let (back, turn) = (place.0.inverse(), place.0.to_scale_rotation_translation().1);
+        (place.0.is_finite() && back.is_finite() && turn.is_finite()).then_some(Self(Some((place.0, back, turn.normalize()))))
+    }
+
+    /// A place in it, in the world; and a place in the world, in it.
+    pub fn out(&self, at: Vec3) -> Vec3 {
+        self.0.map_or(at, |(place, ..)| place.transform_point3(at))
+    }
+
+    pub fn back(&self, at: Vec3) -> Vec3 {
+        self.0.map_or(at, |(_, back, _)| back.transform_point3(at))
+    }
+
+    /// The same of a turn.
+    pub fn turn_out(&self, turn: Quat) -> Quat {
+        self.0.map_or(turn, |(.., own)| (own * turn).normalize())
+    }
+
+    pub fn turn_back(&self, turn: Quat) -> Quat {
+        self.0.map_or(turn, |(.., own)| (own.inverse() * turn).normalize())
+    }
+}
+
 /// Smooths an entity that is moved in `FixedUpdate`. Each frame its `Transform` is set to a blend
 /// of the last two fixed steps, so motion stays smooth when the display and simulation rates
 /// differ. The true simulated value is restored before every fixed step.

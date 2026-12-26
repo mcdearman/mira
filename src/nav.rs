@@ -21,7 +21,7 @@ use crate::{
     ecs::{Component, Query, Res},
     physics::{CharacterController, PhysicsWorld},
     time::Time,
-    transform::Transform,
+    transform::{Parent, Placed, Transform, Within},
     voxel::{BlockRegistry, VoxelWorld},
 };
 
@@ -417,13 +417,16 @@ struct Seen {
 
 /// Finds the way for each navigator whose goal has changed, and moves every one along its
 /// way, keeping out of the others' way.
-pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers: Query<(crate::ecs::Entity, &mut Navigator, &mut Transform, Option<&mut CharacterController>)>) {
+#[allow(clippy::type_complexity)]
+pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, placed: Placed, mut walkers: Query<(crate::ecs::Entity, &mut Navigator, &mut Transform, Option<&mut CharacterController>, Option<&Parent>)>) {
     let Some(grid) = grid else { return };
     let dt = time.delta_secs();
     let flat = |v: Vec3| Vec2::new(v.x, v.z);
     // First the ways, and where each means to go.
     let mut seen: Vec<Seen> = Vec::new();
-    for (entity, mut nav, at, _) in &mut walkers {
+    for (entity, mut nav, at, _, parent) in &mut walkers {
+        // Where it is in the world, whatever it is under there.
+        let Some(at) = Within::of(parent, &placed).map(|within| within.out(at.translation)) else { continue };
         // A goal that moved within the cell it was in (one chasing something, say) keeps its
         // way, with the new goal at its end: the way is found again only when it moves to
         // another cell.
@@ -439,18 +442,18 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
             nav.arrived = false;
         } else if nav.found_for != nav.goal {
             nav.found_for = nav.goal;
-            let way = nav.goal.and_then(|goal| grid.path(at.translation, goal));
+            let way = nav.goal.and_then(|goal| grid.path(at, goal));
             (nav.stuck, nav.arrived, nav.next) = (nav.goal.is_some() && way.is_none(), false, 0);
             nav.way = way.unwrap_or_default();
         }
         let mut toward = Vec2::ZERO;
         if nav.goal.is_some() && !nav.stuck {
             // Past each point it has come near enough to.
-            while nav.next < nav.way.len() && flat(nav.way[nav.next] - at.translation).length() <= nav.near {
+            while nav.next < nav.way.len() && flat(nav.way[nav.next] - at).length() <= nav.near {
                 nav.next += 1;
             }
             match nav.way.get(nav.next) {
-                Some(point) => toward = flat(*point - at.translation).normalize_or_zero(),
+                Some(point) => toward = flat(*point - at).normalize_or_zero(),
                 None => nav.arrived = true,
             }
         }
@@ -461,7 +464,7 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
         let last_leg = !nav.way.is_empty() && nav.next + 1 >= nav.way.len();
         seen.push(Seen {
             entity,
-            at: flat(at.translation),
+            at: flat(at),
             radius,
             wants: toward * speed,
             speed,
@@ -557,7 +560,8 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
         .collect();
     // Then each is moved: along its way, and aside as it steers, never off the grid.
     for (me, (aside, there)) in seen.iter().zip(steers) {
-        let Some((_, mut nav, mut at, mut controller)) = walkers.get_mut(me.entity) else { continue };
+        let Some((_, mut nav, mut at, mut controller, parent)) = walkers.get_mut(me.entity) else { continue };
+        let Some(within) = Within::of(parent, &placed) else { continue };
         if there {
             nav.arrived = true;
             nav.next = nav.way.len();
@@ -585,16 +589,17 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
                 // Along the way, no further than the point it is making for, so that it does not
                 // overshoot: as a walker alone goes, whatever the ground (a way's corner cut, a
                 // grid made again under it). Aside as far as it steers, but only onto ground.
+                let here = within.out(at.translation);
                 let (forward, sideways) = match (nav.way.get(nav.next), wants.normalize_or_zero()) {
                     (Some(point), way) if way != Vec2::ZERO => {
-                        let left = flat(*point - at.translation).length();
+                        let left = flat(*point - here).length();
                         let forward = going.dot(way).max(0.0);
                         (way * (forward * dt).min(left), (going - way * forward) * dt)
                     }
                     _ => (Vec2::ZERO, going * dt),
                 };
                 let ground = |place: Vec3| grid.cell_at(place).and_then(|cell| grid.height(cell));
-                let mut next = at.translation + Vec3::new(forward.x, 0.0, forward.y);
+                let mut next = here + Vec3::new(forward.x, 0.0, forward.y);
                 let aside = next + Vec3::new(sideways.x, 0.0, sideways.y);
                 if ground(aside).is_some() {
                     next = aside;
@@ -602,13 +607,13 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, mut walkers:
                 if let Some(height) = ground(next) {
                     next.y = height;
                 }
-                at.translation = next;
+                at.translation = within.back(next);
             }
             None => {}
         }
         let facing = if wants != Vec2::ZERO { wants } else { going };
         if nav.turns && facing != Vec2::ZERO {
-            at.rotation = glam::Quat::from_rotation_y(f32::atan2(-facing.x, -facing.y));
+            at.rotation = within.turn_back(glam::Quat::from_rotation_y(f32::atan2(-facing.x, -facing.y)));
         }
     }
 }
