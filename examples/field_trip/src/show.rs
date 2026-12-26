@@ -12,10 +12,11 @@ use mira::{
 };
 
 use crate::{
-    chase::{Bus, Event, Happened, Loose},
+    chase::{Bus, Chase, Event, Happened, Loose},
     land::{self, Ground, Kind},
-    models::{self, Beacon, Car, Pieces},
+    models::{self, gear, Beacon, Car, Pieces},
     police::{Aim, Cop, Job, Post, Strip},
+    powers::{Power, Prize},
     specs::{Spec, BUS},
     sound::{Shot, Shots},
     vehicle::Vehicle,
@@ -57,6 +58,11 @@ pub struct Kit {
     /// A metre each way and a hair thick, for lines of light.
     beam: Handle<Mesh>,
     glow: Handle<Mesh>,
+    prizes: [Made; 3],
+    bottles: Made,
+    blade: Made,
+    bands: [Made; 2],
+    flame: Made,
 }
 
 /// Works all the models out, on as many threads as there are.
@@ -106,8 +112,12 @@ pub fn unpack(world: &mut World, models: Models) {
     let flag_pole = (give(stick), foot, hoist);
     let beam = meshes.add(Mesh::rounded_box(Vec3::ONE, 0.0));
     let glow = meshes.add(Mesh::uv_sphere(1.0, 10, 6));
+    let mut give = |pieces: Pieces| -> Made { pieces.into_iter().map(|(mesh, look)| (meshes.add(mesh), look)).collect() };
+    let prizes = Power::ALL.map(|kind| give(gear::prize(kind)));
+    let (bottles, blade, flame) = (give(gear::bottles()), give(gear::blade()), give(gear::flame()));
+    let bands = [false, true].map(|twin| give(gear::bands(twin)));
     world.insert_resource(PropModels { pole: pole.clone(), trees: trees.clone(), bale, barn, silo, house, fence: fence.clone(), sign: sign.clone(), wire_at: models::WIRE_AT });
-    let kit = Kit { bus, cruiser, pickup, armour, turret, strip, officer, flare, lens, debris, pole, flag_pole, trees: trees.map(|[near, _]| near), fence, sign, beam, glow };
+    let kit = Kit { bus, cruiser, pickup, armour, turret, strip, officer, flare, lens, debris, pole, flag_pole, trees: trees.map(|[near, _]| near), fence, sign, beam, glow, prizes, bottles, blade, bands, flame };
     crate::flag::raise(world, flag);
     world.insert_resource(kit);
 }
@@ -137,6 +147,21 @@ pub struct WheelPart {
 #[derive(Component, Clone, Copy)]
 pub struct Litter(pub f32);
 
+/// Something the bus wears while it has a power; flames only while they burn.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Worn {
+    Of(Power),
+    Flame,
+}
+
+/// What turns over a prize.
+#[derive(Component, Clone, Copy)]
+struct Turning;
+
+/// The light that stands up from one, and its colour.
+#[derive(Component, Clone, Copy)]
+struct Shaft;
+
 /// A round on its way.
 #[derive(Component, Clone, Copy)]
 struct Tracer {
@@ -162,7 +187,8 @@ fn dress(world: &mut World) {
     let cars: Vec<(Entity, &'static Spec)> = world.query_filtered::<(Entity, &Vehicle), Without<Dressed>>().iter().map(|(e, v)| (e, v.spec)).collect();
     let strips: Vec<Entity> = world.query_filtered::<Entity, (With<Strip>, Without<Litter>)>().iter().collect();
     let posts: Vec<(Entity, Post)> = world.query_filtered::<(Entity, &Post), Without<Litter>>().iter().map(|(e, p)| (e, *p)).collect();
-    if cars.is_empty() && strips.is_empty() && posts.is_empty() {
+    let prizes: Vec<(Entity, Power)> = world.query_filtered::<(Entity, &Prize), Without<Litter>>().iter().map(|(e, p)| (e, p.kind)).collect();
+    if cars.is_empty() && strips.is_empty() && posts.is_empty() && prizes.is_empty() {
         return;
     }
     world.resource_scope(|world, kit: &mut Kit| {
@@ -181,6 +207,9 @@ fn dress(world: &mut World) {
                 let hub = world.spawn((Transform::IDENTITY, Parent(entity)));
                 let parts = hang(world, hub, Transform::IDENTITY, car.twin.as_ref().filter(|_| twin).unwrap_or(&car.wheel));
                 world.insert(hub, WheelPart { of: entity, n, tyre: parts[0], flat: false });
+                if spec.name == "bus" {
+                    wear(world, hub, Transform::IDENTITY, &kit.bands[twin as usize], Worn::Of(Power::Tyres));
+                }
             }
             let mut beacons = Vec::new();
             for beacon in &car.beacons {
@@ -205,6 +234,11 @@ fn dress(world: &mut World) {
             if spec.name == "bus" {
                 let (stick, foot, _) = &kit.flag_pole;
                 hang(world, entity, Transform::from_translation(*foot + down), stick);
+                wear(world, entity, Transform::from_translation(down), &kit.bottles, Worn::Of(Power::Nitro));
+                wear(world, entity, Transform::from_translation(down), &kit.blade, Worn::Of(Power::Blade));
+                for jet in gear::JETS {
+                    wear(world, entity, Transform::from_translation(jet + down), &kit.flame, Worn::Flame);
+                }
             }
             world.insert(entity, Dressed { body, own: false, beacons, lamps, turret, line, glass: false });
         }
@@ -216,7 +250,77 @@ fn dress(world: &mut World) {
             hang(world, entity, Transform::IDENTITY, if matches!(post, Post::Officer) { &kit.officer } else { &kit.flare });
             world.insert(entity, Litter(f32::MAX));
         }
+        for (entity, kind) in prizes {
+            let which = Power::ALL.iter().position(|one| *one == kind).unwrap_or(0);
+            let middle = world.spawn((Transform::from_translation(Vec3::Y * 2.7), Parent(entity), Turning));
+            hang(world, middle, Transform::IDENTITY, &kit.prizes[which]);
+            let [r, g, b] = kind.colour();
+            let light = Material { color: Color::BLACK, emissive: Color::rgb(r * 9.0, g * 9.0, b * 9.0), ..Default::default() };
+            world.spawn((nowhere(), Mesh3d(kit.beam), light, Parent(entity), Shaft));
+            world.insert(entity, Litter(f32::MAX));
+        }
     });
+}
+
+/// Hangs something on the bus that is only seen now and then.
+fn wear(world: &mut World, parent: Entity, at: Transform, pieces: &Made, what: Worn) {
+    let root = world.spawn((Transform { scale: Vec3::splat(0.001), ..at }, Parent(parent), what));
+    hang(world, root, Transform::IDENTITY, pieces);
+}
+
+/// The prizes turning in their light, and what the bus wears.
+#[allow(clippy::type_complexity)]
+fn powered(
+    time: Res<Time>,
+    chase: Res<Chase>,
+    bus: Query<(&Transform, &RigidBody), (With<Bus>, Without<Worn>, Without<Turning>, Without<Shaft>)>,
+    prizes: Query<(&Transform, &Prize), (Without<Worn>, Without<Turning>, Without<Shaft>)>,
+    mut turning: Query<&mut Transform, (With<Turning>, Without<Worn>, Without<Shaft>)>,
+    mut shafts: Query<&mut Transform, (With<Shaft>, Without<Worn>, Without<Turning>)>,
+    mut worn: Query<(&mut Transform, &Worn), (Without<Turning>, Without<Shaft>)>,
+    focus: Res<crate::world::Focus>,
+    rig: Res<crate::camera::Rig>,
+    mut dust: ResMut<Dust>,
+    mut particles: ResMut<Particles>,
+) {
+    let (now, dt) = (time.elapsed_secs(), time.delta_secs());
+    for mut at in &mut turning {
+        at.translation.y = 2.7 + (now * 2.1).sin() * 0.16;
+        at.rotation = Quat::from_rotation_y(now * 1.7);
+    }
+    let away = bus.iter().next().and_then(|(bus, _)| prizes.iter().next().map(|(at, _)| at.translation.distance(bus.translation)));
+    let eye = prizes.iter().next().map_or(0.0, |(at, _)| at.translation.distance(focus.eye));
+    for mut at in &mut shafts {
+        // Thicker the further off, or it would be too thin to see from there.
+        let wide = 0.1 + (eye * 0.0032).min(1.1) * if rig.helicopter { 0.3 } else { 1.0 };
+        let (foot, top) = (5.2, 75.0);
+        *at = Transform::from_translation(Vec3::Y * (foot + top) * 0.5).with_scale(Vec3::new(wide, top - foot, wide) * Vec3::new(1.0 + 0.2 * (now * 7.0).sin(), 1.0, 1.0));
+    }
+    for (at, prize) in &prizes {
+        if dt > 0.0 && away.is_some_and(|away| away < 320.0) {
+            dust.marker(&mut particles, at.translation, prize.kind.colour().into(), dt);
+        }
+    }
+    let powers = &chase.powers;
+    for (mut at, what) in &mut worn {
+        let shown = match what {
+            // What is nearly gone comes and goes.
+            Worn::Of(Power::Nitro) => powers.nitro > 0.0,
+            Worn::Of(Power::Tyres) => powers.tyres > 0,
+            Worn::Of(Power::Blade) => powers.blade > 2.5 || powers.blade > 0.0 && (powers.blade * 4.0).fract() > 0.35,
+            Worn::Flame => powers.burning,
+        };
+        let full = if *what == Worn::Flame { Vec3::new(1.0, 1.0, 2.1 + 0.7 * (now * 61.0 + at.translation.x * 9.0).sin()) } else { Vec3::ONE };
+        at.scale = if shown { full } else { Vec3::splat(0.001) };
+    }
+    if powers.burning && dt > 0.0 {
+        for (at, body) in &bus {
+            for jet in gear::JETS {
+                let place = at.translation + at.rotation * (jet - Vec3::Y * BUS.weight_at);
+                dust.jet(&mut particles, place, at.rotation * Vec3::Z, body.linear_velocity, dt);
+            }
+        }
+    }
 }
 
 /// Where the flag is made fast: the foot of the pole and the top of the hoist, on the bus as it
@@ -477,7 +581,33 @@ fn happen(world: &mut World) {
             Event::Stage => sound(world, Shot::Radio, eye, 0.7),
             Event::Laid => sound(world, Shot::Radio, eye, 0.6),
             Event::Over => sound(world, Shot::BellEnd, eye, 0.8),
-            Event::Stood | Event::Took { .. } | Event::Held { .. } | Event::Thrown { .. } => {}
+            Event::Stood => sound(world, Shot::Radio, eye, 0.7),
+            Event::Took { kind, at } => {
+                let shot = match kind {
+                    Power::Nitro => Shot::TookNitro,
+                    Power::Tyres => Shot::TookTyres,
+                    Power::Blade => Shot::TookBlade,
+                };
+                sound(world, shot, eye, 1.0);
+                puffs(world, |dust, particles| dust.gathered(particles, at + Vec3::Y * 2.2, kind.colour().into()));
+            }
+            Event::Held { at } => {
+                sound(world, Shot::Held, at, 0.9);
+                puffs(world, |dust, particles| dust.spark(particles, at + Vec3::Y * 0.1, Vec3::Y * 1.5, 26));
+            }
+            Event::Thrown { at, way } => {
+                sound(world, Shot::Thrown, at, 1.0);
+                sound(world, Shot::HeavyCrash, at, 0.6);
+                puffs(world, |dust, particles| {
+                    dust.spark(particles, at, way * 9.0 + Vec3::Y * 3.0, 45);
+                    dust.glass(particles, at + Vec3::Y * 0.6, way * 7.0);
+                });
+                for n in 0..2 {
+                    fling(world, at + Vec3::Y * 0.5, way * (6.0 + n as f32 * 3.0) + Vec3::Y * 5.0);
+                }
+                let shake = &mut world.resource_mut::<Shake>().0;
+                *shake = shake.max(0.7);
+            }
         }
     }
 }
@@ -625,5 +755,5 @@ pub fn has(world: &World) -> bool {
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Owned>().init_resource::<Shake>();
-    app.add_systems(Stage::Update, (dress.run_if(resource_exists::<Kit>), follow, wheels_on_the_ground, happen.run_if(resource_exists::<Kit>), tidy).chain());
+    app.add_systems(Stage::Update, (dress.run_if(resource_exists::<Kit>), follow, powered, wheels_on_the_ground, happen.run_if(resource_exists::<Kit>), tidy).chain());
 }

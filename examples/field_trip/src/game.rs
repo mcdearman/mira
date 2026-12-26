@@ -23,6 +23,7 @@ use crate::{
     land::{self, Ground},
     pilot::{Pilot, Way},
     police::{Aim, Cop, Job, Strip},
+    powers::Prize,
     show::{self, Models},
     sound::{Heard, Shot, Shots, Siren, SirenKind},
     vehicle::{self, lean, Input, Vehicle},
@@ -397,11 +398,14 @@ pub fn report(world: &mut World) {
         let place = beside(Vec2::new(strip.at.x, strip.at.z));
         spikes.push(place);
         let toward = (strip.at - at.translation).dot(v);
-        if toward > 0.0 {
+        // Those round a prize are looked for when it is near.
+        if toward > 0.0 && (!strip.guard || place.length() < 90.0) {
             let far = place.length();
             spikes_ahead = Some(spikes_ahead.map_or(far, |near| near.min(far)));
         }
     }
+    let prize = world.query::<(&Transform, &Prize)>().iter().next().map(|(at, prize)| (at.translation, prize.kind));
+    let prize = prize.map(|(at, kind)| (beside(Vec2::new(at.x, at.z)), kind, camera::in_picture(world, at + Vec3::Y * 7.5)));
     let (i, j) = land::section(here);
     let mut roads = Vec::new();
     for (line, n) in [(land::north(i), j), (land::north(i + 1), j), (land::east(j), i), (land::east(j + 1), i)] {
@@ -444,6 +448,11 @@ pub fn report(world: &mut World) {
         laser,
         hurt: chase.hurt,
         pops: chase.pops.clone(),
+        nitro: [chase.powers.nitro, chase.powers.tank],
+        burning: chase.powers.burning,
+        bands: [chase.powers.tyres, chase.powers.set],
+        blade: [chase.powers.blade, chase.powers.edge],
+        prize,
         police,
         roads,
         spikes,
@@ -477,6 +486,7 @@ pub fn report(world: &mut World) {
         flats: vehicle.flats() as u32,
         grind: (vehicle.scrape / 14.0).min(1.0).max(if rim { (speed / 40.0).min(0.4) } else { 0.0 }),
         horn,
+        jet: chase.powers.burning,
         engine_dead: vehicle.engine <= 0.0,
         rotor: if rig.helicopter { 0.8 } else { 0.12 },
         paused: quiet,

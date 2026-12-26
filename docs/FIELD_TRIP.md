@@ -20,6 +20,7 @@ it. Windows has not seen it before and may say so: More info, Run anyway.
 | S, down | left trigger | brake, then reverse |
 | A D, left right | left stick | steer |
 | Space | A | handbrake |
+| Shift | B | nitro, once you have some |
 | H | X | horn |
 | B | RB | look behind |
 | C | Y | from behind the bus, or from the helicopter |
@@ -39,9 +40,36 @@ Trouble grows with time, and faster for each car you wreck.
 | SWAT | 190 s | armoured trucks with a gun on the roof. A red line shows where it points for a second before it fires |
 
 It ends when the bus lies down and stays there, when it is boxed in, or when its engine dies.
-Points are for time, distance, wrecks, driving on two wheels, and getting past spikes.
+Points are for time, distance, wrecks, driving on two wheels, getting past spikes, and what you
+take from under their noses.
 
-Fields are slow and soft, and nobody can lay spikes there. Roads are quick, and grip well
+## What there is to drive through
+
+The police have seized three things that would help, and are keeping them out in the open with
+a ring of guards round each. One stands at a time, a good way ahead: a shaft of coloured light
+and smoke marks it from far off, and so does its sign on the small map.
+
+| | Light | What it does |
+|---|---|---|
+| Nitro | blue-green | Hold Shift for a push from behind, on the road or off it, five seconds' worth or so. It does nothing for how the bus corners, so mind which way it points |
+| Spike-proof tyres | green | Mends every burst tyre at once, and stands two to four strips of spikes after that. Bullets do them less harm too |
+| Ram blade | pink | For ten seconds or more, whatever of the police's the front of the bus meets is thrown out of the way, and the bus feels nothing. Trees and poles cost it little |
+
+Every ring has a clear lane right through it, with no car and no spikes. How well one is
+guarded goes by the stage of the chase, and by how many you have had:
+
+1. One parked car, and the lane is straight ahead.
+2. Two cars, and spikes across the straight way in: the lane is round to one side.
+3. A car across the straight way too, more spikes, and the lane narrower and further round.
+4. An armoured truck there instead, and its gun.
+
+So go round and lose time to whoever is behind, go slowly, or go straight in and pay in tyres,
+unless you have the last thing that would help. The better the guard, the more it is worth.
+Once theirs is gone, the guards join the chase.
+
+## Roads and fields
+
+Fields are slow and soft, and nobody lays spikes there but round what they are guarding. Roads are quick, and grip well
 enough to put you on your side. A burst tyre drags the bus toward it; the back has two to a
 side, so it can lose one and carry on. Nobody is in the bus but you, and the drivers of
 wrecked cars are all fine, if cross. The county, its police and their markings are made up.
@@ -59,13 +87,17 @@ There is not one picture, model or recording in `examples/field_trip`.
   picture, and a test holds the two together.
 - **The police** (`police.rs`, `chase.rs`): each car picks a place about the bus, looks where
   it will be, steers round trees and one another, and takes its turn to ram.
+- **What they guard** (`powers.rs`): the rings, the lanes through them, and what each thing
+  does to the bus. A test drives whole chases that go for every one, and no test driver has
+  got away for good.
 - **Models** (`models/`), **sounds** (`sound/`), **letters and dials** (`overlay.rs`,
   `hud.rs`): all drawn, turned and tuned in code.
 
 ## Watching it by itself
 
 ```sh
-field_trip tour <folder> [scene]    # pictures: field, air, road, spikes, ram, flip, swat
+field_trip tour <folder> [scene]    # pictures: field, air, road, spikes, ram, flip, swat,
+                                    # nitro, tyres, blade, guarded
 field_trip film <folder> <scene>    # every frame of one, thirty a second
 field_trip bench [scene]            # frame rates, with no wait for the screen
 ```

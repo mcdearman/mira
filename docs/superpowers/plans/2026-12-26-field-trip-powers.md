@@ -41,8 +41,8 @@ Guards join the chase once theirs is taken, unless there are enough already.
 
 ## Tasks
 
-- [ ] 1. `Powers`, `Prize`, the ring (`ring(level, side)`) and placing; tests that every lane is clear and that a prize stands on open ground ahead.
-- [ ] 2. Nitro (`Input::boost`, `Vehicle::jet`), tyres (`police::spikes`, `wound`) and the blade (`chase::bump`, `break_through`), each with a test of its effect.
-- [ ] 3. `Way::Prizes` for the pilot; chases with and without, side by side, to see that the late chase is no easier than it should be.
-- [ ] 4. Models, beacon, flames, blade and bands on the bus; sounds; readouts, map and keys.
-- [ ] 5. Tour scenes, pictures, a chase with real keys, docs, builds.
+- [x] 1. `Powers`, `Prize`, the ring (`ring(level, side)`) and placing; tests that every lane is clear and that a prize stands on open ground ahead.
+- [x] 2. Nitro (`Input::boost`, `Vehicle::jet`), tyres (`police::spikes`, `wound`) and the blade (`chase::bump`, `break_through`), each with a test of its effect.
+- [x] 3. `Way::Prizes` for the pilot; chases with and without, side by side, to see that the late chase is no easier than it should be.
+- [x] 4. Models, beacon, flames, blade and bands on the bus; sounds; readouts, map and keys.
+- [x] 5. Tour scenes, pictures, a chase with real keys, docs, builds.

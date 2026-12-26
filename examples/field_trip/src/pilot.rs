@@ -4,7 +4,7 @@
 use mira::{glam::Vec2, physics::RigidBody, prelude::*};
 
 use crate::{
-    chase::Bus,
+    chase::{Bus, Chase},
     land::{self, Kind},
     powers::Prize,
     vehicle::{self, lean, Input, Vehicle},
@@ -22,7 +22,6 @@ pub enum Way {
     /// Hard over, and held there.
     Over(f32),
     /// Straight on.
-    #[cfg(test)]
     Straight,
 }
 
@@ -34,7 +33,7 @@ pub struct Pilot {
 }
 
 /// What it would do now.
-pub fn decide(pilot: Pilot, time: f32, at: &Transform, body: &RigidBody, prize: Option<(Vec2, Prize)>) -> Input {
+pub fn decide(pilot: Pilot, time: f32, at: &Transform, body: &RigidBody, prize: Option<(Vec2, Prize)>, nitro: f32) -> Input {
     let here = Vec2::new(at.translation.x, at.translation.z);
     let nose = Vec2::new(at.forward().x, at.forward().z).normalize_or(Vec2::NEG_Y);
     let side = Vec2::new(-nose.y, nose.x);
@@ -44,7 +43,6 @@ pub fn decide(pilot: Pilot, time: f32, at: &Transform, body: &RigidBody, prize: 
     let pace = if near.is_some() { pilot.pace.min(12.5) } else { pilot.pace };
     let mut steer = match pilot.way {
         Way::Over(steer) => return Input { throttle: 1.0, steer, ..Default::default() },
-        #[cfg(test)]
         Way::Straight => 0.0,
         Way::Fields | Way::Prizes => {
             // A course that bends this way and that, and gets round what is in the way.
@@ -57,6 +55,8 @@ pub fn decide(pilot: Pilot, time: f32, at: &Transform, body: &RigidBody, prize: 
                     let to = if aside < 2.0 + along * 0.4 { place + out * (along - 17.0) } else { place + out * 52.0 } - here;
                     to.x.atan2(-to.y)
                 }
+                // Straight on, while there is nitro to burn.
+                None if pilot.way == Way::Prizes && nitro > 0.0 => vehicle::heading(at.rotation),
                 None => 0.5 + (time * 0.11).sin() * 0.9 + (time * 0.037 + 1.0).sin() * 1.1,
             };
             let mut turn = (course - vehicle::heading(at.rotation) + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
@@ -92,13 +92,14 @@ pub fn decide(pilot: Pilot, time: f32, at: &Transform, body: &RigidBody, prize: 
     steer += (leaning + rolling * 0.35) * 2.6 * ((leaning.abs() - 0.07) / 0.1).clamp(0.0, 1.0);
     // Flat out on the straight, and never while it leans or turns.
     let boost = pilot.way == Way::Prizes && leaning.abs() < 0.08 && steer.abs() < 0.2 && prize.is_none_or(|(place, _)| place.distance(here) > 110.0);
-    Input { throttle: if speed < pace { 1.0 } else if speed > pace + 3.0 { -0.6 } else { 0.0 }, steer: steer.clamp(-1.0, 1.0), handbrake: false, boost }
+    Input { throttle: if speed < pace || boost && nitro > 0.0 { 1.0 } else if speed > pace + 3.0 { -0.6 } else { 0.0 }, steer: steer.clamp(-1.0, 1.0), handbrake: false, boost }
 }
 
-pub fn drive(pilot: Option<Res<Pilot>>, time: Res<Time>, mut bus: Query<(&Transform, &RigidBody, &mut Vehicle), With<Bus>>, prizes: Query<(&Transform, &Prize)>) {
+pub fn drive(pilot: Option<Res<Pilot>>, time: Res<Time>, mut bus: Query<(&Transform, &RigidBody, &mut Vehicle), With<Bus>>, prizes: Query<(&Transform, &Prize)>, chase: Option<Res<Chase>>) {
     let Some(pilot) = pilot else { return };
     let prize = prizes.iter().next().map(|(at, prize)| (Vec2::new(at.translation.x, at.translation.z), *prize));
+    let nitro = chase.map_or(0.0, |chase| chase.powers.nitro);
     for (at, body, mut vehicle) in &mut bus {
-        vehicle.input = decide(*pilot, time.elapsed_secs(), at, body, prize);
+        vehicle.input = decide(*pilot, time.elapsed_secs(), at, body, prize, nitro);
     }
 }

@@ -217,7 +217,8 @@ pub fn stand(
         let to = place.translation - at;
         let inside = transform.rotation.inverse() * (to + Vec3::Y * 1.3);
         let spec = vehicle.spec;
-        let through = inside.x.abs() < spec.width * 0.5 + 1.1 && inside.z > spec.front - 1.0 && inside.z < spec.back + 0.6 && inside.y.abs() < 4.0;
+        // Any part of it that touches will do, and a little over: a bus is no easy thing to aim.
+        let through = inside.x.abs() < spec.width * 0.5 + 2.1 && inside.z > spec.front - 1.4 && inside.z < spec.back + 0.6 && inside.y.abs() < 4.0;
         // Nothing is had by lying on it.
         let taken = through && lean(transform.rotation).abs() < 1.0;
         let missed = to.length() > 430.0 || prize.age > 12.0 && to.length() > 150.0 && flat(to).dot(v) < 0.0 || prize.age > 75.0 && to.length() > 90.0;
@@ -464,7 +465,7 @@ mod tests {
                 sim.run(1.0, |world| {
                     alone(world);
                     for (at, body, mut vehicle) in world.query_filtered::<(&Transform, &RigidBody, &mut Vehicle), With<Bus>>().iter_mut() {
-                        vehicle.input = crate::pilot::decide(Pilot { way: Way::Road, pace: 60.0 }, 0.0, at, body, None);
+                        vehicle.input = crate::pilot::decide(Pilot { way: Way::Road, pace: 60.0 }, 0.0, at, body, None, 0.0);
                         vehicle.input.boost = boost;
                     }
                 });

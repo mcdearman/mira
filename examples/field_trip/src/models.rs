@@ -9,6 +9,7 @@ mod armour;
 mod bus;
 mod common;
 mod farm;
+pub mod gear;
 mod letters;
 mod patrol;
 mod people;
