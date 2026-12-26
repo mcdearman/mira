@@ -378,7 +378,7 @@ impl Land {
                 wetted += much;
             }
         });
-        out.water = (wetted > 0.0).then(|| level / wetted);
+        out.water = (wetted > 0.0).then_some(level / wetted);
         if let Some(pad) = &self.pad {
             let away = self.globe.apart(pad.spot, spot) as f32;
             if away < 40.0 {
