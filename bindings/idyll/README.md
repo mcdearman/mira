@@ -62,9 +62,9 @@ The example plugins are built with it: [`plugins/swirl/build.sh`](../../plugins/
 and [`plugins/chase/build.sh`](../../plugins/chase/build.sh).
 
 For a phone, [`scripts/idyll-for.sh`](../../scripts/idyll-for.sh) builds a script with these
-bindings into a library for another system. Idyll cannot build for another system itself
-yet, so it builds the script into Cut, and Meadow's Silo builds that for the phone
-(`meadow cut --runtime silo --no-run --target <triple>`); see
+bindings into a library for another system, with `idyll build --release --target <triple>`,
+having seen that Silo has its runtime for that system
+([`scripts/silo-runtime.sh`](../../scripts/silo-runtime.sh)); see
 [docs/ANDROID.md](../../docs/ANDROID.md) and [docs/IOS.md](../../docs/IOS.md).
 
 ## The counter
