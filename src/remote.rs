@@ -1044,6 +1044,18 @@ fn play_button(
     Ok(())
 }
 
+/// Where a request says to put something: the origin, unless `at` says.
+fn placed_at(request: &Value) -> Result<glam::Vec3, String> {
+    match request.field("at") {
+        Some(Value::List(xyz)) if xyz.len() == 3 => {
+            let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or("`at` is three numbers");
+            Ok(glam::Vec3::new(n(0)?, n(1)?, n(2)?))
+        }
+        None => Ok(glam::Vec3::ZERO),
+        Some(_) => Err("`at` is three numbers".to_owned()),
+    }
+}
+
 /// Carries out one request.
 fn handle(app: &mut App, request: &Value) -> Answer {
     let done = Ok(Value::Bool(true));
@@ -1762,17 +1774,21 @@ fn handle(app: &mut App, request: &Value) -> Answer {
             let source = app.rename_in_script(&name, text(request, "id")?, text(request, "to")?)?;
             Ok(map([("script", Value::Text(source.display().to_string())), ("renaming", Value::Bool(true))]))
         }
+        "features" => Ok(crate::feature::told(&app.world)),
+        "place" => {
+            let entity = crate::feature::place(&mut app.world, text(request, "feature")?, placed_at(request)?)?;
+            if let Some(degrees) = request.field("facing").and_then(Value::as_f64) {
+                if let Some(transform) = app.world.get_mut::<crate::transform::Transform>(entity) {
+                    // Clockwise from north, which is -Z, as on a compass.
+                    transform.rotation = glam::Quat::from_rotation_y(-(degrees as f32).to_radians());
+                }
+            }
+            Ok(Value::Int(entity.to_bits() as i64))
+        }
         "spawn_prefab" => {
             // An instance of a prefab, at a place: built from the prefab's file the next frame.
             let name = text(request, "prefab")?.to_owned();
-            let at = match request.field("at") {
-                Some(Value::List(xyz)) if xyz.len() == 3 => {
-                    let n = |i: usize| xyz[i].as_f64().map(|n| n as f32).ok_or("`at` is three numbers");
-                    glam::Vec3::new(n(0)?, n(1)?, n(2)?)
-                }
-                None => glam::Vec3::ZERO,
-                Some(_) => return Err("`at` is three numbers".to_owned()),
-            };
+            let at = placed_at(request)?;
             if !app.world.contains_resource::<crate::prefab::Prefabs>() {
                 return Err("this game has no prefabs (no PrefabPlugin)".to_owned());
             }
@@ -2107,7 +2123,7 @@ pub const COMMANDS: &[&str] = &[
     "input", "window", "time_scale", "record", "history", "rewind", "failures", "systems",
     "passes", "assets", "types", "schema", "profile", "unregistered", "describe", "screenshot",
     "screenshot_from", "changes", "entities", "get", "set", "remove", "spawn", "despawn",
-    "resource", "scripts", "script_read", "script_write", "script_rename", "spawn_prefab", "import_animation", "record_animation",
+    "resource", "scripts", "script_read", "script_write", "script_rename", "features", "place", "spawn_prefab", "import_animation", "record_animation",
     "save_prefab", "load_scene", "save_scene", "reload_plugins", "signals", "signal_set",
     "signal_force", "signal_connect", "signal_define", "signals_save", "signals_load",
     "approval_ask", "approval_answer", "signal_rename", "signal_remove", "watch",

@@ -483,3 +483,27 @@ fn keys_a_game_gave_the_same_actions_are_left_as_they_are() {
     run(&mut app, 1.0, |world, _| hold_keys(world, &[KeyCode::KeyI]));
     assert!(velocity(&app, car).length() > 1.0);
 }
+
+// ---- Settings changed by whoever is trying it.
+
+fn reach(app: &App, car: Entity) -> f32 {
+    let collider = app.world.get::<Collider>(car).unwrap();
+    collider.shapes.iter().map(|(iso, shape)| if let crate::physics::Shape::Cuboid { half } = shape { iso.position.z + half.z } else { 0.0 }).fold(0.0, f32::max)
+}
+
+#[test]
+fn made_longer_and_heavier_it_is_bumped_into_and_weighs_as_it_looks() {
+    let mut app = app();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
+    let own = app.world.spawn((Transform::from_xyz(9.0, 0.6, 0.0), Vehicle::car(), Collider::cuboid(Vec3::new(0.5, 0.3, 0.7))));
+    run(&mut app, 0.5, |_, _| {});
+    let was = reach(&app, car);
+    for entity in [car, own] {
+        let vehicle = app.world.get_mut::<Vehicle>(entity).unwrap();
+        (vehicle.size.z, vehicle.mass) = (6.4, 3000.0);
+    }
+    run(&mut app, 0.1, |_, _| {});
+    assert!((reach(&app, car) - was - 1.0).abs() < 1e-3, "{was} and then {}", reach(&app, car));
+    assert_eq!(app.world.get::<RigidBody>(car).unwrap().mass, 3000.0);
+    assert!((reach(&app, own) - 0.7).abs() < 1e-3, "the game's own collider was changed");
+}

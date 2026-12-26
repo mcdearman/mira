@@ -22,6 +22,7 @@ use crate::{
     actions::Actions,
     app::{App, Plugin, Stage},
     ecs::{Component, Entity, IntoSystems, Query, Res, World},
+    feature::Feature,
     gamepad::{PadAxis, PadButton},
     input::KeyCode,
     reflect::Reflect,
@@ -232,6 +233,9 @@ pub struct VehicleState {
     pub steer: f32,
     /// For each axle, front to back as they are given, its left wheel and then its right.
     pub wheels: Vec<WheelState>,
+    /// The settings its collider and mass were made from, if they were made here.
+    #[reflect(skip)]
+    made_as: Option<Box<Vehicle>>,
 }
 
 impl Component for VehicleState {}
@@ -375,8 +379,11 @@ fn arrive(world: &mut World, entity: Entity) {
     if !world.has::<Transform>(entity) {
         world.insert(entity, Transform::from_xyz(0.0, set.weight_height + 0.2, 0.0));
     }
-    if !world.has::<Collider>(entity) {
-        world.insert(entity, set.collider());
+    let collider = set.collider();
+    // One saved in a scene with it is its own as much as one made here.
+    let given = world.get::<Collider>(entity).is_none_or(|own| own.to_value() == collider.to_value());
+    if given {
+        world.insert(entity, collider);
     }
     if !world.has::<RigidBody>(entity) {
         let mut body = RigidBody::dynamic().with_mass(set.mass);
@@ -389,7 +396,7 @@ fn arrive(world: &mut World, entity: Entity) {
     if !world.has::<VehicleControls>(entity) {
         world.insert(entity, VehicleControls::default());
     }
-    world.insert(entity, (VehicleState::default(), look::Look::default()));
+    world.insert(entity, (VehicleState { made_as: given.then(|| Box::new(vehicle)), ..Default::default() }, look::Look::default()));
     if world.has::<Parent>(entity) {
         log::warn!("vehicle {entity:?} is below another entity: bodies move only at the top, so it will not drive");
     }
@@ -417,6 +424,13 @@ impl Plugin for VehiclePlugin {
             .add_systems(Stage::PreUpdate, steer_by_hand)
             .add_systems(Stage::PostUpdate, look::follow.before("transforms"));
         app.world.export_component::<VehicleControls>("mira.VehicleControls");
+        let feature = |name: &str, about: &str, vehicle: Vehicle| {
+            let lift = vehicle.weight_height + 0.05;
+            Feature::new(name, about).with(vehicle).with_first(PlayerDriver::default()).lifted(lift)
+        };
+        app.add_feature(feature("Car", "A car that is quick and forgiving. The first one put down is the player's to drive (W A S D and Space, or a controller); the rest go by their mira.VehicleControls.", Vehicle::car()))
+            .add_feature(feature("Van", "A tall delivery van that leans in its turns.", Vehicle::van()))
+            .add_feature(feature("Bus", "A full-size bus: slow to turn, and it falls over if it is thrown about.", Vehicle::bus()));
     }
 }
 
@@ -560,6 +574,13 @@ pub(super) fn drive(world: &mut World) {
         }
         let resting = body.idle > 0.0;
         let Some(mut state) = world.get_mut::<VehicleState>(entity).map(std::mem::take) else { continue };
+        if state.made_as.as_deref().is_some_and(|made| Some(made) != world.get::<Vehicle>(entity)) {
+            state.made_as = world.get::<Vehicle>(entity).cloned().map(Box::new);
+            world.insert(entity, set.collider());
+            if let Some(body) = world.get_mut::<RigidBody>(entity) {
+                body.mass = set.mass;
+            }
+        }
         let moved = step(world, entity, &set, &controls, &mut state, dt);
         if let Some(kept) = world.get_mut::<VehicleState>(entity) {
             *kept = state;
