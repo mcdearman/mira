@@ -833,7 +833,7 @@ impl Body {
                 let to_go = (1.0 - t) * (1.0 - bears) * time;
                 let narrow = lerp(0.078, 0.036, run);
                 let way = went / speed.max(0.01);
-                let mut place = here + went * to_go + way * lands + left * side * narrow - ahead * 0.012;
+                let place = here + went * to_go + way * lands + left * side * narrow - ahead * 0.012;
                 let then = height + (self.slope * speed * to_go).max(-0.3);
                 let above = height + (self.slope * speed * to_go).max(0.0);
                 let (from, beside, build) = (foot.from.y, others[1 - k], &self.build);

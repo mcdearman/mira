@@ -4054,6 +4054,54 @@ fn a_plugin_puts_down_a_feature() {
     assert!((at.translation.x, at.translation.z) == (4.0, 6.0) && at.translation.y > 0.3, "it stands on the ground it was given: {}", at.translation);
 }
 
+/// The walking sample: the player's person goes when W is held, with the camera behind them, and
+/// the other goes round by themselves, up the stair and down the slope.
+#[test]
+fn the_walking_sample_is_walked_from_its_script() {
+    use crate::{
+        assets::Assets,
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        physics::{walker::{PlayerWalker, Walker, WalkerState}, PhysicsPlugin},
+        render::{Camera, Image, Mesh},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("walk");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/walk/Walk.idl");
+    std::fs::copy(script, workspace.dir.join("Walk.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    let people = |app: &mut App| app.world.query::<(crate::ecs::Entity, &Walker)>().iter().map(|(entity, _)| entity).collect::<Vec<_>>();
+    (0..60).for_each(|_| app.update());
+    let (players, others): (Vec<_>, Vec<_>) = people(&mut app).into_iter().partition(|entity| app.world.has::<PlayerWalker>(*entity));
+    let (&[player], &[other]) = (&players[..], &others[..]) else {
+        panic!("one the player's and one that goes by itself: {players:?} {others:?}");
+    };
+    let at = |app: &App, entity| app.world.get::<Transform>(entity).unwrap().translation;
+    let first = at(&app, player);
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    (0..120).for_each(|_| app.update());
+    assert!(at(&app, player).distance(first) > 2.0, "walked to {}", at(&app, player));
+    let eye = app.world.query::<(&Transform, &Camera)>().iter().map(|(at, _)| at.translation).next().expect("the camera");
+    assert!((2.5..5.5).contains(&eye.distance(at(&app, player))), "{eye}");
+    // Round once: over the platform, along the wall, and back to the foot of the stair.
+    let (mut highest, mut furthest, mut across) = (0.0f32, 0.0f32, 9.0f32);
+    for _ in 0..60 * 45 {
+        app.update();
+        let now = at(&app, other);
+        (highest, furthest, across) = (highest.max(now.y), furthest.min(now.z), across.min(now.x));
+    }
+    assert!((highest - 1.5 - 0.84).abs() < 0.03 && furthest < -15.0 && across < 1.2, "as high as {highest}, as far as {furthest}, as near as {across}");
+    let state = app.world.get::<WalkerState>(other).unwrap();
+    assert!(state.afoot && state.left.falls > 30, "{state:?}");
+}
+
 /// The driving sample: the player's car goes when W is held and the van drives itself round
 /// and round, both the right way up.
 #[test]
