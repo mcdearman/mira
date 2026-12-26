@@ -348,7 +348,7 @@ impl Made {
         commands.insert_resource(self.look.shafts);
         commands.insert_resource(self.waves);
         commands.insert_resource(country.values());
-        (Standing { choice: self.choice, country, air: self.look.air, voice: self.look.voice, underfoot: self.look.underfoot, post: self.look.post, borrowed }, self.meadow)
+        (Standing { choice: self.choice, country, air: self.look.air, voice: self.look.voice, underfoot: self.look.underfoot, post: self.look.post, fog_base: self.look.fog.base_height, borrowed }, self.meadow)
     }
 }
 
@@ -465,6 +465,8 @@ pub struct Standing {
     pub voice: Voice,
     pub underfoot: Underfoot,
     pub post: PostProcess,
+    /// How high its haze lies over the low ground.
+    pub fog_base: f32,
     pub borrowed: Borrowed,
 }
 

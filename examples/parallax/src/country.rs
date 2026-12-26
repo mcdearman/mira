@@ -623,7 +623,7 @@ impl Country {
                 *place = at;
             }
         }
-        let gone: Vec<_> = self.leaving.drain(..).collect();
+        let gone: Vec<_> = std::mem::take(&mut self.leaving);
         for (mesh, water, drawn) in gone {
             world.despawn(drawn.ground);
             drawn.water.map(|water| world.despawn(water));

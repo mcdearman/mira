@@ -115,8 +115,9 @@ pub fn blocky(p: DVec2, cell: f32, seed: u32) -> f32 {
 }
 
 /// Mountains, 0 to about 1.2, how far into a gully a place is (-1 the bottom, 1 a rib), and
-/// how steep it is there, as if a mountain of 1 were 1 metre high.
-pub fn alps(p: DVec2, cell: f32, seed: u32) -> (f32, f32, f32) {
+/// how steep it is there, as if a mountain of 1 were 1 metre high. `needles` stand on their tops where
+/// all the ribs come together, unless they are left out.
+pub fn alps(p: DVec2, cell: f32, needles: bool, seed: u32) -> (f32, f32, f32) {
     const WIDE: f32 = 880.0;
     if cell > WIDE {
         // Too far off to tell one from the next: about as high as they are on the whole.
@@ -145,6 +146,8 @@ pub fn alps(p: DVec2, cell: f32, seed: u32) -> (f32, f32, f32) {
         let (g, d) = gullies(p / size as f64, across * 0.95, seed + 10 + octave);
         // Ribs come to an edge; gullies are round at the bottom.
         let g = 1.0 - 2.0 * (0.5 - 0.5 * g).max(0.0).sqrt();
+        // Water cuts where it runs, and on a top it does not run yet.
+        let much = if needles { much } else { much * smoothstep(0.0, 1.1, slope.length()) };
         h += g * strength * much;
         slope += d * much * strength * std::f32::consts::TAU * (WIDE / size) * 0.55;
         rib = rib * 0.55 + g * 0.6;
@@ -189,7 +192,7 @@ mod tests {
         let (mut across, mut along) = (0.0, 0.0);
         for i in 0..600 {
             let p = DVec2::from_angle(i as f64 * 2.4) * (300.0 + i as f64 * 3.0);
-            let h = |p: DVec2| alps(p, 0.0, 3).0;
+            let h = |p: DVec2| alps(p, 0.0, true, 3).0;
             let wide = |d: DVec2| h(p + d * 60.0) - h(p - d * 60.0);
             let fall = Vec2::new(wide(DVec2::X), wide(DVec2::Y));
             if fall.length() < 0.05 {

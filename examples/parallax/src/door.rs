@@ -56,7 +56,7 @@ impl Comer {
         (t < 6.0 && meant).then_some((t, there))
     }
 
-    fn from_hinge(&self) -> Vec2 {
+    fn off_hinge(&self) -> Vec2 {
         Vec2::new(self.at.x + WIDTH * 0.5, self.at.z - 0.03)
     }
 
@@ -95,7 +95,7 @@ impl Door {
         }
         self.wanted &= may;
 
-        let hinge = comer.from_hinge();
+        let hinge = comer.off_hinge();
         let (far, round) = (hinge.length(), hinge.y.atan2(hinge.x));
         let before = !comer.within && hinge.y > 0.0 && comer.at.y < case::TOP;
         if self.wanted && self.turned < WIDE {
@@ -166,7 +166,7 @@ mod tests {
                         let comer = Comer { at, going: -way * speed, within };
                         door.step(dt, comer, at.with_y(0.0).length() < 3.1, true);
                         let (sin, cos) = door.turned.sin_cos();
-                        let foot = comer.from_hinge();
+                        let foot = comer.off_hinge();
                         let on = foot.dot(Vec2::new(cos, sin)).clamp(0.0, WIDTH);
                         let off = foot.distance(Vec2::new(cos, sin) * on);
                         let case = format!("{speed} m/s from {from} in the hall: {within}, at {frames} frames a second, {at}, door at {}", door.turned);

@@ -75,6 +75,11 @@ pub struct Game {
     pub space: Space,
     pub orbit: Orbit,
     door: Door,
+    /// How high the low ground about one lies over the round of the planet, how far over the scene's nought the
+    /// haze lies for it, and when that is looked at again.
+    lowland: f32,
+    hazes: f32,
+    sampled: f32,
     voyage: Voyage,
     /// What the desk shows.
     pub choice: Choice,
@@ -261,6 +266,9 @@ pub fn make(world: &mut World) {
         space: Space::Outside,
         orbit: Orbit::new(facing),
         door: Door::default(),
+        lowland: 0.0,
+        hazes: 0.0,
+        sampled: 0.0,
         voyage: Voyage::No,
         choice: Choice { world: (here.choice.world + 1) % WORLDS, ..here.choice },
         charting: false,
@@ -495,7 +503,7 @@ impl Game {
     }
 
     /// Where one is, from the ship.
-    fn from_ship(&self) -> Vec3 {
+    fn off_ship(&self) -> Vec3 {
         if self.by_ship { self.who.at } else { self.moor.inverse().transform_point3(self.who.at) }
     }
 
@@ -506,7 +514,7 @@ impl Game {
         }
         if self.space == Space::Outside {
             let far = self.who.at.with_y(0.0).length();
-            if !self.by_ship && self.from_ship().length() < HOMEWARD {
+            if !self.by_ship && self.off_ship().length() < HOMEWARD {
                 self.measure_from(world, self.ship);
             } else if far > LONG {
                 // Whole steps of the grass, so that it grows on where it grew.
@@ -516,6 +524,7 @@ impl Game {
             }
         }
         self.come(world, dt, call);
+        self.haze(world, dt);
         let eye = if self.space == Space::Outside { self.who.at + Vec3::Y * 1.6 } else { hall::lookout() };
         let speed = if self.space == Space::Outside { self.who.velocity.length().max(self.who.climb.abs()) } else { 0.0 };
         if let Some(meadow) = self.here.country.follow(world, eye, speed, dt) {
@@ -544,9 +553,41 @@ impl Game {
         q.iter_mut().for_each(|(mut at, _)| at.rotation = turn * at.rotation);
     }
 
+    /// The haze lies on the low ground of wherever one is, and not as high as where one stands.
+    fn haze(&mut self, world: &mut World, dt: f32) {
+        self.sampled -= dt;
+        if self.sampled <= 0.0 {
+            self.sampled = 0.6;
+            let here = self.here.country.here();
+            let (land, globe) = (&here.land, &here.land.globe);
+            let (spot, _) = here.frame.under(globe, self.who.at);
+            let lowest = (0..18).map(|k| {
+                let by = mira::glam::DVec2::from_angle(k as f64 * 2.4) * 700.0 * (k as f64 + 1.0).sqrt();
+                let stand = land.stand(globe.beside(spot, by), 60.0);
+                stand.water.unwrap_or(f32::MIN).max(stand.high)
+            });
+            let lowest = lowest.fold(f32::MAX, f32::min);
+            // By the first landing place it lies where it was put by hand.
+            let known = smoothstep(9000.0, 3000.0, globe.apart(spot, crate::land::HOME) as f32);
+            self.lowland = lerp(lowest, 0.0, known);
+        }
+        let high = (self.here.country.frame.at.length() - self.here.country.land.globe.radius) as f32;
+        let want = self.lowland - high;
+        // At once where one has been put somewhere else.
+        self.hazes = if (want - self.hazes).abs() > 400.0 { want } else { self.hazes + (want - self.hazes) * (1.0 - (-0.5 * dt).exp()) };
+        world.resource_mut::<Fog>().base_height = self.here.fog_base + self.hazes;
+    }
+
+    /// Measures the scene from any spot of the planet, for the tour.
+    pub fn look_from(&mut self, world: &mut World, spot: Spot) {
+        let globe = self.here.country.land.globe;
+        let high = self.here.country.land.height(spot, 0.0) as f64;
+        self.measure_from(world, Frame::standing(&globe, spot, high, 0.0));
+    }
+
     /// The ship comes to one who calls it, to level ground near by.
     fn come(&mut self, world: &mut World, dt: f32, call: bool) {
-        if call && self.coming.is_none() && self.space == Space::Outside && self.from_ship().length() > 14.0 {
+        if call && self.coming.is_none() && self.space == Space::Outside && self.off_ship().length() > 14.0 {
             let country = &self.here.country;
             let (spot, _) = country.frame.under(&country.land.globe, self.who.at);
             // By the chart's own ways: ahead of where they look.
@@ -968,7 +1009,7 @@ impl Game {
 
     /// The sounds that go on, each as loud as where one stands makes it.
     fn hear(&mut self, world: &mut World, dt: f32) {
-        let away = self.from_ship().with_y(0.0).length();
+        let away = self.off_ship().with_y(0.0).length();
         let through = 0.06 + 0.94 * self.open();
         let quiet = 1.0 - smoothstep(0.0, 0.5, self.mist());
         let (out, within) = match self.space {
@@ -1093,12 +1134,33 @@ impl Game {
             // Out of the way when there is none of it.
             at.translation.y = if mist > 0.0 { 1.4 } else { -500.0 };
         });
+        self.point_out(world, &camera, fov);
         self.speak(world, dt);
+    }
+
+    /// Marks where the ship is on the screen once one has gone some way from it.
+    fn point_out(&self, world: &mut World, camera: &Transform, fov: f32) {
+        let size = world.get_resource::<mira::window::Window>().map_or(Vec2::new(16.0, 9.0), |window| window.size().as_vec2());
+        let ship = self.moor.transform_point3(Vec3::new(0.0, 1.4, -0.7));
+        let away = ship.distance(self.who.at);
+        let shown = if self.space == Space::Outside && !self.away() && !self.quiet { smoothstep(50.0, 80.0, away) } else { 0.0 };
+        let mark = (shown > 0.0).then(|| {
+            let d = camera.rotation.inverse() * (ship - camera.translation);
+            let tall = (fov.to_radians() * 0.5).tan();
+            let wide = tall * size.x / size.y.max(1.0);
+            let ahead = (-d.z).max(0.05 * d.length());
+            let (x, y) = (d.x / ahead / wide, d.y / ahead / tall);
+            // What is behind one is at the side one would turn to.
+            let x = if d.z > 0.0 { d.x.signum() * 9.0 } else { x };
+            let far = if away < 1000.0 { format!("{:.0} m", (away / 10.0).round() * 10.0) } else { format!("{:.1} km", away / 1000.0) };
+            (0.5 + 0.5 * x, 0.5 - 0.5 * y.clamp(-9.0, 9.0), far, shown)
+        });
+        world.resource_mut::<Words>().ship = mark;
     }
 
     fn speak(&mut self, world: &mut World, dt: f32) {
         self.says.1 -= dt;
-        let away = self.from_ship().with_y(0.0).length();
+        let away = self.off_ship().with_y(0.0).length();
         let hint = if self.away() || self.quiet {
             ""
         } else if self.says.1 > 0.0 {

@@ -132,11 +132,11 @@ impl Frame {
         Self { at: up * (globe.radius + high), turn: DMat3::from_quat(lean) * self.turn }
     }
 
-    pub fn to_planet(&self, p: Vec3) -> DVec3 {
+    pub fn to_planet(self, p: Vec3) -> DVec3 {
         self.at + self.turn * p.as_dvec3()
     }
 
-    pub fn to_scene(&self, p: DVec3) -> DVec3 {
+    pub fn to_scene(self, p: DVec3) -> DVec3 {
         self.turn.transpose() * (p - self.at)
     }
 
@@ -176,14 +176,13 @@ impl Frame {
         let e = E as f32;
         let x = (to(Vec2::X * e) - to(Vec2::X * -e)) / (2.0 * E);
         let y = (to(Vec2::Y * e) - to(Vec2::Y * -e)) / (2.0 * E);
-        Near { spot, x, y }
+        Near { x, y }
     }
 }
 
 /// A frame's plan laid on a chart, about one place: see [`Frame::chart`].
 #[derive(Clone, Copy, Debug)]
 pub struct Near {
-    pub spot: Spot,
     pub x: DVec2,
     pub y: DVec2,
 }
@@ -271,6 +270,6 @@ mod tests {
         // In the middle of the first chart the scene's axes are the chart's.
         let frame = Frame::standing(&EARTH, Spot::new(0, DVec2::ZERO), 0.0, 0.0);
         let near = frame.chart(&EARTH, Vec2::new(30.0, -20.0));
-        assert!(near.spot.at.distance(DVec2::new(30.0, -20.0)) < 1e-3 && near.x.distance(DVec2::X) < 1e-4 && near.y.distance(DVec2::Y) < 1e-4, "{near:?}");
+        assert!(near.x.distance(DVec2::X) < 1e-4 && near.y.distance(DVec2::Y) < 1e-4, "{near:?}");
     }
 }

@@ -46,6 +46,9 @@ pub enum Do {
     /// Is stood out of doors at a place, by metres from where the ship first came down, however far
     /// off, facing a way in degrees; it is done when the country there has been made.
     Stand(f32, f32, f32),
+    /// The same anywhere on the planet: the side of it, how far over that in kilometres, and which
+    /// way in degrees.
+    Spot(u8, f64, f64, f32),
     /// A photograph from beside the traveller, toward something else beside them: both by how far
     /// off, and how high over the ground or the water there.
     Near(&'static str, Vec3, Vec3, f32),
@@ -96,7 +99,7 @@ const SOMEWHERE: Choice = Choice { world: 3, late: false, seed: 2718 };
 
 /// Where to begin for a set of steps.
 pub fn first(name: &str) -> Choice {
-    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_end_matches("-stand").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-plunge").trim_end_matches("-hover").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond") {
+    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_start_matches("far-").trim_start_matches("dash-").trim_end_matches("-stand").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-plunge").trim_end_matches("-hover").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond") {
         "downs-late" => DOWNS_LATE,
         "kharis" => KHARIS,
         "kharis-late" => KHARIS_LATE,
@@ -259,6 +262,27 @@ impl Tour {
                 Stand(6612.5, -9567.8, 145.0),
                 Near("pond", v(-2.0, 1.7, 2.6), v(3.0, 0.0, -7.0), 55.0),
                 Near("pond-near", v(1.0, 1.4, -1.0), v(2.2, 0.0, -3.4), 50.0),
+            ],
+            // Far off, on other sides of the planet: from where one stands, and from the air.
+            name if name.starts_with("far") => {
+                let look = |names: [&'static str; 3]| [Near(names[0], v(0.0, 1.7, -4.0), v(3.0, 1.6, 20.0), 60.0), Near(names[1], v(0.0, 1.7, 4.0), v(-6.0, 1.0, -20.0), 60.0), Near(names[2], v(0.0, 260.0, 0.0), v(300.0, 120.0, 900.0), 60.0)];
+                let mut steps = vec![];
+                for (spot, names) in [(Spot(4, 812.0, -433.0, 40.0), ["far-a", "far-a-back", "far-a-high"]), (Spot(1, -1405.0, 220.0, 200.0), ["far-b", "far-b-back", "far-b-high"]), (Spot(5, 95.0, 1710.0, 120.0), ["far-c", "far-c-back", "far-c-high"])] {
+                    steps.push(spot);
+                    steps.extend(look(names));
+                }
+                steps
+            }
+            // At full speed over the country, and in at the door.
+            name if name.starts_with("dash") => vec![
+                Walk(1.9, 5.4),
+                Go(None, false, true, 1.0, 2.0),
+                Go(Some(30.0), true, false, 0.3, 14.0),
+                Snap("dash-away"),
+                Go(Some(30.0), true, false, 0.0, 45.0),
+                Snap("dash-far"),
+                Go(Some(30.0), false, false, -1.0, 40.0),
+                Snap("dash-down"),
             ],
             "flight" => vec![
                 Walk(1.9, 5.4),
@@ -463,8 +487,16 @@ impl Tour {
                     self.done();
                     continue;
                 }
-                Do::Stand(x, z, way) => {
+                Do::Stand(..) | Do::Spot(..) => {
                     if self.frames == 0 {
+                        let (x, z, way) = match step {
+                            Do::Stand(x, z, way) => (x, z, way),
+                            Do::Spot(side, x, y, way) => {
+                                game.look_from(world, crate::globe::Spot::new(side, mira::glam::DVec2::new(x, y) * 1000.0));
+                                (0.0, 0.0, way)
+                            }
+                            _ => unreachable!(),
+                        };
                         let p = Vec2::new(x, z);
                         let here = game.here.country.here();
                         let high = here.height(p).max(here.water(p).map_or(f32::MIN, |water| water - crate::motion::FLOATS));

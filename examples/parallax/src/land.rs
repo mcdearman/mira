@@ -97,7 +97,7 @@ impl Land {
     }
 
     /// How far a spot is from where the ship first came down, in metres.
-    fn from_home(&self, spot: Spot) -> f32 {
+    fn off_home(&self, spot: Spot) -> f32 {
         if spot.side == HOME.side { spot.at.length() as f32 } else { 1e9 }
     }
 
@@ -108,7 +108,7 @@ impl Land {
 
     /// What kind of country is about a spot.
     fn realm(&self, spot: Spot, cell: f32) -> Realm {
-        let home = 1.0 - smoothstep(5000.0, 14000.0, self.from_home(spot));
+        let home = 1.0 - smoothstep(5000.0, 14000.0, self.off_home(spot));
         let sited = |site: [f32; 4]| Realm { base: 0.0, home: 1.0, kinds: site };
         let (worn, site) = (if self.choice.late { 0.72 } else { 1.0 }, match self.choice.world {
             0 => [0.0; 4],
@@ -162,7 +162,7 @@ impl Land {
 
     /// Red mesas that close in the pools, lower in the way one looks out of the ship.
     fn cliffs(&self, spot: Spot, high: f32, close: f32, cell: f32) -> crag::Crag {
-        let away = self.from_home(spot);
+        let away = self.off_home(spot);
         if away < 40.0 || close < -0.8 {
             return crag::Crag::default();
         }
@@ -187,7 +187,7 @@ impl Land {
 
     /// Which terrace a place is on and how far across it, from its outer lip.
     fn terrace(&self, spot: Spot, realm: &Realm, cell: f32) -> (f32, f32) {
-        let (p, away) = (spot.at, self.from_home(spot));
+        let (p, away) = (spot.at, self.off_home(spot));
         let bend = rolling(p, 24.0, 4, 0.5, cell, self.seed + 30) * 1.7 + rolling(p, 6.5, 3, 0.5, cell, self.seed + 31) * 0.32;
         // Elsewhere they go down the sides of mounds that springs have built.
         let mound = if realm.kinds[2] > 0.0 { smoothstep(0.02, 0.42, rolling(p, 420.0, 2, 0.4, cell, self.seed + 34)) * realm.kinds[2] * 24.0 } else { 0.0 };
@@ -208,13 +208,16 @@ impl Land {
     }
 
     /// How high a mountain stands at a place, and how much of a rib it is, not a gully.
-    fn mountains(&self, spot: Spot, from: f32, high: f32, cell: f32) -> f32 {
-        let there = smoothstep(from, from * 4.4, self.from_home(spot));
+    /// Mountains `wide` times as far from one to the next as those by the first landing place.
+    fn mountains(&self, spot: Spot, from: f32, high: f32, wide: f32, cell: f32) -> f32 {
+        let there = smoothstep(from, from * 4.4, self.off_home(spot));
         if there <= 0.0 || high <= 0.0 {
             return 0.0;
         }
-        let (h, _, steep) = crag::alps(spot.at, cell, self.seed + 50);
-        let steep = smoothstep(0.5, 1.0, steep * high * there);
+        let (h, _, steep) = crag::alps(spot.at / wide as f64, cell / wide, wide <= 1.0, self.seed + 50);
+        // Great ones have broad valleys and shoulders; slender ones are left as sharp as they are.
+        let h = if wide > 1.0 { 1.1 * (1.0 - (-(h / 0.72).powi(2)).exp()) } else { h };
+        let steep = smoothstep(0.5, 1.0, steep * high * there / wide);
         h * high * there + if steep > 0.0 { crag::blocky(spot.at, cell, self.seed + 80) * steep } else { 0.0 }
     }
 
@@ -244,7 +247,7 @@ impl Land {
                     out.rock = tor;
                 }
                 if mountain > 0.0 {
-                    let up = self.mountains(spot, 150.0, 1500.0 * tall * mountain, cell);
+                    let up = self.mountains(spot, 150.0, 1700.0 * tall * mountain, 6.0, cell);
                     hills += up;
                     out.rock = f32::max(out.rock, smoothstep(180.0, 700.0, up) * 0.7);
                     out.rubble = smoothstep(120.0, 420.0, up) * 0.6;
@@ -296,8 +299,9 @@ impl Land {
             }
             2 => {
                 let [mountain, tall, broken, plain] = realm.kinds;
-                let high = if realm.home >= 1.0 { 1.0 } else { lerp(tall, 1.0, realm.home) * mountain };
-                let peaks = self.mountains(spot, 150.0, if late { 350.0 } else { 410.0 } * high, cell);
+                let high = if late { 350.0 } else { 410.0 };
+                // By the landing place they are close and slender, and elsewhere greater.
+                let peaks = self.mountains(spot, 150.0, high * realm.home, 1.0, cell) + self.mountains(spot, 150.0, high * tall * mountain * (1.0 - realm.home), 5.0, cell);
                 let ridges = (ridged2(p / 30.0, 0, 4, 0.5, self.seed + 12) - 0.55).max(0.0).powi(2) * 9.0 * seen(12.0, cell) * lerp(broken, 1.0, realm.home) * (1.0 + 2.0 * (1.0 - realm.home) * broken);
                 // Out on the plains the ice is as level as the sea it was.
                 let level = 1.0 - plain * 0.85;
@@ -321,7 +325,10 @@ impl Land {
                 let worn = if late { 0.7 } else { 1.0 };
                 let hills = n(150.0, 5, 15) * lerp(4.0, 34.0, hilly) * far * more + if away > 0.0 { n(1300.0, 4, 17) * 120.0 * hilly * more * away } else { 0.0 };
                 let cliffs = if cliffy > 0.55 { self.cliffs(spot, 60.0 + 60.0 * hilly, lerp(closer - 0.1, 0.23, realm.home), cell) } else { crag::Crag::default() };
-                let peaks = if cliffy < 0.45 { self.mountains(spot, 190.0, (150.0 + 300.0 * hilly) * taller, cell) } else { 0.0 };
+                let peaks = if cliffy < 0.45 { {
+                    let high = 150.0 + 300.0 * hilly;
+                    self.mountains(spot, 190.0, high * realm.home, 1.0, cell) + self.mountains(spot, 190.0, high * taller * away, 3.5, cell)
+                } } else { 0.0 };
                 out.high = base + (hills + cliffs.high + peaks) * worn + n(24.0, 4, 16) * (0.6 + wet) * smoothstep(4.0, 20.0, r) + bumps + (1.0 - water) * away * 2.5;
                 out.water = match late {
                     false if wet > 0.35 => Some(base - 0.55),
@@ -500,6 +507,26 @@ mod tests {
             println!("{:?}: {} % under water, {low} to {high} m", land.choice, wet / 30);
             assert!(high - low > 250.0, "{:?} is flat: {low} to {high}", land.choice);
             assert!(wet < 2300, "{:?} is drowned: {wet} of 3000", land.choice);
+        }
+    }
+
+    /// Far country is as steep as country is: here and there a wall, but mostly not.
+    #[test]
+    fn far_country_is_not_all_walls() {
+        for land in lands() {
+            let (mut steep, mut all) = (vec![], 0);
+            for k in 0..1500u32 {
+                let of = |i: u32| crate::noise::unit(crate::noise::mix(k * 7 + i)) as f64 * 2.0 - 1.0;
+                let spot = Spot::new((k % 6) as u8, DVec2::new(of(0), of(1)) * land.globe.half() * 0.95);
+                let near = land.height(spot, 4.0);
+                let by = land.height(Spot::new(spot.side, spot.at + DVec2::X * 40.0), 4.0);
+                steep.push((by - near).abs() / 40.0);
+                all += 1;
+            }
+            steep.sort_unstable_by(f32::total_cmp);
+            let of = |part: f32| steep[(all as f32 * part) as usize];
+            println!("world {} late {}: half under {:.2}, nine tenths under {:.2}, 99 in 100 under {:.2}, all under {:.2}", land.choice.world, land.choice.late, of(0.5), of(0.9), of(0.99), of(0.9999));
+            assert!(of(0.9) < 0.9 && of(0.99) < 2.2, "world {} late {}", land.choice.world, land.choice.late);
         }
     }
 }
