@@ -116,7 +116,7 @@ impl Chase {
             pops: Vec::new(),
             banner: None,
             hurt: 0.0,
-            ram_in: 13.0,
+            ram_in: 24.0,
             strip_in: 8.0,
             car_in: 1.0,
             given: 0,
@@ -248,7 +248,10 @@ fn break_through(mut props: Option<ResMut<Props>>, mut happened: ResMut<Happened
             if v.length() < needs {
                 continue;
             }
-            props.knock_down(entity);
+            // It falls once, however many steps there are before it is gone.
+            if !props.knock_down(entity) {
+                break;
+            }
             let slowed = v.normalize_or_zero() * costs * spec.mass;
             body.apply_impulse(-slowed);
             if matches!(prop.kind, Kind::Tree(_)) {
@@ -331,7 +334,7 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
                 // Fast on a hard road it takes little to put it over, so it is given less there; and
                 // the first to try are not the best at it.
                 let quick = (14.0 / body.linear_velocity.length().max(14.0)).powf(1.3);
-                let much = (hard / 1.4).clamp(0.6, 1.4) * quick * if chase.stage < 3 { 0.8 } else { 1.0 };
+                let much = (hard / 1.4).clamp(0.6, 1.4) * quick * [0.55, 0.8, 1.0, 1.0][chase.stage as usize - 1];
                 body.linear_velocity += right * side * SHOVE * much;
                 // The back goes away from the car, and the nose comes round toward it.
                 let back = (at - transform.translation).dot(-transform.forward()).clamp(-1.0, 3.5) / 3.5;

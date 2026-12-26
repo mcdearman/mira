@@ -181,7 +181,7 @@ fn play(
     mut kept: Local<Kept>,
 ) {
     // Time held still (as a pause may do) is no reason for a sound not to fade.
-    let dt = time.delta_secs().max(1.0 / 240.0);
+    let dt = if time.delta_secs() > 0.0 { time.delta_secs() } else { 1.0 / 60.0 };
     // As made with the app it says nothing yet.
     if heard.is_changed() && kept.begun {
         kept.since = Some(0.0);
@@ -308,7 +308,8 @@ mod tests {
         let sounds = Sounds::make(&mut Assets::default());
         let took = began.elapsed().as_secs_f32();
         println!("{} sounds in {took:.2} s", sounds.clips.len());
-        assert!(took < 6.0, "{took}");
+        // Unoptimized, as the whole suite is run, it says nothing of what a player waits for.
+        assert!(cfg!(debug_assertions) || took < 6.0, "{took}");
         // Each is where it is looked for.
         let end = Sounds::place(Loop::Armour, TURNS - 1);
         assert_eq!(sounds.clips.len(), end + 1);

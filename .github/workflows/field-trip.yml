@@ -6,7 +6,7 @@ name: Field Trip
 # own is quicker. See docs/FIELD_TRIP.md.
 on:
   push:
-    branches: ['claude/field-trip']
+    branches: [master]
     paths:
     - 'examples/field_trip/**'
     - '.github/workflows/field-trip.yml'
@@ -93,7 +93,9 @@ jobs:
         RUST_LOG: warn
         WIDE: 1280
         TALL: 720
-      run: for part in field ram swat; do "opened/Field Trip.app/Contents/MacOS/field_trip" tour pictures $part; done
+      run: |
+        for part in field ram swat; do "opened/Field Trip.app/Contents/MacOS/field_trip" tour pictures $part; done
+        ls -l pictures
     - uses: actions/upload-artifact@v4
       if: always()
       with:

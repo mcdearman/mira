@@ -10,7 +10,9 @@ cargo run --release -p field_trip
 On a Mac that needs Rust and Xcode's command line tools, and nothing else: there are no files
 to fetch. The `Field Trip` workflow also keeps a built app for Apple silicon with each run
 (`field-trip-macos-apple-silicon`). Apple has not checked it, so the Mac will refuse it once:
-after that, System Settings, Privacy & Security, Open Anyway.
+after that, System Settings, Privacy & Security, Open Anyway. `Field Trip for Windows` keeps a
+program for 64-bit Windows (`field-trip-windows-x86_64`), which needs nothing installed beside
+it. Windows has not seen it before and may say so: More info, Run anyway.
 
 | Keys | Gamepad | |
 |---|---|---|
@@ -31,8 +33,8 @@ Trouble grows with time, and faster for each car you wreck.
 
 | | From | |
 |---|---|---|
-| Pursuit | 0 s | cruisers and pickups follow, and get round you if you stop |
-| Contact | 40 s | they ram the back corner to turn you round; a horn and high beams come first. On a road, spikes are laid ahead |
+| Pursuit | 0 s | two cruisers follow, then three, and get round you if you stop; one may try a gentle ram |
+| Contact | 40 s | pickups join, and they ram the back corner to turn you round; a horn and high beams come first. On a road, spikes are laid ahead |
 | Roadblock | 110 s | more of them, more often |
 | SWAT | 190 s | armoured trucks with a gun on the roof. A red line shows where it points for a second before it fires |
 

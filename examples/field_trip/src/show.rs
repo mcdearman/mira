@@ -333,7 +333,7 @@ fn wheels_on_the_ground(time: Res<Time>, vehicles: Query<(Entity, &Transform, &R
             let wide = vehicle.spec.wheel_width * if vehicle.spec.axles[axle].twin { 2.2 } else { 1.0 };
             let across = at.rotation * Vec3::X;
             let burst = wheel.whole(vehicle.spec.axles[axle].twin) <= 0.0;
-            let work = wheel.slide.max(if burst { 0.45 } else { 0.0 });
+            let work = wheel.slide.max(if burst { 0.45 * (speed / 3.0).min(1.0) } else { 0.0 });
             tracks.press(id, wheel.at, across, wide, work, wheel.ground);
             if speed > 0.5 || work > 0.2 {
                 // Heavier wheels raise more, and the back ones most.

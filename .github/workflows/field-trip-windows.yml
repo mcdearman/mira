@@ -5,7 +5,7 @@ name: Field Trip for Windows
 # so what it draws with is Windows' own software renderer. See docs/FIELD_TRIP.md.
 on:
   push:
-    branches: ['claude/field-trip']
+    branches: [master]
     paths:
     - 'examples/field_trip/**'
     - '.github/workflows/field-trip-windows.yml'

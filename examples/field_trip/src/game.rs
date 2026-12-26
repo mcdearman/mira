@@ -68,6 +68,8 @@ struct Pace {
     since: f32,
     wait: f32,
     tried: Option<(f32, f32)>,
+    /// How many times it was no use.
+    vain: i32,
     shown: f32,
 }
 
@@ -114,8 +116,26 @@ pub fn bind(mut actions: ResMut<Actions>) {
     actions.bind("figures", KeyCode::F3);
 }
 
+/// Keeps the score, if none was better.
+fn keep_best(world: &mut World, game: &mut Game) {
+    let best = world.resource::<Chase>().best;
+    if best <= game.best {
+        return;
+    }
+    game.best = best;
+    let file = best_file();
+    let kept = file.parent().map(std::fs::create_dir_all).and_then(Result::ok).and_then(|()| std::fs::write(&file, best.to_string()).ok());
+    if kept.is_none() {
+        log::warn!("the best run could not be kept in {}", file.display());
+    }
+}
+
 /// Begins a run, or the one that plays behind the title.
 fn begin(world: &mut World, game: &mut Game, mode: Mode) {
+    // One given up counts for what it came to.
+    if matches!(game.mode, Mode::Playing | Mode::Paused) {
+        keep_best(world, game);
+    }
     game.runs = game.runs.wrapping_add(1);
     show::clear(world);
     county::restart(world);
@@ -186,10 +206,12 @@ fn step(world: &mut World, game: &mut Game) {
     match game.mode {
         Mode::Making => {}
         Mode::Title => {
-            if world.resource::<Chase>().over.is_some() && game.since > 60.0 || world.resource::<Chase>().time > 240.0 {
+            // Five seconds to look at how it ended, and then another.
+            if world.resource::<Chase>().over.is_none() {
+                game.since = 0.0;
+            }
+            if game.since > 5.0 || world.resource::<Chase>().time > 240.0 {
                 begin(world, game, Mode::Title);
-            } else if world.resource::<Chase>().over.is_some() && world.resource::<Time>().scale() > 0.0 && game.since < 59.0 {
-                game.since = 56.0;
             }
             if escape {
                 world.resource_mut::<mira::ecs::Events<AppExit>>().send(AppExit);
@@ -216,15 +238,7 @@ fn step(world: &mut World, game: &mut Game) {
                 world.resource_mut::<Time>().set_scale(0.0);
             } else if world.resource::<Chase>().over.is_some() {
                 (game.mode, game.since) = (Mode::Over, 0.0);
-                let best = world.resource::<Chase>().best;
-                if best > game.best {
-                    game.best = best;
-                    let file = best_file();
-                    let kept = file.parent().map(std::fs::create_dir_all).and_then(Result::ok).and_then(|()| std::fs::write(&file, best.to_string()).ok());
-                    if kept.is_none() {
-                        log::warn!("the best run could not be kept in {}", file.display());
-                    }
-                }
+                keep_best(world, game);
             }
         }
         Mode::Paused => {
@@ -284,10 +298,12 @@ fn pace(world: &mut World, game: &mut Game, real: f32) {
         return;
     }
     let was = post.render_scale;
-    if let Some(((), scale)) = pace.tried.take().filter(|(before, _)| each > before * 0.97).map(|(_, scale)| ((), scale)) {
-        // Drawing less was no quicker: something else is slow, and it is left alone a while.
+    if let Some((_, scale)) = pace.tried.take().filter(|(before, _)| each > before * 0.97) {
+        // Drawing less was no quicker: something else is slow, and it is left alone a while,
+        // and longer each time.
         post.render_scale = scale;
-        pace.wait = 8.0;
+        pace.wait = 8.0 * 2f32.powi(pace.vain.min(6));
+        pace.vain += 1;
     } else if each > 1.0 / 52.0 && pace.wait <= 0.0 && was > 0.5 {
         pace.tried = Some((each, was));
         post.render_scale = (was - 0.1).max(0.5);
@@ -321,6 +337,7 @@ pub fn report(world: &mut World) {
     let scale = world.resource::<PostProcess>().render_scale;
     let mut readout = Readout { now: if alone { time } else { now }, best, ..Default::default() };
     let rig = *world.resource::<Rig>();
+    let looking_back = rig.back && !rig.helicopter;
     let bus = world.query_filtered::<(&Transform, &RigidBody, &Vehicle), With<Bus>>().iter().next().map(|(t, b, v)| (*t, b.linear_velocity, v.clone()));
     let Some((at, v, vehicle)) = bus else {
         let models = world.resource::<Game>().models.is_some();
@@ -359,7 +376,8 @@ pub fn report(world: &mut World) {
         }
         police.push((place, cop.kind));
         if matches!(cop.job, Job::Warn | Job::Strike) {
-            ram = Some(place.x.atan2(-place.y));
+            // From where it is seen: looking back, what is behind is up the screen.
+            ram = Some(place.x.atan2(-place.y) + if looking_back { std::f32::consts::PI } else { 0.0 });
         }
         laser |= cop.gun.is_some_and(|gun| gun.does != Aim::Rest);
         let kind = match cop.kind {

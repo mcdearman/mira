@@ -20,7 +20,7 @@ end SWAT vehicles that shoot at you. The mood is a police helicopter's camera ov
   and each one changes how the bus drives.
 - **The chase** comes in stages, each with something to notice first:
   1. *Pursuit*: two cars that follow and nudge.
-  2. *Contact*: up to six, which take turns to ram the rear quarter, and box in a slow bus.
+  2. *Contact*: up to five, which take turns to ram the rear quarter, and box in a slow bus.
      A car about to ram sounds its horn and flashes its high beams.
   3. *Spikes*: teams wait ahead on roads you use, with blue lights and flares seen from far off.
   4. *SWAT*: armoured trucks with a gunner on the roof. A red aiming line shows for a second

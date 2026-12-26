@@ -94,9 +94,13 @@ pub struct Props {
 
 impl Props {
     /// Takes something away for good, or until the run begins again: the game has broken it
-    /// and shows the pieces itself.
-    pub fn knock_down(&mut self, entity: Entity) {
-        self.to_fall.push(entity);
+    /// and shows the pieces itself. False if it was falling already.
+    pub fn knock_down(&mut self, entity: Entity) -> bool {
+        let first = !self.to_fall.contains(&entity);
+        if first {
+            self.to_fall.push(entity);
+        }
+        first
     }
 
     /// Things standing now.
