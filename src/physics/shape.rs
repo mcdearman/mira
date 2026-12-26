@@ -322,8 +322,8 @@ impl TriMesh {
         let mut mesh = Self { vertices, triangles, nodes: Vec::new(), order: Vec::new() };
         mesh.order = (0..mesh.triangles.len() as u32).collect();
         if !mesh.triangles.is_empty() {
-            let n = mesh.triangles.len();
-            mesh.build(0, n);
+            mesh.nodes.push(Node { bounds: Aabb::EMPTY, start: 0, count: 0 });
+            mesh.build(0, 0, mesh.triangles.len());
         }
         mesh
     }
@@ -344,12 +344,12 @@ impl TriMesh {
         Aabb::from_points(self.triangle(i))
     }
 
-    fn build(&mut self, start: usize, end: usize) -> usize {
+    /// Fills the node at `index` in, and all beneath it.
+    fn build(&mut self, index: usize, start: usize, end: usize) {
         let bounds = self.order[start..end].iter().fold(Aabb::EMPTY, |b, &i| b.union(&self.tri_bounds(i)));
-        let index = self.nodes.len();
-        self.nodes.push(Node { bounds, start: start as u32, count: (end - start) as u32 });
         if end - start <= 4 {
-            return index;
+            self.nodes[index] = Node { bounds, start: start as u32, count: (end - start) as u32 };
+            return;
         }
         // Split at the median along the longest axis of the triangles' centres.
         let centres = Aabb::from_points(self.order[start..end].iter().map(|&i| self.tri_bounds(i).center()));
@@ -359,10 +359,12 @@ impl TriMesh {
         let mut part: Vec<u32> = self.order[start..end].to_vec();
         part.sort_by(|&a, &b| self.tri_bounds(a).center()[axis].total_cmp(&self.tri_bounds(b).center()[axis]));
         self.order[start..end].copy_from_slice(&part);
-        let left = self.build(start, mid);
-        self.build(mid, end);
+        // The two children side by side, before either has any of its own.
+        let left = self.nodes.len();
+        self.nodes.extend([Node { bounds: Aabb::EMPTY, start: 0, count: 0 }; 2]);
         self.nodes[index] = Node { bounds, start: left as u32, count: 0 };
-        index
+        self.build(left, start, mid);
+        self.build(left + 1, mid, end);
     }
 
     pub fn bounds(&self) -> Aabb {

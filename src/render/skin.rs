@@ -2,9 +2,12 @@
 //! palette, writing the posed vertices straight into the mesh's own vertex buffer. Drawing,
 //! the shadow cascades and the ray-traced scene then all see the posed figure.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    sync::Arc,
+};
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use super::{animation::SkinWeights, gpu::Gpu, mesh::Mesh, renderer::MeshRenderer};
@@ -30,12 +33,51 @@ pub(crate) struct Skinner {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     sources: HashMap<u32, Source>,
+    /// For each source, what each joint moves of it.
+    reaches: HashMap<u32, Vec<Reach>>,
     palette: wgpu::Buffer,
     palette_capacity: usize,
     params: wgpu::Buffer,
     params_capacity: usize,
     /// Bind groups and workgroup counts for this frame's dispatches.
     dispatches: Vec<(wgpu::BindGroup, u32)>,
+}
+
+/// A ball round all the vertices of a mesh that one joint has a part in moving, as it is bound.
+struct Reach {
+    joint: u16,
+    middle: Vec3,
+    radius: f32,
+}
+
+/// What each joint moves of a mesh.
+fn reaches(mesh: &Mesh, weights: &SkinWeights) -> Vec<Reach> {
+    let mut boxes: HashMap<u16, (Vec3, Vec3)> = HashMap::new();
+    for (vertex, (joints, shares)) in mesh.vertices.iter().zip(weights.joints.iter().zip(&weights.weights)) {
+        let at = Vec3::from(vertex.position);
+        for (joint, _) in joints.iter().zip(shares).filter(|(_, share)| **share > 0.0) {
+            let (low, high) = boxes.entry(*joint).or_insert((at, at));
+            (*low, *high) = (low.min(at), high.max(at));
+        }
+    }
+    boxes.into_iter().map(|(joint, (low, high))| Reach { joint, middle: (low + high) * 0.5, radius: low.distance(high) * 0.5 }).collect()
+}
+
+/// A ball that holds the whole of a mesh as its joints pose it. A vertex is moved to a mean of
+/// where its joints would each have it, so it is within any ball that holds all of those.
+fn posed(reaches: &[Reach], palette: &[Mat4]) -> Option<(Vec3, f32)> {
+    let balls: Vec<(Vec3, f32)> = reaches
+        .iter()
+        .filter_map(|reach| {
+            let joint = palette.get(reach.joint as usize)?;
+            let scale = [joint.x_axis, joint.y_axis, joint.z_axis].map(|axis| axis.truncate().length()).into_iter().fold(0.0, f32::max);
+            Some((joint.transform_point3(reach.middle), reach.radius * scale))
+        })
+        .collect();
+    let low = balls.iter().map(|(at, r)| *at - *r).reduce(Vec3::min)?;
+    let high = balls.iter().map(|(at, r)| *at + *r).reduce(Vec3::max)?;
+    let middle = (low + high) * 0.5;
+    Some((middle, balls.iter().map(|(at, r)| at.distance(middle) + r).fold(0.0, f32::max)))
 }
 
 const PARAMS_STRIDE: u64 = 256;
@@ -96,6 +138,7 @@ impl Skinner {
             pipeline,
             layout,
             sources: HashMap::new(),
+            reaches: HashMap::new(),
             palette: Self::buffer(device, "skin palette", 64 * 64, wgpu::BufferUsages::STORAGE),
             palette_capacity: 64,
             params: Self::buffer(device, "skin params", PARAMS_STRIDE * 64, wgpu::BufferUsages::UNIFORM),
@@ -111,6 +154,24 @@ impl Skinner {
             usage: usage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
+    }
+
+    /// Sees to it that what decides whether a posed mesh is in view goes by where the pose has
+    /// it, not by where it was bound: a figure that leans or flies is a long way from that. The
+    /// ball it goes by only ever grows, to take each new pose in, so it soon stays as it is.
+    pub(crate) fn bound(&mut self, renderer: &mut MeshRenderer, meshes: &Assets<Mesh>, jobs: &[SkinJob]) {
+        for job in jobs {
+            let reaches = match self.reaches.entry(job.source) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => match meshes.get_by_id(job.source) {
+                    Some(mesh) => new.insert(reaches(mesh, &job.weights)),
+                    None => continue,
+                },
+            };
+            if let Some((middle, radius)) = posed(reaches, &job.palette).filter(|(at, r)| at.is_finite() && r.is_finite()) {
+                renderer.hold(job.mesh, middle, radius);
+            }
+        }
     }
 
     /// Uploads this frame's palettes and prepares a dispatch for every job whose meshes are on
@@ -225,5 +286,35 @@ impl Skinner {
             pass.set_bind_group(0, bind_group, &[]);
             pass.dispatch_workgroups(*groups, 1, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// However its joints are turned, no vertex is outside the ball a posed mesh is said to be in.
+    #[test]
+    fn a_posed_mesh_is_within_the_ball_it_goes_by() {
+        let mesh = Mesh::uv_sphere(0.5, 16, 10);
+        // The upper half goes with one joint, the lower with another, blended between.
+        let share = |y: f32| (y * 2.0 + 0.5).clamp(0.0, 1.0);
+        let weights = SkinWeights {
+            joints: vec![[0, 1, 0, 0]; mesh.vertices.len()],
+            weights: mesh.vertices.iter().map(|v| [share(v.position[1]), 1.0 - share(v.position[1]), 0.0, 0.0]).collect(),
+        };
+        let parts = reaches(&mesh, &weights);
+        assert_eq!(parts.len(), 2);
+        for i in 0..40 {
+            let turn = i as f32 * 0.37;
+            let palette = [Mat4::from_translation(Vec3::new(2.0 * turn.sin(), 1.0, 0.3)) * Mat4::from_rotation_x(turn), Mat4::from_rotation_z(turn * 1.7) * Mat4::from_translation(Vec3::Y * 0.8)];
+            let (middle, radius) = posed(&parts, &palette).unwrap();
+            for (v, w) in mesh.vertices.iter().zip(&weights.weights) {
+                let at = Vec3::from(v.position);
+                let now = palette[0].transform_point3(at) * w[0] + palette[1].transform_point3(at) * w[1];
+                assert!(now.distance(middle) <= radius + 1e-4, "{now} is outside {radius} round {middle}");
+            }
+        }
+        assert!(posed(&parts, &[]).is_none());
     }
 }

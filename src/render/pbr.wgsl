@@ -1,6 +1,7 @@
 // Shared by every pipeline that draws into the main pass: the view, the sky, the sun and its
 // shadows, and physically based shading. A shader takes it in with `#import mira::pbr`,
 // which makes everything below available to it at group 0.
+#import mira::passage
 
 const PI: f32 = 3.14159265;
 const CASCADES: u32 = 4u;
@@ -42,6 +43,17 @@ struct View {
     traced: vec4<f32>,
     // What each shadow map of the lights with a place is drawn with.
     light_shadows: array<mat4x4<f32>, 16>,
+    // The doorway into a room that is bigger than what it stands in, where there is one.
+    passage: Passage,
+    // Where the picture of the room was made from, and w: how many mips it has, or 0 for none
+    room: vec4<f32>,
+    // xy: how far the room's walls stand from there, level and up, for reflections
+    room_size: vec4<f32>,
+    // The last frame's camera, for finding a point in the last frame's picture.
+    previous: mat4x4<f32>,
+    // Tracing against the last frame's picture (see screen_trace.rs), each from 0 for none:
+    // x: occlusion, y: contact shadows, z: reflections, w: light bounced
+    screen: vec4<f32>,
 };
 
 // A storage buffer rather than a uniform: the same group may hold a texture binding array.
@@ -61,7 +73,7 @@ struct Light {
     // xyz: the way it faces, w: the cosine of the cone's inner angle
     direction: vec4<f32>,
     // x: which shadow map is its own, or the first of its six, or less than nought where it
-    // casts no shadows; y: 1 for a point light, which has six
+    // casts no shadows; y: 1 for a point light, which has six; z: 1 in the room of a passage
     shadow: vec4<f32>,
 };
 
@@ -71,10 +83,21 @@ struct Light {
 // A shadow map for each of the lights that cast shadows.
 @group(0) @binding(19) var light_shadow_maps: texture_depth_2d_array;
 
+// What a card that traces no rays traces instead: how far off the last frame's surfaces were,
+// and that frame's colours. And a picture of the room, all round.
+@group(0) @binding(20) var last_depth: texture_2d<f32>;
+@group(0) @binding(21) var last_color: texture_2d<f32>;
+@group(0) @binding(22) var room_picture: texture_2d<f32>;
+
 // Cells across, down and through the view's depth, and where the depth begins and ends.
 const LIGHT_CELLS: vec3<u32> = vec3<u32>(16u, 9u, 24u);
 const LIGHT_NEAR: f32 = 0.5;
 const LIGHT_FAR: f32 = 250.0;
+
+// Which space the surface being shaded is in: 0 the outside, 1 the room.
+var<private> here: f32 = 0.0;
+// Light the occlusion found coming off nearby surfaces, for the surface being shaded.
+var<private> bounced: vec3<f32> = vec3<f32>(0.0);
 
 fn saturate(x: f32) -> f32 {
     return clamp(x, 0.0, 1.0);
@@ -145,11 +168,175 @@ fn sample_cascade(cascade: u32, world_position: vec3<f32>) -> f32 {
     return lit / 16.0;
 }
 
+// ---- Light probes (see probes.rs) ------------------------------------------------------------
+
+// Per probe: the mean light arriving (w: 1 if the probe is in the open, 0 inside a wall), and
+// how it leans along x, y and z.
+@group(0) @binding(12) var probe_mean: texture_3d<f32>;
+@group(0) @binding(13) var probe_x: texture_3d<f32>;
+@group(0) @binding(14) var probe_y: texture_3d<f32>;
+@group(0) @binding(15) var probe_z: texture_3d<f32>;
+
+// The light arriving at a surface from everything around it, divided by π (so albedo times it
+// is the light the surface gives back), blended from the eight probes around it.
+fn probe_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let spacing = view.probe_origin.w;
+    let dims = vec3<i32>(view.probe_dims.xyz);
+    // Nudged off the surface, toward the probes in front of it.
+    let g = (p + n * 0.3 * spacing - view.probe_origin.xyz) / spacing;
+    if (view.probe_dims.w < 0.5 || any(g < vec3<f32>(-0.5)) || any(g > vec3<f32>(dims) - 0.5)) && here < 0.5 {
+        return sky_irradiance(n) * select(0.6, 0.0, here > 0.5);
+    }
+    let base = vec3<i32>(floor(g));
+    let f = g - floor(g);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let o = vec3<i32>(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        let cell = clamp(base + o, vec3<i32>(0), dims - 1);
+        let t = select(1.0 - f, f, o == vec3<i32>(1));
+        var w = max(t.x * t.y * t.z, 1e-4);
+        // Probes behind the surface see the wrong side of it.
+        let to = view.probe_origin.xyz + vec3<f32>(cell) * spacing - p;
+        let facing = (dot(to / max(length(to), 1e-4), n) + 1.0) * 0.5;
+        w *= facing * facing + 0.02;
+        let mean = textureLoad(probe_mean, cell, 0);
+        w *= mean.w;
+        // Irradiance / π of radiance mean + lean·ω is mean + ⅔ lean·n.
+        let lean = textureLoad(probe_x, cell, 0).rgb * n.x
+            + textureLoad(probe_y, cell, 0).rgb * n.y
+            + textureLoad(probe_z, cell, 0).rgb * n.z;
+        sum += max(mean.rgb + lean * (2.0 / 3.0), vec3<f32>(0.0)) * w;
+        weight += w;
+    }
+    if weight < 1e-5 {
+        return sky_irradiance(n) * select(0.4, 0.0, here > 0.5);
+    }
+    return sum / weight;
+}
+
+// ---- The room and its doorway ----------------------------------------------------------------
+
+fn passage_there() -> bool {
+    return view.passage.sill.w > 0.5;
+}
+
+// Whether a surface is hidden from the eye by being in the other space; and says, for the
+// lighting, which it is in. For shaders that draw into the main pass without `mesh.wgsl`.
+fn passage_hides(within: f32, at: vec3<f32>) -> bool {
+    if !passage_there() {
+        return false;
+    }
+    here = passage_space(view.passage, within, at);
+    return !passage_sees(view.passage, view.camera_position.xyz, at, here);
+}
+
+// The share of what a surface faces that the opening fills, seen from `p`, and the way to it.
+fn opening_seen(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let way = view.passage;
+    let area = 2.0 * way.size.x * (way.size.y + way.size.z * 0.6);
+    let to = way.sill.xyz + vec3<f32>(0.0, way.size.y * 0.55, 0.0) - p;
+    let away = dot(to, to);
+    let dir = to * inverseSqrt(max(away, 1e-4));
+    let facing = saturate(dot(n, dir) * 0.85 + 0.15);
+    let slant = abs(dot(way.outward.xyz, dir));
+    return vec4<f32>(dir, area * facing * slant / (PI * away + area));
+}
+
+// The daylight that comes in by the window: standing in it half of all there is to see is sky,
+// and from the room it is a bright round in the wall.
+fn window_day(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let way = view.passage.window_way.xyz;
+    let round = view.passage.window_edge.x;
+    let to = view.passage.window.xyz + way * view.passage.window_way.w - p;
+    let away = dot(to, to);
+    let dir = to * inverseSqrt(max(away, 1e-4));
+    let area = PI * round * round;
+    let far = area * saturate(dot(n, dir) * 0.85 + 0.15) * saturate(dot(way, dir)) / (PI * away + area);
+    let open = normalize(way + vec3<f32>(0.0, 0.8, 0.0));
+    let near = saturate(0.5 + 0.5 * dot(n, open)) * 0.6;
+    let within = smoothstep(-1.2, 0.8, -dot(to, way)) * step(length(p - view.passage.window.xyz), view.passage.window.w + 0.3);
+    return sky_irradiance(normalize(mix(dir, normalize(n + open), within) + vec3<f32>(0.0, 0.15, 0.0))) * mix(far, near, within);
+}
+
+// Light in the room that isn't a lamp's or the sun's: what its walls give back, and the
+// daylight that comes in at the doorway.
+fn room_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let opening = opening_seen(p, n);
+    var day = sky_irradiance(normalize(opening.xyz + vec3<f32>(0.0, 0.15, 0.0))) * opening.w;
+    if view.passage.window.w > 0.0 {
+        day += window_day(p, n);
+    }
+    return probe_irradiance(p, n) * view.passage.size.w + day * view.passage.leaf.w;
+}
+
+// What the room looks like from `p` along `r`: the picture of it, looked up where the ray
+// meets its walls, taken for a round vault about the place the picture was made from.
+fn room_mirrored(p: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if view.room.w < 0.5 {
+        return probe_irradiance(p, r) * view.passage.size.w;
+    }
+    let squash = vec3<f32>(1.0 / view.room_size.x, 1.0 / view.room_size.y, 1.0 / view.room_size.x);
+    let o = (p - view.room.xyz) * squash;
+    let d = r * squash;
+    let a = dot(d, d);
+    let b = dot(o, d);
+    let c = min(dot(o, o) - 1.0, -0.02);
+    let t = (-b + sqrt(max(b * b - a * c, 0.0))) / a;
+    let dir = normalize(p + r * t - view.room.xyz);
+    let uv = vec2<f32>(0.5 + atan2(dir.x, -dir.z) / (2.0 * PI), acos(clamp(dir.y, -1.0, 1.0)) / PI);
+    return textureSampleLevel(room_picture, sky_sampler, uv, sqrt(roughness) * (view.room.w - 2.0)).rgb * view.passage.size.w;
+}
+
+// Whether a lamp in one space shines on the surface being shaded, by whether it takes the
+// doorway to get there.
+fn lamp_reaches(p: vec3<f32>, lamp: vec3<f32>, space: f32) -> bool {
+    if space == here {
+        return true;
+    }
+    if !passage_crosses(view.passage, p, lamp) {
+        return false;
+    }
+    return here > 0.5 || !passage_behind_leaf(view.passage, p, lamp);
+}
+
 // How much sunlight reaches this point, 0 to 1.
 fn sun_visibility(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    if view.shadow_params.y < 0.5 {
-        return 1.0;
+    // Into the room the sun shines only by the doorway, and the window.
+    var let_in = 1.0;
+    if here > 0.5 && !passage_crosses(view.passage, world_position, world_position + view.sun_direction.xyz * 200.0) {
+        let_in = window_sun(world_position);
+        if let_in <= 0.0 {
+            return 0.0;
+        }
     }
+    if view.shadow_params.y < 0.5 {
+        return let_in;
+    }
+    return let_in * sun_shadow(world_position, normal);
+}
+
+// How much of the sun gets to a point in the room by the window.
+fn window_sun(p: vec3<f32>) -> f32 {
+    let way = view.passage;
+    let sun = view.sun_direction.xyz;
+    let leaves = window_exit(way, p, p + sun * 200.0);
+    if leaves.x < 0.0 {
+        return 0.0;
+    }
+    // From beneath the floor before it, not up through that.
+    let up = way.window_edge.y - p.y;
+    if up > 0.02 && sun.y > 1e-3 {
+        let at = p + sun * (up / sun.y) - way.window.xyz;
+        if dot(at, way.window_way.xyz) > way.window_way.w - way.window_edge.z {
+            return 0.0;
+        }
+    }
+    return smoothstep(0.0, 0.05, leaves.y);
+}
+
+// How much of the sun what stands in its way lets by, by its shadow maps.
+fn sun_shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
     let depth = view_depth(world_position);
     var cascade = CASCADES;
     for (var i = 0u; i < CASCADES; i++) {
@@ -291,6 +478,20 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse_c
         if n_dot_l <= 0.0 || cone <= 0.0 {
             continue;
         }
+        // Weaker with the square of the distance, and brought to nothing at its reach.
+        let edge = saturate(1.0 - distance_squared * distance_squared / (reach * reach * reach * reach));
+        let falloff = edge * edge / max(distance_squared, 0.01);
+        let h = normalize(l + v);
+        let f = fresnel(f0, saturate(dot(h, v)));
+        let specular = d_ggx(saturate(dot(n, h)), a) * v_smith(n_dot_v, n_dot_l, a) * f;
+        let given = (diffuse_color / PI * (1.0 - f) + specular) * n_dot_l * light.light.rgb * falloff * cone;
+        // Whether it is shut out takes longest to find, and is worth it only for what shows.
+        if max(given.x, max(given.y, given.z)) * view.camera_forward.w < 0.0006 {
+            continue;
+        }
+        if passage_there() && !lamp_reaches(world_position, light.position.xyz, light.shadow.z) {
+            continue;
+        }
         var reaching = 1.0;
         if light.shadow.x >= 0.0 {
             var map = u32(light.shadow.x);
@@ -312,13 +513,7 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse_c
                 continue;
             }
         }
-        // Weaker with the square of the distance, and brought to nothing at its reach.
-        let edge = saturate(1.0 - distance_squared * distance_squared / (reach * reach * reach * reach));
-        let falloff = edge * edge / max(distance_squared, 0.01);
-        let h = normalize(l + v);
-        let f = fresnel(f0, saturate(dot(h, v)));
-        let specular = d_ggx(saturate(dot(n, h)), a) * v_smith(n_dot_v, n_dot_l, a) * f;
-        sum += (diffuse_color / PI * (1.0 - f) + specular) * n_dot_l * light.light.rgb * falloff * cone * reaching;
+        sum += given * reaching;
     }
     return sum;
 }
@@ -351,7 +546,14 @@ fn shade(surface: Surface, world_position: vec3<f32>) -> vec3<f32> {
     let diffuse_color = s.albedo * (1.0 - s.metallic);
 
     // The shadow maps carry what ray queries can't (cut-out foliage); rays carry the rest.
-    let shadow = sun_visibility(world_position, n) * traced_sun(world_position, n, s.cheap) * s.sun_occlusion;
+    var shadow = 0.0;
+    // Light through a leaf or under skin comes from behind, so those ask whichever way they face.
+    if n_dot_l > 0.0 || s.translucency > 0.0 || s.subsurface > 0.0 {
+        shadow = sun_visibility(world_position, n) * s.sun_occlusion;
+        if shadow > 0.0 {
+            shadow *= traced_sun(world_position, n, s.cheap);
+        }
+    }
     let f = fresnel(f0, saturate(dot(h, v)));
     var specular = d_ggx(saturate(dot(n, h)), a) * v_smith(n_dot_v, n_dot_l, a) * f;
     // Light entering skin travels a few millimetres before leaving: the shadow side of a face
@@ -378,18 +580,41 @@ fn shade(surface: Surface, world_position: vec3<f32>) -> vec3<f32> {
     let r = reflect(-v, n);
     let lod = s.roughness * (view.fog.w - 3.0);
     // Reflections of the ground below the horizon are darker than the sky they'd sample.
-    let horizon = saturate(1.0 + dot(r, vec3<f32>(0.0, 1.0, 0.0)) * 3.0);
+    let in_room = here > 0.5;
+    let horizon = select(saturate(1.0 + dot(r, vec3<f32>(0.0, 1.0, 0.0)) * 3.0), 1.0, in_room);
     // Light from all around: traced (sky and bounce off everything nearby) where the GPU can.
     // Traced about the smooth normal, then bent to the detailed one by how the sky lights each.
     let bend = sky_irradiance(n) / max(sky_irradiance(s.geometric), vec3<f32>(1e-4));
-    let irradiance = traced_irradiance(world_position, s.geometric, s.cheap) * clamp(bend, vec3<f32>(0.5), vec3<f32>(2.0));
+    var irradiance: vec3<f32>;
+    if in_room {
+        irradiance = room_irradiance(world_position, normalize(n + s.geometric));
+    } else {
+        irradiance = traced_irradiance(world_position, s.geometric, s.cheap) * clamp(bend, vec3<f32>(0.5), vec3<f32>(2.0));
+        if passage_there() && passage_before(view.passage, world_position) > 0.0 {
+            // The room's own light, out through the doorway onto what stands before it.
+            irradiance += view.passage.glow.rgb * opening_seen(world_position, n).w;
+        }
+    }
     // A blurry reflection sees about as much open sky as the surface does; where walls close
     // in, it reflects them instead: darker, and tinted like the light they send.
     let open_sky = luminance3(irradiance) / max(luminance3(sky_irradiance(n)), 1e-4);
-    var mirrored = mix(irradiance, sample_sky(r, lod), saturate(open_sky)) * horizon;
+    var mirrored: vec3<f32>;
+    if in_room {
+        mirrored = room_mirrored(world_position, r, s.roughness);
+    } else {
+        mirrored = mix(irradiance, sample_sky(r, lod), saturate(open_sky)) * horizon;
+    }
     if RAY_TRACING && s.roughness < 0.35 {
-        let traced = traced_reflection(world_position + n * 0.03, r);
+        let traced = traced_reflection(world_position + n * 0.03, r, s.roughness);
         mirrored = mix(mirrored, select(sample_sky(r, lod) * horizon, traced.rgb, traced.w > 0.5), 1.0 - s.roughness / 0.35);
+    } else if !RAY_TRACING && view.screen.z > 0.0 && !s.cheap {
+        // The last frame's picture, where the ray meets something that was in it: worth looking
+        // for only where enough of what comes back would be seen.
+        let worth = (1.0 - smoothstep(0.32, 0.55, s.roughness)) * smoothstep(0.012, 0.035, max(brdf.x, max(brdf.y, brdf.z)));
+        if worth > 0.02 {
+            let traced = traced_reflection(world_position + n * 0.02, r, s.roughness);
+            mirrored = mix(mirrored, traced.rgb, traced.w * view.screen.z * worth);
+        }
     }
     // Reflections off a bump that point back into the surface beneath it see only the stone
     // around, not the sky (horizon occlusion); and a crevice hides its reflections as it hides
@@ -400,7 +625,7 @@ fn shade(surface: Surface, world_position: vec3<f32>) -> vec3<f32> {
     // Light in shade comes mostly from the open sky above: the tops of stones and mouldings
     // catch more of it than their undersides, relative to the surface they stand on.
     let skyward = clamp(1.0 + (n.y - s.geometric.y) * 0.7, 0.55, 1.35);
-    let ambient = irradiance * diffuse_color * (1.0 - brdf) * skyward * s.occlusion + reflected;
+    let ambient = (irradiance * skyward * s.occlusion + bounced) * diffuse_color * (1.0 - brdf) + reflected;
     color += ambient;
     return color + s.emissive;
 }
@@ -414,8 +639,23 @@ fn apply_haze(color: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
         return color;
     }
     let to = world_position - view.camera_position.xyz;
-    let full_distance = length(to);
+    var full_distance = length(to);
     let dir = to / max(full_distance, 1e-4);
+    if passage_there() {
+        // The room has no weather: only the part of the ray outside is hazed.
+        let eye_in = view.passage.outward.w > 0.5;
+        if eye_in && here > 0.5 {
+            return color;
+        }
+        if eye_in != (here > 0.5) {
+            let to_plane = saturate(passage_before(view.passage, view.camera_position.xyz) / (passage_before(view.passage, view.camera_position.xyz) - passage_before(view.passage, world_position))) * full_distance;
+            full_distance = select(to_plane, full_distance - to_plane, eye_in);
+            if eye_in {
+                let glass = window_exit(view.passage, view.camera_position.xyz, world_position).x;
+                full_distance = select(full_distance, length(to) * (1.0 - glass), glass >= 0.0);
+            }
+        }
+    }
     // Only the part of the ray beyond the haze's start passes through any.
     let distance = max(full_distance - view.ambient.w, 0.0);
     let density = view.fog.x;

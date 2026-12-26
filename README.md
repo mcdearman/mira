@@ -241,7 +241,8 @@ Failures that pause the game instead of ending it, and stepping time:
 The frame as passes a plugin can add to: [docs/RENDER_GRAPH.md](docs/RENDER_GRAPH.md).
 Shaders made of modules that import each other: [docs/SHADERS.md](docs/SHADERS.md).
 What a frame costs, and how to measure it: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
-The sun, and lamps by the thousand: [docs/LIGHTS.md](docs/LIGHTS.md).
+The sun, and lamps by the thousand: [docs/LIGHTS.md](docs/LIGHTS.md). Rooms bigger than what
+they stand in, clear glass, and light in them without ray tracing: [docs/ROOMS.md](docs/ROOMS.md).
 
 Smoke, dust, spray and flashes: [docs/PARTICLES.md](docs/PARTICLES.md).
 
@@ -258,6 +259,9 @@ Flat games and pixel art: [docs/FLAT.md](docs/FLAT.md).
 AI agents driving a running game over MCP: [docs/MCP.md](docs/MCP.md).
 
 Interface inside the game, on Armature: [docs/UI.md](docs/UI.md).
+
+A demo game to walk about in, made wholly by its code (`cargo run --release -p parallax`):
+[docs/PARALLAX.md](docs/PARALLAX.md).
 
 Where the engine is headed: [docs/ROADMAP.md](docs/ROADMAP.md).
 
