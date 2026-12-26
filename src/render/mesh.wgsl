@@ -280,7 +280,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // A surface shader of the material's own has the last word on what is lit.
     s = surface(s, in);
 #endif
-    let color = apply_haze(shade(s, in.world_position), in.world_position);
+    let color = apply_haze(shade(s, in.world_position), mix(view.camera_position.xyz, in.world_position, s.hazed));
     if decal {
         // Decals blend over what is beneath by their own alpha.
         return vec4<f32>(color, base.a);

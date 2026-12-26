@@ -21,19 +21,32 @@ says it protected the PC: press More info, then Run anyway.
 | Shift | run |
 | Space | jump; held in the air, light the pack |
 | Space, C | in flight: up, and down to land |
+| Shift | in flight: fast, and faster the longer it is held and the higher you are |
+| R | far from the ship: it comes to you |
 | Mouse | look |
 | E | at the desk: choose where to go; again: go |
 | A D, W S | at the desk: which world, and when |
-| Q | leave the desk |
+| F | at the desk: its ground, or the space over it |
+| E | at the monitor, right of the desk: fly the ship |
+| W A S D, Space, C, Shift | at the monitor: over the planet, up, down, and faster |
+| Q | leave the desk or the monitor |
 | V | through the traveller's own eyes, and back |
 | F2, F3 | a picture of the screen; the frame rate |
 | F4 | how it is drawn: as it sees fit, always sharp, always quick |
 | Esc | let go of the mouse; again: quit |
 
-The door opens as you come near. In the hall a stair climbs from the deck, on the right as you
+The door opens as you come near, sooner and faster the faster you come. In the hall a stair climbs from the deck, on the right as you
 come in, to the balcony; further round is a lookout, a bubble of glass that shows where the ship
 stands from two floors up, and on a voyage what goes by.
-On the pack you can go anywhere within a hundred metres of the ship, seventy up, and in the hall.
+There is no edge to the land. Each world is a globe of true size, and you can go on over it, on
+foot or on the pack, in any direction and for as long as you like. A small mark shows where the
+ship is once you are away from it, and R has it come and stand by you.
+
+Every world can be come to on its ground or in the space over it, 1000 km up or so. A monitor beside the desk
+shows what is before the ship, and flies it: from space down to any place on the planet and up
+again, faster the higher it is, so that the whole way down takes about a minute. Hold C near the
+ground and it finds the nearest level place and stands there. The door and the lookout show the
+planet all the while. Step out of the door in space and you float, on a line seventy metres long.
 
 | World | Early | Late |
 |---|---|---|
@@ -53,15 +66,27 @@ There is not one picture, model or recording in `examples/parallax`.
 - **The mask** (`mask.rs`, `burnished.wgsl`): Tutankhamun's, at its true size. The face is a
   skin over a solid sculpted from measurements; cloth, collar and beard are strips of inlay
   between gold edges. No scan, model or picture of the real one is in it.
-- **Land** (`worlds.rs`, `crag.rs`, `ground.wgsl`, `grass.rs`): one height function for each
-  world, the same early and late, so you know where you stand. Cliffs are split at joints over
+- **Land** (`land.rs`, `globe.rs`, `crag.rs`, `ground.wgsl`): what a place is like is worked out
+  from where it is on the globe and nothing else, the same early and late, so you know where you
+  stand. Whole lands and seas, moors, mountains, mesas, dunes, springs and ice each have their
+  regions. Cliffs are split at joints over
   slopes of rubble, and peaks are cut by gullies: see
-  [how the rock is made](superpowers/specs/2026-12-26-parallax-rock.md). Grass is made on the
-  graphics card.
+  [how the rock is made](superpowers/specs/2026-12-26-parallax-rock.md).
+- **Country** (`pieces.rs`, `country.rs`, `strew.rs`, `grass.rs`): the globe is cut into squares, small
+  under your feet and large far off, which other threads make as you go. New ones come in dot by
+  dot over a third of a second. Loose stones come with them, and grass is made on the graphics
+  card. See [worlds one can walk round](superpowers/specs/2026-12-26-parallax-globes.md).
+- **Space** (`flight.rs`, `heavens.wgsl`, `air.wgsl`): the planet seen from above is the same land as the
+  one walked on, in larger pieces. Its seas, weather and air are worked out for each point of the picture
+  once one is a kilometre or more up, where they take over from the haze and the painted sky.
 - **Skies** (`sky.rs`): light scattered in air and dust, clouds lit by their sun, stars, a
   ringed neighbour. The land and the glass are lit by the same picture.
 - **The traveller** (`traveller.rs`): one skin drawn over a solid, with 28 bones, the pack's
   among them.
+- **Water** (`worlds.rs`, `wading.rs`, `swim.rs`): the engine's own ([WATER.md](WATER.md)), with a
+  colour and a wind for each world. It slows a wader by how deep they stand, and carries them
+  where they cannot stand; feet, arms and the pack's jets stir it, and clothes stay dark for a
+  minute or two after.
 - **How they move** (`gait.rs`, `motion.rs`): nothing is played back. A leg in the air goes by
   curves of how people's hips, knees and ankles bend at a walk, at a run and on a stair; a foot
   that is down stays where it is and rolls from heel to toe; the body leans as its push and its
@@ -82,8 +107,11 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
   pieces, about half a metre wide, show. Small stones are drawn on the ground, not standing on it.
 - **Light outside** comes from the sky and the sun, with a bounce only from what is on the
   screen. Light does not find its way under things as it does in the hall.
+- **From space** the clouds are flat, and are other clouds than those seen from the ground, into which
+  they change on the way. A moon or a ring in the sky shows from the ground only.
 - **Glass** bends and reflects the sky, but one pane does not show in another.
-- **Water** is a still sheet with ripples, not a liquid.
+- **Water** ([WATER.md](WATER.md)) is level in its shape: it leans, ripples and splashes, but no surf rolls
+  over on a shore, and there is no view from under it.
 - **Fine things in motion** (grass, wires, rails) lean on blending over time, and blur or
   shimmer a little as the camera swings, more so where the picture is drawn small.
 
@@ -113,7 +141,8 @@ the frames before it; F3 shows how much.
 
 `parallax tour <folder> <part>` takes pictures of a part (`case`, `mask`, `door`, `hall`, `voyage`,
 `stair`, `flight`, `traveller`, `downs`, `downs-late`, `kharis`, `kharis-late`, `ansa`, `ansa-late`,
-`uncharted`), and `parallax film <folder>` saves each frame of a walk into the ship.
+`uncharted`, and with `space-`, `down-` or `land-` before a world, from orbit and on the way to the ground;
+`PARALLAX_OVER=side,x,y` says over where, in kilometres), and `parallax film <folder>` saves each frame of a walk into the ship.
 `parallax act <folder> <part>` films the traveller from the side (`walk`, `run`, `fly`, `stairs`),
 `parallax watch <folder> <part>` films a part of the hall with the camera still and then moving,
 to look for what flickers, and `parallax gait <file>` writes down every joint, frame by frame.

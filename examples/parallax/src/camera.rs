@@ -3,7 +3,7 @@
 //! doorway the camera is in whichever of the two spaces the boom has led it to.
 
 use mira::{
-    glam::{Vec2, Vec3},
+    glam::{Mat4, Vec2, Vec3},
     prelude::*,
     render::{Passage, Space},
 };
@@ -19,12 +19,15 @@ pub struct Orbit {
     pub space: Space,
     /// How long the boom is now.
     long: f32,
-    focus: Option<Vec3>,
+    /// The point it turns about, and where the head was then.
+    focus: Option<(Vec3, Vec3)>,
     pub shake: f32,
     /// How much further off it hangs than when one walks.
     pub back: f32,
     /// How far the boom is swung from where it is wanted, round and up, to find room.
     swing: Vec2,
+    /// The ship is far away, and its case is not in the way of anything.
+    pub alone: bool,
 }
 
 /// How far one may stand off from a thing, the camera's own size.
@@ -32,9 +35,13 @@ const ROOM: f32 = 0.16;
 /// Nearer than this it looks for somewhere better.
 const NEAR: f32 = 1.3;
 
+/// How fast the point it turns about comes up to the head, and how far behind it may be.
+const CLOSE: f32 = 14.0;
+const BEHIND: f32 = 0.7;
+
 impl Orbit {
     pub fn new(yaw: f32) -> Self {
-        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0, back: 0.0, swing: Vec2::ZERO }
+        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0, back: 0.0, swing: Vec2::ZERO, alone: false }
     }
 
     pub fn way(&self) -> Vec3 {
@@ -53,17 +60,24 @@ impl Orbit {
         self.shake = self.shake.max((hard - 0.5).max(0.0) * 0.5);
     }
 
+    /// The scene has been moved, and it with it.
+    pub fn shift(&mut self, by: Mat4) {
+        let ahead = by.transform_vector3(Vec3::Z);
+        self.yaw = (self.yaw + ahead.x.atan2(ahead.z)).rem_euclid(std::f32::consts::TAU);
+        self.focus = self.focus.map(|(p, head)| (by.transform_point3(p), by.transform_point3(head)));
+    }
+
     pub fn turn(&mut self, by: Vec2) {
         self.yaw = (self.yaw - by.x).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch - by.y).clamp(-1.25, 1.2);
     }
 
     /// Whether the camera may be at a place in a space.
-    fn free(p: Vec3, space: Space, leaf: f32, ground: &dyn Fn(Vec2) -> f32) -> bool {
+    fn free(p: Vec3, space: Space, leaf: f32, alone: bool, ground: &dyn Fn(Vec2) -> f32) -> bool {
         let q = Vec2::new(p.x, p.z);
         match space {
             Space::Outside => {
-                let over = p.y > case::SILL + case::TALL + ROOM;
+                let over = alone || p.y > case::SILL + case::TALL + ROOM;
                 p.y > ground(q) + 0.22 && (over || case::bump(q, leaf) > ROOM)
             }
             Space::Room => hall::clear(p) > ROOM,
@@ -81,13 +95,24 @@ impl Orbit {
             return self.shaken(at, way);
         }
         // The point it turns about follows the head, a little behind.
-        let near = 1.0 - (-14.0 * dt).exp();
-        let focus = self.focus.map_or(head, |f| if f.distance(head) > 1.5 { head } else { f.lerp(head, near) });
-        self.focus = Some(focus);
+        // How far behind is worked out as if the head had moved evenly since the last frame, so
+        // that it is the same however long the frames are, and it is never further than so much:
+        // one who flies fast would otherwise be let go of and caught up with, over and over.
+        let left = (-CLOSE * dt).exp();
+        let focus = match self.focus {
+            Some((focus, was)) if dt > 0.0 && was.distance(head) < 1.0 + 250.0 * dt => {
+                let behind = (was - focus) * left + (head - was) * ((1.0 - left) / (CLOSE * dt));
+                head - behind.clamp_length_max(BEHIND)
+            }
+            Some((focus, was)) if was == head => focus,
+            _ => head,
+        };
+        self.focus = Some((focus, head));
         let want = if space == Space::Room { 2.9 } else { 3.5 } + self.back;
         // It trails behind the head, so for a moment it is still on the other side of the door.
         let here = passage.follow(space, head, focus);
-        let boom = |way: Vec3| Self::boom(focus, here, way, want, passage, ground);
+        let alone = self.alone;
+        let boom = |way: Vec3| Self::boom(focus, here, way, want, alone, passage, ground);
         let long = |places: &[(Vec3, Space, f32)]| places.last().map_or(0.0, |p| p.2);
         // With a wall close behind, it swings aside or over until there is room, and is never
         // so near as to be within the one it follows.
@@ -134,7 +159,7 @@ impl Orbit {
 
     /// The places the camera may be along its boom: out to the shoulder first, as far as there is
     /// room to, and then back. With each, which space it is in and how far back.
-    fn boom(focus: Vec3, mut here: Space, way: Vec3, want: f32, passage: &Passage, ground: &dyn Fn(Vec2) -> f32) -> Vec<(Vec3, Space, f32)> {
+    fn boom(focus: Vec3, mut here: Space, way: Vec3, want: f32, alone: bool, passage: &Passage, ground: &dyn Fn(Vec2) -> f32) -> Vec<(Vec3, Space, f32)> {
         let side = way.cross(Vec3::Y).normalize_or(Vec3::X);
         let shoulder = side * 0.42 + Vec3::Y * 0.12;
         let step = 0.05;
@@ -150,7 +175,7 @@ impl Orbit {
                 then = passage.follow(here, at, next);
             }
             // In the plane of the doorway itself a thing is on one side of it or the other.
-            if !Self::free(next, then, passage.leaf, ground) && passage.before(next).abs() > 0.3 {
+            if !Self::free(next, then, passage.leaf, alone, ground) && passage.before(next).abs() > 0.3 {
                 return false;
             }
             (at, here) = (next, then);
@@ -232,5 +257,30 @@ mod tests {
             }
         }
         assert!(near.is_empty(), "{} of {tried}: {:?}", near.len(), &near[..near.len().min(5)]);
+    }
+
+    /// At any speed, and however many frames there are, whoever is followed keeps their place on
+    /// the screen: the camera neither leaps ahead of them nor drops back.
+    #[test]
+    fn one_who_flies_fast_is_followed_without_a_jump() {
+        let passage = case::passage();
+        for frames in [[60.0, 60.0], [30.0, 30.0], [20.0, 20.0], [12.0, 12.0], [36.0, 18.0]] {
+            for speed in [8.0f32, 16.0, 18.5, 40.0, 120.0] {
+                let mut orbit = Orbit::new(0.0);
+                orbit.alone = true;
+                let (mut head, mut was, mut worst, mut t) = (Vec3::new(0.0, 60.0, 0.0), None, 0.0f32, 0.0);
+                for k in 0..120 {
+                    let dt = 1.0 / frames[k % 2];
+                    t += dt;
+                    head += Vec3::new(0.0, 0.2, 0.98) * speed * dt;
+                    let at = orbit.place(dt, head, head, Space::Outside, &passage, &|_| 0.0).translation;
+                    let off = at - head;
+                    if let Some(was) = was.replace(off).filter(|_| t > 1.5) {
+                        worst = worst.max(off.distance(was));
+                    }
+                }
+                assert!(worst < 0.02, "at {speed} m/s and {frames:?} frames a second it moves {worst} m from one frame to the next");
+            }
+        }
     }
 }
