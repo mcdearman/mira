@@ -19,6 +19,13 @@ fn land_noise(p: vec2<f32>) -> f32 {
     return noise3d(vec3<f32>(p.x, 7.3, p.y));
 }
 
+// A place in a picture that repeats `often` in a metre: from where the piece begins, and from where
+// that is in the world without its whole turns, so that far from the middle of the world, where a
+// number is good to a millimetre and no better, the grain is as fine as here.
+fn land_place(own: vec2<f32>, begins: vec2<f32>, often: f32) -> vec2<f32> {
+    return own * often + fract(begins * often);
+}
+
 struct LandGround {
     color: vec3<f32>,
     height: f32,
@@ -37,18 +44,19 @@ fn land_slope(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, here: f32) -> vec2<f3
 
 // The steep ground, seen from one side: near by as it is, and further off at a longer repeat
 // that is bent about, so that neither ever shows as a pattern.
-fn land_side(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, u: vec3<f32>, v: vec3<f32>, broad: f32, bow: vec2<f32>) -> LandGround {
+fn land_side(own: vec2<f32>, begins: vec2<f32>, often: f32, dx: vec2<f32>, dy: vec2<f32>, u: vec3<f32>, v: vec3<f32>, broad: f32, bow: vec2<f32>) -> LandGround {
     var c = vec4<f32>(0.0);
     var l = vec2<f32>(0.0);
     if broad < 0.99 {
-        c += textureSampleGrad(height_texture, material_sampler, uv, dx, dy) * (1.0 - broad);
-        l += land_lean(textureSampleGrad(normal_texture, material_sampler, uv, dx, dy).zw) * (1.0 - broad);
+        let uv = land_place(own, begins, often);
+        c += textureSampleGrad(height_texture, material_sampler, uv, dx * often, dy * often) * (1.0 - broad);
+        l += land_lean(textureSampleGrad(normal_texture, material_sampler, uv, dx * often, dy * often).zw) * (1.0 - broad);
     }
     if broad > 0.01 {
-        let k = 0.19;
-        let wide = uv * k + bow;
-        c += textureSampleGrad(height_texture, material_sampler, wide, dx * k, dy * k) * broad;
-        l += land_lean(textureSampleGrad(normal_texture, material_sampler, wide, dx * k, dy * k).zw) * 2.4 * broad;
+        let k = often * 0.19;
+        let uv = land_place(own, begins, k) + bow;
+        c += textureSampleGrad(height_texture, material_sampler, uv, dx * k, dy * k) * broad;
+        l += land_lean(textureSampleGrad(normal_texture, material_sampler, uv, dx * k, dy * k).zw) * 2.4 * broad;
     }
     return LandGround(c.rgb, c.a, u * l.x + v * l.y);
 }
@@ -76,6 +84,8 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let away = distance(p, view.camera_position.xyz);
     let often = vec3<f32>(in.more.zw, in.params.z);
     let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    let own = in.own_position;
+    let begins = round((p - own) * 8.0) / 8.0;
 
     // What the land is like over tens and hundreds of metres: no slope of it is of one colour.
     let ragged = land_noise(p.xz * 0.9) * 0.5 + land_noise(p.xz * 3.1) * 0.3 + land_noise(p.xz * 0.23) * 0.2;
@@ -90,13 +100,13 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     var level = LandGround(vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
     if in.color.r < 0.995 && !covered {
         let k = often.x * 0.27;
-        let wide = turn * p.xz * k;
+        let wide = land_place(turn * own.xz, turn * begins.xz, k);
         let wide_x = turn * dpx.xz * k;
         let wide_y = turn * dpy.xz * k;
         let c = textureSampleGrad(base_color_texture, material_sampler, wide, wide_x, wide_y);
         let l = land_lean(textureSampleGrad(normal_texture, material_sampler, wide, wide_x, wide_y).xy) * turn;
         level = LandGround(c.rgb * far, c.a * far, vec3<f32>(l.x, 0.0, l.y) * far);
-        let uv = p.xz * often.x;
+        let uv = land_place(own.xz, begins.xz, often.x);
         let c1 = textureSampleGrad(base_color_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x);
         let l1 = land_lean(textureSampleGrad(normal_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x).xy);
         level = land_add(level, LandGround(c1.rgb, c1.a, vec3<f32>(l1.x, 0.0, l1.y)), 1.0 - far);
@@ -131,13 +141,13 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         let k = often.y;
         var rock = LandGround(vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
         if w.x > 0.0 {
-            rock = land_add(rock, land_side(vec2<f32>(p.z, -p.y) * k, vec2<f32>(dpx.z, -dpx.y) * k, vec2<f32>(dpy.z, -dpy.y) * k, vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow), w.x);
+            rock = land_add(rock, land_side(vec2<f32>(own.z, -own.y), vec2<f32>(begins.z, -begins.y), k, vec2<f32>(dpx.z, -dpx.y), vec2<f32>(dpy.z, -dpy.y), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow), w.x);
         }
         if w.y > 0.0 {
-            rock = land_add(rock, land_side(p.xz * k, dpx.xz * k, dpy.xz * k, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), broad, bow), w.y);
+            rock = land_add(rock, land_side(own.xz, begins.xz, k, dpx.xz, dpy.xz, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), broad, bow), w.y);
         }
         if w.z > 0.0 {
-            rock = land_add(rock, land_side(vec2<f32>(p.x, -p.y) * k + 0.37, vec2<f32>(dpx.x, -dpx.y) * k, vec2<f32>(dpy.x, -dpy.y) * k, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow), w.z);
+            rock = land_add(rock, land_side(vec2<f32>(own.x, -own.y), vec2<f32>(begins.x + 1.7, -begins.y), k, vec2<f32>(dpx.x, -dpx.y), vec2<f32>(dpy.x, -dpy.y), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow), w.z);
         }
         rock.color *= mix(1.0, 0.45 + 1.0 * rock.height, broad);
         let sheer = smoothstep(0.7, 0.35, n.y);
@@ -170,11 +180,11 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     // ---- The third: worn earth, snow, a beach.
     let third = smoothstep(-0.16, 0.16, in.color.g * 1.3 - 0.62 + (ragged - 0.5) * 0.75 * smoothstep(0.0, 0.2, in.color.g) * smoothstep(1.0, 0.8, in.color.g) - (ground.height - 0.5) * 0.7);
     if third > 0.004 {
-        let uv = turn * p.xz * often.z;
+        let uv = land_place(turn * own.xz, turn * begins.xz, often.z);
         let dx = turn * dpx.xz * often.z;
         let dy = turn * dpy.xz * often.z;
         let c1 = textureSampleGrad(metallic_roughness_texture, material_sampler, uv, dx, dy);
-        let c2 = textureSampleGrad(metallic_roughness_texture, material_sampler, p.xz * often.z * 0.23, dpx.xz * often.z * 0.23, dpy.xz * often.z * 0.23);
+        let c2 = textureSampleGrad(metallic_roughness_texture, material_sampler, land_place(own.xz, begins.xz, often.z * 0.23), dpx.xz * often.z * 0.23, dpy.xz * often.z * 0.23);
         var l = vec2<f32>(0.0);
         if away < 90.0 {
             l = (land_slope(uv, dx, dy, c1.a) * turn) * smoothstep(90.0, 40.0, away);
@@ -194,10 +204,13 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     out.geometric = n;
     out.roughness = clamp(rough, 0.05, 1.0);
     out.metallic = 0.0;
-    out.occlusion = min(s.occlusion / max(textureSampleGrad(metallic_roughness_texture, material_sampler, in.uv, dpdx(in.uv), dpdy(in.uv)).r, 0.02), 1.0) * open * mix(shade, 1.0, far * 0.6);
+    // What stands close by, as the engine finds it, or what the land itself shuts out: whichever is
+    // more, and not both. What it had from the finish picture is the third ground's red, and goes.
+    let near_by = s.occlusion / max(textureSampleGrad(metallic_roughness_texture, material_sampler, in.uv, dpdx(in.uv), dpdy(in.uv)).r, 0.02);
+    out.occlusion = saturate(min(near_by, open * mix(shade, 1.0, far * 0.6)));
     // Ground cut into flat triangles is in its own shadow in flecks where the sun only grazes it:
     // there the light goes from it little by little instead.
-    out.sun_occlusion = s.sun_occlusion * smoothstep(0.0, 0.16, dot(n, view.sun_direction.xyz));
+    out.sun_occlusion = s.sun_occlusion * smoothstep(0.02, 0.26, dot(n, view.sun_direction.xyz));
     out.translucency = 0.0;
     out.subsurface = 0.0;
     out.emissive = vec3<f32>(0.0);
@@ -206,8 +219,8 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     // needs only the land's last edge to go into it.
     let made = max(in.uv.x, 1.0);
     let edge = smoothstep(0.72, 0.99, length(p.xz - view.camera_position.xz) / made);
-    let own = select(0.0, 1.0 - exp(-pow(away / made * 1.35, 1.6)), view.fog.x <= 0.0);
-    let air = max(own, edge);
+    let thick = select(0.0, 1.0 - exp(-pow(away / made * 1.35, 1.6)), view.fog.x <= 0.0);
+    let air = max(thick, edge);
     if air > 0.003 {
         let dir = (p - view.camera_position.xyz) / max(away, 1e-3);
         let sky = sample_sky(normalize(vec3<f32>(dir.x, max(dir.y, 0.03), dir.z)), view.fog.w - 4.0);

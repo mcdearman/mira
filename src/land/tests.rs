@@ -8,7 +8,7 @@ use crate::{
     ground::GroundKind,
     noise::Dice,
     physics::{
-        vehicle::{Vehicle, VehicleControls, VehicleState},
+        vehicle::{Footing, Vehicle, VehicleControls, VehicleState},
         CharacterController, PhysicsPlugin, PhysicsWorld,
     },
     reflect::{Scene, TypeRegistry},
@@ -509,8 +509,11 @@ fn a_ball_a_car_and_a_walker_keep_to_it_for_a_minute() {
 #[test]
 fn a_car_feels_what_the_ground_is() {
     let mut app = app();
-    let grip = |app: &mut App, ground: &str| {
+    let grip = |app: &mut App, ground: &str, own: Option<Footing>| {
         let land = app.world.spawn(Land { clearing: 400.0, level_ground: ground.into(), ..Default::default() });
+        if let Some(own) = own {
+            app.world.insert(land, own);
+        }
         let car = app.world.spawn((Transform::from_xyz(0.0, 0.7, 0.0), Vehicle::car()));
         for _ in 0..240 {
             *app.world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { throttle: 1.0, ..Default::default() };
@@ -521,8 +524,25 @@ fn a_car_feels_what_the_ground_is() {
         app.world.despawn(land);
         went
     };
-    let (rock, ice) = (grip(&mut app, "rock"), grip(&mut app, "ice"));
+    let (rock, ice, iced) = (grip(&mut app, "rock", None), grip(&mut app, "ice", None), grip(&mut app, "rock", Some(Footing::ice())));
     assert!(rock > ice * 2.0, "{rock} m on rock, {ice} m on ice");
+    assert!((iced - ice).abs() < 1.0, "what its entity says goes before what it is: {iced} {ice}");
+}
+
+#[test]
+fn it_is_kept_round_whatever_asks_and_not_round_a_camera_that_is_off() {
+    let mut app = app();
+    let land = app.world.spawn(Land { far: 200.0, ..Default::default() });
+    app.world.spawn((Transform::from_xyz(4000.0, 5.0, 0.0), Camera { active: false, ..Default::default() }));
+    for _ in 0..30 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(drawn(&app).is_empty() && !state(&app, land).ready);
+    app.world.spawn((Transform::from_xyz(-3000.0, 5.0, 50.0), LandViewer));
+    until_ready(&mut app, land);
+    let pieces = drawn(&app);
+    assert_eq!((over(&pieces, Vec2::new(-3000.0, 50.0)), over(&pieces, Vec2::new(4000.0, 0.0))), (1, 0));
 }
 
 #[test]
@@ -601,6 +621,19 @@ fn land_costs() {
         }
         works.sort_by(f64::total_cmp);
         let last = state(&app, land);
+        // Those that a view along +Z, 60 degrees high and 91 wide, has any of.
+        let eye = app.world.get::<Transform>(camera).unwrap().translation;
+        let (mut seen, mut triangles, mut casting) = (0, 0, 0);
+        for (at, mesh) in drawn(&app) {
+            let half = wide(mesh) * 0.5;
+            let to = at + Vec3::new(half, 0.0, half) - eye;
+            let within = [Vec2::new(0.0, 1.0), Vec2::from_angle(45.5f32.to_radians()), Vec2::from_angle(134.5f32.to_radians())].iter().all(|way| way.dot(Vec2::new(to.x, to.z)) > -half * 1.42);
+            casting += usize::from(half <= 128.0);
+            if within {
+                (seen, triangles) = (seen + 1, triangles + mesh.indices.len() / 3);
+            }
+        }
+        println!("  in sight of one who looks one way: {seen} pieces, {triangles} triangles; {casting} pieces cast shadows");
         println!(
             "{style}: whole after {whole:.0?}, {} pieces drawn of {} triangles; a piece {:.1} ms on its thread, {:.1} at most; at 35 m/s a frame's part {:.3} ms, {:.3} at most of {frames}, and {:.1} pieces made a second, {} kept",
             first.pieces, first.triangles, last.piece_millis, last.longest_millis, works[frames / 2], works[frames - 1], (last.made - first.made) as f32 / 20.0, last.kept

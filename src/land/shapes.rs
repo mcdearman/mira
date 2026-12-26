@@ -164,8 +164,10 @@ impl LandShape for Hills {
         for k in 0..3 {
             let across = falls.perp();
             let (cut, lean) = gullies(p / size, across / (0.7 + across.length() * 0.7), lie.seed.wrapping_mul(7919).wrapping_add(15 + k));
-            less += cut * strength;
-            falls += lean * strength * (lie.broad / size) * 3.0;
+            // Where it is level nothing runs, and no way of cutting it stands out: see `crag`.
+            let runs = smoothstep(0.05, 0.8, falls.length());
+            less += cut * strength * runs;
+            falls += lean * strength * runs * (lie.broad / size) * 3.0;
             strength *= 0.46;
             size *= 0.47;
         }
@@ -383,6 +385,6 @@ impl LandShape for Islands {
     }
 
     fn usual(&self) -> Usual {
-        Usual { high: 70.0, broad: 900.0, third: "sand", ..Default::default() }
+        Usual { high: 70.0, broad: 900.0, third: "dune_sand", ..Default::default() }
     }
 }
