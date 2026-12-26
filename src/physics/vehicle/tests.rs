@@ -323,6 +323,23 @@ fn with_its_wheels_locked_it_slides_on_the_way_it_was_going() {
 }
 
 #[test]
+fn soft_ground_holds_back_a_locked_wheel_too() {
+    let slid = |drag: f32| {
+        let mut app = app_at(60.0);
+        ground(&mut app, Some(Footing { drag, ..Footing::sand() }));
+        let mut car = Vehicle::car();
+        car.axles.iter_mut().for_each(|axle| axle.handbrake = true);
+        let car = put(&mut app, car, Vec3::Y * 0.55);
+        run(&mut app, 1.0, |_, _| {});
+        push_to(&mut app, car, 12.0);
+        run(&mut app, 4.0, |world, _| *world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { handbrake: 1.0, ..Default::default() });
+        -at(&app, car).z
+    };
+    let (hard, soft) = (slid(0.0), slid(0.16));
+    assert!(soft < hard * 0.85, "{hard} {soft}");
+}
+
+#[test]
 fn a_touch_of_the_brake_never_has_it_roll_further() {
     let rolled = |brake: f32| {
         let mut app = app_at(60.0);
