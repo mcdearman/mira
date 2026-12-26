@@ -19,6 +19,7 @@ pub mod logging;
 pub mod mcp;
 pub mod mcp_http;
 pub mod nav;
+pub mod noise;
 pub mod package;
 pub mod panes;
 pub mod private_temp;
