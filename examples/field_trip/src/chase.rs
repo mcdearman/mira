@@ -298,6 +298,15 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
         let push = -contact.normal * contact.impulse * if key.0 == contact.a { 1.0 } else { -1.0 };
         let bump = bumps.0.entry(key).or_insert(Bump { sum: Vec3::ZERO, age: 0.0, at: contact.point, told: false, quiet: 0.0 });
         bump.quiet = 0.0;
+        for who in [key.0, key.1] {
+            let other = if who == key.0 { key.1 } else { key.0 };
+            if let Some((_, _, Some(mut cop), _)) = vehicles.get_mut(who) {
+                if cop.job == police::Job::Strike && !cop.struck && bus.contains(other) {
+                    cop.struck = true;
+                    (bump.sum, bump.age, bump.told) = (Vec3::ZERO, 0.0, false);
+                }
+            }
+        }
         if !bump.told {
             bump.sum += push;
             bump.at = contact.point;

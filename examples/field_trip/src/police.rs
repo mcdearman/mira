@@ -52,6 +52,8 @@ pub struct Cop {
     pub wrecked: Option<f32>,
     /// Seconds until whoever is in it has their wits back.
     pub dazed: f32,
+    /// Whether its ram has landed yet: the first touch of one is a blow, even leaning on the bus already.
+    pub struck: bool,
     pub age: f32,
     stuck: f32,
     backing: f32,
@@ -157,6 +159,9 @@ struct Quarry {
     speed: f32,
 }
 
+/// How fast a car comes across at the bus when it rams, in metres a second.
+const SWERVE: f32 = 3.6;
+
 /// Works out what each car's driver does with the pedals and the wheel.
 #[allow(clippy::type_complexity)]
 pub fn think(
@@ -259,7 +264,7 @@ pub fn think(
                 wants = quarry.speed.max(0.0) + (short * 0.8).clamp(-9.0, 14.0);
                 if cop.job == Job::Warn {
                     if cop.clock > 0.85 {
-                        (cop.job, cop.clock) = (Job::Strike, 0.0);
+                        (cop.job, cop.clock, cop.struck) = (Job::Strike, 0.0, false);
                     }
                 } else if (beside * cop.side - wide).abs() < 2.4 && (behind - 6.0).abs() < 2.6 && (v - quarry.v).length() < 4.5 {
                     (cop.job, cop.clock) = (Job::Warn, 0.0);
@@ -269,7 +274,14 @@ pub fn think(
                 }
             }
             Job::Strike => {
-                // Into the back wheel, to swing the back round.
+                // Into the back wheel, to swing the back round. The tyres alone would be too slow
+                // about it for a driver who has said it is coming.
+                if !cop.struck && cop.clock < 1.2 && vehicle.wheels.iter().any(|wheel| wheel.touching) {
+                    let across = -quarry.right * cop.side;
+                    let short = (SWERVE - (v - quarry.v).dot(across)).max(0.0);
+                    let across = across * short * (dt * 7.0).min(1.0);
+                    body.linear_velocity += Vec3::new(across.x, 0.0, across.y);
+                }
                 goal = place(-cop.side * 3.6, 2.5) + quarry.v * 0.45;
                 wants = quarry.speed + ((behind - 4.8) * 1.6).clamp(-5.0, 5.0);
                 if cop.clock > 2.4 || beside * cop.side < 0.6 {
@@ -534,7 +546,7 @@ pub fn dispatch(
 
 pub fn cop(id: u32, kind: hud::Kind, job: Job, place: usize) -> Cop {
     let gun = (kind == hud::Kind::Armour).then_some(Gun { way: Vec3::NEG_Z, does: Aim::Rest, clock: 0.0, after: None, rounds: 0 });
-    Cop { id, kind, job, clock: 0.0, side: 1.0, place, health: if kind == hud::Kind::Armour { 2.2 } else { 1.0 }, wrecked: None, dazed: 0.0, age: 0.0, stuck: 0.0, backing: 0.0, tipped: 0.0, gun }
+    Cop { id, kind, job, clock: 0.0, side: 1.0, place, health: if kind == hud::Kind::Armour { 2.2 } else { 1.0 }, wrecked: None, dazed: 0.0, struck: false, age: 0.0, stuck: 0.0, backing: 0.0, tipped: 0.0, gun }
 }
 
 /// Lays a strip across a road, with a car, someone to pull it and flares to say so. There is
