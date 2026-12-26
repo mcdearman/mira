@@ -1,0 +1,100 @@
+name: Field Trip for Windows
+
+# Builds the bus chase (examples/field_trip) as a program for 64-bit Windows and keeps it to
+# download and run; then has the packaged one started there. The runner has no graphics card,
+# so what it draws with is Windows' own software renderer. See docs/FIELD_TRIP.md.
+on:
+  push:
+    branches: ['claude/field-trip']
+    paths:
+    - 'examples/field_trip/**'
+    - '.github/workflows/field-trip-windows.yml'
+  pull_request:
+    paths:
+    - 'examples/field_trip/**'
+    - '.github/workflows/field-trip-windows.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: field-trip-windows-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: field-trip-windows
+    # The C runtime goes in the program, so there is nothing to install beside it; and it is
+    # a program with a window, so no console opens behind it.
+    - name: Build
+      env:
+        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      run: cargo rustc --release -p field_trip --bin field_trip -- -C link-arg=/SUBSYSTEM:WINDOWS -C link-arg=/ENTRY:mainCRTStartup
+    - name: Package
+      run: |
+        mkdir -p "dist/Field Trip"
+        cp target/release/field_trip.exe "dist/Field Trip/Field Trip.exe"
+        cd dist && 7z a -tzip field-trip-windows-x86_64.zip "Field Trip" >/dev/null && ls -l
+    - uses: actions/upload-artifact@v4
+      with:
+        name: field-trip-windows-x86_64
+        path: dist/field-trip-windows-x86_64.zip
+    - name: What it needs from Windows
+      shell: pwsh
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+        $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+        & $dumpbin.FullName /dependents /headers "dist\Field Trip\Field Trip.exe" | Select-String "\.dll|subsystem|machine"
+    - name: Opened as it would be at home
+      timeout-minutes: 6
+      shell: pwsh
+      env:
+        RUST_LOG: info
+      run: |
+        New-Item -ItemType Directory -Force opened, pictures | Out-Null
+        Expand-Archive dist\field-trip-windows-x86_64.zip opened
+        $game = Start-Process "opened\Field Trip\Field Trip.exe" -PassThru -RedirectStandardOutput opened\out.txt -RedirectStandardError opened\err.txt
+        Start-Sleep 75
+        $game.Refresh()
+        "still running: $(-not $game.HasExited), window: '$($game.MainWindowTitle)', code: $($game.ExitCode)"
+        Get-Content opened\out.txt, opened\err.txt | Select-Object -First 60
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        try {
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\pictures\opened.png")
+        } catch { "no picture of the screen: $_" }
+        if ($game.HasExited) { exit 1 }
+        Stop-Process -Id $game.Id
+    - name: Played for its pictures
+      timeout-minutes: 12
+      continue-on-error: true
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: warn
+        WIDE: 640
+        TALL: 360
+      run: |
+        "opened/Field Trip/Field Trip.exe" tour pictures field > opened/tour.txt 2>&1 || true
+        cat opened/tour.txt; ls pictures
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: field-trip-windows-pictures
+        path: pictures/*.png
+        if-no-files-found: ignore
