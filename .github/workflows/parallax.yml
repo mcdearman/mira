@@ -119,3 +119,6 @@ jobs:
       timeout-minutes: 2
       with: { name: look5, path: looks }
     - run: sleep 12
+    - run: |
+        ls -lR looks
+        for f in looks/*.txt; do echo "=== $f"; grep -v "a frame" $f; grep "a frame" $f | awk '{print $1}' | tr '\n' ' ' | cut -c1-1500; echo; done
