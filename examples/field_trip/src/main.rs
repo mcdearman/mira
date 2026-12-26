@@ -8,5 +8,14 @@
 
 mod land;
 mod specs;
+mod world;
 
-fn main() {}
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        // For looking at the land by itself.
+        Some("land") => world::view::still(&args[1..]),
+        Some("land-run") => world::view::run(&args[1..]),
+        _ => Ok(()),
+    }
+}
