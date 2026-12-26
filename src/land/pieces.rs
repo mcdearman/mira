@@ -566,7 +566,9 @@ mod tests {
             for round in 0.. {
                 let make = pieces.round(&[Eye { at, up: 1.0 }]).make;
                 assert_eq!(pieces.making(), make.len());
-                make.into_iter().for_each(|piece| drop(pieces.came(piece, ())));
+                for piece in make {
+                    pieces.came(piece, ());
+                }
                 if pieces.ready() {
                     pieces.begin_again();
                     return round;
