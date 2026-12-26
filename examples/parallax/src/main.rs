@@ -56,6 +56,11 @@ fn main() -> anyhow::Result<()> {
             std::fs::create_dir_all(folder)?;
             Some(tour::Tour::film(folder.into()))
         }
+        Some("watch") => {
+            let folder = word(1).unwrap_or("watch");
+            std::fs::create_dir_all(folder)?;
+            Some(tour::Tour::watch(folder.into(), word(2).unwrap_or("hall")))
+        }
         Some("bench") => Some(tour::Tour::bench()),
         Some("at") => {
             // Any world, by its name or by a number for one on no chart.

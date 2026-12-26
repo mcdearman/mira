@@ -37,6 +37,9 @@ pub enum Do {
     Snap(&'static str),
     /// One of rock, from so many metres before the face of it, so many degrees wide.
     Rock(&'static str, f32, f32),
+    /// The camera carried from one view to another, each from a place toward one, in so many
+    /// frames: to look for what moves that should not.
+    Pan([Vec3; 2], [Vec3; 2], Space, u32),
     /// Measures frames for some seconds.
     Measure(&'static str, f32),
     /// Draws the scene at a part of the window's size, as the game does where it is slow.
@@ -54,6 +57,7 @@ pub struct Tour {
     since: std::time::Instant,
     /// How many frames a picture is given to settle.
     settle: u32,
+    watching: bool,
 }
 
 enum Kind {
@@ -89,7 +93,7 @@ fn v(x: f32, y: f32, z: f32) -> Vec3 {
 
 impl Tour {
     fn new(kind: Kind, steps: Vec<Do>) -> Self {
-        Self { steps: steps.into(), kind, t: 0.0, frames: 0, shot: 0, started: None, since: std::time::Instant::now(), settle: std::env::var("PARALLAX_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(26) }
+        Self { steps: steps.into(), kind, t: 0.0, frames: 0, shot: 0, started: None, since: std::time::Instant::now(), settle: std::env::var("PARALLAX_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(26), watching: false }
     }
 
     /// The pictures of one part of the tour.
@@ -173,6 +177,24 @@ impl Tour {
         Self::new(Kind::Film(folder), vec![Wait(0.4), Walk(1.4, 4.6), Look(188.0, 0.0), Walk(0.1, 2.0), Look(180.0, 2.0), Walk(0.0, 0.2), Walk(0.0, -6.0), Look(172.0, 9.0), Walk(0.0, -11.4), Wait(1.5)])
     }
 
+    /// Films a slow move of the camera, or none, past one part of a place.
+    pub fn watch(folder: PathBuf, part: &str) -> Self {
+        use Do::*;
+        use Space::*;
+        let (at, to) = match part {
+            "floor" => (v(1.2, 1.7, -6.4), v(0.4, 0.0, -10.5)),
+            "stairs" => (v(9.0, 1.7, -8.0), v(13.5, 2.0, -14.0)),
+            "outside" => (v(3.5, 1.75, 7.2), v(0.3, 1.0, -3.0)),
+            _ => (v(-3.0, 1.7, -7.5), v(-12.0, 2.6, -13.0)),
+        };
+        let space = if part == "outside" { Outside } else { Room };
+        let by = v(0.28, 0.0, 0.1);
+        // Settling, still, and then moving.
+        let within = if part == "outside" { vec![] } else { vec![Walk(0.7, 2.4), Wait(1.2), Walk(0.0, 0.4), Walk(0.0, -5.2)] };
+        let film = Self::new(Kind::Film(folder), within.into_iter().chain([Pan([at, at], [to, to], space, 40), Pan([at, at + by], [to, to + by], space, 28)]).collect());
+        Self { watching: true, ..film }
+    }
+
     pub fn bench() -> Self {
         use Do::*;
         Self::new(
@@ -230,7 +252,7 @@ impl Tour {
     pub fn lead(&mut self, world: &mut World, game: &mut Game, dt: f32) -> bool {
         // Between photographs there is no need to see every moment.
         let moments = match self.kind {
-            Kind::Film(_) => 1,
+            Kind::Film(_) if !self.watching => 1,
             _ if game.away() => 8,
             _ => 2000,
         };
@@ -238,6 +260,17 @@ impl Tour {
         let mut photo = None;
         for moment in 0..moments {
             let Some(step) = self.steps.front().cloned() else { break };
+            if let Do::Pan(at, to, space, frames) = step {
+                if moment == 0 {
+                    let t = self.frames as f32 / frames as f32;
+                    photo = Some((Transform::from_translation(at[0].lerp(at[1], t)).looking_at(to[0].lerp(to[1], t), Vec3::Y), space, 55.0));
+                    self.frames += 1;
+                    if self.frames >= frames {
+                        self.done();
+                    }
+                }
+                break;
+            }
             // What is measured goes at its own pace, and all else gets there at once.
             let dt = if matches!(self.kind, Kind::Bench) && !matches!(step, Do::Measure(..)) { 1.0 / 30.0 } else { dt };
             asked = Asked::default();
@@ -303,7 +336,7 @@ impl Tour {
                         break;
                     }
                 }
-                Do::Photo(..) | Do::Rock(..) | Do::Snap(_) => {
+                Do::Photo(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..) => {
                     if moment > 0 {
                         break;
                     }
@@ -318,7 +351,7 @@ impl Tour {
                     self.done();
                 }
             }
-            if !matches!(step, Do::Photo(..) | Do::Rock(..) | Do::Snap(_)) {
+            if !matches!(step, Do::Photo(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..)) {
                 game.tick(world, dt, asked);
                 game.who.pose(dt);
             }
@@ -377,13 +410,17 @@ impl Tour {
             }
             _ => {}
         }
-        if let (Kind::Film(folder), false) = (&self.kind, self.steps.is_empty()) {
+        if let (Kind::Film(folder), true) = (&self.kind, if self.watching { photo.is_some() } else { !self.steps.is_empty() }) {
             self.shot += 1;
             world.resource_mut::<Screenshot>().request(folder.join(format!("{:05}.png", self.shot)));
         }
         // On the way to a photograph the drawing may be coarse: nobody sees it.
         if matches!(self.kind, Kind::Pictures(_)) {
             world.resource_mut::<PostProcess>().render_scale = if self.frames > 0 { 1.0 } else { 0.25 };
+        }
+        if self.watching {
+            let post = world.resource_mut::<PostProcess>();
+            post.render_scale = std::env::var("PARALLAX_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
         }
         game.show(world, if photo.is_some() || self.frames > 0 && self.even().is_some() { 0.0 } else { dt }, photo);
         if self.steps.is_empty() && world.resource::<Screenshot>().path.is_none() {

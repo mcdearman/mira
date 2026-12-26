@@ -1444,12 +1444,13 @@ const MOVING: &str = "moving";
 fn blend_over_time(world: &mut World, cx: &mut PassContext) {
     let blended = world.resource::<PostProcess>().taa;
     let unjittered = world.resource::<RenderFrame>().unjittered_view_proj;
+    let nudge = world.resource::<RenderFrame>().jitter;
     let (hdr, depth) = (cx.view(slots::HDR).clone(), cx.view(slots::DEPTH).clone());
     let (motion, moving) = (cx.view(slots::MOTION).clone(), cx.noted(MOVING));
     let scene = world.resource_scope(|world, taa: &mut taa::Taa| {
         let gpu = world.resource::<Gpu>();
         if blended {
-            taa.resolve(gpu, &mut cx.encoder, unjittered, taa::Drawn { hdr: &hdr, depth: &depth, motion: &motion, moving }).clone()
+            taa.resolve(gpu, &mut cx.encoder, (unjittered, nudge), taa::Drawn { hdr: &hdr, depth: &depth, motion: &motion, moving }).clone()
         } else {
             taa.reset();
             hdr.clone()
