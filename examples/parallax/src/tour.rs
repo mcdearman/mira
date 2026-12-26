@@ -66,6 +66,8 @@ pub enum Do {
     Fly(Vec3, bool, f32),
     /// The view of whoever flies the ship: which way they look in degrees, round and up.
     Helm(&'static str, f32, f32),
+    /// To the monitor, or away from it, looking so many degrees round and up.
+    ToHelm(bool, f32, f32),
     /// Writes down where the traveller is.
     Tell(&'static str),
     /// Is put down in the hall, at a place and facing a way in degrees.
@@ -504,6 +506,28 @@ impl Tour {
                 Measure("Kharis, outside", 4.0),
                 Scale(1.0),
                 Measure("Kharis, outside", 4.0),
+                Stand(18.0, 63.0, 190.0),
+                Look(190.0, -4.0),
+                Wait(1.0),
+                Measure("Kharis, back to the lake", 5.0),
+                Look(10.0, -8.0),
+                Measure("Kharis, the lake", 5.0),
+                Walk(18.4, 66.0),
+                Look(10.0, -20.0),
+                Measure("Kharis, the lake just stirred", 5.0),
+                over(1100.0, 0.0),
+                ToHelm(true, 0.0, -24.0),
+                Wait(1.0),
+                Measure("over Kharis, 1100 km up", 5.0),
+                over(20.0, 0.0),
+                ToHelm(true, 0.0, -20.0),
+                Wait(1.0),
+                Measure("over Kharis, 20 km up", 5.0),
+                Fly(v(0.0, -1.0, 0.6), true, 12.0),
+                Measure("over Kharis, coming down", 5.0),
+                ToHelm(false, 95.0, -4.0),
+                Wait(1.0),
+                Measure("the hall, by the monitor", 5.0),
             ],
         )
     }
@@ -656,6 +680,12 @@ impl Tour {
                     game.helm = true;
                     asked.go = Vec2::new(go.x, go.z);
                     (asked.rise, asked.run) = (go.y, fast);
+                }
+                Do::ToHelm(at_it, yaw, pitch) => {
+                    game.helm = at_it;
+                    (game.orbit.yaw, game.orbit.pitch) = (yaw.to_radians(), pitch.to_radians());
+                    self.done();
+                    continue;
                 }
                 Do::Aloft(aloft) => {
                     game.aloft = aloft;
