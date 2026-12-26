@@ -6,7 +6,7 @@ use glam::{I64Vec3, IVec3, Quat, Vec3};
 use super::{
     collide::{self, Manifold},
     shape::{Aabb, Iso, Shape},
-    PhysicsWorld,
+    ColliderRecord, PhysicsWorld,
 };
 use crate::{
     ecs::{Component, Entity, Query, Res, With},
@@ -27,6 +27,26 @@ pub struct RayHit {
     pub distance: f32,
 }
 
+/// The first solid one of these that a ray meets.
+pub(super) fn first_met<'a>(colliders: impl IntoIterator<Item = &'a ColliderRecord>, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<RayHit> {
+    let dir = dir.normalize_or(Vec3::NEG_Y);
+    let inv = dir.recip();
+    let mut best: Option<RayHit> = None;
+    for c in colliders {
+        if c.sensor {
+            continue;
+        }
+        let limit = best.map_or(max_distance, |b| b.distance);
+        if !matches!(c.shape, Shape::HalfSpace { .. }) && c.aabb.ray(origin, inv, limit).is_none() {
+            continue;
+        }
+        if let Some((t, n)) = c.shape.ray(&c.iso, origin, dir, limit) {
+            best = Some(RayHit { entity: c.entity, point: origin + dir * t, normal: n, distance: t });
+        }
+    }
+    best
+}
+
 impl PhysicsWorld {
     /// The first collider a ray meets within `max_distance`, ignoring sensors and `exclude`.
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32, exclude: Option<Entity>) -> Option<RayHit> {
@@ -36,22 +56,15 @@ impl PhysicsWorld {
     /// The first solid collider a ray meets that `keep` accepts, given its entity and
     /// whether it belongs to a moving body (not fixed scenery).
     pub fn raycast_where(&self, origin: Vec3, dir: Vec3, max_distance: f32, keep: impl Fn(Entity, bool) -> bool) -> Option<RayHit> {
-        let dir = dir.normalize_or(Vec3::NEG_Y);
-        let inv = dir.recip();
-        let mut best: Option<RayHit> = None;
-        for c in &self.colliders {
-            if c.sensor || !keep(c.entity, c.body.is_some()) {
-                continue;
-            }
-            let limit = best.map_or(max_distance, |b| b.distance);
-            if !matches!(c.shape, Shape::HalfSpace { .. }) && c.aabb.ray(origin, inv, limit).is_none() {
-                continue;
-            }
-            if let Some((t, n)) = c.shape.ray(&c.iso, origin, dir, limit) {
-                best = Some(RayHit { entity: c.entity, point: origin + dir * t, normal: n, distance: t });
-            }
-        }
-        best
+        first_met(self.colliders.iter().filter(|c| !c.sensor && keep(c.entity, c.body.is_some())), origin, dir, max_distance)
+    }
+
+    /// The solid colliders that reach into a box and that a collider of these layers and this
+    /// mask touches, but for those `mine`: what many short rays from about one place may meet.
+    pub(super) fn near(&self, bounds: &Aabb, (layers, mask): (u32, u32), mine: impl Fn(Entity) -> bool) -> Vec<&ColliderRecord> {
+        let touches = |c: &&ColliderRecord| !c.sensor && c.layers & mask != 0 && layers & c.mask != 0;
+        let within = |c: &&ColliderRecord| matches!(c.shape, Shape::HalfSpace { .. }) || c.aabb.overlaps(bounds);
+        self.colliders.iter().filter(touches).filter(within).filter(|c| !mine(c.entity)).collect()
     }
 
     /// The height of the ground below `p` (the first surface a ray straight down meets).

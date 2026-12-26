@@ -44,7 +44,7 @@ read and change.
 | Rendering | Forward HDR + MSAA + TAA, PBR, image-based lighting, cascaded sun shadows, bloom, light shafts, decals, GPU skinning, LODs; the frame as a graph of passes; culling on the card; thousands of lights with shadows; surface shaders; particles; temporal upscaling | Occlusion culling, bindless textures, shading each pixel once, particles on the card, virtualized geometry |
 | Lighting | Ray-traced shadows, AO and reflections (Vulkan), probes baked once | Dynamic global illumination; anything ray-traced on Metal |
 | Voxels | Chunks, threaded generation and greedy meshing with AO, streaming, raycasts, saved edits | Chunk LOD, transparent blocks, voxel lighting, region files |
-| Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes | Convex hulls, continuous collision, ragdolls, vehicles, cloth, destruction |
+| Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes, vehicles on sprung wheels | Convex hulls, continuous collision, ragdolls, cloth, destruction |
 | Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, root motion that moves and turns, layers on some bones or all, replacing or adding, and clips retargeted between skeletons by bone name | A map of bones for retargeting |
 | Runtime | Keys, mouse, touch and controllers bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game | Behaviour trees, a true navmesh, networking |
 | Scripts and plugins | Games written as Idyll scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts, past its first edit (renaming); Idyll building for phones itself; removing a plugin at runtime |
@@ -501,6 +501,12 @@ dying in any order; the timer is right in every case because no code ever sets i
       spelling (`Model.bones`, `mira.BoneMatch`); see [ANIMATION.md](ANIMATION.md)
 - [ ] Physics: convex hulls, continuous collision, ragdolls; decide here whether to keep the
       custom solver or adopt Rapier
+- [x] Physics: vehicles on sprung wheels, any size from a car to a bus, driven by the player, a
+      script or an agent (`mira.Vehicle`; see [VEHICLES.md](VEHICLES.md))
+- [x] Features: things that work as they come, in one list that the editor's Place panel,
+      scripts and agents all put them down from (`App::add_feature`; see
+      [FEATURES.md](FEATURES.md)). What comes next, lifted from the two games of December 2026,
+      is in [the design](superpowers/specs/2026-12-26-features-design.md)
 - [x] Navigation: a grid of where there is standing, made from a level's colliders or a
       world's blocks; the way over it; and a component that walks it (see
       [NAVIGATION.md](NAVIGATION.md))
@@ -624,7 +630,8 @@ depends on resolution rather than scene size.
 ## Phase 8: World scale (L)
 
 - [ ] Streaming for non-voxel content in cells; large coordinates without jitter
-- [ ] Foliage, water, weather and time of day as engine features (lifted from the demos)
+- [ ] Foliage, water, weather and time of day as engine features (lifted from the demos), each in
+      the list of [features](FEATURES.md); and land without end, made as one goes
 - [ ] Destruction: meshes that fracture, voxel structures that collapse
 
 **Exit test:** fly 100 km in a straight line with no hitch and no precision artefacts.

@@ -769,6 +769,15 @@ typedef struct MiraApi {
      * Returns -1 with no grid, or no way there. */
     int64_t (*nav_path)(MiraSystem *system, const float *from, const float *to, float *out,
                         size_t capacity);
+
+    /* ---- features (docs/FEATURES.md) ---- */
+
+    /* Puts down one of the things the game's list of features has, by name ("Car"), standing
+     * on the ground at `ground` and turned as it is. Returns the new entity at once; what it
+     * is made of is on it when the system's work is applied. MIRA_ENTITY_NONE if the game has
+     * no such feature. */
+    MiraEntity (*feature_place)(MiraSystem *system, const char *name, size_t len,
+                                const MiraTransform *ground);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

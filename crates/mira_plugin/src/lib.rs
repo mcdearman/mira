@@ -1467,6 +1467,15 @@ impl System {
         Entity(unsafe { (api().spawn_prefab)(self.raw, name.as_ptr(), name.len(), transform) })
     }
 
+    /// Puts down one of the game's features by name ("Car"), standing on the ground at
+    /// `ground`. Its parts are on it when this system returns. `None` if the game has no such
+    /// feature.
+    pub fn place(&mut self, feature: &str, ground: &Transform) -> Option<Entity> {
+        // SAFETY: called inside the system; the engine copies the name and the transform.
+        let entity = unsafe { (api().feature_place)(self.raw, feature.as_ptr(), feature.len(), ground) };
+        (entity != sys::MIRA_ENTITY_NONE).then_some(Entity(entity))
+    }
+
     /// Makes `child` a child of `parent` (its transform becomes relative to the parent's),
     /// or a root again with `None`, when this system returns.
     pub fn set_parent(&mut self, child: Entity, parent: Option<Entity>) {

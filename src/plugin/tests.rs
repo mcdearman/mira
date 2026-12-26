@@ -4017,3 +4017,86 @@ fn a_plugin_saves_and_loads_the_game_and_finds_its_way() {
 
     let _ = std::fs::remove_dir_all(&kept);
 }
+
+/// A plugin that puts down a car and one of nothing there is, and drives the car.
+const VALET: &str = r#"
+static MiraEntity *car;
+
+static void park(MiraSystem *s, void *user) {
+    MiraTransform here = {{4, 0, 6}, 0, {0, 0, 0, 1}, {1, 1, 1}, 0};
+    *car = api->feature_place(s, MIRA_STR("Car"), &here);
+    api->signal_set(s, MIRA_STR("valet.parked"), *car != MIRA_ENTITY_NONE, 1);
+    MiraEntity dragon = api->feature_place(s, MIRA_STR("Dragon"), &here);
+    api->signal_set(s, MIRA_STR("valet.no_dragon"), dragon == MIRA_ENTITY_NONE, 1);
+}
+
+MIRA_EXPORT int32_t mira_plugin_load(const MiraApi *a, MiraApp *app) {
+    api = a;
+    car = api->state(app, MIRA_STR("valet.car"), sizeof(MiraEntity), _Alignof(MiraEntity));
+    MiraSystemDesc park_desc = {MIRA_STR("park"), MIRA_STAGE_STARTUP, 0, park, NULL, NULL, 0};
+    return api->system_add(app, &park_desc);
+}
+"#;
+
+#[test]
+fn a_plugin_puts_down_a_feature() {
+    use crate::{physics::{vehicle::Vehicle, PhysicsPlugin}, transform::Transform};
+    let workspace = Workspace::new("valet");
+    let library = workspace.compile("valet", VALET, &["ABI=MIRA_ABI_VERSION"]);
+    let mut app = app();
+    app.add_plugins(PhysicsPlugin);
+    app.load_native_plugin(&library).unwrap();
+    app.update();
+    let said = |app: &App, what: &str| app.world.resource::<crate::signal::Signals>().number(what);
+    assert_eq!((said(&app, "valet.parked"), said(&app, "valet.no_dragon")), (1.0, 1.0));
+    let query = app.world.query::<(&Transform, &Vehicle)>();
+    let (at, _) = query.iter().next().expect("the car");
+    assert!((at.translation.x, at.translation.z) == (4.0, 6.0) && at.translation.y > 0.3, "it stands on the ground it was given: {}", at.translation);
+}
+
+/// The driving sample: the player's car goes when W is held and the van drives itself round
+/// and round, both the right way up.
+#[test]
+fn the_driving_sample_is_driven_from_its_script() {
+    use crate::{
+        assets::Assets,
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        physics::{vehicle::{PlayerDriver, Vehicle}, PhysicsPlugin},
+        render::{Camera, Image, Mesh},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("drive");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/drive/Drive.idl");
+    std::fs::copy(script, workspace.dir.join("Drive.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    let run = |app: &mut App, frames: u32| (0..frames).for_each(|_| app.update());
+    run(&mut app, 60);
+    let vehicles: Vec<_> = app.world.query::<(crate::ecs::Entity, &Vehicle)>().iter().map(|(entity, _)| entity).collect();
+    let (players, others): (Vec<_>, Vec<_>) = vehicles.into_iter().partition(|entity| app.world.has::<PlayerDriver>(*entity));
+    let (&[car], &[van]) = (&players[..], &others[..]) else {
+        panic!("one car of the player's and one van: {players:?} {others:?}");
+    };
+    let at = |app: &App, entity| *app.world.get::<Transform>(entity).unwrap();
+    let (car_first, van_first) = (at(&app, car), at(&app, van));
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    run(&mut app, 180);
+    let (car_now, van_now) = (at(&app, car), at(&app, van));
+    assert!(car_now.translation.z < car_first.translation.z - 15.0, "driven up the road: {}", car_now.translation);
+    assert!(van_now.translation.distance(van_first.translation) > 3.0, "the van goes by itself: {}", van_now.translation);
+    assert!(van_now.forward().angle_between(van_first.forward()) > 0.5, "and turns");
+    for upright in [car_now, van_now] {
+        assert!(upright.up().y > 0.9, "the right way up");
+    }
+    // The camera has come along behind.
+    let eye = app.world.query::<(&Transform, &Camera)>().iter().map(|(at, _)| at.translation).next().expect("the camera");
+    let behind = eye - car_now.translation;
+    assert!(behind.z > 2.0 && behind.length() < 25.0, "{behind}");
+}

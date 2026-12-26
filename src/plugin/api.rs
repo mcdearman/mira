@@ -25,6 +25,7 @@ use crate::{
     audio::{Audio, AudioListener, AudioSource, Playback, Sound, VoiceId},
     voxel::{BlockId, BlockRegistry, ChunkViewer, VoxelWorld},
     ecs::{DropFn, Entity, System, World},
+    feature::Features,
     actions::{Actions, Binding},
     input::{ButtonInput, KeyCode, Mouse, MouseButton},
     physics::{Collider, PhysicsWorld, RigidBody},
@@ -180,6 +181,7 @@ pub(crate) static API: MiraApi = MiraApi {
     load_game,
     saved_games,
     nav_path,
+    feature_place,
 };
 
 /// Runs `body`, turning a panic into `fallback` so it never unwinds into the plugin.
@@ -2379,6 +2381,31 @@ unsafe extern "C" fn saved_games(system: *mut MiraSystem, game: *const u8, game_
             std::ptr::copy_nonoverlapping(json.as_ptr(), out, json.len().min(capacity));
         }
         json.len() as i64
+    })
+}
+
+unsafe extern "C" fn feature_place(system: *mut MiraSystem, name: *const u8, len: usize, ground: *const sys::MiraTransform) -> MiraEntity {
+    guard("feature_place", sys::MIRA_ENTITY_NONE, || {
+        let (Some(context), Some(name), Some(at)) = (context(system), text(name, len), ground.as_ref()) else {
+            return sys::MIRA_ENTITY_NONE;
+        };
+        if context.world().get_resource::<Features>().and_then(|features| features.get(name)).is_none() {
+            log::error!(target: "plugin", "feature_place: this game has no feature `{name}`");
+            return sys::MIRA_ENTITY_NONE;
+        }
+        let ground = Transform {
+            translation: at.translation.into(),
+            rotation: glam::Quat::from_array(at.rotation.0),
+            scale: at.scale.into(),
+        };
+        let (entity, name) = (context.spawn(), name.to_owned());
+        context.queue.push(move |world| {
+            if let Err(why) = crate::feature::place_as(world, entity, &name, ground) {
+                log::error!(target: "plugin", "feature_place: {why}");
+                world.despawn(entity);
+            }
+        });
+        entity.to_bits()
     })
 }
 

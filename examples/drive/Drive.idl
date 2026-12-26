@@ -1,0 +1,141 @@
+-- Drive: a car to drive about in, and a van that drives itself. The smallest game with a
+-- vehicle in it, to copy and make your own (docs/VEHICLES.md).
+--
+-- > cargo run --bin mira-play -- examples/drive
+--
+-- Drive with W A S D or the arrow keys, with Space for the handbrake, or with a controller.
+
+use Mira as M
+use Mira (Color, Motion, Shape, Stage, Term, Vec3)
+use Mira.Vec3.*
+use Std.Collections.List as L
+use Std.Num.Float as F
+
+-- How far behind the car the camera is, how high, and how quickly it catches up.
+back : Float = 9.0
+
+high : Float = 3.5
+
+quick : Float = 4.0
+
+-- What the systems are kept, by place.
+transformAt : Int = 0
+
+eyeAt : Int = 1
+
+vanAt : Int = 2
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        controls = M.lookupComponent p "mira.VehicleControls"
+        eye = M.registerComponent p "drive.Eye" 4 4
+        van = M.registerComponent p "drive.Van" 4 4
+        _ = M.keep p #[M.componentId transform, M.componentId eye, M.componentId van]
+        car = #[Term.Reads transform, Term.Having controls, Term.Lacking van, Term.Lacking eye]
+        camera = #[Term.Writes transform, Term.Having eye]
+        added =
+          #[
+            M.addSystem p "setup" Stage.Startup "drive_setup" Nil,
+            M.addSystem p "round" Stage.Update "drive_round" #[Term.Having van],
+            M.addSystemWith p "follow" Stage.Update "drive_follow" #[car, camera]
+          ]
+    in if L.all (\status -> status == 0) added then 0 else 0 - 1)
+
+@export
+drive_setup : (s : Int) -> (user : Int) -> () ! Process
+drive_setup s user =
+  let sys = M.system s user
+      -- The first car put down is the player's.
+      _ = M.place sys "Car" origin
+      van = M.place sys "Van" (Vec3 16.0 0.0 (0.0 - 20.0))
+      _ = M.insertFloat32 sys van (M.keptComponent sys vanAt) 0.0
+      _ = land sys
+  in lookOn sys
+
+origin : Vec3
+origin = Vec3 0.0 0.0 0.0
+
+-- Grass, a road through it to drive up, a ramp, and crates to knock about.
+land : M.System -> () ! Process
+land sys =
+  let grass = block sys (Vec3 0.0 (0.0 - 1.0) 0.0) (Vec3 400.0 2.0 400.0) (M.rgb 0.10 0.17 0.05)
+      -- Softer to drive on than what doesn't say, which is a good road.
+      soft = "{\"grip\": 0.6, \"sliding\": 0.5, \"drag\": 0.05}"
+      _ = M.setComponentValue sys grass "mira.Footing" soft
+      _ = block sys (Vec3 0.0 (0.0 - 0.99) 0.0) (Vec3 8.0 2.0 400.0) (M.rgb 0.07 0.07 0.08)
+      _ = L.map (line sys) (L.range 0 50)
+      _ = ramp sys
+      _ = L.map (crate sys) (L.range 0 12)
+  in ()
+
+-- A stroke of paint down the middle of the road.
+line : M.System -> Int -> M.Entity ! Process
+line sys n =
+  block sys (Vec3 0.0 0.007 (toFloat n * 8.0 - 196.0)) (Vec3 0.15 0.01 3.0) (M.rgb 0.8 0.78 0.7)
+
+ramp : M.System -> () ! Process
+ramp sys =
+  let at = Vec3 0.0 0.2 (0.0 - 70.0)
+      made = block sys at (Vec3 5.0 0.4 9.0) (M.rgb 0.5 0.2 0.08)
+      uphill = M.around (Vec3 1.0 0.0 0.0) 0.2
+  in M.insertTransform sys made (M.keptComponent sys transformAt) at uphill (Vec3 5.0 0.4 9.0)
+
+-- One of a wall of crates beside the road, four wide.
+crate : M.System -> Int -> () ! Process
+crate sys n =
+  let at = Vec3 (toFloat (n % 4) * 1.1 - 9.0) (0.52 + toFloat (n / 4) * 1.01) (0.0 - 30.0)
+      made = block sys at (Vec3 1.0 1.0 1.0) (M.rgb 0.45 0.28 0.12)
+  in M.setBody sys made Motion.Dynamic 40.0 origin False
+
+-- Something solid, that stays where it is unless it is made a body.
+block : M.System -> Vec3 -> Vec3 -> Color -> M.Entity ! Process
+block sys at size colour =
+  let made = M.spawn sys
+      _ = M.insertTransform sys made (M.keptComponent sys transformAt) at M.unturned size
+      _ = M.setMesh sys made (M.meshCube sys 1.0)
+      _ = M.setColor sys made colour
+      _ = M.setCollider sys made (Shape.Box (M.scaled 0.5 size)) 0.8 0.0 False
+  in made
+
+-- The camera, and the light to see by.
+lookOn : M.System -> () ! Process
+lookOn sys =
+  let transform = M.keptComponent sys transformAt
+      eye = M.spawn sys
+      _ = M.insertAt sys eye transform (Vec3 0.0 high back)
+      _ = M.insertFloat32 sys eye (M.keptComponent sys eyeAt) 0.0
+      _ = M.setCamera sys eye
+      sun = M.spawn sys
+      down = M.lookingAt (Vec3 6.0 9.0 4.0) origin
+      _ = M.insertTransform sys sun transform origin down (Vec3 1.0 1.0 1.0)
+      _ = M.setLight sys sun 3.0
+  in M.setAmbient sys (M.rgb 0.6 0.75 1.0) 0.5
+
+-- The van goes round and round: a third of its power, and the wheel over to the right.
+@export
+drive_round : (s : Int) -> (user : Int) -> () ! Process
+drive_round s user =
+  let sys = M.system s user in M.forEach0 sys (\van -> M.drive sys van 0.3 0.6 0.0 0.0)
+
+-- The camera keeps behind the car, and looks a little over its roof.
+@export
+drive_follow : (s : Int) -> (user : Int) -> () ! Process
+drive_follow s user =
+  let sys = M.system s user
+      part = F.min 1.0 (quick * M.deltaSeconds sys)
+  in M.forEachIn1 sys 0 (\_ car ->
+    let at = M.translation car
+        behind = flat (M.rotating (M.rotation car) (Vec3 0.0 0.0 1.0))
+        wanted = M.plus at (M.plus (M.scaled back behind) (Vec3 0.0 high 0.0))
+    in M.forEachIn1 sys 1 (\_ eye ->
+      let from = M.translation eye
+          now = M.plus from (M.scaled part (M.minus wanted from))
+          _ = M.setTranslation eye now
+      in M.setRotation eye (M.lookingAt now (M.plus at (Vec3 0.0 1.2 0.0)))))
+
+-- A direction laid flat.
+flat : Vec3 -> Vec3
+flat (Vec3 x _ z) = M.unit (Vec3 x 0.0 z)
