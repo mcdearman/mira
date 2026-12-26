@@ -4,6 +4,8 @@
 //! Everything is measured from the point on the ground under the middle of the weight, facing
 //! -Z: a front axle has a `z` below nought.
 
+use mira::{glam::Vec3, physics::vehicle::Vehicle};
+
 /// Two wheels, one either side (or two pairs, where `twin`).
 #[derive(Clone, Copy, Debug)]
 pub struct Axle {
@@ -52,6 +54,37 @@ pub struct Spec {
 impl Spec {
     pub fn length(&self) -> f32 {
         self.back - self.front
+    }
+
+    /// The same, as the engine's vehicles have it.
+    pub fn settings(&self) -> Vehicle {
+        let axle = |n: usize| {
+            let Axle { z, half_track, steers, drives, .. } = self.axles[n];
+            mira::physics::vehicle::Axle { z, track: half_track * 2.0, steers, drives, handbrake: n == 1 }
+        };
+        Vehicle {
+            size: Vec3::new(self.width, self.height, self.length()),
+            clearance: self.clearance,
+            mass: self.mass,
+            weight_height: self.weight_at,
+            weight_forward: (self.front + self.back) * 0.5,
+            axles: vec![axle(0), axle(1)],
+            wheel_radius: self.wheel_radius,
+            wheel_width: self.wheel_width,
+            power: self.power,
+            pull: self.pull,
+            engine_brake: 0.0,
+            lock: self.lock,
+            steering: self.steering,
+            bounce: self.bounce,
+            damping: self.damping,
+            travel: self.travel,
+            anti_roll: self.anti_roll,
+            grip: self.grip,
+            // The police have a hand on the roof of their own, that lets go when they are hit.
+            steadiness: 0.0,
+            ..Vehicle::car()
+        }
     }
 }
 
