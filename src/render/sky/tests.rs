@@ -119,7 +119,7 @@ fn the_first_sky_is_the_one_and_the_next_takes_its_place_when_it_goes() {
 #[test]
 fn it_is_saved_and_comes_back_as_it_was_set() {
     let mut app = app();
-    app.world.spawn(Sky { hour: 17.5, clouds: 0.7, neighbour: Some(SkyNeighbour { size: 40.0, ..Default::default() }), ..Sky::evening() });
+    app.world.spawn(Sky { hour: 17.5, clouds: 0.7, neighbour: SkyNeighbour { size: 40.0, ..SkyNeighbour::ringed() }, ..Sky::evening() });
     app.update();
     let saved = {
         let registry = app.world.resource::<TypeRegistry>();
@@ -131,7 +131,7 @@ fn it_is_saved_and_comes_back_as_it_was_set() {
     assert!(spawned.skipped.is_empty(), "{:?}", spawned.skipped);
     other.update();
     let sky = other.world.query::<&Sky>().iter().next().cloned().unwrap();
-    assert!(sky.clouds == 0.7 && sky.hour == 17.5 && sky.neighbour.unwrap().size == 40.0);
+    assert!(sky.clouds == 0.7 && sky.hour == 17.5 && sky.neighbour.size == 40.0);
     // And from no more than its name.
     let bare = Scene::from_json(r#"{"version": 1, "entities": [{"id": 1, "components": {"mira.Sky": {}}}]}"#).unwrap();
     let made = other.world.resource_scope(|world, registry: &mut TypeRegistry| bare.spawn(world, registry));
@@ -156,4 +156,18 @@ fn an_agent_puts_one_down_by_its_name() {
     let answer = json::parse(&respond(&mut app, r#"{"cmd": "place", "feature": "sky", "at": [1, 0, 2]}"#)).unwrap();
     assert!(answer.field("ok").is_some(), "{answer:?}");
     assert_eq!(app.world.query::<&Sky>().iter().count(), 1);
+}
+
+#[test]
+fn a_neighbour_world_is_painted_where_it_stands_and_lit_by_the_sun() {
+    let sky = Sky { hour: 9.0, neighbour: SkyNeighbour { height: 40.0, toward: 0.0, ..SkyNeighbour::ringed() }, ..Sky::default() };
+    assert!(look::neighbour(&Sky::default()).is_none());
+    let world = look::neighbour(&sky).unwrap();
+    assert!(world.toward.distance(Vec3::new(0.0, 0.642_79, -0.766_04)) < 1e-4 && world.rings.is_some(), "{world:?}");
+    let spec = SkySpec { sun: Look::of(&sky).sun(9.0), sunlight: Vec3::ONE, sun_radius: 0.0, air: Vec3::ZERO, dust: 0.0, dust_color: Vec3::ONE, clouds: None, veil: 0.0, stars: 0.0, neighbour: Some(world), land: Vec3::ZERO };
+    // The sun is up in the south-east: the side toward it is lit, and the middle hides the stars.
+    let (east, west) = (Vec3::new(0.12, 0.0, 0.0), Vec3::new(-0.2, 0.0, 0.0));
+    let seen = |aside: Vec3| spec.neighbour((world.toward + aside).normalize(), 0.003);
+    assert!(seen(Vec3::ZERO).1 > 0.99);
+    assert!(luminance(seen(east).0) > 3.0 * luminance(seen(west).0).max(0.01), "{} {}", seen(east).0, seen(west).0);
 }

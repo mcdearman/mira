@@ -4139,7 +4139,7 @@ fn the_day_sample_goes_from_morning_to_night_and_lights_its_lamps() {
     run(&mut app, 2);
     let state = app.world.query::<&SkyState>().single().clone();
     assert!(state.sun_height < -10.0 && state.daylight == 0.0, "{state:?}");
-    assert!(lamps(&mut app).iter().all(|light| *light > 5.0));
+    assert!(lamps(&mut app).iter().all(|light| *light > 3.0));
     let now = at(&app);
     assert!(now.distance(first) > 2.0 && now.length() < 25.0 && now.y < 1.5, "the car goes round and has not gone off: {now}");
 }

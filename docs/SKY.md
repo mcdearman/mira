@@ -69,7 +69,7 @@ Each has a default, may be changed as the game runs, and is saved with the scene
 | Clouds | `clouds`, how much of the sky they cover; `cloud_size`, `cloud_thickness`, `cloud_streaks`; `high_clouds`, a thin layer over them; `seed` for others |
 | Clouds that drift | `wind`, in metres a second, and `wind_toward`, in degrees clockwise from north |
 | Another night | `stars`, `moon_size`, `moon_phase` (0 new, 0.5 full), `moonlight`, `night_sight` |
-| A great world in the sky | `neighbour`: where it stands, how large, its colours, bands and rings |
+| A great world in the sky | `neighbour.size`, how many degrees across, 26 say; then where it stands, its colours, bands and rings |
 | All of it brighter | `brightness` |
 
 `hour` goes on by itself while a day goes by, so what is saved is the time it then was.

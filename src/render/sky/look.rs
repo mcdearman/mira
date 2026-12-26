@@ -151,8 +151,8 @@ impl Look {
 
 /// Where a neighbour world is, for the painter.
 pub(super) fn neighbour(sky: &Sky) -> Option<Neighbour> {
-    let world = sky.neighbour.as_ref()?;
-    let radius = (within(world.size, 0.0, 90.0, 10.0) * 0.5).to_radians();
+    let world = &sky.neighbour;
+    let radius = (within(world.size, 0.0, 90.0, 0.0) * 0.5).to_radians();
     if radius <= 0.0 {
         return None;
     }

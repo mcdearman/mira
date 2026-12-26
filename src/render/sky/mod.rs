@@ -98,8 +98,8 @@ pub struct Sky {
     /// How well one sees in the dark: the picture is brightened as an eye gets used to little
     /// light. At 0 it is not, and dusk and night are as dark beside the day as they are.
     pub night_sight: f32,
-    /// Another world in the sky, larger and nearer than a moon.
-    pub neighbour: Option<SkyNeighbour>,
+    /// Another world in the sky, larger and nearer than a moon: there is one if it has a size.
+    pub neighbour: SkyNeighbour,
     /// The colour of the land beyond what the scene has: seen in mirrors, and a little of it
     /// in the light from below.
     pub land: Color,
@@ -114,7 +114,7 @@ pub struct SkyNeighbour {
     /// How high above the horizon it stands, and which way, clockwise from north, in degrees.
     pub height: f32,
     pub toward: f32,
-    /// How far across it looks, in degrees: our moon is half of one.
+    /// How far across it looks, in degrees: our moon is half of one. At 0 there is none.
     pub size: f32,
     pub color: Color,
     /// The colour of its darker parts.
@@ -132,13 +132,20 @@ impl Default for SkyNeighbour {
         Self {
             height: 32.0,
             toward: 25.0,
-            size: 26.0,
+            size: 0.0,
             color: Color::rgb(0.78, 0.66, 0.5),
             dark: Color::rgb(0.42, 0.27, 0.17),
             bands: 17.0,
             rings: 2.3,
             tilt: 24.0,
         }
+    }
+}
+
+impl SkyNeighbour {
+    /// A great banded one with rings, which takes up a good part of the sky.
+    pub fn ringed() -> Self {
+        Self { size: 26.0, ..Self::default() }
     }
 }
 
@@ -169,7 +176,7 @@ impl Default for Sky {
             moon_phase: 0.45,
             moonlight: 1.0,
             night_sight: 1.0,
-            neighbour: None,
+            neighbour: SkyNeighbour::default(),
             land: Color::rgb(0.12, 0.12, 0.09),
         }
     }
