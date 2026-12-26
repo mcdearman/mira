@@ -70,14 +70,14 @@ jobs:
       run: |
         sysctl -n machdep.cpu.brand_string
         target/release/parallax bench > bench.log 2>&1 & pid=$!
-        for i in $(seq 1 42); do
+        for i in $(seq 1 33); do
           sleep 10
           kill -0 $pid 2>/dev/null || break
-          if [ $i = 8 ] || [ $i = 30 ]; then sample $pid 2 -file sample$i.txt >/dev/null 2>&1 || true; screencapture -x screen$i.png || true; fi
+          if [ $i = 4 ] || [ $i = 25 ]; then sample $pid 2 -file sample$i.txt >/dev/null 2>&1 || true; screencapture -x screen$i.png || true; fi
         done
         kill $pid 2>/dev/null || true
         cat bench.log
-        for i in 8 30; do echo "== sample $i"; head -c 9000 sample$i.txt 2>/dev/null | cut -c1-170 || true; done
+        for i in 4 25; do echo "== sample $i"; head -c 9000 sample$i.txt 2>/dev/null | cut -c1-170 || true; done
         for f in screen*.png; do sips -s format jpeg -Z 700 "$f" --out small.jpg >/dev/null; echo "PIC $f"; base64 -i small.jpg; echo; echo ENDPIC; done
     - name: Played for its pictures
       if: always()
@@ -88,7 +88,7 @@ jobs:
         PARALLAX_WIDTH: 1280
         PARALLAX_HEIGHT: 720
       run: |
-        for part in door hall kharis; do target/release/parallax tour pictures $part 2>&1 | tail -n 20; done
+        for part in door hall kharis; do target/release/parallax tour pictures $part; done
         ls -la pictures
         for f in pictures/*.png; do sips -s format jpeg -Z 800 "$f" --out small.jpg >/dev/null; echo "PIC $f"; base64 -i small.jpg; echo; echo ENDPIC; done
     - uses: actions/upload-artifact@v4
