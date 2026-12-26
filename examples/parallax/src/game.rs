@@ -322,14 +322,14 @@ impl Game {
         let (space, land, blocks, leaf) = (self.space, &self.here.land, &self.here.blocks, self.leaf);
         move |p| {
             // In the opening of the door, whichever space it is in, there are only its jambs.
-            let gate = p.x.abs() < 1.17 && p.y > -0.5 && p.y < 0.4;
+            let gate = p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4;
             let open = leaf > 1.1;
             if space == Space::Room {
                 let shut = if open { 9.0 } else { -0.42 - p.y };
                 return (-hall::bump(p)).min(shut);
             }
             let mut free = if gate && open {
-                (0.87 - p.x.abs()).max(p.y - 0.36)
+                (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36)
             } else {
                 case::bump(p, leaf) - BODY
             };

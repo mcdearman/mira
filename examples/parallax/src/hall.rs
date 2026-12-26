@@ -12,7 +12,7 @@ use mira::{
 };
 
 use crate::{
-    case::SILL,
+    case::{self, SILL},
     noise::Dice,
     shapes::{ball, bar, boxed, hoop, inside_out, moved, sheet, slab, smooth, stone, swept, tapered, tube, turned, vertex, PI, TAU},
     stuff::{Stuff, Stuffs},
@@ -167,7 +167,7 @@ impl Hall {
                 let v = j * row + i;
                 // The way in.
                 let middle = (0..4).map(|k| Vec3::from(skin.vertices[(v + [0, 1, row, row + 1][k]) as usize].position)).sum::<Vec3>() / 4.0;
-                if middle.z > MIDDLE.z && middle.x.abs() < 1.5 && middle.y < SILL + 2.85 {
+                if middle.z > MIDDLE.z && middle.x.abs() < 1.15 && middle.y < SILL + 2.85 {
                     continue;
                 }
                 skin.indices.extend([v, v + 1, v + row + 1, v, v + row + 1, v + row]);
@@ -320,7 +320,7 @@ impl Hall {
 
     /// The short passage from the glass door to the hall.
     fn vestibule(&mut self, s: &Stuffs) {
-        let (half, high) = (1.28, 2.5);
+        let (half, high) = (0.9, 2.5);
         // Round the walls and over: a square with soft corners, open at the floor.
         let section = |t: f32| -> Vec2 {
             let corner = 0.45;
@@ -349,7 +349,7 @@ impl Hall {
         });
         let walls = if walls.vertices[0].normal[0] * walls.vertices[0].position[0] > 0.0 { let mut w = walls; inside_out(&mut w); w } else { walls };
         self.add(&s.plating, &walls, Mat4::IDENTITY);
-        let floor = sheet(4, 4, |u, v| (Vec3::new((u - 0.5) * 2.7, SILL, -3.6 * v), Vec2::ZERO));
+        let floor = sheet(4, 4, |u, v| (Vec3::new((u - 0.5) * 1.96, SILL, -3.6 * v), Vec2::ZERO));
         let floor = if floor.vertices[0].normal[1] < 0.0 { let mut f = floor; inside_out(&mut f); f } else { floor };
         self.add(&s.slate, &boxed(&floor), Mat4::from_translation(Vec3::ZERO));
         // Hoops of bronze within it: at the door, where the brass outside meets them, and at
@@ -373,9 +373,9 @@ impl Hall {
         // What the first hoop leaves open round the doorway's square corners.
         let mut jambs = Mesh::default();
         for x in [-1.0f32, 1.0] {
-            slab(&mut jambs, Vec3::new(0.2, 2.6, 0.03), 0.004, Mat4::from_translation(Vec3::new(x * 1.284, SILL + 1.3, -0.02)));
+            slab(&mut jambs, Vec3::new(0.2, 2.6, 0.03), 0.004, Mat4::from_translation(Vec3::new(x * (case::WIDTH * 0.5 + 0.09), SILL + 1.3, -0.02)));
         }
-        slab(&mut jambs, Vec3::new(2.7, 0.3, 0.03), 0.004, Mat4::from_translation(Vec3::new(0.0, SILL + 2.514, -0.02)));
+        slab(&mut jambs, Vec3::new(2.0, 0.3, 0.03), 0.004, Mat4::from_translation(Vec3::new(0.0, SILL + case::TALL + 0.14, -0.02)));
         self.add(&s.brass, &boxed(&jambs), Mat4::IDENTITY);
         for z in [-0.6, -1.6, -2.6] {
             let mut strip = Mesh::default();
@@ -949,7 +949,7 @@ pub fn bump(p: Vec2) -> f32 {
     let ring = (EDGE + 0.72 - r).max(r - 14.45);
     let post = stair();
     let ring = ring.max(1.4 - p.distance(Vec2::new(post.x, post.z)));
-    let way = box_(Vec2::new(-0.85, -7.2), Vec2::new(0.85, 1.0));
+    let way = box_(Vec2::new(-0.58, -7.2), Vec2::new(0.58, 1.0)).min(box_(Vec2::new(-0.85, -7.2), Vec2::new(0.85, -4.2)));
     let causeway = box_(Vec2::new(-0.92, PLATFORM.z - 0.2), Vec2::new(0.92, -4.6));
     let platform = p.distance(Vec2::new(PLATFORM.x, PLATFORM.z)) - 1.12;
     ring.min(way).min(causeway).min(platform)
@@ -960,7 +960,7 @@ pub fn bump(p: Vec2) -> f32 {
 pub fn clear(p: Vec3) -> f32 {
     let up = p.y - SILL;
     // The way in, from the door's plane to past the hull.
-    let way = (1.24 - p.x.abs()).min(up - 0.03).min(2.46 - up).min(p.z + 3.9).min(0.3 - p.z);
+    let way = (0.86 - p.x.abs()).min(up - 0.03).min(2.46 - up).min(p.z + 3.9).min(0.3 - p.z);
     let q = Vec2::new(p.x - MIDDLE.x, p.z - MIDDLE.z);
     let r = q.length();
     // The hull, less its ribs.

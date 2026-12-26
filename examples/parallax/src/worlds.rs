@@ -8,6 +8,7 @@ use mira::{
 };
 
 use crate::{
+    case,
     grass::{Meadow, MeadowSpec},
     noise::{fractal2, lerp, on_every_core, ridged2, smoothstep, Dice},
     shapes::{stone, turned, vertex, PI, TAU},
@@ -519,7 +520,7 @@ impl Made {
         made.strew(detail);
         if choice.world == 0 && !choice.late {
             made.meadow = Some(Meadow::new(MeadowSpec::downs(), |p| land.height(p), |p| {
-                let ship = (p - Vec2::new(0.0, -1.2)).abs() - Vec2::splat(1.45);
+                let ship = (p - Vec2::new(0.0, -case::DEPTH * 0.5)).abs() - Vec2::new(case::WIDTH, case::DEPTH) * 0.5 - Vec2::splat(0.25);
                 let clear = smoothstep(0.0, 0.35, ship.x.max(ship.y));
                 let r = (p - RING).length();
                 // Trodden short between the ship and the stones, and round the ring.

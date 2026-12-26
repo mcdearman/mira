@@ -46,7 +46,7 @@ impl Orbit {
         let q = Vec2::new(p.x, p.z);
         match space {
             Space::Outside => {
-                let over = p.y > case::SILL + case::SIDE + ROOM;
+                let over = p.y > case::SILL + case::TALL + ROOM;
                 p.y > ground(q) + 0.22 && (over || case::bump(q, leaf) > ROOM)
             }
             Space::Room => hall::clear(p) > ROOM,

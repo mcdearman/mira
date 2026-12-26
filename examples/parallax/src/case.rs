@@ -1,6 +1,6 @@
-//! The ship as the world sees it: a glass display case with nothing in it, standing in a
-//! field. A cube of clear glass in thin brass, on a low plinth of stone, with a label that has
-//! nothing on it. One whole wall of it is a door.
+//! The ship as the world sees it: a museum's glass display case, standing in a field. Whole
+//! sheets of clear glass in thin brass, taller than they are wide, on a low plinth of stone,
+//! with a small label. What is shown in it is in `mask.rs`. One whole wall of it is a door.
 //!
 //! Only this file knows what the outside looks like. To the rest of the demo it is a doorway
 //! ([`passage`]), a leaf that turns ([`Leaf`]) and something to walk round ([`bump`]).
@@ -16,14 +16,17 @@ use crate::{
     stuff::Stuffs,
 };
 
-/// How wide, deep and high the case is.
-pub const SIDE: f32 = 2.4;
+/// How wide and deep the case is, and how high its glass stands on the plinth.
+pub const WIDTH: f32 = 1.7;
+pub const DEPTH: f32 = 1.5;
+pub const TALL: f32 = 2.43;
 /// How high the plinth's top is, which is the floor of the hall as well.
 pub const SILL: f32 = 0.17;
 /// How thick the brass is.
 const EDGE: f32 = 0.024;
 /// The doorway between the brass.
-const OPENING: f32 = SIDE - EDGE * 2.0;
+const OPENING: f32 = WIDTH - EDGE * 2.0;
+const LINTEL: f32 = TALL - EDGE * 2.0;
 /// How far the plinth stands out past the glass.
 const LEDGE: f32 = 0.19;
 /// How far the door opens, in radians.
@@ -40,7 +43,7 @@ pub fn passage() -> Passage {
         outward: Vec3::Z,
         // A little more than shows between the brass, which hides the opening's own edge.
         width: OPENING + 0.012,
-        height: OPENING + 0.006,
+        height: LINTEL + 0.006,
         crown: 0.0,
         leaf: 0.0,
         // As seen from outside, on the left.
@@ -56,8 +59,8 @@ pub fn hung(turned: f32) -> Transform {
 
 /// How far outside the case and its door a place on the ground is; less than nought in it.
 pub fn bump(at: Vec2, leaf: f32) -> f32 {
-    let half = Vec2::splat(SIDE * 0.5 + 0.02);
-    let q = (at - Vec2::new(0.0, -SIDE * 0.5)).abs() - half;
+    let half = Vec2::new(WIDTH, DEPTH) * 0.5 + 0.02;
+    let q = (at - Vec2::new(0.0, -DEPTH * 0.5)).abs() - half;
     let walls = q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0);
     let foot = Vec2::new(-OPENING * 0.5, 0.03);
     let (sin, cos) = leaf.sin_cos();
@@ -69,19 +72,18 @@ pub fn bump(at: Vec2, leaf: f32) -> f32 {
 
 /// Whether a place is on the plinth.
 pub fn on_plinth(at: Vec2) -> bool {
-    let half = SIDE * 0.5 + LEDGE;
-    at.x.abs() < half && (at.y + SIDE * 0.5).abs() < half
+    at.x.abs() < WIDTH * 0.5 + LEDGE && (at.y + DEPTH * 0.5).abs() < DEPTH * 0.5 + LEDGE
 }
 
 pub fn build(commands: &mut Commands, meshes: &mut Assets<Mesh>, stuffs: &Stuffs) {
-    let middle = Vec3::new(0.0, SILL, -SIDE * 0.5);
-    let (low, high) = (SILL + EDGE * 0.5, SILL + SIDE - EDGE * 0.5);
-    let half = SIDE * 0.5 - EDGE * 0.5;
+    let middle = Vec3::new(0.0, SILL, -DEPTH * 0.5);
+    let (low, high) = (SILL + EDGE * 0.5, SILL + TALL - EDGE * 0.5);
+    let (half, deep) = (WIDTH * 0.5 - EDGE * 0.5, DEPTH * 0.5 - EDGE * 0.5);
 
     // The plinth: two courses, the lower one set back, so that it stands on a line of shade.
     let mut plinth = Mesh::default();
-    slab(&mut plinth, Vec3::new(SIDE + LEDGE * 2.0, SILL - 0.045, SIDE + LEDGE * 2.0), 0.007, Mat4::from_translation(Vec3::new(0.0, (SILL + 0.045) * 0.5, middle.z)));
-    slab(&mut plinth, Vec3::new(SIDE + LEDGE * 2.0 - 0.09, 1.0, SIDE + LEDGE * 2.0 - 0.09), 0.004, Mat4::from_translation(Vec3::new(0.0, 0.05 - 0.5, middle.z)));
+    slab(&mut plinth, Vec3::new(WIDTH + LEDGE * 2.0, SILL - 0.045, DEPTH + LEDGE * 2.0), 0.007, Mat4::from_translation(Vec3::new(0.0, (SILL + 0.045) * 0.5, middle.z)));
+    slab(&mut plinth, Vec3::new(WIDTH + LEDGE * 2.0 - 0.09, 1.0, DEPTH + LEDGE * 2.0 - 0.09), 0.004, Mat4::from_translation(Vec3::new(0.0, 0.05 - 0.5, middle.z)));
     let stone = stuffs.sawn;
     commands.spawn((Transform::IDENTITY, Mesh3d(meshes.add(stone.on(&boxed(&plinth)))), stone.material));
 
@@ -94,12 +96,12 @@ pub fn build(commands: &mut Commands, meshes: &mut Assets<Mesh>, stuffs: &Stuffs
         frame.append(&swept(&[(from, x, y), (to, x, y)], &bar(EDGE, EDGE, 0.0035)), Mat4::IDENTITY);
     };
     // The brass round the doorway stands wholly before its plane, and is seen from both sides.
-    let (front, back) = (EDGE * 0.5, -SIDE + EDGE * 0.5);
+    let (front, back) = (EDGE * 0.5, -DEPTH + EDGE * 0.5);
     for x in [-half, half] {
         edge(Vec3::new(x, low, back), Vec3::new(x, low, front));
         edge(Vec3::new(x, high, back), Vec3::new(x, high, front));
-        edge(Vec3::new(x, SILL, back), Vec3::new(x, SILL + SIDE, back));
-        edge(Vec3::new(x, SILL, front), Vec3::new(x, SILL + SIDE, front));
+        edge(Vec3::new(x, SILL, back), Vec3::new(x, SILL + TALL, back));
+        edge(Vec3::new(x, SILL, front), Vec3::new(x, SILL + TALL, front));
     }
     for z in [back, front] {
         // The one across the threshold is let into the stone, to be stepped over.
@@ -119,9 +121,9 @@ pub fn build(commands: &mut Commands, meshes: &mut Assets<Mesh>, stuffs: &Stuffs
 
     // The label, on the plinth's front, for whoever writes it.
     let mut label = Mesh::default();
-    slab(&mut label, Vec3::new(0.24, 0.062, 0.006), 0.002, Mat4::from_translation(Vec3::new(0.62, SILL * 0.64, LEDGE + 0.002)));
+    slab(&mut label, Vec3::new(0.24, 0.062, 0.006), 0.002, Mat4::from_translation(Vec3::new(0.52, SILL * 0.64, LEDGE + 0.002)));
     for x in [-0.108, 0.108] {
-        label.append(&Mesh::uv_sphere(0.0045, 12, 8), Mat4::from_translation(Vec3::new(0.62 + x, SILL * 0.64, LEDGE + 0.005)));
+        label.append(&Mesh::uv_sphere(0.0045, 12, 8), Mat4::from_translation(Vec3::new(0.52 + x, SILL * 0.64, LEDGE + 0.005)));
     }
     commands.spawn((Transform::IDENTITY, Mesh3d(meshes.add(brass.on(&boxed(&label)))), brass.material));
 
@@ -131,28 +133,28 @@ pub fn build(commands: &mut Commands, meshes: &mut Assets<Mesh>, stuffs: &Stuffs
         mesh.push_quad(Vec3::ZERO, Vec3::Z, Vec3::X * width * 0.5, Vec3::Y * height * 0.5);
         commands.spawn((at, Glass { dust: 0.12, ..Glass::new(meshes.add(mesh)) })).id()
     };
-    let inner = SIDE - EDGE * 2.0;
-    let up = Vec3::Y * SIDE * 0.5;
+    let (inner, along) = (WIDTH - EDGE * 2.0, DEPTH - EDGE * 2.0);
+    let up = Vec3::Y * TALL * 0.5;
     let quarter = std::f32::consts::FRAC_PI_2;
-    pane(inner, inner, commands, Transform::from_translation(middle + up - Vec3::Z * half));
+    pane(inner, LINTEL, commands, Transform::from_translation(middle + up - Vec3::Z * deep));
     for side in [-1.0, 1.0] {
-        pane(inner, inner, commands, Transform::from_translation(middle + up + Vec3::X * half * side).with_rotation(Quat::from_rotation_y(quarter)));
+        pane(along, LINTEL, commands, Transform::from_translation(middle + up + Vec3::X * half * side).with_rotation(Quat::from_rotation_y(quarter)));
     }
-    pane(inner, inner, commands, Transform::from_translation(middle + Vec3::Y * (SIDE - EDGE * 0.5)).with_rotation(Quat::from_rotation_x(-quarter)));
+    pane(inner, along, commands, Transform::from_translation(middle + Vec3::Y * (TALL - EDGE * 0.5)).with_rotation(Quat::from_rotation_x(-quarter)));
 
     // The door: a sheet of glass and next to nothing else.
     let door = commands.spawn((hung(0.0), Leaf)).id();
-    let clear = OPENING - 0.012;
-    let sheet = pane(clear, clear, commands, Transform::from_translation(Vec3::new(OPENING * 0.5, OPENING * 0.5, 0.0)));
+    let (clear, tall) = (OPENING - 0.012, LINTEL - 0.012);
+    let sheet = pane(clear, tall, commands, Transform::from_translation(Vec3::new(OPENING * 0.5, LINTEL * 0.5, 0.0)));
     commands.entity(sheet).insert(Parent(door));
     // Its edges, where one looks along the inside of the glass and sees how green it is.
     let mut rim = Mesh::default();
     let (near, far) = (0.006, 0.006 + clear);
     for (at, size) in [
-        (Vec3::new(near, OPENING * 0.5, 0.0), Vec3::new(0.0015, clear, 0.012)),
-        (Vec3::new(far, OPENING * 0.5, 0.0), Vec3::new(0.0015, clear, 0.012)),
+        (Vec3::new(near, LINTEL * 0.5, 0.0), Vec3::new(0.0015, tall, 0.012)),
+        (Vec3::new(far, LINTEL * 0.5, 0.0), Vec3::new(0.0015, tall, 0.012)),
         (Vec3::new(OPENING * 0.5, near, 0.0), Vec3::new(clear, 0.0015, 0.012)),
-        (Vec3::new(OPENING * 0.5, far, 0.0), Vec3::new(clear, 0.0015, 0.012)),
+        (Vec3::new(OPENING * 0.5, 0.006 + tall, 0.0), Vec3::new(clear, 0.0015, 0.012)),
     ] {
         slab(&mut rim, size, 0.0005, Mat4::from_translation(at));
     }
@@ -160,7 +162,7 @@ pub fn build(commands: &mut Commands, meshes: &mut Assets<Mesh>, stuffs: &Stuffs
     commands.spawn((Transform::IDENTITY, Mesh3d(meshes.add(rim)), green.material, Parent(door)));
     // Hinges, a pull on each face, and the bolts through the glass.
     let mut metal = Mesh::default();
-    for y in [0.34, OPENING - 0.34] {
+    for y in [0.34, LINTEL - 0.34] {
         slab(&mut metal, Vec3::new(0.085, 0.07, 0.026), 0.004, Mat4::from_translation(Vec3::new(0.045, y, 0.0)));
         metal.append(&Mesh::cylinder(0.011, 0.1, 20), Mat4::from_translation(Vec3::new(0.0, y - 0.05, 0.0)));
     }
@@ -201,7 +203,8 @@ mod tests {
     fn one_walks_in_only_when_the_door_is_open() {
         let front = Vec2::new(0.0, 0.05);
         assert!(bump(front, 0.0) < 0.1 && bump(Vec2::new(0.4, 0.6), WIDE) > 0.3);
-        assert!(bump(Vec2::new(-1.4, 0.5), WIDE) < 0.35, "the open door is in the way");
+        assert!(bump(Vec2::new(-1.0, 0.5), WIDE) < 0.35, "the open door is in the way");
+        assert!(TALL > WIDTH * 1.3, "taller than it is wide");
         assert!(on_plinth(front) && !on_plinth(Vec2::new(0.0, 0.5)));
     }
 }

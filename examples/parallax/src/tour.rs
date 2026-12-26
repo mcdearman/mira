@@ -112,7 +112,7 @@ impl Tour {
                 Look(180.0, -2.0),
                 Wait(0.6),
                 Snap("threshold"),
-                Photo("from-within", v(0.35, 1.62, -4.6), v(0.0, 1.35, 1.0), Room, 58.0),
+                Photo("from-within", v(0.2, 1.62, -3.3), v(0.0, 1.35, 1.0), Room, 66.0),
             ],
             "hall" => vec![
                 Walk(0.7, 2.4),
