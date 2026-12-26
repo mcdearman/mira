@@ -14,7 +14,7 @@
 
 mod collide;
 mod debug;
-mod field;
+pub(crate) mod field;
 pub mod fluid;
 pub mod vehicle;
 pub mod walker;

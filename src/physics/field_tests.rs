@@ -171,6 +171,17 @@ fn a_ball_rolls_over_level_ground_and_meets_no_seams() {
 }
 
 #[test]
+fn a_ball_as_large_as_a_hill_does_not_hold_the_game_up() {
+    let field = Shape::Field(Arc::new(hills()));
+    for radius in [150.0, 4e4, 1e9] {
+        let since = std::time::Instant::now();
+        let mut met = Vec::new();
+        collide::contact(&Shape::sphere(radius), &Iso::new(Vec3::Y * (radius + high(Vec2::ZERO) - 0.2), Quat::IDENTITY), &field, &Iso::IDENTITY, &mut met);
+        assert!(!met.is_empty() && since.elapsed().as_secs_f32() < 2.0, "{radius}: {} met in {:?}", met.len(), since.elapsed());
+    }
+}
+
+#[test]
 fn a_scene_neither_keeps_it_nor_offers_it() {
     use crate::reflect::{Reflect, Schema, Value};
     let Schema::Enum { variants, .. } = Shape::schema() else { panic!("a shape is one of several") };

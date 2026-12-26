@@ -28,6 +28,19 @@ const MOST_BLOCKS: usize = 1024;
 /// However deep in the ground a thing is, it is pushed out as if it were no deeper than this, in
 /// metres: one that the ground was changed over climbs out, and is not fired out.
 const DEEPEST: f32 = 0.5;
+/// How far from its middle the ground goes on being asked for, in metres. A number is no good for
+/// telling one place from the next long before that, and what is flung further is over this one.
+const FURTHEST: f32 = 5e8;
+/// How many squares out from its middle a ball is looked for against the ground.
+const WIDEST: f32 = 48.0;
+/// How many squares a ray is followed over before it is taken to meet none: 16 km of them where a
+/// square is 2 m. One that runs level just over the ground would go on for ever.
+const MOST_CROSSED: usize = 8192;
+
+/// The nearest place there is any ground to ask for.
+pub(crate) fn within_reach(place: Vec2) -> Vec2 {
+    place.clamp(Vec2::splat(-FURTHEST), Vec2::splat(FURTHEST))
+}
 
 /// Heights at the corners of squares, worked out once.
 pub struct Block {
@@ -150,8 +163,13 @@ impl Field {
     /// The square a place is in, and where in it, as parts of its sides.
     fn square(&self, place: Vec2) -> (Square, Vec2) {
         let cells = place / self.step;
-        let at = cells.floor();
-        (self.square_at(at.as_ivec2()), (cells - at).clamp(Vec2::ZERO, Vec2::ONE))
+        let at = self.cell(place);
+        (self.square_at(at), (cells - at.as_vec2()).clamp(Vec2::ZERO, Vec2::ONE))
+    }
+
+    /// Which square a place is in, counted from the middle.
+    fn cell(&self, place: Vec2) -> IVec2 {
+        (within_reach(place) / self.step).floor().clamp(Vec2::splat(-1e9), Vec2::splat(1e9)).as_ivec2()
     }
 
     fn square_at(&self, at: IVec2) -> Square {
@@ -203,14 +221,14 @@ impl Field {
         }
         let level = Vec2::new(dir.x, dir.z);
         let each = level.abs().recip() * self.step;
-        let mut cell = (place(from) / self.step).floor().as_ivec2();
+        let mut cell = self.cell(place(from));
         // Straight down, or as good as: only the one square.
         let straight = level.length() * (until - from) < 1e-6;
         let next = |cell: i32, origin: f32, dir: f32| if dir > 0.0 { ((cell + 1) as f32 * self.step - origin) / dir } else if dir < 0.0 { (cell as f32 * self.step - origin) / dir } else { f32::INFINITY };
         let mut cross = Vec2::new(next(cell.x, origin.x, dir.x), next(cell.y, origin.z, dir.z));
         let mut t = from;
         let mut held: Option<(IVec2, Arc<Block>)> = None;
-        loop {
+        for _ in 0..MOST_CROSSED {
             let leaves = if straight { until } else { cross.min_element().clamp(t, until) };
             let which = cell.div_euclid(IVec2::splat(BLOCK));
             if held.as_ref().is_none_or(|(at, _)| *at != which) {
@@ -256,6 +274,7 @@ impl Field {
                 cross.y += each.y;
             }
         }
+        None
     }
 
     /// A ball against it: how deep, where and which way the ground faces there, for each side of
@@ -268,8 +287,10 @@ impl Field {
             return;
         }
         let reach = radius + MARGIN;
-        let low = ((Vec2::new(middle.x, middle.z) - reach) / self.step).floor().as_ivec2();
-        let far = ((Vec2::new(middle.x, middle.z) + reach) / self.step).floor().as_ivec2();
+        // Of a ball as large as a hill, the part that could be against anything.
+        let wide = reach.min(self.step * WIDEST);
+        let low = self.cell(Vec2::new(middle.x, middle.z) - wide);
+        let far = self.cell(Vec2::new(middle.x, middle.z) + wide);
         let mut deepest = f32::MIN;
         let from = touch.len();
         let mut edges: Vec<(Vec3, Vec3, f32)> = Vec::new();
