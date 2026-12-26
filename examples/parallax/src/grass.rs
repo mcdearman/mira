@@ -4,7 +4,7 @@
 use mira::{
     glam::{Mat4, Vec2, Vec3, Vec4},
     prelude::*,
-    render::{main_depth_state, main_multisample, DrawFunctions, Gpu, Passage, RenderFrame, Space, ViewBinding, HDR_FORMAT},
+    render::{main_depth_state, main_multisample, DrawFunctions, Gpu, Passage, Porthole, RenderFrame, Space, ViewBinding, HDR_FORMAT},
 };
 use wgpu::util::DeviceExt;
 
@@ -199,6 +199,27 @@ fn through_the_door(passage: &Passage, eye: Vec3) -> [Vec4; 4] {
     })
 }
 
+/// The same of what the lookout shows: what is beyond the hull there, and from within the hall
+/// what is no further aside than the ball of its glass.
+fn through_the_window(window: &Porthole, eye: Vec3) -> Vec<Vec4> {
+    let mut planes = vec![window.way.extend(-window.way.dot(window.middle) - window.wall)];
+    let to = window.middle - eye;
+    let away = to.length();
+    if away > window.radius * 1.05 {
+        // Eight planes that touch the ball, all through the eye.
+        let ahead = to / away;
+        let x = ahead.any_orthonormal_vector();
+        let y = ahead.cross(x);
+        let sin = window.radius / away;
+        planes.extend((0..8).map(|k| {
+            let (s, c) = (std::f32::consts::TAU * k as f32 / 8.0).sin_cos();
+            let n = ahead * sin + (x * c + y * s) * (1.0 - sin * sin).sqrt();
+            n.extend(-n.dot(eye))
+        }));
+    }
+    planes
+}
+
 fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>, passage: Option<Res<Passage>>) {
     let Some(mut grass) = grass else { return };
     grass.draws.clear();
@@ -208,11 +229,13 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>,
     let eye = frame.camera_position;
     let m: Mat4 = frame.view_proj;
     let (x, y, z, w) = (m.row(0), m.row(1), m.row(2), m.row(3));
-    let mut planes = vec![w + x, w - x, w + y, w - y, w - z];
-    if let Some(passage) = passage.filter(|p| p.eye == Space::Room) {
-        planes.extend(through_the_door(&passage, eye));
-    }
-    let planes: Vec<Vec4> = planes.into_iter().map(|p| p / p.truncate().length().max(1e-6)).collect();
+    let level_off = |planes: Vec<Vec4>| planes.into_iter().map(|p| p / p.truncate().length().max(1e-6)).collect::<Vec<_>>();
+    let planes = level_off(vec![w + x, w - x, w + y, w - y, w - z]);
+    // From the room there are two ways out to be seen by.
+    let ways: Vec<Vec<Vec4>> = match passage.filter(|p| p.eye == Space::Room) {
+        Some(passage) => vec![level_off(through_the_door(&passage, eye).to_vec()), through_the_window(&passage.window, eye)],
+        None => vec![vec![]],
+    };
     let level = Vec2::new(eye.x, eye.z);
     let reach = (REACH / PATCH).ceil() as i32 + 1;
     let origin = (level / PATCH).floor();
@@ -227,8 +250,8 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>,
                 continue;
             }
             // The land is within a few metres of level where grass grows.
-            let seen = planes.iter().all(|p| p.truncate().dot(Vec3::new(middle.x, eye.y.clamp(-2.0, 1.0), middle.y)) + p.w > -(PATCH * 0.75 + 2.5));
-            if !seen {
+            let within = |planes: &[Vec4]| planes.iter().all(|p| p.truncate().dot(Vec3::new(middle.x, eye.y.clamp(-2.0, 1.0), middle.y)) + p.w > -(PATCH * 0.75 + 2.5));
+            if !within(&planes) || !ways.iter().any(|way| within(way)) {
                 continue;
             }
             let part = (FULL / away.max(FULL)).powf(1.6).max(0.045);

@@ -31,7 +31,8 @@ says it protected the PC: press More info, then Run anyway.
 | Esc | let go of the mouse; again: quit |
 
 The door opens as you come near. In the hall a stair climbs from the deck, on the right as you
-come in, to the balcony; further round is a lookout, where the world you stand on turns below.
+come in, to the balcony; further round is a lookout, a bubble of glass that shows where the ship
+stands from two floors up, and on a voyage what goes by.
 On the pack you can go anywhere within a hundred metres of the ship, seventy up, and in the hall.
 
 | World | Early | Late |

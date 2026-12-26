@@ -16,6 +16,10 @@
 //! the leaf is the outside: a shut glass door shows the scenery behind it, and opening it
 //! uncovers the room. From the room the leaf hides nothing.
 //!
+//! The room may have a [`Porthole`] as well: a bubble of glass let into its wall, through which
+//! the eye in the room sees the outside from where the window is. From outside there is no
+//! window, no more than there is a room.
+//!
 //! One [`Passage`] at a time, as a resource; without one nothing here costs anything. It is
 //! not for scenes with hardware ray tracing: those rays know one space only.
 
@@ -83,6 +87,57 @@ impl Within {
     }
 }
 
+/// A bubble of glass in the room's wall: a ball the wall cuts through, of which the part beyond
+/// the wall is glass. One can stand in it. Without a radius there is none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(name = "mira.Porthole", default)]
+pub struct Porthole {
+    /// The middle of the ball, and how large it is.
+    pub middle: Vec3,
+    pub radius: f32,
+    /// The way it faces, out of the room.
+    pub way: Vec3,
+    /// Where the wall cuts it: how far from its middle, along `way`; and the radius of the round
+    /// hole there.
+    pub wall: f32,
+    pub hole: f32,
+    /// The height of its floor, below which it is not glass; and how far into the room from the
+    /// wall that floor goes on, for the sun does not shine up through it.
+    pub floor: f32,
+    pub ledge: f32,
+}
+
+impl Porthole {
+    /// Where the straight line from a point in the room to another leaves by the glass, as a
+    /// part of its length; none if it doesn't. The same sum as `window_exit` in `passage.wgsl`.
+    pub fn exit(&self, from: Vec3, to: Vec3) -> Option<f32> {
+        if self.radius <= 0.0 {
+            return None;
+        }
+        let (o, d) = (from - self.middle, to - from);
+        let (a, b, c) = (d.dot(d), o.dot(d), o.dot(o) - self.radius * self.radius);
+        let under = b * b - a * c;
+        if under < 0.0 || a < 1e-12 {
+            return None;
+        }
+        let t = (under.sqrt() - b) / a;
+        if !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let out = o + d * t;
+        if out.dot(self.way) < self.wall || out.y + self.middle.y < self.floor {
+            return None;
+        }
+        let before = o.dot(self.way) - self.wall;
+        if before >= 0.0 {
+            // Beyond the wall, only what is in the ball is in the room.
+            return (c <= 0.0).then_some(t);
+        }
+        let at = o + d * (-before / d.dot(self.way));
+        (at.distance(self.way * self.wall) <= self.hole).then_some(t)
+    }
+}
+
 /// The doorway. Insert it as a resource.
 #[derive(Clone, Copy, Debug, Reflect)]
 #[reflect(name = "mira.Passage", default)]
@@ -110,6 +165,8 @@ pub struct Passage {
     /// Multiplies the light the room's walls give back (its [`RoomLight`](super::RoomLight)),
     /// as its lamps are turned up and down.
     pub lamplight: f32,
+    /// A window in the room besides, looking out on the same outside.
+    pub window: Porthole,
 }
 
 impl Default for Passage {
@@ -126,6 +183,7 @@ impl Default for Passage {
             glow: Vec3::ZERO,
             daylight: 1.0,
             lamplight: 1.0,
+            window: Porthole::default(),
         }
     }
 }
@@ -199,11 +257,10 @@ impl Passage {
 
     /// Whether the eye sees a point in the given space. The same as the shaders decide.
     pub fn sees(&self, eye: Vec3, point: Vec3, space: Space) -> bool {
-        let through = self.crosses(eye, point)
-            && match self.eye {
-                Space::Outside => self.before(eye) > 0.0 && !self.behind_leaf(eye, point),
-                Space::Room => self.before(eye) <= 0.0,
-            };
+        let through = match self.eye {
+            Space::Outside => self.crosses(eye, point) && self.before(eye) > 0.0 && !self.behind_leaf(eye, point),
+            Space::Room => (self.crosses(eye, point) && self.before(eye) <= 0.0) || self.window.exit(eye, point).is_some(),
+        };
         (space == self.eye) != through
     }
 
@@ -219,12 +276,14 @@ impl Passage {
         let own = Within::from(self.eye).mask();
         let middle = self.sill + Vec3::Y * (self.height + self.crown) * 0.5;
         let radius = Vec2::new(self.width, self.height + self.crown).length() * 0.5;
-        let in_view = planes.iter().all(|(normal, d)| normal.dot(middle) + d >= -radius);
+        let shows = |middle: Vec3, radius: f32| planes.iter().all(|(normal, d)| normal.dot(middle) + d >= -radius);
+        let in_view = shows(middle, radius) || (self.eye == Space::Room && self.window.radius > 0.0 && shows(self.window.middle, self.window.radius));
         if in_view && !self.hidden() { 3 } else { own }
     }
 
     /// For the view uniform; must match `Passage` in `pbr.wgsl`.
-    pub(crate) fn uniform(&self) -> [[f32; 4]; 6] {
+    pub(crate) fn uniform(&self) -> [[f32; 4]; UNIFORM] {
+        let glass = self.window;
         let (hinge, along) = self.leaf_line();
         [
             [self.sill.x, self.sill.y, self.sill.z, 1.0],
@@ -233,9 +292,15 @@ impl Passage {
             [hinge.x, hinge.y, hinge.z, self.width],
             [along.x, along.y, along.z, self.daylight],
             [self.glow.x, self.glow.y, self.glow.z, 0.0],
+            [glass.middle.x, glass.middle.y, glass.middle.z, glass.radius],
+            [glass.way.x, glass.way.y, glass.way.z, glass.wall],
+            [glass.hole, glass.floor, glass.ledge, 0.0],
         ]
     }
 }
+
+/// How many rows of four a [`Passage`] is to the shaders.
+pub(crate) const UNIFORM: usize = 9;
 
 #[cfg(test)]
 mod tests {
@@ -294,6 +359,51 @@ mod tests {
         let door = Passage { eye: Space::Room, ..door };
         assert!(door.sees(back, eye, Space::Outside) && !door.sees(back, eye, Space::Room));
         assert!(door.sees(back, beside, Space::Room) && !door.sees(back, beside, Space::Outside));
+    }
+
+    /// A room behind the door with a window let into its far wall, at z = -10.
+    fn windowed() -> Passage {
+        let window = Porthole { middle: Vec3::new(0.0, 5.0, -10.5), radius: 2.0, way: Vec3::NEG_Z, wall: -0.5, hole: 1.9, floor: 4.0, ledge: 1.0 };
+        Passage { eye: Space::Room, window, ..door() }
+    }
+
+    #[test]
+    fn a_window_shows_the_outside_whichever_way_one_looks_through_it() {
+        let room = windowed();
+        let glass = room.window;
+        // Standing in it: up, down, along and back over the wall alike.
+        let eye = glass.middle + Vec3::new(0.2, 0.3, -0.6);
+        for way in [Vec3::NEG_Z, Vec3::new(0.0, 1.0, -0.3), Vec3::new(1.0, 0.1, -0.2), Vec3::new(-1.0, -0.2, -0.6), Vec3::new(0.3, 0.9, 0.0)] {
+            let far = eye + way * 300.0;
+            assert!(room.sees(eye, far, Space::Outside) && !room.sees(eye, far, Space::Room), "{way}");
+            // What is this side of the glass is the room still.
+            let near = eye + way * 0.3;
+            assert!(room.sees(eye, near, Space::Room) && !room.sees(eye, near, Space::Outside), "{way}");
+        }
+        // Across the room, through the hole and not beside it, nor through the floor.
+        let eye = Vec3::new(0.0, 4.5, -3.0);
+        assert!(room.sees(eye, Vec3::new(0.0, 5.5, -60.0), Space::Outside));
+        assert!(room.sees(eye, Vec3::new(30.0, 5.5, -60.0), Space::Room));
+        assert!(!room.sees(Vec3::new(0.0, 9.0, -3.0), Vec3::new(0.0, -20.0, -30.0), Space::Outside));
+        // Back into the room from the window is not out of it.
+        assert!(room.sees(glass.middle, Vec3::new(0.0, 5.0, -2.0), Space::Room));
+    }
+
+    #[test]
+    fn from_outside_there_is_no_window() {
+        let room = Passage { eye: Space::Outside, ..windowed() };
+        let (eye, within) = (Vec3::new(0.0, 5.0, -30.0), room.window.middle);
+        assert!(room.sees(eye, within, Space::Outside) && !room.sees(eye, within, Space::Room));
+        assert!(room.window.exit(eye, Vec3::new(0.0, 5.0, -60.0)).is_none());
+    }
+
+    #[test]
+    fn the_outside_is_drawn_when_only_the_window_is_in_view() {
+        // All that is beyond z = -8 is in view: the window, and not the door.
+        let planes = [(Vec3::NEG_Z, -8.0)];
+        assert_eq!(windowed().seen(&planes), 3);
+        assert_eq!(Passage { window: Porthole::default(), ..windowed() }.seen(&planes), 2);
+        assert_eq!(Passage { eye: Space::Outside, ..windowed() }.seen(&planes), 1);
     }
 
     #[test]

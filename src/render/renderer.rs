@@ -651,6 +651,18 @@ impl MeshRenderer {
         self.scene.len()
     }
 
+    /// Makes a mesh's bounding sphere large enough to hold another, and a little more, so that
+    /// one that grows a hair each frame is not measured again each time.
+    pub(crate) fn hold(&mut self, mesh: u32, middle: Vec3, radius: f32) {
+        let Some(on_card) = self.meshes.get_mut(&mesh) else { return };
+        let away = middle.distance(on_card.center);
+        if away + radius <= on_card.radius {
+            return;
+        }
+        on_card.radius = (away + radius) * 1.15;
+        self.scene.remeshed(mesh);
+    }
+
     /// The bounding sphere of an uploaded mesh, in mesh space.
     pub fn bounds(&self, mesh: u32) -> Option<(Vec3, f32)> {
         self.meshes.get(&mesh).map(|m| (m.center, m.radius))

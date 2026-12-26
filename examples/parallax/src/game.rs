@@ -824,7 +824,8 @@ impl Game {
         }
 
         // The eye grows used to the hall's lamps, and to daylight again.
-        let want = if eye == Space::Room { 1.0 } else { 0.0 };
+        // In the lookout there is some of both.
+        let want = if eye == Space::Room { lerp(0.1, 1.0, smoothstep(2.0, 4.6, camera.translation.distance(hall::lookout()))) } else { 0.0 };
         self.used = if photo.is_some() { want } else { self.used + (want - self.used) * (1.0 - (-2.6 * dt).exp()) };
         *world.resource_mut::<PostProcess>() = blend(&self.here.post, &hall_look(), self.used, world.resource::<PostProcess>().render_scale);
         {
@@ -843,6 +844,9 @@ impl Game {
         // Through their own eyes they don't see themselves.
         q.iter_mut().for_each(|(mut at, _)| *at = if first { stands.with_scale(Vec3::splat(1e-4)) } else { stands });
         let space = self.space;
+        let body = case::body_in(space, self.who.at);
+        let mut q = world.query::<(&mut Within, &traveller::Bodily)>();
+        q.iter_mut().filter(|(within, _)| **within != body).for_each(|(mut within, _)| *within = body);
         let mut q = world.query::<(&mut Transform, &mut Within, &traveller::PackLamp)>();
         q.iter_mut().for_each(|(mut at, mut within, _)| (*at, *within) = (Transform::from_translation(lamp), space.into()));
         let mut q = world.query::<(&mut Transform, &mut Camera)>();
@@ -866,8 +870,12 @@ impl Game {
         });
         let mist = self.mist();
         let below = self.here.choice.globe() as f32;
-        let mut q = world.query::<(&mut Material, &hall::Yonder)>();
-        q.iter_mut().for_each(|(mut look, _)| look.flow = Vec2::new(below, way));
+        let mut q = world.query::<(&mut Transform, &mut Material, &hall::Yonder)>();
+        q.iter_mut().for_each(|(mut at, mut look, _)| {
+            look.flow = Vec2::new(below, way);
+            look.emissive.g = mist;
+            at.translation = if mist > 0.0 { hall::lookout() } else { Vec3::Y * -500.0 };
+        });
         let mut q = world.query::<(&mut PointLight, &hall::Lit)>();
         q.iter_mut().for_each(|(mut light, lit)| light.intensity = lit.0 * if lit.0 > 20.0 { lerp(1.0, 1.9, way) } else { lerp(1.0, 0.62, way) });
         let mut q = world.query::<(&mut PointLight, &BetweenLight)>();

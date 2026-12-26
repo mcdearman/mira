@@ -243,12 +243,31 @@ fn opening_seen(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(dir, area * facing * slant / (PI * away + area));
 }
 
+// The daylight that comes in by the window: standing in it half of all there is to see is sky,
+// and from the room it is a bright round in the wall.
+fn window_day(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let way = view.passage.window_way.xyz;
+    let round = view.passage.window_edge.x;
+    let to = view.passage.window.xyz + way * view.passage.window_way.w - p;
+    let away = dot(to, to);
+    let dir = to * inverseSqrt(max(away, 1e-4));
+    let area = PI * round * round;
+    let far = area * saturate(dot(n, dir) * 0.85 + 0.15) * saturate(dot(way, dir)) / (PI * away + area);
+    let open = normalize(way + vec3<f32>(0.0, 0.8, 0.0));
+    let near = saturate(0.5 + 0.5 * dot(n, open)) * 0.6;
+    let within = smoothstep(-1.2, 0.8, -dot(to, way)) * step(length(p - view.passage.window.xyz), view.passage.window.w + 0.3);
+    return sky_irradiance(normalize(mix(dir, normalize(n + open), within) + vec3<f32>(0.0, 0.15, 0.0))) * mix(far, near, within);
+}
+
 // Light in the room that isn't a lamp's or the sun's: what its walls give back, and the
 // daylight that comes in at the doorway.
 fn room_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let opening = opening_seen(p, n);
-    let day = sky_irradiance(normalize(opening.xyz + vec3<f32>(0.0, 0.15, 0.0))) * opening.w * view.passage.leaf.w;
-    return probe_irradiance(p, n) * view.passage.size.w + day;
+    var day = sky_irradiance(normalize(opening.xyz + vec3<f32>(0.0, 0.15, 0.0))) * opening.w;
+    if view.passage.window.w > 0.0 {
+        day += window_day(p, n);
+    }
+    return probe_irradiance(p, n) * view.passage.size.w + day * view.passage.leaf.w;
 }
 
 // What the room looks like from `p` along `r`: the picture of it, looked up where the ray
@@ -283,13 +302,41 @@ fn lamp_reaches(p: vec3<f32>, lamp: vec3<f32>, space: f32) -> bool {
 
 // How much sunlight reaches this point, 0 to 1.
 fn sun_visibility(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    // Into the room the sun shines only by the doorway.
+    // Into the room the sun shines only by the doorway, and the window.
+    var let_in = 1.0;
     if here > 0.5 && !passage_crosses(view.passage, world_position, world_position + view.sun_direction.xyz * 200.0) {
-        return 0.0;
+        let_in = window_sun(world_position);
+        if let_in <= 0.0 {
+            return 0.0;
+        }
     }
     if view.shadow_params.y < 0.5 {
-        return 1.0;
+        return let_in;
     }
+    return let_in * sun_shadow(world_position, normal);
+}
+
+// How much of the sun gets to a point in the room by the window.
+fn window_sun(p: vec3<f32>) -> f32 {
+    let way = view.passage;
+    let sun = view.sun_direction.xyz;
+    let leaves = window_exit(way, p, p + sun * 200.0);
+    if leaves.x < 0.0 {
+        return 0.0;
+    }
+    // From beneath the floor before it, not up through that.
+    let up = way.window_edge.y - p.y;
+    if up > 0.02 && sun.y > 1e-3 {
+        let at = p + sun * (up / sun.y) - way.window.xyz;
+        if dot(at, way.window_way.xyz) > way.window_way.w - way.window_edge.z {
+            return 0.0;
+        }
+    }
+    return smoothstep(0.0, 0.05, leaves.y);
+}
+
+// How much of the sun what stands in its way lets by, by its shadow maps.
+fn sun_shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
     let depth = view_depth(world_position);
     var cascade = CASCADES;
     for (var i = 0u; i < CASCADES; i++) {
@@ -603,6 +650,10 @@ fn apply_haze(color: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
         if eye_in != (here > 0.5) {
             let to_plane = saturate(passage_before(view.passage, view.camera_position.xyz) / (passage_before(view.passage, view.camera_position.xyz) - passage_before(view.passage, world_position))) * full_distance;
             full_distance = select(to_plane, full_distance - to_plane, eye_in);
+            if eye_in {
+                let glass = window_exit(view.passage, view.camera_position.xyz, world_position).x;
+                full_distance = select(full_distance, length(to) * (1.0 - glass), glass >= 0.0);
+            }
         }
     }
     // Only the part of the ray beyond the haze's start passes through any.

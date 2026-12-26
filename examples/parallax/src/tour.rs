@@ -88,7 +88,7 @@ const SOMEWHERE: Choice = Choice { world: 3, late: false, seed: 2718 };
 
 /// Where to begin for a set of steps.
 pub fn first(name: &str) -> Choice {
-    match name.trim_start_matches("rock-") {
+    match name.trim_start_matches("rock-").trim_start_matches("window-") {
         "downs-late" => DOWNS_LATE,
         "kharis" => KHARIS,
         "kharis-late" => KHARIS_LATE,
@@ -186,6 +186,40 @@ impl Tour {
                 Photo("lookout", v(8.0, 6.45, -27.6), v(11.5, 5.9, -31.0), Room, 72.0),
                 Photo("lookout-view", v(10.3, 6.4, -29.9), v(13.8, 5.7, -33.3), Room, 70.0),
                 Photo("lookout-back", v(11.9, 6.3, -31.5), v(0.0, 4.2, -18.0), Room, 72.0),
+            ],
+            // From the lookout as the ship goes, on the way, and as it comes in.
+            "voyage-window" => {
+                let from = |name| Photo(name, v(10.2, 6.5, -29.7), v(13.6, 6.2, -33.1), Room, 84.0);
+                vec![Put(v(11.2, 4.75, -30.9), 150.0), Wait(0.6), Depart(KHARIS), Wait(2.6), from("leaving"), Wait(3.0), from("on-the-way"), Arrive, Wait(0.5), from("come-in")]
+            }
+            // From the lookout, whichever world it is: out, up, down, back over the hall, and as it
+            // looks from the deck and from the air. The traveller stands in it.
+            name if name.starts_with("window") => {
+                let eye = v(10.3, 6.4, -29.9);
+                let far = |to: Vec3| eye + to * 5.0;
+                vec![
+                    Put(v(11.2, 4.75, -30.9), 150.0),
+                    Wait(0.6),
+                    Photo("window-out", eye, far(v(0.7, -0.12, -0.7)), Room, 72.0),
+                    Photo("window-up", v(10.9, 5.6, -30.2), v(11.6, 9.0, -30.9), Room, 84.0),
+                    Photo("window-down", v(11.6, 6.6, -31.1), v(13.6, 4.4, -33.1), Room, 78.0),
+                    Photo("window-left", v(10.9, 6.3, -30.4), v(16.0, 6.6, -27.4), Room, 78.0),
+                    Photo("window-back", v(11.9, 6.0, -31.5), v(6.0, 8.6, -25.6), Room, 84.0),
+                    Photo("window-hall", v(8.0, 6.45, -27.6), v(11.5, 5.9, -31.0), Room, 72.0),
+                    Photo("window-deck", v(3.5, 1.9, -12.5), v(11.2, 5.6, -30.0), Room, 50.0),
+                    Photo("window-coat", v(10.5, 5.1, -29.6), v(11.2, 6.1, -30.9), Room, 70.0),
+                ]
+            }
+            // The traveller's coat and gear, from close by.
+            "coat" => vec![
+                Walk(1.9, 5.4),
+                Wait(1.0),
+                Photo("coat-back", v(1.5, 1.2, 4.1), v(1.9, 1.02, 5.4), Outside, 44.0),
+                Photo("coat-low", v(2.5, 0.35, 4.5), v(1.9, 1.05, 5.4), Outside, 60.0),
+                Photo("coat-side", v(3.2, 1.2, 5.3), v(1.9, 1.02, 5.4), Outside, 44.0),
+                Photo("coat-front", v(2.1, 1.3, 6.8), v(1.9, 1.05, 5.4), Outside, 44.0),
+                Run(-7.0, 5.0),
+                Photo("coat-run", v(-5.6, 0.8, 3.7), v(-7.0, 1.0, 5.0), Outside, 50.0),
             ],
             "flight" => vec![
                 Walk(1.9, 5.4),

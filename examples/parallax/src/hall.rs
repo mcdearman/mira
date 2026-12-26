@@ -8,7 +8,7 @@
 use mira::{
     glam::{Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{BakeLamp, Glass, Mesh, ProbeGrid, RoomBake, RoomLight, Surface, Within},
+    render::{BakeLamp, Glass, Mesh, ProbeGrid, RoomBake, RoomLight, Surface, Porthole, Within},
 };
 
 use crate::{
@@ -671,30 +671,15 @@ impl Hall {
         self.add(&s.bronze, &boxed(&beams), Mat4::IDENTITY);
     }
 
-    /// The lookout: a bubble of glass beyond the hull, with the world the ship stands on turning
-    /// under it as if from a long way up.
+    /// The lookout: a bubble of glass beyond the hull. What is seen from it is what the ship
+    /// stands in, from the height it is at: see [`window`].
     fn lookout(&mut self, s: &Stuffs) {
         let middle = lookout();
         let way = out(bay(LOOKOUT));
         let side = Vec3::Y.cross(way);
         // Its frame lies along the hull round the opening.
         let around = |inward: f32| -> Vec<(Vec3, Vec3, Vec3)> {
-            let place = |k: f32| {
-                let c = TAU * k / 96.0;
-                // Where a line from its middle comes through the hull.
-                let d = side * c.cos() + Vec3::Y * c.sin();
-                let mut p = middle + d * (BUBBLE - 0.03);
-                for _ in 0..6 {
-                    let h = p.y.clamp(-1.0, 13.0);
-                    let sin = ((h + 1.5) / 16.0).clamp(-0.99, 0.99);
-                    let r = RADIUS * (1.0 - sin * sin).sqrt().powf(0.9);
-                    let flat = (p - MIDDLE).with_y(0.0).normalize();
-                    let on = MIDDLE + flat * r + Vec3::Y * p.y;
-                    // Kept as far from its middle as the glass is.
-                    p = middle + (on - middle).normalize() * (BUBBLE - 0.03);
-                }
-                p
-            };
+            let place = |k: f32| rim(TAU * k / 96.0);
             (0..=96)
                 .map(|k| {
                     let (p, q) = (place(k as f32), place(k as f32 + 0.5));
@@ -803,8 +788,6 @@ impl Hall {
                 self.add(&s.bronze, &tube(&[p + x * b, p + x * b * 0.8 + Vec3::Y * 0.38], 0.014, 8), Mat4::IDENTITY);
             }
         }
-        // What light the world below gives, and a small lamp of its own.
-        self.lamps.push((middle + way * 1.2 - Vec3::Y * 0.2, PointLight { color: Color::rgb(0.62, 0.78, 1.0), intensity: 5.0, range: 8.0, shadows: false }));
     }
 
     /// What stands between the ribs.
@@ -1048,16 +1031,69 @@ impl Hall {
             commands.spawn((Transform::from_translation(place).with_rotation(turn), Glass { dust: 0.15, ripple: 0.05, ..Glass::new(meshes.add(mesh)) }, Within::Room));
         }
         orrery(commands, meshes, stuffs);
-        // Beyond the lookout's glass: a dome that its shader sees through, to a world and stars.
-        let way = bay(LOOKOUT);
-        let far = sheet(24, 16, |u, v| {
-            let (a, b) = (way + (0.5 - u) * 2.9, -1.02 + v * 2.3);
-            ((out(a) * b.cos() + Vec3::Y * b.sin()) * 9.0, Vec2::new(u, v))
-        });
         let mut material = Stuff::glowing(Vec3::ZERO, Vec3::ONE).material;
-        material.emissive = Color::rgb(out(way).x, 0.0, out(way).z);
-        commands.spawn((Transform::from_translation(lookout()), Mesh3d(meshes.add(far)), material, Surface::new("parallax::yonder"), Within::Room, Yonder, mira::render::NotShadowCaster));
+        let way = out(bay(LOOKOUT));
+        material.emissive = Color::rgb(way.x, 0.0, way.z);
+        // Out of the way: there is none of it but on a voyage.
+        commands.spawn((Transform::from_xyz(0.0, -500.0, 0.0), Mesh3d(meshes.add(veil())), material, Surface::new("parallax::yonder"), Within::Room, Yonder, mira::render::NotShadowCaster));
     }
+}
+
+/// Close round the outside of the lookout's glass, all of it: what one sees of space on the way
+/// is drawn on this, and between voyages it is not there and the outside is seen.
+fn veil() -> Mesh {
+    let window = window();
+    let mut mesh = sheet(48, 32, |u, v| {
+        let (a, b) = (bay(LOOKOUT) + (0.5 - u) * TAU, (v - 0.5) * PI);
+        ((out(a) * b.cos() + Vec3::Y * b.sin()) * (BUBBLE + 0.05), Vec2::new(u, v))
+    });
+    let kept: Vec<u32> = mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|corners| {
+            corners.iter().any(|&i| {
+                let p = Vec3::from(mesh.vertices[i as usize].position);
+                p.dot(window.way) > window.wall - 0.2 && p.y + EYE > window.floor
+            })
+        })
+        .flatten()
+        .copied()
+        .collect();
+    mesh.indices = kept;
+    mesh
+}
+
+/// Where the hull is met by the ball that the lookout's glass is part of: a place on that rim,
+/// so far round it.
+fn rim(turn: f32) -> Vec3 {
+    let middle = lookout();
+    let side = Vec3::Y.cross(out(bay(LOOKOUT)));
+    let mut p = middle + (side * turn.cos() + Vec3::Y * turn.sin()) * (BUBBLE - 0.03);
+    for _ in 0..6 {
+        let h = p.y.clamp(-1.0, 13.0);
+        let sin = ((h + 1.5) / 16.0).clamp(-0.99, 0.99);
+        let r = RADIUS * (1.0 - sin * sin).sqrt().powf(0.9);
+        let flat = (p - MIDDLE).with_y(0.0).normalize();
+        let on = MIDDLE + flat * r + Vec3::Y * p.y;
+        // Kept as far from its middle as the glass is.
+        p = middle + (on - middle).normalize() * (BUBBLE - 0.03);
+    }
+    p
+}
+
+/// The lookout as the engine knows it: through its glass the outside is seen, as through the
+/// door. Its edges are behind the bronze of the frame and the sill.
+pub fn window() -> Porthole {
+    let middle = lookout();
+    let ring: Vec<Vec3> = (0..64).map(|k| rim(TAU * k as f32 / 64.0) - middle).collect();
+    let heart = ring.iter().sum::<Vec3>() / ring.len() as f32;
+    let way = (0..64).map(|k| (ring[(k + 1) % 64] - heart).cross(ring[k] - heart)).sum::<Vec3>().normalize();
+    let way = if way.dot(out(bay(LOOKOUT))) < 0.0 { -way } else { way };
+    let wall = heart.dot(way);
+    let hole = ring.iter().map(|p| p.distance(way * wall)).fold(0.0, f32::max);
+    Porthole { middle, radius: BUBBLE + 0.1, way, wall: wall - 0.1, hole: hole + 0.15, floor: GALLERY - 0.12, ledge: 1.9 }
 }
 
 fn heart_light() -> PointLight {
@@ -1065,7 +1101,7 @@ fn heart_light() -> PointLight {
 }
 
 /// The middle of the lookout.
-fn lookout() -> Vec3 {
+pub fn lookout() -> Vec3 {
     at(bay(LOOKOUT), AWAY, EYE)
 }
 
@@ -1381,6 +1417,61 @@ mod tests {
         assert!(bump(Vec2::new(4.0, -12.0), SILL) > 0.0, "over the rail");
         let round = (0..400).filter(|i| bump({ let q = at(TAU * *i as f32 / 400.0, 13.3, 0.0); Vec2::new(q.x, q.z) }, SILL) > 0.0).count();
         assert!(round < 40, "{round} of 400");
+    }
+
+    /// Whichever way one looks, from anywhere one can get to, there is the hall, or a way out of
+    /// it that the engine knows to show the outside by; never a gap between them, where the sky
+    /// of the place would stand in pieces beside something else. And on a voyage nothing at all of
+    /// the place left behind is seen past what the lookout shows then.
+    #[test]
+    fn every_line_of_sight_meets_the_hall_or_leaves_by_an_opening() {
+        use mira::physics::{Iso, Shape, TriMesh};
+        let hall = Hall::make(&Stuffs::plain());
+        let solid = |meshes: &[&Mesh]| {
+            let mut all = Mesh::default();
+            meshes.iter().for_each(|mesh| all.append(mesh, Mat4::IDENTITY));
+            Shape::TriMesh(std::sync::Arc::new(TriMesh::from_mesh(&all)))
+        };
+        let walls = solid(&hall.parts.iter().map(|part| &part.mesh).collect::<Vec<_>>());
+        let veil = solid(&[&veil()]);
+        let look = lookout();
+        let still = Iso::new(Vec3::ZERO, Quat::IDENTITY);
+        let door = crate::case::passage();
+        let room = mira::render::Passage { eye: mira::render::Space::Room, ..door };
+        let way = out(bay(LOOKOUT));
+        let eyes = [
+            look + Vec3::Y * 0.2,
+            look + way * 1.7 - Vec3::Y * 0.4,
+            look - way * 0.7 + Vec3::Y * 1.2,
+            look + Vec3::new(1.3, -0.9, 0.6),
+            look + Vec3::Y * 2.2,
+            look - way * 2.6,
+            MIDDLE + Vec3::new(-6.0, 9.0, 5.0),
+            MIDDLE + Vec3::new(3.0, 11.5, 0.0),
+            Vec3::new(0.0, 1.9, -4.5),
+            Vec3::new(-9.0, 1.7, -14.0),
+        ];
+        let (mut through, mut gaps) = (0, vec![]);
+        for eye in eyes {
+            for i in 0..6000 {
+                // Evenly over all the ways there are.
+                let y = 1.0 - 2.0 * (i as f32 + 0.5) / 6000.0;
+                let d = (out(0.1234 + i as f32 * 2.399_963_2) * (1.0 - y * y).sqrt() + Vec3::Y * y).normalize();
+                let met = walls.ray(&still, eye, d, 200.0).map_or(200.0, |(t, _)| t);
+                if met < 200.0 {
+                    continue;
+                }
+                if !room.sees(eye, eye + d * 200.0, mira::render::Space::Outside) {
+                    gaps.push((eye, d));
+                } else if let Some(gone) = room.window.exit(eye, eye + d * 200.0) {
+                    through += 1;
+                    let hung = veil.ray(&Iso::new(look, Quat::IDENTITY), eye, d, gone * 200.0);
+                    assert!(hung.is_some(), "on a voyage the place left is seen from {eye} toward {d}");
+                }
+            }
+        }
+        assert!(through > 5000, "{through} went out by the glass");
+        assert!(gaps.is_empty(), "{} lines leave by no opening: {:?}", gaps.len(), &gaps[..gaps.len().min(6)]);
     }
 
     /// From the deck up every tread to the balcony, round it, and out into the lookout; and at no

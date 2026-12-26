@@ -56,7 +56,7 @@ pub use image::{Image, Processed};
 pub use lights::{PointLight, SpotLight};
 pub use mesh::{Mesh, Mesh3d, Vertex};
 pub use particles::{Particle, ParticleEmitter, Particles, MAX_PARTICLES};
-pub use passage::{Passage, Space, Within};
+pub use passage::{Passage, Porthole, Space, Within};
 pub use post::PostProcess;
 pub use room_light::{BakeLamp, RoomBake, RoomLight};
 pub use screen_trace::ScreenTracing;
@@ -1013,6 +1013,7 @@ fn prepare(    gpu: Res<Gpu>,
         rooms: lights::rooms(&frame.lights),
         spaces: frame.passage.map_or(3, |passage| passage.seen(&instances::unit_planes(frame.view_proj))),
     };
+    skinner.bound(&mut renderer, &meshes, &frame.skinned);
     renderer.prepare_draws(&gpu, &mut frame, &from);
     skinner.prepare(&gpu, &renderer, &meshes, &frame.skinned);
 

@@ -15,7 +15,49 @@ struct Passage {
     leaf: vec4<f32>,
     // rgb: how bright the room is, seen from outside
     glow: vec4<f32>,
+    // The window, a ball of glass the room's wall cuts through. xyz: its middle, w: its radius,
+    // nought without one
+    window: vec4<f32>,
+    // xyz: the way it faces, w: where the wall cuts it, along that from its middle
+    window_way: vec4<f32>,
+    // x: the radius of the hole in the wall, y: the height of its floor, z: how far that floor
+    // goes on into the room
+    window_edge: vec4<f32>,
 };
+
+// Where the straight line from a point in the room to another leaves by the window's glass, as
+// a part of its length (x; less than nought if it doesn't), and how far within the hole's edge
+// it went (y).
+fn window_exit(p: Passage, a: vec3<f32>, b: vec3<f32>) -> vec2<f32> {
+    let none = vec2<f32>(-1.0, 0.0);
+    if p.window.w <= 0.0 {
+        return none;
+    }
+    let o = a - p.window.xyz;
+    let d = b - a;
+    let long = dot(d, d);
+    let toward = dot(o, d);
+    let beyond = dot(o, o) - p.window.w * p.window.w;
+    let under = toward * toward - long * beyond;
+    if under < 0.0 || long < 1e-12 {
+        return none;
+    }
+    let t = (sqrt(under) - toward) / long;
+    if t < 0.0 || t > 1.0 {
+        return none;
+    }
+    let out = o + d * t;
+    if dot(out, p.window_way.xyz) < p.window_way.w || out.y + p.window.y < p.window_edge.y {
+        return none;
+    }
+    let before = dot(o, p.window_way.xyz) - p.window_way.w;
+    if before >= 0.0 {
+        return select(none, vec2<f32>(t, 1.0), beyond <= 0.0);
+    }
+    let at = o - d * (before / dot(d, p.window_way.xyz));
+    let within = p.window_edge.x - distance(at, p.window_way.xyz * p.window_way.w);
+    return select(none, vec2<f32>(t, within), within >= 0.0);
+}
 
 fn passage_before(p: Passage, at: vec3<f32>) -> f32 {
     return dot(at - p.sill.xyz, p.outward.xyz);
@@ -63,10 +105,10 @@ fn passage_space(p: Passage, within: f32, at: vec3<f32>) -> f32 {
 // Whether the eye sees a point that is in the given space.
 fn passage_sees(p: Passage, eye: vec3<f32>, at: vec3<f32>, space: f32) -> bool {
     var through = passage_crosses(p, eye, at);
-    if through {
-        if p.outward.w > 0.5 {
-            through = passage_before(p, eye) <= 0.0;
-        } else {
+    if p.outward.w > 0.5 {
+        through = (through && passage_before(p, eye) <= 0.0) || window_exit(p, eye, at).x >= 0.0;
+    } else {
+        if through {
             through = passage_before(p, eye) > 0.0 && !passage_behind_leaf(p, eye, at);
         }
     }

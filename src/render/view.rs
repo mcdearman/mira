@@ -81,7 +81,7 @@ struct ViewUniform {
     temporal: [f32; 4],
     traced: [f32; 4],
     light_shadows: [[[f32; 4]; 4]; super::lights::SHADOWED],
-    passage: [[f32; 4]; 6],
+    passage: [[f32; 4]; super::passage::UNIFORM],
     room: [f32; 4],
     room_size: [f32; 4],
     previous: [[f32; 4]; 4],
@@ -459,7 +459,7 @@ impl ViewBinding {
             // Said once the traced scene is up to date: see `say_traced`.
             traced: [0.0; 4],
             light_shadows: std::array::from_fn(|map| frame.light_shadows.get(map).copied().unwrap_or_default().to_cols_array_2d()),
-            passage: frame.passage.map_or([[0.0; 4]; 6], |passage| passage.uniform()),
+            passage: frame.passage.map_or([[0.0; 4]; super::passage::UNIFORM], |passage| passage.uniform()),
             room: probes[2],
             room_size: probes[3],
             previous: frame.previous_view_proj.to_cols_array_2d(),

@@ -303,6 +303,27 @@ fn surface_tension_keeps_a_jet_together() {
     assert!(held < loose * 0.8, "with cohesion {held} m wide, without {loose} m");
 }
 
+/// Every triangle of a mesh is met, however many there are: by a ray at each, and by a box
+/// round all of them.
+#[test]
+fn no_triangle_of_a_large_mesh_is_lost() {
+    let ball = crate::render::Mesh::uv_sphere(2.0, 40, 24);
+    let mesh = super::TriMesh::from_mesh(&ball);
+    let mut found = vec![];
+    mesh.overlapping(&super::Aabb { min: Vec3::splat(-3.0), max: Vec3::splat(3.0) }, &mut found);
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found.len(), ball.indices.len() / 3);
+    let shape = super::Shape::TriMesh(std::sync::Arc::new(mesh));
+    let still = super::Iso::new(Vec3::ZERO, Quat::IDENTITY);
+    for i in 0..500 {
+        let (y, turn) = (1.0 - (i as f32 + 0.5) / 250.0, 0.1 + i as f32 * 2.4);
+        let d = Vec3::new(turn.sin() * (1.0 - y * y).sqrt(), y, turn.cos() * (1.0 - y * y).sqrt());
+        let (away, _) = shape.ray(&still, Vec3::ZERO, d, 10.0).unwrap_or_else(|| panic!("nothing toward {d}"));
+        assert!((away - 2.0).abs() < 0.03, "{away} toward {d}");
+    }
+}
+
 #[test]
 fn a_saved_scene_simulates_the_same_after_loading() {
     use crate::reflect::{Scene, TypeRegistry};

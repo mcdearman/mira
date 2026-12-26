@@ -66,10 +66,12 @@ fn fs_shafts(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         let reach = camera + dir * distance;
         let through = passage_crosses(view.passage, view.camera_position.xyz, reach);
         if view.passage.outward.w > 0.5 {
-            if !through {
+            let glass = window_exit(view.passage, view.camera_position.xyz, reach).x;
+            if !through && glass < 0.0 {
                 return vec4<f32>(0.0);
             }
             start_at = max(passage_before(view.passage, camera) / select(-1e-5, -dot(dir, view.passage.outward.xyz), dot(dir, view.passage.outward.xyz) > 1e-5), 0.0);
+            start_at = select(start_at, glass * distance, glass >= 0.0);
             distance = max(distance - start_at, 0.0);
         } else if through && passage_before(view.passage, camera) > 0.0 && !passage_behind_leaf(view.passage, camera, reach) {
             distance = min(distance, passage_before(view.passage, camera) / max(-dot(dir, view.passage.outward.xyz), 1e-5));

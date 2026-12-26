@@ -1,7 +1,9 @@
-// What is beyond the lookout's glass. The mesh is only a dome to look at: what is seen is found
-// along the line from the eye through it, so that it is far away however one moves. The
-// material's emissive is the way the window faces; `flow.x` says which world is below, as in
-// `globe.wgsl`, and `flow.y` how fully the ship is under way.
+// What is beyond the lookout's glass on a voyage. The mesh lies close round the glass: what is
+// seen is found along the line from the eye through it, so that it is far away however one
+// moves. The material's emissive is the way the window faces, and its green how much there is of
+// this: it comes and goes as the mist at the door does, and where there is none of it the
+// outside is seen. `flow.x` says which world is below, as in `globe.wgsl`, and `flow.y` how fully
+// the ship is under way.
 fn rough(p: vec3<f32>) -> f32 {
     return noise3d(p) * 0.5 + noise3d(p * 2.03 + 7.1) * 0.25 + noise3d(p * 4.1 + 3.3) * 0.13 + noise3d(p * 8.3 + 1.7) * 0.07 + noise3d(p * 16.9 + 5.7) * 0.05;
 }
@@ -66,6 +68,11 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let eye = view.camera_position.xyz;
     let d = normalize(in.world_position - eye);
     let way = normalize(vec3<f32>(in.emissive.r, 0.0, in.emissive.b));
+    let much = in.emissive.g;
+    let mist = noise3d(d * 2.6 + vec3<f32>(0.0, time() * 0.35, 0.0)) * 0.6 + noise3d(d * 8.3 + time() * 0.6) * 0.3 + hash31(floor(vec3<f32>(in.clip_position.xy, 1.0))) * 0.1;
+    if mist > much * 1.15 {
+        discard;
+    }
     let side = cross(vec3<f32>(0.0, 1.0, 0.0), way);
     let under_way = in.more.w;
     let kind = i32(in.more.z + 0.5);
@@ -138,6 +145,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     out.roughness = 1.0;
     out.metallic = 0.0;
     // The hall's eye is set for lamps.
-    out.emissive = light * 0.9;
+    // Bright where it is only just there.
+    out.emissive = light * 0.9 + vec3<f32>(0.5, 0.75, 1.1) * (1.0 - smoothstep(0.0, 0.12, much * 1.15 - mist)) * 0.5;
     return out;
 }

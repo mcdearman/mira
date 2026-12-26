@@ -47,7 +47,7 @@ struct MotionUniform {
     now: [[f32; 4]; 4],
     before: [[f32; 4]; 4],
     eye: [f32; 4],
-    passage: [[f32; 4]; 6],
+    passage: [[f32; 4]; super::passage::UNIFORM],
 }
 
 pub(crate) struct MotionRenderer {
@@ -172,7 +172,7 @@ impl MotionRenderer {
                 now: frame.unjittered_view_proj.to_cols_array_2d(),
                 before: frame.previous_view_proj.to_cols_array_2d(),
                 eye: frame.camera_position.extend(1.0).to_array(),
-                passage: frame.passage.map_or([[0.0; 4]; 6], |passage| passage.uniform()),
+                passage: frame.passage.map_or([[0.0; 4]; super::passage::UNIFORM], |passage| passage.uniform()),
             }),
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

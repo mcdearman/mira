@@ -66,17 +66,19 @@ fn coat(p: Vec3, j: &[Vec3; BONES]) -> f32 {
         // A turned-back cuff.
         d = join(d, capsule(p, b.lerp(c, 0.72), cuff, 0.054, 0.056), 0.006);
     }
-    // Skirts: a bell, open down the front and vented behind.
+    // Skirts: a bell, open down the front.
     let t = ((1.04 - p.y) / 0.47).clamp(0.0, 1.0);
     let angle = p.x.atan2(p.z);
     let flare = Vec2::new(lerp(0.165, 0.262, t.powf(0.8)), lerp(0.13, 0.225, t.powf(0.8)));
     let fold = 1.0 + t * (0.055 * (angle * 7.0 + 0.6).sin() + 0.03 * (angle * 13.0).sin());
     let round = (Vec2::new(p.x, p.z) / (flare * fold)).length();
     let wall = (round - 1.0) * flare.min_element();
-    let mut bell = (wall.abs() - 0.0085).max(p.y - 1.06).max(0.57 + 0.012 * (angle * 7.0).sin() - p.y);
-    let open = if p.z > 0.0 { 0.012 + 0.07 * t * t } else { 0.006 + 0.04 * t * t };
-    bell = bell.max((open - p.x.abs()) * if t > 0.12 { 1.0 } else { -1.0 }).max(if t > 0.12 { -1.0 } else { wall.abs() - 0.0085 });
+    let mut bell = (wall.abs() - 0.0105).max(p.y - 1.06).max(0.57 + 0.012 * (angle * 7.0).sin() - p.y);
+    let open = if p.z > 0.0 { 0.012 + 0.07 * t * t } else { -1.0 };
+    bell = bell.max((open - p.x.abs()) * if t > 0.12 { 1.0 } else { -1.0 }).max(if t > 0.12 { -1.0 } else { wall.abs() - 0.0105 });
     d = join(d, bell, 0.014);
+    // Full where the skirts are gathered to the waist, so there is no gap behind their top.
+    d = join(d, egg(p, Vec3::new(0.0, 1.0, -0.002), Vec3::new(0.182, 0.085, 0.146)), 0.045);
     // The hood: a shell round the head, open in front, with a deep hem.
     let head = Vec3::new(0.0, 1.655, -0.01);
     let outside = join(egg(p, head + Vec3::new(0.0, 0.012, -0.018), Vec3::new(0.126, 0.153, 0.146)), capsule(p, Vec3::new(0.0, 1.5, -0.035), Vec3::new(0.0, 1.56, -0.03), 0.105, 0.094), 0.05);
@@ -110,6 +112,9 @@ fn trousers(p: Vec3, j: &[Vec3; BONES]) -> f32 {
     }
     d - creases(p, j)
 }
+
+/// How high the belt is.
+const BELT: f32 = 1.055;
 
 /// Boots, gloves, belt and straps.
 fn leathers(p: Vec3, j: &[Vec3; BONES]) -> f32 {
@@ -159,15 +164,14 @@ fn leathers(p: Vec3, j: &[Vec3; BONES]) -> f32 {
         hand = join(hand, capsule(p, thumb, thumb + way * 0.036 + forward * 0.02 - out * 0.012, 0.0125, 0.0105), 0.012);
         d = d.min(hand);
     }
-    // Belt.
-    let ring = Vec2::new(p.x, p.z * 1.27).length() - 0.176;
-    d = d.min((ring.abs() - 0.0065).max((p.y - 1.055).abs() - 0.024));
-    // The pack's straps, laid on the coat over the shoulders and back under the arms.
-    if (1.1..1.56).contains(&p.y) && p.x.abs() < 0.19 {
+    // The belt and the pack's straps, over the shoulders and back under the arms: laid on the
+    // coat as it is, folds and all, so that none of it is within the cloth.
+    if (1.0..1.56).contains(&p.y) && p.x.abs() < 0.24 {
         let drawn_in = 0.03 * smoothstep(1.3, 1.12, p.y);
-        let wide = (p.x.abs() - 0.112 - drawn_in).abs() - 0.019;
-        let on = coat(p, j) + creases(p, j);
-        d = d.min((on - 0.0085).max(-0.009 - on).max(wide).max(1.13 - p.y));
+        let strap = ((p.x.abs() - 0.112 - drawn_in).abs() - 0.019).max(1.13 - p.y);
+        let belt = (p.y - BELT).abs() - 0.024;
+        let on = coat(p, j);
+        d = d.min((on - 0.0085).max(-0.012 - on).max(strap.min(belt)));
     }
     d
 }
@@ -358,7 +362,7 @@ impl Figure {
         };
         let v = Vec3::new;
         let coat_bones = [HIPS, SPINE, CHEST, HEAD, ARM[0], ARM[0] + 1, ARM[1], ARM[1] + 1];
-        drawn(&coat, v(-0.62, 0.53, -0.34), v(0.62, 1.88, 0.34), step, s.canvas, &|p| {
+        let clothed = |p: Vec3| {
             let t = smoothstep(1.03, 0.82, p.y);
             let arm = p.x.abs() > 0.29 && p.y < 1.4;
             if arm || t <= 0.0 {
@@ -375,7 +379,8 @@ impl Figure {
             let lost = w[least];
             (b[least], w[least]) = (HIPS as u16, 1.0 - t + lost);
             (b, w)
-        });
+        };
+        drawn(&coat, v(-0.62, 0.53, -0.34), v(0.62, 1.88, 0.34), step, s.canvas, &clothed);
         let legs = [HIPS, LEG[0], LEG[0] + 1, LEG[1], LEG[1] + 1];
         drawn(&trousers, v(-0.25, 0.26, -0.2), v(0.25, 1.12, 0.2), step * 1.2, s.canvas.tinted(Vec3::new(0.62, 0.6, 0.62)), &|p| weigh(p, &legs, &j, 0.022));
         let ends = [LEG[0] + 1, LEG[0] + 2, TOE, LEG[1] + 1, LEG[1] + 2, TOE + 1];
@@ -386,7 +391,8 @@ impl Figure {
             } else if p.x.abs() > 0.3 {
                 weigh(p, &hands, &j, 0.012)
             } else {
-                weigh(p, &[HIPS, SPINE, CHEST], &j, 0.03)
+                // It goes with the coat it lies on.
+                clothed(p)
             }
         });
         drawn(&pack, v(-0.22, 1.05, -0.4), v(0.22, 1.6, -0.1), step, s.canvas.tinted(Vec3::new(0.9, 0.72, 0.5)), &|_| ([CHEST as u16, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
@@ -416,7 +422,9 @@ impl Figure {
             let button = turned(&[(0.0105, 0.0), (0.0105, 0.003), (0.007, 0.0055), (0.0, 0.006)].map(Vec2::from), 0.0, TAU, 20);
             metal.append(&button, Mat4::from_rotation_translation(Quat::from_rotation_x(PI * 0.5), v(0.024, y, 0.1475 - (y - 1.28).abs() * 0.03)));
         }
-        for (x, y, z, w, h) in [(0.0, 1.055, 0.147, 0.056, 0.058), (0.105, 1.24, -0.306, 0.0, 0.0)] {
+        // The buckle lies on the belt, wherever the coat has put that.
+        let front = (0..200).map(|i| 0.25 - i as f32 * 0.001).find(|z| coat(v(0.0, BELT, *z), &j) < 0.0085).unwrap_or(0.147) + 0.003;
+        for (x, y, z, w, h) in [(0.0, BELT, front, 0.056, 0.058), (0.105, 1.24, -0.306, 0.0, 0.0)] {
             if w > 0.0 {
                 let mut frame = Mesh::default();
                 for (dx, dy, sx, sy) in [(0.0, h * 0.5, w, 0.007), (0.0, -h * 0.5, w, 0.007), (w * 0.5, 0.0, 0.007, h), (-w * 0.5, 0.0, 0.007, h), (0.0, 0.0, 0.006, h)] {

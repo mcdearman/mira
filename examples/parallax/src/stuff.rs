@@ -116,6 +116,12 @@ impl RawStuffs {
 }
 
 impl Stuffs {
+    /// With nothing drawn on them, for a test that wants only shapes.
+    #[cfg(test)]
+    pub fn plain() -> Self {
+        Self::new(RawStuffs::make(8), &mut Assets::default())
+    }
+
     pub fn new(raw: RawStuffs, images: &mut Assets<Image>) -> Self {
         let mut made = raw.0.into_iter().map(|raw| Stuff::new(raw, images));
         let mut next = || made.next().expect("a material for each maker");

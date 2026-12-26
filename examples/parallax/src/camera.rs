@@ -23,19 +23,29 @@ pub struct Orbit {
     pub shake: f32,
     /// How much further off it hangs than when one walks.
     pub back: f32,
+    /// How far the boom is swung from where it is wanted, round and up, to find room.
+    swing: Vec2,
 }
 
 /// How far one may stand off from a thing, the camera's own size.
 const ROOM: f32 = 0.16;
+/// Nearer than this it looks for somewhere better.
+const NEAR: f32 = 1.3;
 
 impl Orbit {
     pub fn new(yaw: f32) -> Self {
-        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0, back: 0.0 }
+        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0, back: 0.0, swing: Vec2::ZERO }
     }
 
     pub fn way(&self) -> Vec3 {
-        let (sin, cos) = self.pitch.sin_cos();
-        Vec3::new(self.yaw.sin() * cos, sin, self.yaw.cos() * cos)
+        self.toward(Vec2::ZERO)
+    }
+
+    /// The way it looks if it is swung so far aside.
+    fn toward(&self, swing: Vec2) -> Vec3 {
+        let (yaw, pitch) = (self.yaw + swing.x, (self.pitch + swing.y).clamp(-1.35, 1.3));
+        let (sin, cos) = pitch.sin_cos();
+        Vec3::new(yaw.sin() * cos, sin, yaw.cos() * cos)
     }
 
     /// The ground has been struck so hard.
@@ -74,35 +84,36 @@ impl Orbit {
         let near = 1.0 - (-14.0 * dt).exp();
         let focus = self.focus.map_or(head, |f| if f.distance(head) > 1.5 { head } else { f.lerp(head, near) });
         self.focus = Some(focus);
-        let side = way.cross(Vec3::Y).normalize_or(Vec3::X);
-        // Over the right shoulder.
-        let aim = focus + side * 0.42 + Vec3::Y * 0.12;
         let want = if space == Space::Room { 2.9 } else { 3.5 } + self.back;
-        let mut at = focus;
         // It trails behind the head, so for a moment it is still on the other side of the door.
-        let mut here = passage.follow(space, head, focus);
-        let mut reach = 0.0;
-        let step = 0.05;
-        // Out to the shoulder first, then back along the boom.
-        let mut path: Vec<(Vec3, f32)> = (1..=8).map(|i| (focus.lerp(aim, i as f32 / 8.0), 0.0)).collect();
-        let steps = (want / step) as usize;
-        path.extend((1..=steps).map(|i| (aim - way * step * i as f32, step * i as f32)));
-        let mut places = vec![(focus, here, 0.0)];
-        for (next, long) in path {
-            let mut then = here;
-            if passage.crosses(at, next) {
-                if passage.leaf < 0.6 {
-                    break;
+        let here = passage.follow(space, head, focus);
+        let boom = |way: Vec3| Self::boom(focus, here, way, want, passage, ground);
+        let long = |places: &[(Vec3, Space, f32)]| places.last().map_or(0.0, |p| p.2);
+        // With a wall close behind, it swings aside or over until there is room, and is never
+        // so near as to be within the one it follows.
+        let mut swing = Vec2::ZERO;
+        if long(&boom(way)) < NEAR {
+            let mut most = 0.0;
+            'found: for out in 1..=7 {
+                let turns = if out < 4 { 8 } else { 12 };
+                for k in 0..turns {
+                    let turn = Vec2::from_angle(std::f32::consts::TAU * k as f32 / turns as f32) * out as f32 * 0.3;
+                    // What it is doing already is kept to while it serves.
+                    let turn = if out == 1 && k == 0 { self.swing } else { turn };
+                    let room = long(&boom(self.toward(turn)));
+                    if room > most + 0.05 {
+                        (most, swing) = (room, turn);
+                    }
+                    if room >= NEAR {
+                        break 'found;
+                    }
                 }
-                then = passage.follow(here, at, next);
             }
-            // In the plane of the doorway itself a thing is on one side of it or the other.
-            if !Self::free(next, then, passage.leaf, ground) && passage.before(next).abs() > 0.3 {
-                break;
-            }
-            (at, here, reach) = (next, then, long);
-            places.push((at, here, reach));
         }
+        self.swing += (swing - self.swing) * (1.0 - (-9.0 * dt).exp());
+        let way = self.toward(self.swing);
+        let places = boom(way);
+        let (at, here, reach) = places[places.len() - 1];
         // In at once when something is in the way, out again gently.
         let quick = if reach < self.long { 22.0 } else { 3.0 };
         self.long += (reach - self.long) * (1.0 - (-quick * dt).exp());
@@ -119,6 +130,44 @@ impl Orbit {
         }
         self.space = here;
         self.shaken(spot, way)
+    }
+
+    /// The places the camera may be along its boom: out to the shoulder first, as far as there is
+    /// room to, and then back. With each, which space it is in and how far back.
+    fn boom(focus: Vec3, mut here: Space, way: Vec3, want: f32, passage: &Passage, ground: &dyn Fn(Vec2) -> f32) -> Vec<(Vec3, Space, f32)> {
+        let side = way.cross(Vec3::Y).normalize_or(Vec3::X);
+        let shoulder = side * 0.42 + Vec3::Y * 0.12;
+        let step = 0.05;
+        let mut at = focus;
+        let mut places = vec![(focus, here, 0.0)];
+        let mut go = |places: &mut Vec<(Vec3, Space, f32)>, by: Vec3, long: f32| {
+            let next = at + by;
+            let mut then = here;
+            if passage.crosses(at, next) {
+                if passage.leaf < 0.6 {
+                    return false;
+                }
+                then = passage.follow(here, at, next);
+            }
+            // In the plane of the doorway itself a thing is on one side of it or the other.
+            if !Self::free(next, then, passage.leaf, ground) && passage.before(next).abs() > 0.3 {
+                return false;
+            }
+            (at, here) = (next, then);
+            places.push((at, here, long));
+            true
+        };
+        for _ in 0..8 {
+            if !go(&mut places, shoulder / 8.0, 0.0) {
+                break;
+            }
+        }
+        for i in 1..=(want / step) as usize {
+            if !go(&mut places, -way * step, step * i as f32) {
+                break;
+            }
+        }
+        places
     }
 
     fn shaken(&self, at: Vec3, way: Vec3) -> Transform {
@@ -153,5 +202,35 @@ mod tests {
                 assert_eq!(orbit.space, if way < 0.0 { Space::Room } else { Space::Outside });
             }
         }
+    }
+
+    /// Flying about the hall, close along its walls and up into its crown, with the camera
+    /// turned every way: it is never so near that it is within the one it follows.
+    #[test]
+    fn the_camera_keeps_its_distance_in_the_hall() {
+        let passage = Passage { leaf: 1.75, ..case::passage() };
+        let mut dice = crate::noise::Dice::new(5);
+        let (mut tried, mut near) = (0, vec![]);
+        while tried < 4000 {
+            let feet = hall::MIDDLE + Vec3::new(dice.unit() - 0.5, dice.unit() * 0.4, dice.unit() - 0.5) * 32.0;
+            if hall::solid(feet + Vec3::Y * 0.95) < 0.0 || hall::floor(Vec2::new(feet.x, feet.z), feet.y) > feet.y {
+                continue;
+            }
+            tried += 1;
+            let mut orbit = Orbit::new(dice.unit() * std::f32::consts::TAU);
+            orbit.pitch = dice.unit() * 2.2 - 1.1;
+            orbit.space = Space::Room;
+            let mut at = Vec3::ZERO;
+            for _ in 0..40 {
+                at = orbit.place(0.05, feet + Vec3::Y * 1.5, feet + Vec3::Y * 1.66, Space::Room, &passage, &|_| 0.0).translation;
+            }
+            // From the line up the middle of the body.
+            let up = (at.y - feet.y).clamp(0.2, 1.7);
+            let away = at.distance(feet + Vec3::Y * up);
+            if away < 0.45 {
+                near.push((feet, orbit.yaw, orbit.pitch, away));
+            }
+        }
+        assert!(near.is_empty(), "{} of {tried}: {:?}", near.len(), &near[..near.len().min(5)]);
     }
 }

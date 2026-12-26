@@ -8,7 +8,7 @@
 use mira::{
     glam::{Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{Glass, Mesh, Passage, Within},
+    render::{Glass, Mesh, Passage, Space, Within},
 };
 
 use crate::{
@@ -48,6 +48,7 @@ pub fn passage() -> Passage {
         leaf: 0.0,
         // As seen from outside, on the left.
         hinge: 1.0,
+        window: crate::hall::window(),
         ..Default::default()
     }
 }
@@ -68,6 +69,18 @@ pub fn bump(at: Vec2, leaf: f32) -> f32 {
     let on = (at - foot).dot(along).clamp(0.0, OPENING);
     let door = (at - foot - along * on).length() - 0.03;
     walls.min(door)
+}
+
+/// Which space the body of someone standing or flying at a place is drawn in. In the doorway each
+/// part of it is on its own side of the plane; anywhere else all of it is where they are, though
+/// they may well be behind that plane: round the back of the case, or over it.
+pub fn body_in(space: Space, feet: Vec3) -> Within {
+    let in_reach = feet.x.abs() < WIDTH * 0.5 + 0.2 && feet.y < TOP;
+    let straddles = match space {
+        Space::Room => feet.z > -1.6,
+        Space::Outside => in_reach && feet.z > -0.05 && feet.z < 1.6,
+    };
+    if straddles { Within::Both } else { space.into() }
 }
 
 /// How high the case's glass top is, and whether a place is under it.
@@ -202,6 +215,48 @@ mod tests {
             let hung = hung(turned);
             let end = hung.translation + hung.rotation * Vec3::X * OPENING;
             assert!((foot + along * door.width).with_y(0.0).distance(end.with_y(0.0)) < 0.05, "{turned}: {foot} {along} {end}");
+        }
+    }
+
+    /// Wherever someone is outside, round the back of the case, over it or before it, all of them
+    /// is seen by an eye outside; and in the hall by an eye in the hall.
+    #[test]
+    fn the_body_is_seen_wherever_it_goes() {
+        let parts = [Vec3::new(0.0, 0.1, 0.2), Vec3::new(0.35, 1.2, -0.45), Vec3::new(-0.35, 1.2, 0.45), Vec3::new(0.0, 1.85, -0.3)];
+        let side = |within: Within, at: Vec3| match within {
+            Within::Outside => Space::Outside,
+            Within::Room => Space::Room,
+            Within::Both => if passage().before(at) <= 0.0 { Space::Room } else { Space::Outside },
+        };
+        let mut looked = 0;
+        for leaf in [0.0, WIDE] {
+            for i in 0..9000 {
+                // All about the case, and up to eleven metres over the ground.
+                let of = |k: u32, wide: f32| (crate::noise::unit(crate::noise::mix(i * 7 + k)) - 0.5) * wide;
+                let feet = Vec3::new(of(0, 12.0), of(1, 11.0) + 5.5, of(2, 12.0));
+                let low = feet.y < TOP + 0.05 && feet.y + 1.9 > 0.0;
+                let ways = Vec3::new(of(3, 2.0), of(4, 1.4), of(5, 2.0)).normalize_or(Vec3::X);
+                let eye = feet + Vec3::Y * 1.3 + ways * 3.6;
+                if low && bump(Vec2::new(feet.x, feet.z), leaf) < 0.5 || (eye.y < TOP && bump(Vec2::new(eye.x, eye.z), leaf) < 0.2) {
+                    continue;
+                }
+                let door = Passage { leaf, eye: Space::Outside, ..passage() };
+                let within = body_in(Space::Outside, feet);
+                for part in parts {
+                    let at = feet + part;
+                    // Behind the open doorway the hall is what is seen, and hides what is past it.
+                    let past = door.crosses(eye, at) && door.before(eye) > 0.0;
+                    assert!(past || door.sees(eye, at, side(within, at)), "door at {leaf}, feet {feet}, eye {eye}, part {part}: {within:?}");
+                    looked += 1;
+                }
+            }
+        }
+        assert!(looked > 40_000, "{looked}");
+        for z in [-0.5f32, -1.4, -3.0, -12.0, -30.0] {
+            let (feet, room) = (Vec3::new(0.0, SILL, z), Passage { eye: Space::Room, leaf: WIDE, ..passage() });
+            for part in parts.iter().filter(|part| z + part.z < 0.0) {
+                assert!(room.sees(Vec3::new(0.4, 1.9, -6.0), feet + *part, side(body_in(Space::Room, feet), feet + *part)), "{z}");
+            }
         }
     }
 
