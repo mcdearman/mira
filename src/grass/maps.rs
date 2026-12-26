@@ -169,9 +169,12 @@ impl Ring {
         self.slots.iter_mut().flatten()
     }
 
-    /// Whether all that a blade in a tile may stand between is there.
-    pub fn whole(&self, at: IVec2) -> bool {
-        [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE].iter().all(|beside| self.get(at + beside).is_some())
+    /// Whether all is there that the blades of a patch stand on, some of which are rooted a hand's
+    /// breadth out of it, given its lowest corner.
+    pub fn holds(&self, corner: Vec2) -> bool {
+        let there = |x: f32, z: f32| self.get((Vec2::new(x, z) / TILE).floor().as_ivec2()).is_some();
+        let (low, high) = (corner - STEP, corner + PATCH + STEP);
+        there(low.x, low.y) && there(high.x, low.y) && there(low.x, high.y) && there(high.x, high.y)
     }
 
     /// The ground has changed: tiles that `touched` says have are to be made again, and stay

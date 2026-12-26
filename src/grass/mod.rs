@@ -234,6 +234,8 @@ struct Things {
     /// Where they have changed, each with its number.
     changes: Vec<(u64, Vec2, Vec2)>,
     seen: Vec<Thing>,
+    /// Whether all that were seen had settled.
+    still: bool,
 }
 
 /// How often they are looked over, in seconds.
@@ -269,32 +271,24 @@ fn style_of(world: &mut World, name: &str) -> Arc<dyn GrassStyle> {
     })
 }
 
-/// Everything solid that has no body and is not someone walking about.
-fn solid(world: &World) -> Vec<Thing> {
-    let Some(colliders) = world.storage::<Collider>() else { return Vec::new() };
-    let mut things = Vec::new();
-    for &entity in colliders.entities() {
-        if world.has::<RigidBody>(entity) || world.has::<CharacterController>(entity) {
-            continue;
-        }
-        let Some(collider) = colliders.get(entity).filter(|collider| !collider.sensor) else { continue };
+/// Each thing that is solid, has no body and is not someone walking about, and where it is.
+fn solid<'a>(world: &'a World) -> impl Iterator<Item = (Entity, &'a Shape, Iso)> + 'a {
+    let colliders = world.storage::<Collider>();
+    let entities = colliders.map_or(&[][..], |all| all.entities()).iter().copied();
+    let there = entities.filter(|entity| !world.has::<RigidBody>(*entity) && !world.has::<CharacterController>(*entity));
+    there.flat_map(move |entity| {
+        let collider = colliders.and_then(|all| all.get(entity)).filter(|collider| !collider.sensor);
         let base = match (world.get::<GlobalTransform>(entity), world.get::<Transform>(entity)) {
             (Some(global), _) => {
                 let (_, rotation, translation) = global.0.to_scale_rotation_translation();
-                Iso::new(translation, rotation)
+                Some(Iso::new(translation, rotation))
             }
-            (None, Some(own)) => Iso::new(own.translation, own.rotation),
-            (None, None) => continue,
+            (None, own) => own.map(|own| Iso::new(own.translation, own.rotation)),
         };
-        if !(base.position.is_finite() && base.rotation.is_finite()) {
-            continue;
-        }
-        things.extend(collider.shapes.iter().map(|(offset, shape)| {
-            let iso = base.mul(offset);
-            Thing { entity, shape: shape.clone(), iso, bounds: shape.aabb(&iso) }
-        }));
-    }
-    things
+        let base = base.filter(|base| base.position.is_finite() && base.rotation.is_finite());
+        let shapes = collider.map_or(&[][..], |collider| &collider.shapes);
+        base.into_iter().flat_map(move |base| shapes.iter().map(move |(offset, shape)| (entity, shape, base.mul(offset))))
+    })
 }
 
 impl Things {
@@ -305,13 +299,20 @@ impl Things {
             return;
         }
         self.looked = Some(Instant::now());
-        let now = solid(world);
+        // Most times nothing has changed, and to see that is quick.
+        let mut had = self.seen.iter();
+        let same = solid(world).all(|(entity, shape, iso)| had.next().is_some_and(|had| had.is(entity, shape, &iso)));
+        if !first && self.still && same && had.next().is_none() {
+            return;
+        }
+        let now: Vec<Thing> = solid(world).map(|(entity, shape, iso)| Thing { entity, shape: shape.clone(), iso, bounds: shape.aabb(&iso) }).collect();
         // Only what has not moved since the last look counts, so that a door does not take the grass
         // with it as it swings. What is there at the first look is all counted.
         let mut had: HashMap<Entity, Vec<&Thing>> = HashMap::new();
         self.seen.iter().for_each(|thing| had.entry(thing.entity).or_default().push(thing));
         let still = |thing: &Thing| first || had.get(&thing.entity).is_some_and(|all| all.iter().any(|had| had.same(thing)));
         let settled: Vec<Thing> = now.iter().filter(|thing| still(thing)).cloned().collect();
+        self.still = settled.len() == now.len();
         if settled.len() != self.settled.len() || !settled.iter().zip(&self.settled).all(|(a, b)| a.same(b)) {
             let mut before: HashMap<Entity, Vec<&Thing>> = HashMap::new();
             self.settled.iter().for_each(|thing| before.entry(thing.entity).or_default().push(thing));

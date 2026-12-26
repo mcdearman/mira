@@ -282,9 +282,6 @@ pub(super) fn choose(ring: &Ring, eye: Vec3, planes: &[Vec4], set: &super::Grass
     let full = (BLADES as f32 * set.thick).max(1.0);
     let mut patches = Vec::new();
     for tile in ring.tiles() {
-        if !ring.whole(tile.at) {
-            continue;
-        }
         let risen = tile.risen();
         for (corner, span) in tile.grown() {
             // Counted from the nearest of it, or thereabouts.
@@ -294,7 +291,7 @@ pub(super) fn choose(ring: &Ring, eye: Vec3, planes: &[Vec4], set: &super::Grass
             let (low, high) = (Vec3::new(corner.x - out, span.low - 0.5, corner.y - out), Vec3::new(corner.x + PATCH + out, span.high + set.tall * 1.5 + 0.5, corner.y + PATCH + out));
             // From high up it is that much further.
             let away = away.hypot((eye.y - high.y).max(0.0));
-            if away > set.far || !within(planes, low, high) {
+            if away > set.far || !within(planes, low, high) || !ring.holds(corner) {
                 continue;
             }
             let part = part(away, set.quality);
@@ -310,7 +307,7 @@ pub(super) fn choose(ring: &Ring, eye: Vec3, planes: &[Vec4], set: &super::Grass
 }
 
 /// The planes that shut in what a camera sees, each looking inward.
-fn seen(view_proj: glam::Mat4) -> [Vec4; 5] {
+pub(super) fn seen(view_proj: glam::Mat4) -> [Vec4; 5] {
     let [x, y, z, w] = [0, 1, 2, 3].map(|row| view_proj.row(row));
     [w + x, w - x, w + y, w - y, w - z]
 }

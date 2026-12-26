@@ -4,7 +4,6 @@ use glam::{IVec2, Mat4, Quat, Vec4};
 
 use super::{
     blade::{blade, part, wider, BLADES, PATCH},
-    maps::TILE,
     soil::STEP,
     *,
 };
@@ -14,7 +13,7 @@ use crate::{
     noise::Dice,
     physics::{PhysicsPlugin, TriMesh},
     reflect::{json, Scene, TypeRegistry},
-    render::{Material, Mesh},
+    render::{Gpu, Material, Mesh},
     time::TimePlugin,
     transform::{Name, TransformPlugin},
 };
@@ -477,12 +476,12 @@ fn it_is_there_before_one_comes_to_it_and_let_go_of_behind() {
         app.update();
         let ring = app.world.get::<Works>(grass).unwrap().rings.get(&eye).unwrap();
         for k in 0..12 {
-            missed += u32::from(!ring.whole(((at + Vec2::from_angle(k as f32 * 0.52) * 36.0) / TILE).floor().as_ivec2()));
+            missed += u32::from(!ring.holds(((at + Vec2::from_angle(k as f32 * 0.52) * 36.0) / PATCH).floor() * PATCH));
         }
         std::thread::sleep(Duration::from_millis(16).saturating_sub(since.elapsed()));
     }
     println!("{missed} late, {:?}", state(&app, grass));
-    assert!(missed < 144, "one place in fifty at the most was late: {missed}");
+    assert!(missed < 36, "one place in two hundred at the most was late: {missed}");
     until(&mut app, "ready there", |app| state(app, grass).ready);
     assert!(state(&app, grass).tiles <= most + 60, "{} and {most}", state(&app, grass).tiles);
     let at = Vec2::new(-240.0, 180.0);
@@ -500,7 +499,7 @@ fn two_who_look_from_far_apart_both_see_it() {
     let grass = app.world.spawn(Grass { far: 20.0, ..Default::default() });
     until_ready(&mut app, grass);
     let works = app.world.get::<Works>(grass).unwrap();
-    assert!(works.rings.len() == 2 && works.rings[&other].whole(IVec2::new(187, 3)));
+    assert!(works.rings.len() == 2 && works.rings[&other].holds(Vec2::new(3000.0, 48.0)));
     app.world.despawn(other);
     app.update();
     assert_eq!(app.world.get::<Works>(grass).unwrap().rings.len(), 1);
@@ -668,4 +667,116 @@ fn who_walks_through_it_and_what_drives_over_it_leave_a_track() {
     app.world.get_mut::<Grass>(grass).unwrap().rises = 0.0;
     (0..3).for_each(|_| app.update());
     assert!(!app.world.contains_resource::<Trodden>());
+}
+
+/// What the page in `docs/` says it costs: `cargo test --release --lib grass::tests::what_it_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures, and proves nothing"]
+fn what_it_costs() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Land { seed: 3, ..Default::default() }));
+    let eye = camera(&mut app, Vec3::new(0.0, 1.7, 0.0));
+    // As much standing about as a small town has.
+    for n in 0..2000 {
+        let at = Vec2::new((n % 50) as f32, (n / 50) as f32) * 9.0 - 200.0;
+        app.world.spawn((Transform::from_xyz(at.x, 0.0, at.y), Collider::cuboid(Vec3::ONE)));
+    }
+    let grass = app.world.spawn(Grass::default());
+    let since = Instant::now();
+    until_ready(&mut app, grass);
+    println!("from nothing until all of it is there: {:?}, {:?}", since.elapsed(), state(&app, grass));
+    for speed in [0.0, 1.5, 35.0] {
+        let (mut all, mut most, mut chosen, mut late) = (0.0f32, 0.0f32, 0.0f32, 0);
+        const FRAMES: u32 = 600;
+        for n in 0..FRAMES {
+            let began = Instant::now();
+            app.world.get_mut::<Transform>(eye).unwrap().translation.x = speed * n as f32 / 60.0;
+            app.world.get_mut::<GlobalTransform>(eye).unwrap().0.w_axis.x = speed * n as f32 / 60.0;
+            let since = Instant::now();
+            follow(&mut app.world);
+            let took = since.elapsed().as_secs_f32() * 1000.0;
+            (all, most) = (all + took, most.max(took));
+            let works = app.world.get::<Works>(grass).unwrap();
+            let ring = &works.rings[&eye];
+            let at = Vec3::new(speed * n as f32 / 60.0, 1.7, 0.0);
+            let sees = Camera::default().projection(16.0 / 9.0) * Mat4::from_translation(at).inverse();
+            let since = Instant::now();
+            let (patches, _) = draw::choose(ring, at, &draw::seen(sees), &works.set);
+            chosen += since.elapsed().as_secs_f32() * 1000.0;
+            assert!(!patches.is_empty());
+            late += u32::from((0..12).any(|k| !ring.holds(((Vec2::new(at.x, at.z) + Vec2::from_angle(k as f32 * 0.52) * 88.0) / PATCH).floor() * PATCH)));
+            std::thread::sleep(Duration::from_millis(16).saturating_sub(began.elapsed()));
+        }
+        println!("at {speed} m/s: {:.3} ms a frame to follow, {most:.3} at the most; {:.3} ms to choose what is drawn; {late} frames of {FRAMES} with a tile missing", all / FRAMES as f32, chosen / FRAMES as f32);
+    }
+    println!("{:?}", state(&app, grass));
+    let mut trodden = Trodden::default();
+    for n in 0..4 {
+        trodden.press_along(Vec2::new(n as f32 * 2.0, 0.0), Vec2::new(n as f32 * 2.0, 250.0), 0.2, 1.0);
+        trodden.press_along(Vec2::new(n as f32 * 2.0, 250.0), Vec2::new(n as f32 * 2.0, 500.0), 0.2, 1.0);
+    }
+    let since = Instant::now();
+    (0..60).for_each(|_| trodden.rise(1.0 / 60.0, 1000.0));
+    println!("500 m of a car's four tracks: {:.3} ms a frame", since.elapsed().as_secs_f32() * 1000.0 / 60.0);
+}
+
+/// A frame of what the app shows, and how much of it is green and how much red, of 1.
+fn picture(app: &mut App, called: &str) -> (f32, f32) {
+    let path = std::env::temp_dir().join(format!("mira-grass-{}-{called}.png", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    (0..4).for_each(|_| app.update());
+    app.world.resource_mut::<crate::render::Screenshot>().request(&path);
+    for _ in 0..500 {
+        app.update();
+        if let Ok(picture) = image::open(&path) {
+            let _ = std::fs::remove_file(&path);
+            let picture = picture.to_rgba8();
+            let part = |is: fn([i32; 3]) -> bool| picture.pixels().filter(|pixel| is([0, 1, 2].map(|n| i32::from(pixel.0[n])))).count() as f32 / picture.pixels().len() as f32;
+            return (part(|[r, g, b]| g > b + 14 && g > r), part(|[r, g, _]| r > g + 40));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no picture was saved");
+}
+
+/// Needs a graphics card, if only one of software; a machine without one has nothing to say.
+#[test]
+fn it_is_drawn_in_its_own_look_or_the_games_and_gone_when_it_is_taken_away() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let mut app = App::new();
+    app.add_plugins(crate::prelude::DefaultPlugins).add_plugins(PhysicsPlugin);
+    app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 160, 120);
+    app.world.resource_mut::<Gpu>().shaders.add_text("game::embers", "fn grass(s: Surface, in: Blade) -> Surface {\n    var out = s;\n    out.albedo = vec3<f32>(0.0);\n    out.emissive = vec3<f32>(2.0, 0.0, 0.0) * smoothstep(0.1, 0.4, in.info.x);\n    return out;\n}");
+    app.world.resource_mut::<Gpu>().shaders.add_text("game::wrong", "fn grass(s: Surface, in: Blade) -> Surface { return nothing; }");
+    level(&mut app);
+    app.world.spawn((Transform::from_xyz(0.0, 1.2, 3.0).looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::Y), Camera::default()));
+    app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(-0.4, -1.0, -0.5), Vec3::Y), crate::render::DirectionalLight::default()));
+    // Few blades and no thatch, as a card of software takes its time.
+    let set = Grass { thatch: 0.0, far: 12.0, quality: 1.0, tall: 0.8, wind: 3.0, dry: 0.0, green: Color::rgb(0.05, 0.4, 0.03), ground: Color::rgb(0.05, 0.4, 0.03), ..Default::default() };
+    let grass = app.world.spawn((Transform::IDENTITY, set.clone()));
+    until_ready(&mut app, grass);
+    let (green, red) = picture(&mut app, "green");
+    assert!(green > 0.05 && red < 0.02, "{green} green and {red} red");
+    let state = self::state(&app, grass);
+    assert!(state.blades > 5_000 && state.triangles > state.blades, "{state:?}");
+    app.world.get_mut::<Grass>(grass).unwrap().shader = "game::embers".into();
+    let (_, red) = picture(&mut app, "embers");
+    assert!(red > 0.08, "{red}");
+    // One that is wrong is said, and the grass is as it comes.
+    for wrong in ["game::wrong", "game::nothing of the kind"] {
+        app.world.get_mut::<Grass>(grass).unwrap().shader = wrong.into();
+        let (green, red) = picture(&mut app, "wrong");
+        assert!(green > 0.05 && red < 0.02, "{wrong}: {green} green and {red} red");
+    }
+    // Bare ground hidden under thatch alone.
+    *app.world.get_mut::<Grass>(grass).unwrap() = Grass { tall: 0.02, ..set.clone() };
+    let bare = picture(&mut app, "bare").0;
+    app.world.get_mut::<Grass>(grass).unwrap().thatch = 1.0;
+    let under = picture(&mut app, "thatch").0;
+    assert!(under > bare + 0.2, "{bare} without it and {under} with it");
+    app.world.despawn(grass);
+    let gone = picture(&mut app, "gone").0;
+    assert!(gone < 0.01, "{gone}");
 }

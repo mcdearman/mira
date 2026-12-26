@@ -38,7 +38,12 @@ pub(super) struct Thing {
 impl Thing {
     /// Whether it is the same, where it was.
     pub fn same(&self, other: &Self) -> bool {
-        let shape = match (&self.shape, &other.shape) {
+        self.is(other.entity, &other.shape, &other.iso)
+    }
+
+    /// Whether it is of an entity and a shape, where that is.
+    pub fn is(&self, entity: Entity, shape: &Shape, iso: &Iso) -> bool {
+        self.entity == entity && self.iso == *iso && match (&self.shape, shape) {
             (Shape::Sphere { radius: a }, Shape::Sphere { radius: b }) => a == b,
             (Shape::Cuboid { half: a }, Shape::Cuboid { half: b }) => a == b,
             (Shape::Capsule { half_height: a, radius: r }, Shape::Capsule { half_height: b, radius: s }) => (a, r) == (b, s),
@@ -46,8 +51,7 @@ impl Thing {
             (Shape::TriMesh(a), Shape::TriMesh(b)) => Arc::ptr_eq(a, b),
             (Shape::Field(a), Shape::Field(b)) => Arc::ptr_eq(a, b),
             _ => false,
-        };
-        shape && self.entity == other.entity && self.iso == other.iso
+        }
     }
 
     /// Whether it stands in the way of what would grow at a place from the ground up to `CLEAR`;

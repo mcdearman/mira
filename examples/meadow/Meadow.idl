@@ -1,0 +1,53 @@
+-- Meadow: grass over hills without end, under a sky, and someone to walk through it. The
+-- smallest game with grass in it, to copy and make your own (docs/GRASS.md).
+--
+-- > cargo run --bin mira-play -- examples/meadow
+--
+-- Walk with W A S D, run with Shift and jump with Space, or with a controller. The camera
+-- follows by itself: turn it with the arrow keys, or the mouse with a button held. The grass
+-- lies down where one has gone, and stands up again after a while.
+
+use Mira as M
+use Mira (Stage, System, Vec3)
+use Mira.Vec3.*
+
+-- What the grass is like. A setting left out is as it comes: try "lawn" or "tussocks" for its
+-- style, another height in metres, or 0.8 for how dry it is.
+grass : String = "{\"style\": \"meadow\", \"tall\": 0.55, \"rises\": 40.0}"
+
+-- What the land and the sky are like. The grass moves with the sky's wind.
+land : String = "{\"style\": \"hills\", \"seed\": 3}"
+
+sky : String = "{\"hour\": 16.4, \"wind\": 7.0}"
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        _ = M.keep p #[M.componentId transform]
+    in M.addSystem p "setup" Stage.Startup "meadow_setup" Nil)
+
+-- Everything is put down at the middle of the world, where the land is level. Wherever the
+-- ground is of the kind that grass grows on, there it is.
+@export
+meadow_setup : (s : Int) -> (user : Int) -> () ! Process
+meadow_setup s user =
+  let sys = M.system s user
+      _ = put sys "Land" "mira.Land" land
+      _ = put sys "Sky" "mira.Sky" sky
+      _ = put sys "Grass" "mira.Grass" grass
+      _ = M.place sys "Person" origin
+      eye = M.spawn sys
+      _ = M.insertAt sys eye (M.keptComponent sys 0) (Vec3 0.0 2.0 4.0)
+  in M.setCamera sys eye
+
+origin : Vec3
+origin = Vec3 0.0 0.0 0.0
+
+-- Something from the list of what works as it comes, with settings of its own.
+put : System -> String -> String -> String -> () ! Process
+put sys name component settings =
+  let made = M.place sys name origin
+      _ = M.setComponentValue sys made component settings
+  in ()
