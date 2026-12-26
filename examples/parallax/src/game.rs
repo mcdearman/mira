@@ -17,11 +17,12 @@ use crate::{
     hall::{self, Hall},
     hud::Words,
     mask::Mask,
+    motion::{self, Ground, Traveller, Wish},
     noise::{lerp, smoothstep},
     sound::{Sounds, LANDS, VOYAGE},
     stuff::{RawStuffs, Stuffs},
     tour::Tour,
-    traveller::{self, Figure, Footfall, Traveller},
+    traveller::{self, Figure},
     worlds::{Air, Choice, Made, Standing, Underfoot, WORLDS},
 };
 
@@ -38,6 +39,9 @@ pub struct Asked {
     pub aside: i32,
     pub time: i32,
     pub eyes: bool,
+    /// To jump, this moment; and up or down on the pack while a key is held.
+    pub leap: bool,
+    pub rise: f32,
 }
 
 /// Under way, or not.
@@ -73,7 +77,7 @@ pub struct Game {
     pub charting: bool,
     pub here: Standing,
     sounds: Sounds,
-    loops: [Loop; 5],
+    loops: [Loop; 7],
     /// Where the orrery has turned to, and how fast it goes.
     spin: f32,
     rate: f32,
@@ -81,6 +85,10 @@ pub struct Game {
     title: f32,
     hinted: f32,
     steps: u32,
+    /// Whether the pack was lit a moment ago.
+    burning: bool,
+    /// Seconds flown so far.
+    flown: f32,
     /// How much the eye is used to the hall's light, from 0 out of doors.
     used: f32,
     globe: f32,
@@ -201,7 +209,7 @@ pub fn make(world: &mut World) {
     world.insert_resource(here.post);
     let audio = world.resource::<Audio>();
     let quiet = |s: &mira::audio::Sound, audio: &Audio| Loop { voice: audio.play_with(s, Playback { looping: true, volume: 0.0, ..Default::default() }), loud: 0.0 };
-    let loops = [quiet(&sounds.wind, audio), quiet(&sounds.howl, audio), quiet(&sounds.water, audio), quiet(&sounds.birds, audio), quiet(&sounds.hum, audio)];
+    let loops = [quiet(&sounds.wind, audio), quiet(&sounds.howl, audio), quiet(&sounds.water, audio), quiet(&sounds.birds, audio), quiet(&sounds.hum, audio), quiet(&sounds.jets, audio), quiet(&sounds.rush, audio)];
     let start = Vec3::new(2.9, here.land.height(Vec2::new(2.9, 7.4)), 7.4);
     let facing = (0.0f32 - 2.9).atan2(-1.2 - 7.4);
     let game = Game {
@@ -224,6 +232,8 @@ pub fn make(world: &mut World) {
         title: 8.0,
         hinted: 0.0,
         steps: 0,
+        burning: false,
+        flown: 0.0,
         used: 0.0,
         globe: 1.0,
         quiet: making.tour.is_some(),
@@ -267,6 +277,8 @@ fn listen(world: &World, game: &Game) -> Asked {
         asked.time = either(KeyCode::KeyS, KeyCode::ArrowDown) - either(KeyCode::KeyW, KeyCode::ArrowUp);
     } else {
         asked.go = Vec2::new(right, ahead).clamp_length_max(1.0);
+        asked.leap = now(KeyCode::Space);
+        asked.rise = on(KeyCode::Space) - on(KeyCode::KeyC).max(on(KeyCode::ControlLeft));
     }
     asked.run = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     asked.act = now(KeyCode::KeyE) || now(KeyCode::Enter);
@@ -297,15 +309,26 @@ pub fn play(world: &mut World) {
 }
 
 impl Game {
-    /// How high the floor is, wherever they are.
-    fn ground(&self) -> impl Fn(Vec2) -> f32 + '_ {
-        let (space, land) = (self.space, &self.here.land);
-        move |p| match space {
-            Space::Room => {
-                // Past the sill is the world again.
-                if p.y > 0.0 && !case::on_plinth(p) { land.height(p) } else { case::SILL }
+    /// The highest floor at a place that is no more than a step above a height.
+    fn floor(&self, p: Vec2, y: f32) -> f32 {
+        let outside = |p: Vec2| {
+            let land = self.here.land.height(p);
+            let mut best = if case::on_plinth(p) { case::SILL } else { land };
+            let most = y + motion::STEP;
+            if case::under_top(p) && case::TOP <= most {
+                best = best.max(case::TOP);
             }
-            Space::Outside => if case::on_plinth(p) { case::SILL } else { land.height(p) },
+            for block in &self.here.blocks {
+                if let Some(top) = block.over(p).filter(|top| *top <= most) {
+                    best = best.max(top);
+                }
+            }
+            best
+        };
+        match self.space {
+            // Past the sill is the world again.
+            Space::Room => if p.y > 0.0 && !case::on_plinth(p) { outside(p) } else if p.y > -3.5 { case::SILL } else { hall::floor(p, y) },
+            Space::Outside => outside(p),
         }
     }
 
@@ -314,39 +337,66 @@ impl Game {
     fn guided(&self, wish: Vec2) -> Vec2 {
         let p = self.who.at;
         let toward = -wish.y;
-        if self.space != Space::Room || toward < wish.x.abs() * 1.5 || p.x.abs() > 3.2 || !(-9.2..-3.6).contains(&p.z) {
+        if self.space != Space::Room || p.y > 1.0 || toward < wish.x.abs() * 1.5 || p.x.abs() > 3.2 || !(-9.2..-3.6).contains(&p.z) {
             return wish;
         }
         Vec2::new(wish.x * 0.5 - (p.x * 1.2).clamp(-0.8, 0.8) * toward, wish.y)
     }
 
-    /// How far from what stands in the way a place is, less than nought within it.
-    fn free(&self) -> impl Fn(Vec2) -> f32 + '_ {
+    /// How far from what stands in the way a place is for one whose feet are at a height, less
+    /// than nought within it.
+    fn free(&self, p: Vec2, y: f32) -> f32 {
         const BODY: f32 = 0.27;
-        let (space, land, blocks, leaf) = (self.space, &self.here.land, &self.here.blocks, self.leaf);
-        move |p| {
-            // In the opening of the door, whichever space it is in, there are only its jambs.
-            let gate = p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4;
-            let open = leaf > 1.1;
-            if space == Space::Room {
-                let shut = if open { 9.0 } else { -0.42 - p.y };
-                return (-hall::bump(p)).min(shut);
-            }
-            let mut free = if gate && open {
-                (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36)
-            } else {
-                case::bump(p, leaf) - BODY
-            };
-            for (at, wide) in blocks {
-                free = free.min(p.distance(*at) - wide - BODY);
-            }
-            // Not up what is too steep, nor out of the country that was made to be walked.
-            let e = 0.35;
-            let slope = Vec2::new(land.height(p + Vec2::X * e) - land.height(p - Vec2::X * e), land.height(p + Vec2::Y * e) - land.height(p - Vec2::Y * e)).length() / (2.0 * e);
-            // Wading, and no deeper.
-            let deep = land.water(p).map_or(0.0, |water| water - land.height(p));
-            free.min((2.2 - slope) * 0.3).min(105.0 - p.length()).min(0.55 - deep)
+        let land = &self.here.land;
+        // In the opening of the door, whichever space it is in, there are only its jambs.
+        let gate = p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && y < 1.0;
+        let open = self.leaf > 1.1;
+        if self.space == Space::Room {
+            let shut = if open { 9.0 } else { -0.42 - p.y };
+            return (-hall::bump(p, y)).min(shut);
         }
+        let mut free = if gate && open {
+            (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36)
+        } else if y + motion::STEP >= case::TOP {
+            9.0
+        } else {
+            case::bump(p, self.leaf) - BODY
+        };
+        for block in &self.here.blocks {
+            // Low enough to step on, it is a floor.
+            if block.over(p).unwrap_or(block.top) > y + motion::STEP {
+                free = free.min(block.free(Vec3::new(p.x, y, p.y), BODY, 1.75));
+            }
+        }
+        // Not up what is too steep, nor out of the country that was made to be walked.
+        let e = 0.35;
+        let slope = Vec2::new(land.height(p + Vec2::X * e) - land.height(p - Vec2::X * e), land.height(p + Vec2::Y * e) - land.height(p - Vec2::Y * e)).length() / (2.0 * e);
+        let slope = if y > land.height(p) + 0.6 { 0.0 } else { slope };
+        // Wading, and no deeper.
+        let deep = land.water(p).map_or(0.0, |water| water - land.height(p));
+        free.min((2.2 - slope) * 0.3).min(motion::FAR - p.length()).min(0.55 - deep)
+    }
+
+    /// The same for the middle of a body in the air.
+    fn clear(&self, middle: Vec3) -> f32 {
+        const BODY: f32 = 0.27;
+        let (p, foot) = (Vec2::new(middle.x, middle.z), middle.y - 0.95);
+        let open = self.leaf > 1.1;
+        if self.space == Space::Room {
+            if p.y > -0.6 && open {
+                return (case::WIDTH * 0.5 - 0.31 - p.x.abs()).min(case::SILL + case::TALL - 0.1 - foot - 1.75).max(p.y - 0.4);
+            }
+            return hall::solid(middle).min(if open { 9.0 } else { -0.42 - p.y });
+        }
+        let gate = p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && foot < 0.9;
+        let mut free = if gate && open { (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36) } else { (case::bump(p, self.leaf) - BODY).max(foot - case::TOP + 0.02) };
+        for block in &self.here.blocks {
+            if block.at.distance_squared(p) < (block.wide + 1.0).powi(2) {
+                let top = block.over(p).unwrap_or(block.top);
+                free = free.min(crate::worlds::Block { top, ..*block }.free(Vec3::new(p.x, foot + 0.02, p.y), BODY, 1.75));
+            }
+        }
+        free.min(motion::FAR - p.length()).min(motion::HIGH - foot)
     }
 
     pub fn away(&self) -> bool {
@@ -402,13 +452,21 @@ impl Game {
         // Walking.
         let ahead = Vec2::new(self.orbit.yaw.sin(), self.orbit.yaw.cos());
         let right = Vec2::new(-ahead.y, ahead.x);
-        let speed = if asked.run { traveller::RUN } else { traveller::WALK };
-        let wish = if self.charting { Vec2::ZERO } else { (ahead * asked.go.y + right * asked.go.x) * speed };
-        let wish = self.guided(wish);
+        let go = if self.charting { Vec2::ZERO } else { ahead * asked.go.y + right * asked.go.x };
+        let go = if self.who.afoot() { self.guided(go) } else { go };
+        let wish = Wish { go, run: asked.run, leap: asked.leap && !self.charting, rise: if self.charting { 0.0 } else { asked.rise } };
         let before = self.who.at;
         let mut who = std::mem::replace(&mut self.who, Traveller::new(Vec3::ZERO, 0.0));
-        let falls = who.step(dt, wish, &self.ground(), &self.free());
+        let room = self.space == Space::Room;
+        let place = Ground { floor: &|p, y| self.floor(p, y), free: &|p, y| self.free(p, y), clear: &|p| self.clear(p), tread: &|p, y| if room && p.y < -4.0 { hall::tread(p, y) } else { None } };
+        let falls = who.step(dt, wish, &place);
+        let lit = who.flying() && !self.burning;
+        self.burning = who.flying();
+        self.flown += if self.burning { dt } else { 0.0 };
         self.who = who;
+        if lit {
+            world.resource::<Audio>().play_with(&self.sounds.lights, Playback { volume: 0.75, ..Default::default() });
+        }
         let passage = self.passage(world);
         self.space = passage.follow(self.space, before + Vec3::Y, self.who.at + Vec3::Y);
         for fall in falls {
@@ -420,6 +478,7 @@ impl Game {
         self.who.gaze = if self.charting { Vec2::new(0.0, 0.08) } else if aside.abs() < 1.9 { Vec2::new(aside, self.orbit.pitch * 0.7) } else { Vec2::ZERO };
 
         self.weather(world, dt);
+        self.blast(world, dt);
         self.hear(world, dt);
 
         // The orrery, the globe, and the lamps.
@@ -587,10 +646,14 @@ impl Game {
         }
     }
 
-    fn footfall(&mut self, world: &mut World, fall: Footfall) {
+    fn footfall(&mut self, world: &mut World, fall: motion::Footfall) {
         self.steps += 1;
         let under = self.underfoot();
         let which = crate::noise::mix(self.steps);
+        if fall.landing {
+            world.resource::<Audio>().play_with(&self.sounds.lands, Playback { volume: (fall.hard * 0.55).min(0.9), pitch: 1.1 - 0.12 * fall.hard, ..Default::default() });
+            self.orbit.knock(fall.hard);
+        }
         world.resource::<Audio>().play_with(self.sounds.step(under, which), Playback { volume: lerp(0.16, 0.42, fall.hard), pitch: 0.94 + 0.12 * crate::noise::unit(which), pan: if fall.left { -0.08 } else { 0.08 }, ..Default::default() });
         if self.space == Space::Room {
             return;
@@ -606,6 +669,46 @@ impl Game {
             let (a, b, c) = (particles.random() - 0.5, particles.random(), particles.random() - 0.5);
             let puff = particles.puff(fall.at + Vec3::new(a * 0.12, 0.03, c * 0.12), Vec3::new(a * 0.6, up * b * (0.6 + fall.hard), c * 0.6));
             particles.emit(mira::render::Particle { life: 0.7 + b * 0.8, size: 0.045, spread: 4.5, color, opacity: 0.16 + 0.12 * fall.hard, rise: -0.02, drag: 3.0, ..puff });
+        }
+    }
+
+    /// What the jets blow off the ground beneath them, and leave behind in the air.
+    fn blast(&mut self, world: &mut World, dt: f32) {
+        let burns = self.who.thrust;
+        if burns < 0.05 {
+            return;
+        }
+        let at = self.who.at;
+        let p = Vec2::new(at.x, at.z);
+        let floor = self.floor(p, at.y);
+        let high = at.y + 0.5 - floor;
+        let room = self.space == Space::Room;
+        let floor = if room { floor } else { self.here.land.water(p).map_or(floor, |water| water.max(floor)) };
+        let (color, much) = match self.underfoot() {
+            _ if room => (Vec3::splat(0.5), 0.25),
+            Underfoot::Sand => (Vec3::new(0.5, 0.34, 0.2), 1.0),
+            Underfoot::Snow => (Vec3::new(0.85, 0.9, 0.95), 1.0),
+            Underfoot::Grass => (Vec3::new(0.42, 0.44, 0.3), 0.35),
+            _ => (Vec3::splat(0.45), 0.5),
+        };
+        let blown = burns * much * smoothstep(5.0, 0.8, high);
+        let particles = world.resource_mut::<Particles>();
+        if particles.random() < blown * dt * 46.0 {
+            // Out along the ground, all round.
+            let turn = particles.random() * std::f32::consts::TAU;
+            let (sin, cos) = turn.sin_cos();
+            let (a, b) = (particles.random(), particles.random());
+            let puff = particles.puff(Vec3::new(at.x + sin * 0.35, floor + 0.08, at.z + cos * 0.35), Vec3::new(sin, 0.1 + 0.2 * a, cos) * (2.2 + 2.6 * b));
+            particles.emit(mira::render::Particle { life: 0.9 + b * 0.9, size: 0.12 + 0.1 * a, spread: 5.0, color, opacity: 0.12 * blown.min(1.0), rise: 0.12, drag: 2.4, in_room: room, ..puff });
+        }
+        // A thread of vapour.
+        if particles.random() < burns * dt * 14.0 {
+            let side = if particles.random() < 0.5 { 0.205 } else { -0.205 };
+            let turn = Quat::from_rotation_y(self.who.facing);
+            let from = at + turn * Vec3::new(side, 0.25, -0.45);
+            let s = particles.random();
+            let puff = particles.puff(from, Vec3::new(self.who.velocity.x, self.who.climb - 3.0, self.who.velocity.y) * 0.45);
+            particles.emit(mira::render::Particle { life: 0.8 + s * 0.7, size: 0.05, spread: 5.0, color: Vec3::splat(0.75), opacity: 0.05, rise: 0.3, drag: 1.6, in_room: room, ..puff });
         }
     }
 
@@ -664,11 +767,20 @@ impl Game {
         };
         let v = self.here.voice;
         let gust = 0.8 + 0.2 * (self.clock * 0.23).sin();
-        let wants = [v.wind * 0.5 * out * gust, v.howl * 0.4 * out, v.water * 0.42 * out, v.birds * 0.75 * out, within * 0.55 * (1.0 - 0.5 * self.way_on())];
+        let wants = [v.wind * 0.5 * out * gust, v.howl * 0.4 * out, v.water * 0.42 * out, v.birds * 0.75 * out, within * 0.55 * (1.0 - 0.5 * self.way_on()), 0.0, 0.0];
         let audio = world.resource::<Audio>();
-        for (l, want) in self.loops.iter_mut().zip(wants) {
+        for (l, want) in self.loops.iter_mut().zip(wants).take(5) {
             l.loud += (want - l.loud) * (1.0 - (-3.0 * dt).exp());
             audio.set_volume(l.voice, l.loud, 0.0);
+        }
+        // The jets answer at once, and are pitched by how hard they burn; the air goes by speed.
+        let (burns, speed) = (self.who.thrust, Vec3::new(self.who.velocity.x, self.who.climb, self.who.velocity.y).length());
+        let blows = if self.who.afoot() { 0.0 } else { (speed / 15.0).powi(2).min(1.2) };
+        for (l, loud, pitch, quick) in [(5, burns.powf(1.2) * 0.85, 0.72 + 0.5 * burns, 14.0), (6, blows * 0.5, 0.7 + 0.35 * blows, 5.0f32)] {
+            let l = &mut self.loops[l];
+            l.loud += (loud - l.loud) * (1.0 - (-quick * dt).exp());
+            audio.set_volume(l.voice, l.loud, 0.0);
+            audio.set_pitch(l.voice, pitch);
         }
     }
 
@@ -676,11 +788,13 @@ impl Game {
     pub fn show(&mut self, world: &mut World, dt: f32, photo: Option<(Transform, Space, f32)>) {
         let pose = self.who.pose(dt);
         let stands = self.who.stands();
-        let (eyes, lamp) = (self.who.eyes(&pose), self.who.lamp(&pose));
+        let (eyes, lamp) = (self.who.eyes(&pose), self.who.on(&pose, motion::CHEST, traveller::LANTERN + Vec3::new(0.0, 0.0, -0.05)));
         *self.palette.lock().unwrap_or_else(|p| p.into_inner()) = pose;
         let passage = self.passage(world);
         let head = self.who.at + Vec3::Y * 1.5;
         let mut orbit = std::mem::replace(&mut self.orbit, Orbit::new(0.0));
+        let away = if self.who.flying() { 0.5 + 1.8 * smoothstep(4.0, 16.0, self.who.velocity.length()) } else { 0.0 };
+        orbit.back += (away - orbit.back) * (1.0 - (-1.8 * dt).exp());
         let mut camera = orbit.place(dt, head, eyes, self.space, &passage, &{
             let land = self.here.land;
             move |p| if case::on_plinth(p) { case::SILL } else { land.height(p) }
@@ -692,7 +806,8 @@ impl Game {
         camera.rotation *= Quat::from_euler(EulerRot::YXZ, wobble(7.3) * much, wobble(9.1) * much, wobble(5.7) * much * 0.7);
         self.orbit = orbit;
         let mut eye = self.orbit.space;
-        let mut fov = lerp(52.0, 62.0, if self.orbit.first { 1.0 } else { 0.0 });
+        let hurry = smoothstep(6.0, 16.0, self.who.velocity.length());
+        let mut fov = lerp(52.0, 62.0, if self.orbit.first { 1.0 } else { 0.0 }) + 9.0 * hurry;
         if let Some((at, space, wide)) = photo {
             (camera, eye, fov) = (at, space, wide);
         }
@@ -722,6 +837,13 @@ impl Game {
         let mut q = world.query::<(&mut Transform, &mut Camera)>();
         q.iter_mut().for_each(|(mut at, mut lens)| (*at, lens.fov_y) = (camera, fov.to_radians()));
 
+        let (fire, burns) = (self.who.on(self.palette.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), motion::CHEST, Vec3::new(0.0, 0.72, -0.42)), self.who.burns());
+        let mut q = world.query::<(&mut Transform, &mut PointLight, &mut Within, &traveller::Fire)>();
+        q.iter_mut().for_each(|(mut at, mut light, mut within, _)| {
+            (*at, *within) = (Transform::from_translation(fire), space.into());
+            light.intensity = 7.0 * burns;
+        });
+
         let spin = self.spin;
         let mut q = world.query::<(&mut Transform, &hall::Turning)>();
         q.iter_mut().for_each(|(mut at, t)| at.rotation = t.start * Quat::from_axis_angle(t.axis, spin * t.rate));
@@ -732,6 +854,9 @@ impl Game {
             look.flow.x = kind as f32;
         });
         let mist = self.mist();
+        let below = self.here.choice.globe() as f32;
+        let mut q = world.query::<(&mut Material, &hall::Yonder)>();
+        q.iter_mut().for_each(|(mut look, _)| look.flow = Vec2::new(below, way));
         let mut q = world.query::<(&mut PointLight, &hall::Lit)>();
         q.iter_mut().for_each(|(mut light, lit)| light.intensity = lit.0 * if lit.0 > 20.0 { lerp(1.0, 1.9, way) } else { lerp(1.0, 0.62, way) });
         let mut q = world.query::<(&mut PointLight, &BetweenLight)>();
@@ -752,8 +877,10 @@ impl Game {
             "A and D: where    W and S: when    E: go    Q: leave the desk"
         } else if self.at_the_desk() {
             "E: the chart desk"
+        } else if self.who.flying() {
+            if self.flown < 12.0 { "Space: up    C: down, and land    Shift: faster" } else { "" }
         } else if self.clock < 14.0 {
-            "W A S D: walk    Shift: run    Mouse: look    V: through their eyes"
+            "W A S D: walk    Shift: run    Space: jump, and hold it to fly    Mouse: look    V: through their eyes"
         } else {
             ""
         };
@@ -816,7 +943,7 @@ impl Game {
 
 /// How the camera is set for the hall.
 fn hall_look() -> PostProcess {
-    PostProcess { exposure: 1.9, contrast: 1.26, saturation: 0.98, bloom: 0.04, vignette: 0.34, grain: 0.1, sharpen: 0.3, shadow_tint: Color::rgb(0.96, 0.99, 1.05), highlight_tint: Color::rgb(1.01, 1.0, 0.98), temperature: -0.04, ..Default::default() }
+    PostProcess { exposure: 1.9, contrast: 1.33, saturation: 0.95, bloom: 0.036, vignette: 0.32, grain: 0.06, sharpen: 0.3, shadow_tint: Color::rgb(0.96, 0.99, 1.05), highlight_tint: Color::rgb(1.01, 1.0, 0.98), temperature: -0.04, ..Default::default() }
 }
 
 fn blend(a: &PostProcess, b: &PostProcess, t: f32, scale: f32) -> PostProcess {

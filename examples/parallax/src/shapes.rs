@@ -210,6 +210,37 @@ pub fn bar(width: f32, height: f32, cut: f32) -> Vec<Vec2> {
     [(x - cut, -y), (x, cut - y), (x, y - cut), (x - cut, y), (cut - x, y), (-x, y - cut), (-x, cut - y), (cut - x, -y)].map(Vec2::from).to_vec()
 }
 
+/// Turns a mesh's texture a quarter round: for wood, whose grain runs the long way of a rail.
+pub fn grained(mut mesh: Mesh) -> Mesh {
+    for v in &mut mesh.vertices {
+        v.uv = [v.uv[1], v.uv[0]];
+    }
+    mesh
+}
+
+/// Floors take their texture from above, so that one goes on into the next, and what stands
+/// upright keeps its own, which follows it round where one laid on from the side would jump.
+pub fn floored(mesh: &Mesh) -> Mesh {
+    let mut out = mesh.clone();
+    let mut own: Vec<Option<u32>> = vec![None; mesh.vertices.len()];
+    for t in out.indices.as_chunks_mut::<3>().0 {
+        let [a, b, c] = t.map(|i| Vec3::from(mesh.vertices[i as usize].position));
+        let n = (b - a).cross(c - a);
+        if n.y.abs() < n.length() * 0.7 {
+            continue;
+        }
+        for i in t {
+            *i = *own[*i as usize].get_or_insert_with(|| {
+                let mut v = mesh.vertices[*i as usize];
+                v.uv = [v.position[0], v.position[2]];
+                out.vertices.push(v);
+                out.vertices.len() as u32 - 1
+            });
+        }
+    }
+    out
+}
+
 /// Lays the texture on in metres from whichever side each triangle faces most: for boxes and
 /// broken things with no texture places of their own.
 pub fn boxed(mesh: &Mesh) -> Mesh {

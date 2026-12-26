@@ -14,7 +14,7 @@ use mira::{
 use crate::{
     case::{self, SILL},
     noise::Dice,
-    shapes::{ball, bar, boxed, hoop, inside_out, moved, sheet, slab, smooth, stone, swept, tapered, tube, turned, vertex, PI, TAU},
+    shapes::{ball, bar, boxed, floored, grained, hoop, inside_out, moved, sheet, slab, smooth, stone, swept, tapered, tube, turned, vertex, PI, TAU},
     stuff::{Stuff, Stuffs},
 };
 
@@ -32,7 +32,24 @@ const RADIUS: f32 = 17.0;
 const EDGE: f32 = 11.5;
 const WATER: f32 = -1.86;
 const RIBS: usize = 16;
-const GALLERY: f32 = 5.6;
+/// The balcony's floor, and how far in it comes.
+const GALLERY: f32 = 4.75;
+const BRINK: f32 = 13.25;
+/// The stair up to it, along the inside of the deck: how near the middle it comes and how far
+/// out, where round the hall it begins and ends, and how many treads it has.
+const STAIR: (f32, f32) = (12.15, BRINK);
+const FOOT: f32 = 0.98;
+const TREADS: usize = 23;
+const TURN: f32 = 0.0232;
+const TOP: f32 = FOOT + TREADS as f32 * TURN;
+const LANDING: f32 = TOP + 0.12;
+const RISER: f32 = (GALLERY - SILL) / (TREADS + 1) as f32;
+/// The lookout: a round of glass let into the hull at the balcony's height, which bay it is in,
+/// how far from the middle its own middle is and how high, and how wide it is.
+const LOOKOUT: usize = 6;
+const AWAY: f32 = 15.2;
+const EYE: f32 = 6.2;
+const BUBBLE: f32 = 2.5;
 const LENS: f32 = 2.6;
 
 /// How far out the hull is, and how high, a part of the way from its foot to its crown.
@@ -85,6 +102,10 @@ impl Component for Turning {}
 /// The globe over the desk.
 pub struct Globe;
 impl Component for Globe {}
+
+/// What there is to see from the lookout.
+pub struct Yonder;
+impl Component for Yonder {}
 
 /// The orrery's lamp.
 pub struct Heart;
@@ -140,6 +161,8 @@ impl Hall {
         hall.causeway(stuffs);
         hall.desk(stuffs);
         hall.gallery(stuffs);
+        hall.stair(stuffs);
+        hall.lookout(stuffs);
         hall.bays(stuffs);
         hall.lanterns(stuffs);
         hall
@@ -168,6 +191,10 @@ impl Hall {
                 // The way in.
                 let middle = (0..4).map(|k| Vec3::from(skin.vertices[(v + [0, 1, row, row + 1][k]) as usize].position)).sum::<Vec3>() / 4.0;
                 if middle.z > MIDDLE.z && middle.x.abs() < 1.15 && middle.y < SILL + 2.85 {
+                    continue;
+                }
+                // And the way out to the lookout: what its frame does not hide.
+                if middle.distance(lookout()) < BUBBLE + 0.1 {
                     continue;
                 }
                 skin.indices.extend([v, v + 1, v + row + 1, v, v + row + 1, v + row]);
@@ -203,9 +230,11 @@ impl Hall {
         }
         // Stringers from rib to rib.
         for (t, deep) in [(0.24, 0.2), (0.44, 0.17), (0.63, 0.15), (0.8, 0.13)] {
+            // The lowest stops short of the lookout, whose floor is there.
+            let (from, gone) = if t < 0.3 { (bay(LOOKOUT) - 0.165, TAU - 0.33) } else { (0.0, TAU) };
             let ring: Vec<_> = (0..=192)
                 .map(|k| {
-                    let a = -TAU * k as f32 / 192.0;
+                    let a = from - gone * k as f32 / 192.0;
                     let (p, _, y) = along_hull(a, t, 0.1);
                     let d = Vec3::Y.cross(-out(a));
                     (p, y.cross(d), y)
@@ -263,14 +292,16 @@ impl Hall {
         edges.push(Vec2::new(r, y));
         profile.push(Vec2::new(r, WATER - 0.9));
         profile.push(Vec2::new(0.0, WATER - 0.9));
-        self.add(&s.slate, &boxed(&turned(&profile, 0.0, TAU, 160)), Mat4::from_translation(MIDDLE));
+        self.add(&s.slate, &floored(&turned(&profile, 0.0, TAU, 160)), Mat4::from_translation(MIDDLE));
         for (i, e) in edges.iter().enumerate() {
             let nose = turned(&[Vec2::new(e.x + 0.07, e.y + 0.012), Vec2::new(e.x - 0.03, e.y + 0.012), Vec2::new(e.x - 0.042, e.y), Vec2::new(e.x - 0.042, e.y - 0.05), Vec2::new(e.x + 0.004, e.y - 0.05)], 0.0, TAU, 160);
             self.add(&s.brass, &nose, Mat4::from_translation(MIDDLE));
             // A line of light under each nosing: warm on the steps, and the water's own at the
             // last, just over it.
-            let light = if i < 4 { Vec3::new(2.4, 1.15, 0.42) } else { Vec3::new(0.25, 2.1, 2.3) };
-            let strip = turned(&[Vec2::new(e.x - 0.002, e.y - 0.054), Vec2::new(e.x - 0.022, e.y - 0.054), Vec2::new(e.x - 0.022, e.y - 0.072), Vec2::new(e.x - 0.002, e.y - 0.072)], 0.0, TAU, 160);
+            let light = if i < 4 { Vec3::new(1.05, 0.5, 0.185) } else { Vec3::new(0.12, 1.0, 1.1) };
+            // Tall enough to be more than a point of the picture from across the hall: a finer
+            // one is there in one frame and gone in the next.
+            let strip = turned(&[Vec2::new(e.x - 0.002, e.y - 0.05), Vec2::new(e.x - 0.024, e.y - 0.05), Vec2::new(e.x - 0.024, e.y - 0.098), Vec2::new(e.x - 0.002, e.y - 0.098)], 0.0, TAU, 160);
             self.add(&Stuff::glowing(Vec3::splat(0.6), light), &strip, Mat4::from_translation(MIDDLE));
         }
         // Rings let into the floor.
@@ -300,7 +331,7 @@ impl Hall {
 
     /// A rail along a line, given by its place at each height over the floor.
     fn rail_along(&mut self, s: &Stuffs, line: &dyn Fn(f32) -> Vec<Vec3>, posts: usize) {
-        self.add(&s.walnut, &tube(&line(1.04), 0.034, 14), Mat4::IDENTITY);
+        self.add(&s.walnut, &grained(tube(&line(1.04), 0.034, 14)), Mat4::IDENTITY);
         for up in [0.36, 0.7] {
             self.add(&s.brass, &tube(&line(up), 0.011, 8), Mat4::IDENTITY);
         }
@@ -454,7 +485,7 @@ impl Hall {
                 wood.indices.extend(if back { [middle, a, b] } else { [middle, b, a] });
             }
         }
-        self.add(&s.walnut, &wood, Mat4::IDENTITY);
+        self.add(&s.walnut, &grained(wood), Mat4::IDENTITY);
         // Its foot and edges.
         let edge = |b: Vec2, r: f32| tube(&line.iter().map(|(p, x, y)| *p + *x * b.x + *y * b.y).collect::<Vec<_>>(), r, 8);
         for (b, r) in [((0.0, 0.88), 0.016), ((0.575, 1.125), 0.016), ((0.56, 0.05), 0.02)] {
@@ -547,48 +578,233 @@ impl Hall {
         self.add(&s.brass, &tapered(&[(base, 0.03), (base.lerp(foot, 0.6) + Vec3::Y * 0.05, 0.022), (GLOBE - Vec3::Y * 0.62, 0.018), (GLOBE - Vec3::Y * 0.52, 0.03)], 14, false), Mat4::IDENTITY);
     }
 
-    /// The balcony round the hall, and the stair up to it.
+    /// The balcony round the hall.
     fn gallery(&mut self, s: &Stuffs) {
-        let inner = 13.9;
-        let outer = 16.2;
+        let (inner, outer) = (BRINK, 16.2);
         let floor = turned(&[Vec2::new(outer, GALLERY), Vec2::new(inner, GALLERY)], 0.0, TAU, 160);
         self.add(&s.slate, &boxed(&floor), Mat4::from_translation(MIDDLE));
         let edge = turned(&[(inner + 0.06, 0.012), (inner - 0.03, 0.012), (inner - 0.03, -0.24), (inner + 0.05, -0.27), (outer, -0.27)].map(|(r, y)| Vec2::new(r, GALLERY + y)), 0.0, TAU, 160);
         self.add(&s.bronze, &edge, Mat4::from_translation(MIDDLE));
-        let light = turned(&[Vec2::new(inner + 0.4, GALLERY - 0.274), Vec2::new(inner + 0.44, GALLERY - 0.274)], 0.0, TAU, 160);
-        self.add(&Stuff::glowing(Vec3::splat(0.6), Vec3::new(4.5, 2.4, 1.0)), &light, Mat4::from_translation(MIDDLE));
-        self.rail(s, inner + 0.12, GALLERY, 0.0, TAU, 64);
+        let light = turned(&[Vec2::new(inner + 0.4, GALLERY - 0.274), Vec2::new(inner + 0.46, GALLERY - 0.274)], 0.0, TAU, 160);
+        self.add(&Stuff::glowing(Vec3::splat(0.6), Vec3::new(3.0, 1.6, 0.67)), &light, Mat4::from_translation(MIDDLE));
+        self.rail(s, inner + 0.1, GALLERY, LANDING, TAU + TOP, 72);
         // A bracket on each rib.
         for i in 0..RIBS {
             let a = bay(i) + PI / RIBS as f32;
             let line: Vec<_> = (0..=20)
                 .map(|k| {
                     let t = k as f32 / 20.0 * PI * 0.5;
-                    let p = Vec2::new(16.0 - 1.9 * (1.0 - t.cos()), GALLERY - 0.35 - 1.7 * (1.0 - t.sin()));
-                    let d = (out(a) * -1.9 * t.sin() + Vec3::Y * 1.7 * t.cos()).normalize();
+                    let p = Vec2::new(16.0 - 2.5 * (1.0 - t.cos()), GALLERY - 0.35 - 1.5 * (1.0 - t.sin()));
+                    let d = (out(a) * -2.5 * t.sin() + Vec3::Y * 1.5 * t.cos()).normalize();
                     let x = Vec3::Y.cross(out(a));
                     (at(a, p.x, p.y), x, d.cross(x))
                 })
                 .collect();
             self.add(&s.bronze, &swept(&line, &bar(0.1, 0.16, 0.01)), Mat4::IDENTITY);
         }
-        // The stair: treads turning about a post.
-        let middle = stair();
-        let treads = 27;
-        let climb = GALLERY - SILL;
-        self.add(&s.bronze, &tube(&[middle + Vec3::Y * SILL, middle + Vec3::Y * (GALLERY + 1.1)], 0.07, 20), Mat4::IDENTITY);
-        let (mut steps, mut hand) = (Mesh::default(), vec![]);
-        let turn = |i: f32| bay(4) + PI + i / treads as f32 * 1.42 * TAU;
-        for i in 0..treads {
-            let y = SILL + climb * (i + 1) as f32 / treads as f32;
-            let a = turn(i as f32);
-            slab(&mut steps, Vec3::new(0.3, 0.035, 0.98), 0.006, Mat4::from_rotation_translation(Quat::from_rotation_y(a), middle + out(a) * 0.53 + Vec3::Y * (y - 0.02)));
-            let end = middle + out(a) * 0.97 + Vec3::Y * y;
-            self.add(&s.brass, &tube(&[end, end + Vec3::Y * 0.95], 0.01, 8), Mat4::IDENTITY);
-            hand.push(end + Vec3::Y * 0.95);
+    }
+
+    /// The stair that follows the deck round and up to the balcony: open treads between two
+    /// curved girders, with a rail each side.
+    fn stair(&mut self, s: &Stuffs) {
+        let (near, far) = STAIR;
+        let middle = (near + far) * 0.5;
+        let ramp = |a: f32| SILL + (a - FOOT) / TURN * RISER;
+        let (mut wood, mut nosing) = (Mesh::default(), Mesh::default());
+        let light = Stuff::glowing(Vec3::splat(0.6), Vec3::new(1.5, 0.75, 0.3));
+        let mut lit = Mesh::default();
+        for i in 0..TREADS {
+            let (a, y) = (FOOT + (i as f32 + 0.5) * TURN, SILL + (i + 1) as f32 * RISER);
+            let here = Mat4::from_rotation_translation(Quat::from_rotation_y(a), at(a, middle, y));
+            let deep = middle * TURN;
+            slab(&mut wood, Vec3::new(deep + 0.035, 0.045, far - near - 0.13), 0.006, here * Mat4::from_translation(Vec3::new(0.0, -0.0235, 0.0)));
+            slab(&mut nosing, Vec3::new(0.03, 0.05, far - near - 0.125), 0.004, here * Mat4::from_translation(Vec3::new(-deep * 0.5 - 0.03, -0.0235, 0.0)));
+            slab(&mut lit, Vec3::new(0.02, 0.026, far - near - 0.3), 0.0, here * Mat4::from_translation(Vec3::new(-deep * 0.5 - 0.005, -0.062, 0.0)));
         }
-        self.add(&s.iron, &boxed(&steps), Mat4::IDENTITY);
-        self.add(&s.walnut, &tube(&hand, 0.024, 12), Mat4::IDENTITY);
+        self.add(&s.walnut, &boxed(&wood), Mat4::IDENTITY);
+        self.add(&s.brass, &boxed(&nosing), Mat4::IDENTITY);
+        self.add(&light, &lit, Mat4::IDENTITY);
+        // The girders, from the deck to under the landing.
+        for r in [near + 0.045, far - 0.045] {
+            let line: Vec<_> = (0..=64)
+                .map(|k| {
+                    let a = FOOT - 0.012 + (TOP + 0.02 - FOOT + 0.012) * k as f32 / 64.0;
+                    let d = (Vec3::new(a.cos(), 0.0, -a.sin()) * r * TURN + Vec3::Y * RISER).normalize();
+                    // Its lower end stands on the deck.
+                    let y = (ramp(a) - 0.02).max(SILL + 0.1);
+                    (at(a, r, y), out(a), d.cross(out(a)))
+                })
+                .collect();
+            self.add(&s.bronze, &swept(&line, &bar(0.05, 0.3, 0.008)), Mat4::IDENTITY);
+            let bead: Vec<Vec3> = line.iter().map(|(p, _, _)| *p + Vec3::Y * 0.17).collect();
+            self.add(&s.brass, &tube(&bead, 0.012, 8), Mat4::IDENTITY);
+        }
+        // Rails, that run on along the landing.
+        for (r, on) in [(near + 0.045, LANDING - TOP), (far - 0.045, 0.0)] {
+            let line = move |up: f32| {
+                let mut points: Vec<Vec3> = (0..=48)
+                    .map(|k| {
+                        let a = FOOT + (TOP - FOOT) * k as f32 / 48.0;
+                        at(a, r, ramp(a) + RISER * 0.5 + (up - 0.0) * 0.96)
+                    })
+                    .collect();
+                let last = points.len() - 1;
+                points[last].y = GALLERY + up;
+                if on > 0.0 {
+                    points.extend((1..=10).map(|k| at(TOP + on * k as f32 / 10.0, r, GALLERY + up)));
+                }
+                points
+            };
+            self.rail_along(s, &line, if on > 0.0 { 16 } else { 12 });
+        }
+        // The landing, and the rail across its end.
+        self.add(&s.slate, &boxed(&sector((near, far + 0.02), (GALLERY - 0.05, GALLERY + 0.001), (TOP - 0.003, LANDING))), Mat4::IDENTITY);
+        self.add(&s.bronze, &boxed(&sector((near - 0.012, far), (GALLERY - 0.25, GALLERY - 0.05), (TOP - 0.002, LANDING + 0.001))), Mat4::IDENTITY);
+        let ends = move |up: f32| (0..=6).map(|k| at(LANDING - 0.004, near + 0.045 + (far + 0.1 - near - 0.045) * k as f32 / 6.0, GALLERY + up)).collect::<Vec<_>>();
+        self.rail_along(s, &ends, 2);
+        // Two beams under the landing, that run back beneath the balcony.
+        let mut beams = Mesh::default();
+        for a in [TOP + 0.022, LANDING - 0.022] {
+            let (p, q) = (at(a, near + 0.06, GALLERY - 0.33), at(a, 15.4, GALLERY - 0.35));
+            slab(&mut beams, Vec3::new(0.1, 0.17, p.distance(q)), 0.012, Mat4::from_rotation_translation(Quat::from_rotation_y(a), (p + q) * 0.5));
+        }
+        self.add(&s.bronze, &boxed(&beams), Mat4::IDENTITY);
+    }
+
+    /// The lookout: a bubble of glass beyond the hull, with the world the ship stands on turning
+    /// under it as if from a long way up.
+    fn lookout(&mut self, s: &Stuffs) {
+        let middle = lookout();
+        let way = out(bay(LOOKOUT));
+        let side = Vec3::Y.cross(way);
+        // Its frame lies along the hull round the opening.
+        let around = |inward: f32| -> Vec<(Vec3, Vec3, Vec3)> {
+            let place = |k: f32| {
+                let c = TAU * k / 96.0;
+                // Where a line from its middle comes through the hull.
+                let d = side * c.cos() + Vec3::Y * c.sin();
+                let mut p = middle + d * (BUBBLE - 0.03);
+                for _ in 0..6 {
+                    let h = p.y.clamp(-1.0, 13.0);
+                    let sin = ((h + 1.5) / 16.0).clamp(-0.99, 0.99);
+                    let r = RADIUS * (1.0 - sin * sin).sqrt().powf(0.9);
+                    let flat = (p - MIDDLE).with_y(0.0).normalize();
+                    let on = MIDDLE + flat * r + Vec3::Y * p.y;
+                    // Kept as far from its middle as the glass is.
+                    p = middle + (on - middle).normalize() * (BUBBLE - 0.03);
+                }
+                p
+            };
+            (0..=96)
+                .map(|k| {
+                    let (p, q) = (place(k as f32), place(k as f32 + 0.5));
+                    let d = (q - p).normalize();
+                    let from = (p - middle).normalize();
+                    let x = d.cross(from).normalize();
+                    // Toward the hall.
+                    let x = if x.dot(way) > 0.0 { -x } else { x };
+                    (p + from * 0.1 + x * inward, x, d.cross(x))
+                })
+                .collect()
+        };
+        self.add(&s.bronze, &swept(&around(0.0), &bar(0.6, 0.34, 0.025)), Mat4::IDENTITY);
+        let ring: Vec<Vec3> = around(0.33).iter().map(|(p, _, _)| *p - (*p - middle).normalize() * 0.19).collect();
+        self.add(&s.brass, &tube(&ring, 0.022, 10), Mat4::IDENTITY);
+
+        // Bars between the panes, where they are beyond the hull.
+        let beyond = |p: Vec3| {
+            let sin = ((p.y + 1.5) / 16.0).clamp(-0.99, 0.99);
+            (p - MIDDLE).with_y(0.0).length() > RADIUS * (1.0 - sin * sin).sqrt().powf(0.9) - 0.12 && p.y > GALLERY - 0.1
+        };
+        let mut bars = Mesh::default();
+        let mut arc = |place: &dyn Fn(f32) -> Vec3, thick: f32| {
+            let mut run: Vec<Vec3> = vec![];
+            for k in 0..=120 {
+                let p = place(TAU * k as f32 / 120.0);
+                if beyond(p) {
+                    run.push(p);
+                } else if run.len() > 1 {
+                    bars.append(&tube(&run, thick, 8), Mat4::IDENTITY);
+                    run.clear();
+                } else {
+                    run.clear();
+                }
+            }
+            if run.len() > 1 {
+                bars.append(&tube(&run, thick, 8), Mat4::IDENTITY);
+            }
+        };
+        for turn in [-0.95f32, -0.32, 0.32, 0.95] {
+            let flat = way * turn.cos() + side * turn.sin();
+            arc(&|c| middle + (Vec3::NEG_Y * c.cos() + flat * c.sin()) * BUBBLE, 0.028);
+        }
+        for up in [0.15f32, 1.5] {
+            let r = (BUBBLE * BUBBLE - up * up).sqrt();
+            arc(&|c| middle + Vec3::Y * up + (side * c.sin() - way * c.cos()) * r, 0.022);
+        }
+        self.add(&s.brass, &bars, Mat4::IDENTITY);
+
+        // Its floor: a round of slate, with a sill of bronze where the glass meets it.
+        let r = (BUBBLE * BUBBLE - (EYE - GALLERY).powi(2)).sqrt();
+        let round = Mat4::from_translation(middle.with_y(GALLERY));
+        self.add(&s.slate, &boxed(&turned(&[Vec2::new(r, 0.004), Vec2::new(0.0, 0.004)], 0.0, TAU, 72)), round);
+        self.add(&s.bronze, &turned(&[(r + 0.03, -0.3), (r + 0.05, -0.02), (r + 0.02, 0.09), (r - 0.06, 0.09), (r - 0.08, 0.0)].map(Vec2::from), bay(LOOKOUT) - 1.5, bay(LOOKOUT) + 1.5, 72), round);
+        self.add(&s.brass, &turned(&[Vec2::new(r - 0.32, 0.007), Vec2::new(r - 0.37, 0.007)], 0.0, TAU, 72), round);
+
+        // The glass.
+        let mut glass = Mesh::default();
+        let (n, m) = (40u32, 24u32);
+        for j in 0..=m {
+            for i in 0..=n {
+                let (u, v) = (i as f32 / n as f32 * 3.6 - 1.8, j as f32 / m as f32 * 2.2 - 0.62);
+                let d = (way * u.cos() + side * u.sin()) * v.cos() + Vec3::Y * v.sin();
+                vertex(&mut glass, d * (BUBBLE - 0.004), -d, Vec2::new(u, v) * BUBBLE);
+            }
+        }
+        for j in 0..m {
+            for i in 0..n {
+                let k = j * (n + 1) + i;
+                let mid = (0..4).map(|c| Vec3::from(glass.vertices[(k + [0, 1, n + 1, n + 2][c]) as usize].position)).sum::<Vec3>() / 4.0 + middle;
+                if beyond(mid) {
+                    glass.indices.extend([k, k + n + 1, k + n + 2, k, k + n + 2, k + 1]);
+                }
+            }
+        }
+        self.glass.push((Mat4::from_translation(middle), glass));
+
+        // A telescope on three legs, and a bench to sit on.
+        let stand = middle.with_y(GALLERY) + way * 0.95 + side * 0.75;
+        let head = stand + Vec3::Y * 1.32;
+        let looks = (way * 0.9 - side * 0.25 - Vec3::Y * 0.22).normalize();
+        let mut brass = tapered(&[(head - looks * 0.5, 0.024), (head - looks * 0.44, 0.03), (head - looks * 0.42, 0.026), (head - looks * 0.12, 0.028), (head - looks * 0.115, 0.036), (head + looks * 0.2, 0.038), (head + looks * 0.205, 0.05), (head + looks * 0.72, 0.054), (head + looks * 0.725, 0.062), (head + looks * 0.8, 0.063)], 28, false);
+        brass.append(&hoop(0.05, 0.006, 24, 8), Mat4::from_translation(head - Vec3::Y * 0.075) * Mat4::from_rotation_x(PI * 0.5));
+        self.add(&s.brass, &boxed(&brass), Mat4::IDENTITY);
+        for k in 0..3 {
+            let a = bay(LOOKOUT) + 0.5 + TAU * k as f32 / 3.0;
+            self.add(&s.walnut, &grained(tapered(&[(stand + out(a) * 0.4, 0.013), (head - Vec3::Y * 0.12 + out(a) * 0.03, 0.02)], 12, false)), Mat4::IDENTITY);
+        }
+        self.add(&s.bronze, &turned(&[(0.05, -0.05), (0.055, 0.0), (0.03, 0.03), (0.018, 0.06)].map(Vec2::from), 0.0, TAU, 24), Mat4::from_translation(head - Vec3::Y * 0.12));
+        let bench: Vec<_> = (0..=16)
+            .map(|k| {
+                let a = bay(LOOKOUT) - 0.7 - 0.75 * k as f32 / 16.0;
+                (middle.with_y(GALLERY) + out(a) * 1.55, out(a), Vec3::Y)
+            })
+            .collect();
+        let seat = |x: f32, y: f32, w: f32, h: f32| bar(w, h, 0.012).into_iter().map(move |p| p + Vec2::new(x, y)).collect::<Vec<_>>();
+        self.add(&s.walnut, &boxed(&swept(&bench, &seat(0.0, 0.4, 0.4, 0.05))), Mat4::IDENTITY);
+        self.add(&s.leather, &boxed(&swept(&bench, &seat(0.0, 0.455, 0.36, 0.06))), Mat4::IDENTITY);
+        for k in [0usize, 16] {
+            // A board that closes each end.
+            let (p, x, _) = bench[k];
+            let mut end = Mesh::default();
+            slab(&mut end, Vec3::new(0.44, 0.13, 0.035), 0.008, Mat4::from_rotation_translation(Quat::from_mat3(&mira::glam::Mat3::from_cols(x, Vec3::Y, x.cross(Vec3::Y))), p + Vec3::Y * 0.435));
+            self.add(&s.walnut, &boxed(&end), Mat4::IDENTITY);
+            for b in [-0.15, 0.15] {
+                self.add(&s.bronze, &tube(&[p + x * b, p + x * b * 0.8 + Vec3::Y * 0.38], 0.014, 8), Mat4::IDENTITY);
+            }
+        }
+        // What light the world below gives, and a small lamp of its own.
+        self.lamps.push((middle + way * 1.2 - Vec3::Y * 0.2, PointLight { color: Color::rgb(0.62, 0.78, 1.0), intensity: 5.0, range: 8.0, shadows: false }));
     }
 
     /// What stands between the ribs.
@@ -631,8 +847,9 @@ impl Hall {
         let here = facing_in(a, 15.75, SILL);
         let (wide, high, deep) = (3.6, 3.4, 0.42);
         let mut wood = Mesh::default();
+        let mut posts = Mesh::default();
         for x in [-wide * 0.5, -wide / 6.0, wide / 6.0, wide * 0.5] {
-            slab(&mut wood, Vec3::new(0.06, high, deep), 0.006, Mat4::from_translation(Vec3::new(x, high * 0.5, 0.0)));
+            slab(&mut posts, Vec3::new(0.06, high, deep), 0.006, Mat4::from_translation(Vec3::new(x, high * 0.5, 0.0)));
         }
         for k in 0..=7 {
             slab(&mut wood, Vec3::new(wide, 0.04, deep), 0.005, Mat4::from_translation(Vec3::new(0.0, 0.08 + k as f32 * 0.47, 0.0)));
@@ -640,6 +857,7 @@ impl Hall {
         slab(&mut wood, Vec3::new(wide, high, 0.02), 0.0, Mat4::from_translation(Vec3::new(0.0, high * 0.5, -deep * 0.5)));
         slab(&mut wood, Vec3::new(wide + 0.16, 0.1, deep + 0.1), 0.02, Mat4::from_translation(Vec3::new(0.0, high + 0.05, 0.0)));
         self.add(&s.walnut, &boxed(&wood), here);
+        self.add(&s.walnut, &grained(boxed(&posts)), here);
         let spines = [Vec3::new(1.4, 0.75, 0.5), Vec3::new(0.5, 0.9, 0.8), Vec3::new(0.9, 0.5, 0.35), Vec3::new(0.45, 0.55, 0.9), Vec3::new(2.2, 1.9, 1.5)];
         self.small = true;
         for shelf in 0..7 {
@@ -830,6 +1048,15 @@ impl Hall {
             commands.spawn((Transform::from_translation(place).with_rotation(turn), Glass { dust: 0.15, ripple: 0.05, ..Glass::new(meshes.add(mesh)) }, Within::Room));
         }
         orrery(commands, meshes, stuffs);
+        // Beyond the lookout's glass: a dome that its shader sees through, to a world and stars.
+        let way = bay(LOOKOUT);
+        let far = sheet(24, 16, |u, v| {
+            let (a, b) = (way + (0.5 - u) * 2.9, -1.02 + v * 2.3);
+            ((out(a) * b.cos() + Vec3::Y * b.sin()) * 9.0, Vec2::new(u, v))
+        });
+        let mut material = Stuff::glowing(Vec3::ZERO, Vec3::ONE).material;
+        material.emissive = Color::rgb(out(way).x, 0.0, out(way).z);
+        commands.spawn((Transform::from_translation(lookout()), Mesh3d(meshes.add(far)), material, Surface::new("parallax::yonder"), Within::Room, Yonder, mira::render::NotShadowCaster));
     }
 }
 
@@ -837,9 +1064,41 @@ fn heart_light() -> PointLight {
     PointLight { color: Color::rgb(1.0, 0.9, 0.76), intensity: 44.0, range: 34.0, shadows: true }
 }
 
-/// Where the stair's post stands.
-fn stair() -> Vec3 {
-    at(bay(4), 12.95, 0.0)
+/// The middle of the lookout.
+fn lookout() -> Vec3 {
+    at(bay(LOOKOUT), AWAY, EYE)
+}
+
+/// A block bent round the middle: from one distance to another, one height to another and one
+/// angle to another.
+fn sector(r: (f32, f32), y: (f32, f32), a: (f32, f32)) -> Mesh {
+    let mut mesh = Mesh::default();
+    let steps = 16u32;
+    let mut face = |p: &dyn Fn(f32) -> (Vec3, Vec3, Vec3)| {
+        let first = mesh.vertices.len() as u32;
+        for k in 0..=steps {
+            let (from, to, n) = p(a.0 + (a.1 - a.0) * k as f32 / steps as f32);
+            vertex(&mut mesh, from, n, Vec2::ZERO);
+            vertex(&mut mesh, to, n, Vec2::ZERO);
+        }
+        let turns = {
+            let q = |i: u32| Vec3::from(mesh.vertices[(first + i) as usize].position);
+            (q(1) - q(0)).cross(q(2) - q(0)).dot(Vec3::from(mesh.vertices[first as usize].normal)) < 0.0
+        };
+        for k in 0..steps {
+            let v = first + k * 2;
+            mesh.indices.extend(if turns { [v, v + 2, v + 1, v + 1, v + 2, v + 3] } else { [v, v + 1, v + 2, v + 1, v + 3, v + 2] });
+        }
+    };
+    face(&|a| (at(a, r.0, y.1), at(a, r.1, y.1), Vec3::Y));
+    face(&|a| (at(a, r.0, y.0), at(a, r.1, y.0), Vec3::NEG_Y));
+    face(&|a| (at(a, r.0, y.0), at(a, r.0, y.1), -out(a)));
+    face(&|a| (at(a, r.1, y.0), at(a, r.1, y.1), out(a)));
+    for (a, turn) in [(a.0, -1.0), (a.1, 1.0)] {
+        let n = Vec3::new(a.cos(), 0.0, -a.sin()) * turn;
+        mesh.push_quad(at(a, (r.0 + r.1) * 0.5, (y.0 + y.1) * 0.5), n, out(a) * (r.1 - r.0) * 0.5 * -turn, Vec3::Y * (y.1 - y.0) * 0.5);
+    }
+    mesh
 }
 
 /// The worlds in brass rings over the water, and the rod they hang from.
@@ -938,53 +1197,165 @@ pub fn globe_material(kind: u32) -> Material {
     Material { color: Color::WHITE, emissive: Color::rgb(0.3, 0.2, 0.25), roughness: 0.6, metallic: 0.0, flow: Vec2::new(kind as f32, 0.0), ..Default::default() }
 }
 
-/// How far outside where one may walk a place is, on the plane; less than nought within.
-pub fn bump(p: Vec2) -> f32 {
+/// A place on the plane as its distance from the middle and its angle from the door's, 0 to a turn.
+fn round_from(p: Vec2) -> (f32, f32) {
     let q = p - Vec2::new(MIDDLE.x, MIDDLE.z);
-    let r = q.length();
+    (q.length(), q.x.atan2(q.y).rem_euclid(TAU))
+}
+
+/// How high the stair is at an angle, as a slope that touches every nosing.
+fn ramp(a: f32) -> f32 {
+    SILL + ((a - FOOT) / TURN).clamp(0.0, (TREADS + 1) as f32) * RISER
+}
+
+/// Where a stretch of a ring is: how far outside it a place is; less than nought within.
+fn stretch((r, a): (f32, f32), far: (f32, f32), from: f32, to: f32) -> f32 {
+    let along = (from - a).max(a - to) * r;
+    let d = Vec2::new((far.0 - r).max(r - far.1), along);
+    d.max(Vec2::ZERO).length() + d.max_element().min(0.0)
+}
+
+/// The highest floor at a place that is no more than a step above one's feet.
+pub fn floor(p: Vec2, y: f32) -> f32 {
+    let (r, a) = round_from(p);
+    let most = y + crate::motion::STEP;
+    let from_desk = p.distance(Vec2::new(PLATFORM.x, PLATFORM.z));
+    let look = p.distance(Vec2::new(lookout().x, lookout().z)) < 2.1;
+    // From the top down.
+    if GALLERY <= most && (r > BRINK - 0.02 || look || stretch((r, a), STAIR, TOP, LANDING) < 0.0) {
+        return GALLERY;
+    }
+    if stretch((r, a), STAIR, FOOT, TOP) < 0.0 {
+        let tread = SILL + (((a - FOOT) / TURN).floor() + 1.0).clamp(1.0, TREADS as f32) * RISER;
+        if tread <= most {
+            return tread;
+        }
+    }
+    if r > EDGE || from_desk < 2.3 || (p.x.abs() < 1.4 && p.y > PLATFORM.z) || p.y > -4.5 {
+        return SILL;
+    }
+    // Down the steps, and wading.
+    let step = ((EDGE - r) / 1.05).floor() + 1.0;
+    if step <= 4.0 { SILL - 0.45 * step } else { WATER - 0.28 }
+}
+
+/// On the stair: the middle of the tread that is under a place, and how far apart treads are.
+pub fn tread(p: Vec2, y: f32) -> Option<(Vec2, f32)> {
+    let (r, a) = round_from(p);
+    if stretch((r, a), (STAIR.0 - 0.1, STAIR.1), FOOT - 0.004, TOP) > 0.0 || (ramp(a) - y).abs() > 0.75 {
+        return None;
+    }
+    let k = ((a - FOOT) / TURN).floor().clamp(0.0, TREADS as f32 - 1.0);
+    let q = at(FOOT + (k + 0.46) * TURN, r.clamp(STAIR.0 + 0.16, STAIR.1 - 0.16), 0.0);
+    Some((Vec2::new(q.x, q.z), r * TURN))
+}
+
+/// How far outside where one may walk a place is, for feet at a height; less than nought within.
+pub fn bump(p: Vec2, y: f32) -> f32 {
+    let (r, a) = round_from(p);
     let box_ = |low: Vec2, high: Vec2| {
         let d = ((p - (low + high) * 0.5).abs() - (high - low) * 0.5).max(Vec2::splat(-9.0));
         d.max(Vec2::ZERO).length() + d.x.max(d.y).min(0.0)
     };
-    let ring = (EDGE + 0.72 - r).max(r - 14.45);
-    let post = stair();
-    let ring = ring.max(1.4 - p.distance(Vec2::new(post.x, post.z)));
-    let way = box_(Vec2::new(-0.58, -7.2), Vec2::new(0.58, 1.0)).min(box_(Vec2::new(-0.85, -7.2), Vec2::new(0.85, -4.2)));
-    let causeway = box_(Vec2::new(-0.92, PLATFORM.z - 0.2), Vec2::new(0.92, -4.6));
-    let platform = p.distance(Vec2::new(PLATFORM.x, PLATFORM.z)) - 1.12;
-    ring.min(way).min(causeway).min(platform)
+    let mut best = f32::MAX;
+    if y > GALLERY - 0.5 {
+        let post = Vec2::new(lookout().x, lookout().z);
+        let gallery = (BRINK + 0.37 - r).max(r - 14.2);
+        best = best.min(gallery).min(p.distance(post) - 1.6).min(stretch((r, a), (STAIR.0 + 0.3, 13.9), TOP - 0.03, LANDING - 0.027));
+    }
+    if (ramp(a) - y).abs() < 0.7 {
+        best = best.min(stretch((r, a), (STAIR.0 + 0.32, STAIR.1 - 0.32), FOOT - 0.09, TOP + 0.05));
+    }
+    if (SILL - 0.3..SILL + 1.6).contains(&y) {
+        let mut ring = (EDGE + 0.6 - r).max(r - 14.45);
+        // The stair is in the way where one would knock one's head on it.
+        let low = FOOT + (1.95 / RISER) * TURN;
+        ring = ring.max(-stretch((r, a), (STAIR.0 - 0.24, STAIR.1 + 0.24), FOOT - 0.006, low + 0.02));
+        let way = box_(Vec2::new(-0.58, -7.2), Vec2::new(0.58, 1.0)).min(box_(Vec2::new(-0.85, -7.2), Vec2::new(0.85, -4.2)));
+        let causeway = box_(Vec2::new(-0.92, PLATFORM.z - 0.2), Vec2::new(0.92, -4.6));
+        let platform = p.distance(Vec2::new(PLATFORM.x, PLATFORM.z)) - 1.12;
+        best = best.min(ring).min(way).min(causeway).min(platform);
+    }
+    if y < SILL - 0.2 {
+        // The steps down to the water, and in it; not through the legs of the causeway.
+        let desk = p.distance(Vec2::new(PLATFORM.x, PLATFORM.z));
+        best = best.min((r - EDGE + 0.3).max(0.85 - desk).max(if p.y > PLATFORM.z { 1.5 - p.x.abs() } else { -9.0 }));
+    }
+    best
 }
 
 /// How far a place in the hall is from what stands round it: for the camera. Less than nought
 /// is in a wall.
 pub fn clear(p: Vec3) -> f32 {
     let up = p.y - SILL;
-    // The way in, from the door's plane to past the hull.
-    let way = (0.86 - p.x.abs()).min(up - 0.03).min(2.46 - up).min(p.z + 3.9).min(0.3 - p.z);
-    let q = Vec2::new(p.x - MIDDLE.x, p.z - MIDDLE.z);
-    let r = q.length();
-    // The hull, less its ribs.
-    let sin = ((p.y + 1.5) / 16.0).clamp(-0.999, 0.999);
-    let hull = RADIUS * (1.0 - sin * sin).sqrt().powf(0.9) - 0.6 - r;
+    let (r, a) = round_from(Vec2::new(p.x, p.z));
     let floor = if r > EDGE { up - 0.03 } else { p.y - (SILL - (EDGE - r) * 0.45).max(WATER) };
-    let mut hall = hull.min(floor).min(13.6 - p.y);
+    let mut hall = hollow(p).min(floor).min(13.6 - p.y);
     // Over the causeway and the platform one is over their floor.
     if (p.x.abs() < 1.5 && p.z > PLATFORM.z && p.z < -7.5) || Vec2::new(p.x - PLATFORM.x, p.z - PLATFORM.z).length() < 2.35 {
         hall = hall.min((up - 0.03).abs());
     }
-    // The gallery's floor and the desk.
-    if r > 13.8 {
+    // The gallery's floor, the stair and the desk.
+    let look = lookout();
+    if r > BRINK - 0.05 || stretch((r, a), STAIR, TOP, LANDING) < 0.0 {
         hall = hall.min((p.y - GALLERY + 0.12).abs() - 0.16);
+    } else if stretch((r, a), STAIR, FOOT, TOP) < 0.0 {
+        hall = hall.min((p.y - ramp(a) + 0.02).abs() - 0.12);
     }
     let desk = Vec2::new(p.x - PLATFORM.x, p.z - PLATFORM.z);
     if desk.y < 0.6 && (1.45..2.15).contains(&desk.length()) {
         hall = hall.min(up - 1.2);
     }
-    way.max(hall)
+    let bubble = (BUBBLE - 0.1 - p.distance(look)).min(p.y - GALLERY - 0.03);
+    passage_in(p).min(up - 0.03).max(hall).max(bubble)
+}
+
+/// How far within the way in from the door a place is.
+fn passage_in(p: Vec3) -> f32 {
+    (0.86 - p.x.abs()).min(2.46 - p.y + SILL).min(p.z + 3.9).min(0.3 - p.z)
+}
+
+/// How far within the hull, less its ribs.
+fn hollow(p: Vec3) -> f32 {
+    let r = Vec2::new(p.x - MIDDLE.x, p.z - MIDDLE.z).length();
+    let sin = ((p.y + 1.5) / 16.0).clamp(-0.999, 0.999);
+    RADIUS * (1.0 - sin * sin).sqrt().powf(0.9) - 0.6 - r
+}
+
+/// How far the middle of a body in the air is from what it can't go through. Floors are not in
+/// it: one comes down on those.
+pub fn solid(middle: Vec3) -> f32 {
+    [-0.6, 0.0, 0.6]
+        .map(|up| {
+            let p = middle + Vec3::Y * up;
+            let (r, a) = round_from(Vec2::new(p.x, p.z));
+            let look = p.distance(lookout());
+            let mut free = hollow(p).min(13.4 - p.y).max(BUBBLE - 0.12 - look).max(passage_in(p));
+            // From beneath, the balcony and the stair; the orrery; the desk.
+            let slab = |top: f32| (top - 0.3 - p.y).max(p.y - top - 0.24);
+            if up > 0.0 || p.y < GALLERY - 0.3 {
+                let ring = (BRINK - r).min(stretch((r, a), STAIR, TOP, LANDING));
+                free = free.min(ring.max(slab(GALLERY)));
+                let stair = stretch((r, a), STAIR, FOOT, TOP);
+                free = free.min(stair.max(slab(ramp(a))));
+            }
+            free = free.min(p.distance(LAMP) - 5.35);
+            let desk = Vec2::new(p.x - PLATFORM.x, p.z - PLATFORM.z);
+            if desk.y < 0.6 {
+                free = free.min((1.5 - desk.length()).max(desk.length() - 2.1).max(up_from_deck(p) - 1.15));
+            }
+            free - 0.29
+        })
+        .into_iter()
+        .fold(f32::MAX, f32::min)
+}
+
+fn up_from_deck(p: Vec3) -> f32 {
+    p.y - SILL
 }
 
 /// The hall's own shaders.
-pub const SHADERS: [(&str, &str); 5] = [("parallax::between", include_str!("between.wgsl")), ("parallax::stars", include_str!("stars.wgsl")), ("parallax::chart", include_str!("chart.wgsl")), ("parallax::globe", include_str!("globe.wgsl")), ("parallax::sun", include_str!("sun.wgsl"))];
+pub const SHADERS: [(&str, &str); 6] = [("parallax::yonder", include_str!("yonder.wgsl")), ("parallax::between", include_str!("between.wgsl")), ("parallax::stars", include_str!("stars.wgsl")), ("parallax::chart", include_str!("chart.wgsl")), ("parallax::globe", include_str!("globe.wgsl")), ("parallax::sun", include_str!("sun.wgsl"))];
 
 #[cfg(test)]
 mod tests {
@@ -1003,12 +1374,38 @@ mod tests {
     fn one_can_walk_from_the_door_to_the_desk_and_round_the_ring() {
         let mut p = Vec2::new(0.0, 0.2);
         while p.y > PLATFORM.z {
-            assert!(bump(p) < 0.0, "stopped at {p}");
+            assert!(bump(p, SILL) < 0.0, "stopped at {p}");
             p.y -= 0.05;
         }
-        assert!(bump(Vec2::new(0.0, PLATFORM.z - 1.6)) > 0.0, "the desk is in the way");
-        assert!(bump(Vec2::new(4.0, -12.0)) > 0.0, "over the rail");
-        let round = (0..400).filter(|i| bump({ let q = at(TAU * *i as f32 / 400.0, 13.3, 0.0); Vec2::new(q.x, q.z) }) > 0.0).count();
+        assert!(bump(Vec2::new(0.0, PLATFORM.z - 1.6), SILL) > 0.0, "the desk is in the way");
+        assert!(bump(Vec2::new(4.0, -12.0), SILL) > 0.0, "over the rail");
+        let round = (0..400).filter(|i| bump({ let q = at(TAU * *i as f32 / 400.0, 13.3, 0.0); Vec2::new(q.x, q.z) }, SILL) > 0.0).count();
         assert!(round < 40, "{round} of 400");
+    }
+
+    /// From the deck up every tread to the balcony, round it, and out into the lookout; and at no
+    /// place is there nothing underfoot.
+    #[test]
+    fn one_can_climb_to_the_lookout() {
+        let mut path = vec![];
+        for i in 0..=60 {
+            let a = FOOT - 0.08 + (TOP + 0.05 - FOOT + 0.08) * i as f32 / 60.0;
+            path.push(at(a, 12.7, 0.0));
+        }
+        path.extend((1..=8).map(|i| at(TOP + 0.05, 12.7 + i as f32 / 8.0 * 1.2, 0.0)));
+        path.extend((0..=60).map(|i| at(TOP + 0.05 + (bay(LOOKOUT) - TOP - 0.05) * i as f32 / 60.0, 13.9, 0.0)));
+        path.extend((0..=20).map(|i| at(bay(LOOKOUT), 13.9 + i as f32 / 20.0 * 2.6, 0.0)));
+        let mut y = SILL;
+        for pair in path.windows(2) {
+            for k in 0..10 {
+                let q = pair[0].lerp(pair[1], k as f32 / 10.0);
+                let p = Vec2::new(q.x, q.z);
+                assert!(bump(p, y) < 0.0, "stopped at {p}, {y} up");
+                let next = floor(p, y);
+                assert!((next - y).abs() < 0.21, "from {y} to {next} at {p}");
+                y = next;
+            }
+        }
+        assert!((y - GALLERY).abs() < 1e-3, "{y}");
     }
 }

@@ -70,6 +70,12 @@ pub fn bump(at: Vec2, leaf: f32) -> f32 {
     walls.min(door)
 }
 
+/// How high the case's glass top is, and whether a place is under it.
+pub const TOP: f32 = SILL + TALL;
+pub fn under_top(at: Vec2) -> bool {
+    at.x.abs() < WIDTH * 0.5 + 0.1 && (at.y + DEPTH * 0.5).abs() < DEPTH * 0.5 + 0.1
+}
+
 /// Whether a place is on the plinth.
 pub fn on_plinth(at: Vec2) -> bool {
     at.x.abs() < WIDTH * 0.5 + LEDGE && (at.y + DEPTH * 0.5).abs() < DEPTH * 0.5 + LEDGE

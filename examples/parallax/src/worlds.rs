@@ -565,7 +565,7 @@ pub struct Made {
     rocks: Vec<Rocks>,
     pub meadow: Option<Meadow>,
     /// What one walks round: places and how wide.
-    pub blocks: Vec<(Vec2, f32)>,
+    pub blocks: Vec<Block>,
 }
 
 /// Stones of one kind: their shapes at each distance, and where they are.
@@ -814,7 +814,7 @@ impl Made {
             let seed = c.ground() + kind * 17;
             let shape = |splits| stone(splits, blocky, seed);
             let mut at = vec![];
-            let mut put = |dice: &mut Dice, blocks: &mut Vec<(Vec2, f32)>, p: Vec2, size: f32, deep: f32| {
+            let mut put = |dice: &mut Dice, blocks: &mut Vec<Block>, p: Vec2, size: f32, deep: f32| {
                 if (p.x.abs() < 3.0 + size && p.y > -4.0 && p.y < 26.0) || (c.world == 0 && (p - RING).length() < 24.0 + size) {
                     return;
                 }
@@ -827,7 +827,7 @@ impl Made {
                 let turn = Quat::from_euler(EulerRot::YXZ, dice.unit() * TAU, dice.between(-0.4, 0.4), dice.between(-0.4, 0.4));
                 at.push(Transform::from_translation(v(p.x, h + size * dice.between(-0.02, 0.24) - deep * size, p.y)).with_rotation(turn).with_scale(v(1.0, dice.between(0.6, 1.0), 1.0) * size));
                 if size > 0.5 && p.length() < 110.0 {
-                    blocks.push((p, size * 0.5));
+                    blocks.push(Block { at: p, wide: size * 0.5, low: h - size, top: h + size * 0.5 - deep * size, domed: true });
                 }
             };
             for _ in 0..count / 6 {
@@ -896,7 +896,7 @@ impl Made {
             let up = if old { tall * lerp(0.28, 0.6, gone) * 0.2 } else { tall * 0.5 - 0.35 };
             let place = Transform::from_translation(v(p.x, h + up, p.y)).with_rotation(Quat::from_rotation_y(PI * 0.5 - a + turn) * Quat::from_rotation_z(lean));
             self.rock(0, lods, often, Vec3::ONE, moss, 1.0, vec![place]);
-            self.blocks.push((p, if old { wide * 0.42 } else { wide * 0.5 }));
+            self.blocks.push(Block { at: p, wide: if old { wide * 0.42 } else { wide * 0.5 }, low: h - 1.0, top: if old { h + up + tall * lerp(0.28, 0.6, gone) * 0.5 } else { h + tall - 0.02 }, domed: old });
             if capped && !old {
                 let b = a + PI / STONES as f32;
                 let q = RING + Vec2::from_angle(b) * WIDE * (PI / STONES as f32).cos();
@@ -915,6 +915,11 @@ impl Made {
                 };
                 if capped && dice.unit() > 0.12 {
                     let top = self.land.height(q) + 3.62 + 0.36;
+                    // It is long: as many rounds of it side by side.
+                    for k in -3..=3i32 {
+                        let at = q + Vec2::from_angle(b + PI * 0.5) * span * 0.14 * k as f32;
+                        self.blocks.push(Block { at, wide: 0.5, low: top - 0.4, top: top + 0.4, domed: false });
+                    }
                     self.rock(0, vec![(shape(5), 24.0), (shape(4), 2000.0)], often, Vec3::ONE, moss, 1.0, vec![Transform::from_translation(v(q.x, top, q.y)).with_rotation(Quat::from_rotation_y(PI * 0.5 - b))]);
                 }
             }
@@ -925,7 +930,8 @@ impl Made {
             let shape = stone(5, 0.5, dice.next());
             let at = Transform::from_translation(v(p.x, self.land.height(p) + size.y * 0.28, p.y)).with_rotation(Quat::from_rotation_y(dice.between(0.0, 3.0)) * Quat::from_rotation_z(tilt)).with_scale(size);
             self.rock(0, vec![(shape, 2000.0)], often, Vec3::ONE, moss, 1.0, vec![at]);
-            self.blocks.push((p, size.x * 0.45));
+            let h = self.land.height(p);
+            self.blocks.push(Block { at: p, wide: size.x * 0.45, low: h - 1.0, top: h + size.y * 0.74, domed: false });
         }
     }
 
@@ -964,7 +970,7 @@ impl Made {
                     let tall = dice.between(1.2, 4.8) / (1.0 + k as f32 * 0.5);
                     let turn = Quat::from_euler(EulerRot::YXZ, dice.unit() * TAU, dice.between(0.05, 0.6), 0.0);
                     at.push(Transform::from_translation(v(p.x, self.land.height(p) - 0.3, p.y)).with_rotation(turn).with_scale(v(tall * 0.3, tall, tall * 0.24)));
-                    self.blocks.push((p, tall * 0.18));
+                    self.blocks.push(Block { at: p, wide: tall * 0.18, low: h - 1.0, top: h + tall * 0.8, domed: true });
                 }
             }
             self.rock(1, vec![(shape, 900.0)], 0.4, v(0.9, 1.05, 1.1), (v(0.8, 0.85, 0.9), 0.5), 0.8, at);
@@ -1028,7 +1034,7 @@ pub struct Standing {
     pub voice: Voice,
     pub underfoot: Underfoot,
     pub post: PostProcess,
-    pub blocks: Vec<(Vec2, f32)>,
+    pub blocks: Vec<Block>,
     pub borrowed: Borrowed,
 }
 
@@ -1046,6 +1052,32 @@ impl Borrowed {
 
 /// The land's own shaders.
 pub const SHADERS: [(&str, &str); 2] = [("parallax::ground", include_str!("ground.wgsl")), ("parallax::rock", include_str!("rock.wgsl"))];
+
+/// Something that stands on the land and is in the way, as an upright round.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub at: Vec2,
+    pub wide: f32,
+    /// How high its foot and its top are.
+    pub low: f32,
+    pub top: f32,
+    /// Its top is a dome and not a flat.
+    pub domed: bool,
+}
+
+impl Block {
+    /// How high its top is over a place, if it is under it at all.
+    pub fn over(&self, p: Vec2) -> Option<f32> {
+        let r = p.distance(self.at) / self.wide;
+        (r < 1.0).then(|| if self.domed { lerp(self.top - self.wide * 0.8, self.top, (1.0 - r * r).sqrt()) } else { self.top })
+    }
+
+    /// How far one is outside it: an upright of a girth and a height with its feet at `p`.
+    pub fn free(&self, p: Vec3, girth: f32, tall: f32) -> f32 {
+        let aside = Vec2::new(p.x, p.z).distance(self.at) - self.wide - girth;
+        aside.max(p.y - self.top).max(self.low - p.y - tall)
+    }
+}
 
 #[cfg(test)]
 mod tests {

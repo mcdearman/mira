@@ -218,6 +218,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     let tangent_normal = unpack_normal(textureSampleGrad(normal_texture, material_sampler, uv, ddx_uv, ddy_uv).xyz, in.params.z);
     n = perturb_normal(n, in.world_position, in.uv, tangent_normal);
     let mr = textureSampleGrad(metallic_roughness_texture, material_sampler, uv, ddx_uv, ddy_uv);
+    // How much the surface turns within one point of the picture: a thin rod turns right round
+    // in it, and what it mirrors is spread as wide (Tokuyoshi and Kaplanyan's filter). Without
+    // it a lamp's glint is in one frame's sample and out of the next's.
+    let turn_x = dpdx(n);
+    let turn_y = dpdy(n);
+    let turns = min(0.5 * (dot(turn_x, turn_x) + dot(turn_y, turn_y)), 0.18);
 
     let geometric = select(-1.0, 1.0, front) * normalize(in.world_normal);
     let decal = in.extra.w > 0.5;
@@ -258,7 +264,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     }
 
     var s = default_surface(albedo, n);
-    s.roughness = roughness;
+    s.roughness = sqrt(sqrt(saturate(roughness * roughness * roughness * roughness + turns)));
     s.metallic = saturate(in.params.y * mr.b);
     // The joints and hollows of the relief are shut in: they see little sky.
     let cavity = select(1.0, 1.0 - relief.depth * 0.7, relief.found);

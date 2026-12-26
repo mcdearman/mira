@@ -15,16 +15,19 @@
 mod camera;
 mod case;
 mod crag;
+mod gait;
 mod game;
 mod grass;
 mod hall;
 mod hud;
 mod lith;
 mod mask;
+mod motion;
 mod noise;
 mod shapes;
 mod sky;
 mod sound;
+mod study;
 mod stuff;
 mod textures;
 mod tour;
@@ -56,11 +59,17 @@ fn main() -> anyhow::Result<()> {
             std::fs::create_dir_all(folder)?;
             Some(tour::Tour::film(folder.into()))
         }
+        Some("act") => {
+            let folder = word(1).unwrap_or("act");
+            std::fs::create_dir_all(folder)?;
+            Some(tour::Tour::acts(folder.into(), word(2).unwrap_or("walk")))
+        }
         Some("watch") => {
             let folder = word(1).unwrap_or("watch");
             std::fs::create_dir_all(folder)?;
             Some(tour::Tour::watch(folder.into(), word(2).unwrap_or("hall")))
         }
+        Some("gait") => return Ok(study::write(word(1).unwrap_or("gait.txt").as_ref())?),
         Some("bench") => Some(tour::Tour::bench()),
         Some("at") => {
             // Any world, by its name or by a number for one on no chart.

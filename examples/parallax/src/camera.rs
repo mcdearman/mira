@@ -21,6 +21,8 @@ pub struct Orbit {
     long: f32,
     focus: Option<Vec3>,
     pub shake: f32,
+    /// How much further off it hangs than when one walks.
+    pub back: f32,
 }
 
 /// How far one may stand off from a thing, the camera's own size.
@@ -28,12 +30,17 @@ const ROOM: f32 = 0.16;
 
 impl Orbit {
     pub fn new(yaw: f32) -> Self {
-        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0 }
+        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0, back: 0.0 }
     }
 
     pub fn way(&self) -> Vec3 {
         let (sin, cos) = self.pitch.sin_cos();
         Vec3::new(self.yaw.sin() * cos, sin, self.yaw.cos() * cos)
+    }
+
+    /// The ground has been struck so hard.
+    pub fn knock(&mut self, hard: f32) {
+        self.shake = self.shake.max((hard - 0.5).max(0.0) * 0.5);
     }
 
     pub fn turn(&mut self, by: Vec2) {
@@ -70,7 +77,7 @@ impl Orbit {
         let side = way.cross(Vec3::Y).normalize_or(Vec3::X);
         // Over the right shoulder.
         let aim = focus + side * 0.42 + Vec3::Y * 0.12;
-        let want = if space == Space::Room { 2.9 } else { 3.5 };
+        let want = if space == Space::Room { 2.9 } else { 3.5 } + self.back;
         let mut at = focus;
         // It trails behind the head, so for a moment it is still on the other side of the door.
         let mut here = passage.follow(space, head, focus);

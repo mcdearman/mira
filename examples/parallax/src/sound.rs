@@ -379,6 +379,98 @@ fn click() -> Sound {
     finished(mixed(&out, 0.3, 1.7, 1.2), 0.3)
 }
 
+/// The pack's jets, going steadily: gas torn into noise at the bells' mouths, a low flutter
+/// under it, and the bottles' own faint note.
+fn jets() -> Sound {
+    let (n, over) = (seconds(6.0), seconds(0.8));
+    let pair = [0u32, 1].map(|ear| {
+        let mut dice = Dice::new(500 + ear);
+        let mut shared = Dice::new(510);
+        let uneven = wander(&mut shared, n, 60);
+        let quick = wander(&mut shared, n, 190);
+        let (mut deep, mut body, mut tear, mut hiss) = (Low::default(), Band::default(), Band::default(), Band::default());
+        let mut gone = 0.0f32;
+        let samples = (0..n + over)
+            .map(|i| {
+                let w = white(&mut dice);
+                let t = i as f32 / RATE as f32;
+                let loud = 1.0 + 0.22 * uneven(i) + 0.16 * quick(i);
+                // Now and then the flame snaps.
+                gone = if dice.unit() < 14.0 / RATE as f32 { 1.0 } else { gone * 0.9985 };
+                let low = deep.pass(w, 95.0) * 7.5;
+                let roar = body.pass(w, 240.0 + 40.0 * uneven(i), 1.3) * 0.85;
+                let torn = tear.pass(w, 900.0 + 160.0 * quick(i), 1.5) * (0.3 + 0.35 * gone);
+                let air = hiss.pass(w, 4300.0, 1.5) * 0.085;
+                let note = ((TAU * 172.0 * t).sin() + 0.5 * (TAU * 344.0 * t).sin()) * 0.02;
+                (low + roar + torn + air) * loud + note
+            })
+            .collect();
+        seamless(samples, over)
+    });
+    finished(pair, 0.7)
+}
+
+/// Air past the ears of one who flies.
+fn rush() -> Sound {
+    let (n, over) = (seconds(7.0), seconds(1.0));
+    let pair = [0u32, 1].map(|ear| {
+        let mut dice = Dice::new(530 + ear);
+        let mut own = Dice::new(540 + ear);
+        let flutter = wander(&mut own, n, 40);
+        let (mut a, mut b) = (Band::default(), Low::default());
+        let samples = (0..n + over)
+            .map(|i| {
+                let w = white(&mut dice);
+                (a.pass(w, 620.0 + 130.0 * flutter(i), 1.2) * 0.6 + b.pass(w, 210.0) * 2.4) * (0.8 + 0.35 * flutter(i))
+            })
+            .collect();
+        seamless(samples, over)
+    });
+    finished(pair, 0.55)
+}
+
+/// The jets lighting: a valve, a breath of gas, and the thump as it takes.
+fn lights() -> Sound {
+    let mut dice = Dice::new(550);
+    let (mut a, mut b, mut c) = (Band::default(), Low::default(), Band::default());
+    let out: Vec<f32> = (0..seconds(1.0))
+        .map(|k| {
+            let t = k as f32 / RATE as f32;
+            let w = white(&mut dice);
+            let valve = [(1420.0, 0.012), (3350.0, 0.006)].iter().map(|(h, d)| (TAU * h * t).sin() * (-t / d).exp()).sum::<f32>() * 0.35;
+            let gas = c.pass(w, 3600.0, 1.2) * 0.35 * smoothstep(0.0, 0.03, t) * smoothstep(0.12, 0.08, t);
+            let since = (t - 0.075).max(0.0);
+            let takes = smoothstep(0.0, 0.008, since);
+            let thump = (TAU * (62.0 * since + 9.0 * (1.0 - (-since / 0.05).exp()) / 6.0)).sin() * (-since / 0.13).exp() * 1.3;
+            let roar = (b.pass(w, 420.0) * 4.0 + a.pass(w, 800.0, 1.4) * 0.6) * (-since / 0.22).exp();
+            valve + gas + (thump + roar) * takes
+        })
+        .collect();
+    finished(mixed(&out, 0.12, 1.2, 0.7), 0.7)
+}
+
+/// Two boots and what they carry coming down: a deep blow, straps and buckles after it.
+fn lands() -> Sound {
+    let mut dice = Dice::new(560);
+    let (mut a, mut b) = (Low::default(), Band::default());
+    let rattle: Vec<(f32, f32, f32)> = (0..9).map(|_| (0.02 + 0.14 * dice.unit(), dice.between(1900.0, 5200.0), dice.between(0.02, 0.09))).collect();
+    let out: Vec<f32> = (0..seconds(0.7))
+        .map(|k| {
+            let t = k as f32 / RATE as f32;
+            let w = white(&mut dice);
+            let blow = |at: f32, tone: f32| {
+                let s = (t - at).max(0.0);
+                (TAU * tone * s * (1.0 + 0.5 * (-s / 0.02).exp())).sin() * (-s / 0.055).exp() * smoothstep(0.0, 0.002, t - at)
+            };
+            let cloth = b.pass(w, 1100.0, 1.5) * 0.3 * smoothstep(0.0, 0.03, t) * (-t / 0.09).exp();
+            let dull = a.pass(w, 300.0) * 5.0 * (-t / 0.03).exp();
+            let buckles: f32 = rattle.iter().map(|(at, h, l)| if t > *at { (TAU * h * (t - at)).sin() * (-(t - at) / 0.012).exp() * l } else { 0.0 }).sum();
+            blow(0.0, 58.0) * 1.2 + blow(0.022, 71.0) * 0.8 + dull + cloth + buckles
+        })
+        .collect();
+    finished(mixed(&out, 0.08, 1.0, 0.5), 0.6)
+}
+
 /// The ship under way: glass bowls that are bowed, each begun before the last has died, over
 /// a rush of air that rises and falls once; then a great weight set down softly.
 pub fn voyage() -> Sound {
@@ -469,6 +561,10 @@ pub struct Sounds {
     pub opens: Sound,
     pub shuts: Sound,
     pub click: Sound,
+    pub jets: Sound,
+    pub rush: Sound,
+    pub lights: Sound,
+    pub lands: Sound,
     steps: Vec<Sound>,
 }
 
@@ -476,7 +572,7 @@ const GROUNDS: [Underfoot; 5] = [Underfoot::Grass, Underfoot::Stone, Underfoot::
 
 impl Sounds {
     pub fn make() -> Self {
-        let makers: [fn() -> Sound; 9] = [voyage, wind, howl, water, birds, hum, || door(false), || door(true), click];
+        let makers: [fn() -> Sound; 13] = [voyage, wind, howl, water, birds, hum, || door(false), || door(true), click, jets, rush, lights, lands];
         let mut made = on_every_core(makers.len(), |i| makers[i]()).into_iter();
         let mut next = || made.next().unwrap();
         Self {
@@ -489,6 +585,10 @@ impl Sounds {
             opens: next(),
             shuts: next(),
             click: next(),
+            jets: next(),
+            rush: next(),
+            lights: next(),
+            lands: next(),
             steps: on_every_core(GROUNDS.len() * 4, |i| step(GROUNDS[i / 4], i as u32 % 4)),
         }
     }
@@ -526,12 +626,12 @@ mod tests {
     #[test]
     fn nothing_clips_and_nothing_is_silent() {
         let s = Sounds::make();
-        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("birds", &s.birds), ("hum", &s.hum), ("voyage", &s.voyage), ("opens", &s.opens), ("shuts", &s.shuts), ("click", &s.click)].into_iter().chain(s.steps.iter().map(|x| ("a step", x))) {
+        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("birds", &s.birds), ("hum", &s.hum), ("voyage", &s.voyage), ("opens", &s.opens), ("shuts", &s.shuts), ("click", &s.click), ("jets", &s.jets), ("rush", &s.rush), ("lights", &s.lights), ("lands", &s.lands)].into_iter().chain(s.steps.iter().map(|x| ("a step", x))) {
             let peak = sound.samples.iter().fold(0.0f32, |a, b| a.max(b.abs()));
             assert!(sound.samples.iter().all(|x| x.is_finite()) && (0.05..0.95).contains(&peak), "{name}: {peak}");
         }
         // What goes round has no click where it does.
-        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("hum", &s.hum)] {
+        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("hum", &s.hum), ("jets", &s.jets), ("rush", &s.rush)] {
             let n = sound.samples.len();
             let most = (2..n).map(|i| (sound.samples[i] - sound.samples[i - 2]).abs()).fold(0.0, f32::max);
             assert!((sound.samples[0] - sound.samples[n - 2]).abs() <= most * 1.05, "{name} clicks at its seam");
