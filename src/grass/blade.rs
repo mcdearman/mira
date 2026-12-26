@@ -65,7 +65,7 @@ pub(super) fn wider(part: f32) -> f32 {
 /// How many corners a blade is drawn with: fewer where fewer blades, and so farther ones,
 /// are drawn. The shader works it out the same way.
 pub(super) fn corners(part: f32) -> u32 {
-    if part > 0.5 {
+    if part > 0.7 {
         9
     } else if part > 0.14 {
         5

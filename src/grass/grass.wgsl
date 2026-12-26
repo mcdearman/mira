@@ -161,10 +161,10 @@ fn corner_of(corner: u32, instance: u32) -> Corner {
     // Heads are at the very end.
     let seeds = array<f32, 5>(0.0, 0.45, 0.8, 0.91, 1.0);
     let petals = array<f32, 5>(0.0, 0.5, 0.93, 0.965, 1.0);
-    let last = select(select(2u, 4u, place.part > 0.14), 8u, place.part > 0.5);
-    var t = select(select(single[step], plain[step], place.part > 0.14), fine[step], place.part > 0.5);
+    let last = select(select(2u, 4u, place.part > 0.14), 8u, place.part > 0.7);
+    var t = select(select(single[step], plain[step], place.part > 0.14), fine[step], place.part > 0.7);
     var w = wide * (1.0 - pow(t, 1.8) * 0.9);
-    if place.part > 0.5 && (out.stalk || out.flower) {
+    if place.part > 0.7 && (out.stalk || out.flower) {
         t = select(seeds[step], petals[step], out.flower);
         w = wide * (1.0 - t * 0.55);
         if step == 3u {

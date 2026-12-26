@@ -185,5 +185,5 @@ more. Going further needs the world to be moved back under the player, which Mir
 - Caves and overhangs: there is one height at each place.
 - Digging, and roads laid into it by a setting. A shape of the game's own can have both.
 - A script giving it a shape. An Idyll game can set everything else.
-- Grass and trees on it, and water that does more than lie there.
+- Trees on it, and water that does more than lie there. [Grass](GRASS.md) there is.
 - The debug view of colliders does not draw it, as it is drawn already.
