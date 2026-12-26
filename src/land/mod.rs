@@ -159,7 +159,8 @@ impl Component for LandViewer {}
 #[derive(Clone, Debug, Default, PartialEq, Reflect)]
 #[reflect(name = "mira.LandState", default)]
 pub struct LandState {
-    /// Whether all that is wanted round whoever looks has been made, as its settings are now.
+    /// Whether all that is wanted round whoever looks has been made, as its settings are now. It
+    /// stays so as they go on, and when they are put somewhere else.
     pub ready: bool,
     /// Pieces drawn, and their triangles before any are left out for being out of sight.
     pub pieces: u32,

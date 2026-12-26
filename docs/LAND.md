@@ -78,8 +78,9 @@ A vehicle feels what the ground is: grass, sand, rock and snow each hold as they
 Land is made round every camera that is active. `mira.LandViewer` on anything else has it kept round
 that too, for a view that is about to be cut to. Being solid needs neither.
 
-`mira.LandState` says how far it has got: `ready` once all that is wanted has been made, and how many
-pieces and triangles there are.
+`mira.LandState` says how far it has got: `ready` once all that is wanted has been made with the
+settings as they are, and how many pieces and triangles there are. It stays ready as one goes, and
+when a camera is put somewhere else, though the ground there is coarse for a moment.
 
 ## Asking what the ground is
 

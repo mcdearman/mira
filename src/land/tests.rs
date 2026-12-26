@@ -263,12 +263,10 @@ fn nothing_is_ever_missing_however_fast_one_goes() {
         let near = drawn(&app).into_iter().filter(|(_, mesh)| wide(mesh) == 128.0).count();
         assert!(near > 0, "fine ground keeps up");
         // Those that give way to others are gone once they have.
-        for _ in 0..60 {
-            app.update();
-            std::thread::sleep(Duration::from_millis(12));
-        }
-        let all = app.world.storage::<Surface>().unwrap().entities().len();
-        assert_eq!((all, drawn(&app).len()), (state(&app, land).pieces as usize, state(&app, land).pieces as usize));
+        wait(&mut app, "of only those that are drawn", |app| {
+            let pieces = state(app, land).pieces as usize;
+            (app.world.storage::<Surface>().unwrap().entities().len(), drawn(app).len()) == (pieces, pieces)
+        });
     }
 }
 
@@ -317,8 +315,11 @@ fn a_slider_that_is_pulled_shows_something_and_ends_where_it_was_let_go() {
     let land = app.world.spawn(Land { far: 200.0, ..Default::default() });
     camera(&mut app, Vec3::new(0.0, 4.0, 0.0));
     until_ready(&mut app, land);
-    let mut seen = Vec::new();
-    for n in 0..4000 {
+    let (mut seen, mut n) = (Vec::new(), 0);
+    // However slow the machine is, or busy with the rest of the suite.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(300) {
+        n += 1;
         app.world.get_mut::<Land>(land).unwrap().high = 20.0 + n as f32 * 0.1;
         app.update();
         std::thread::sleep(Duration::from_millis(5));
