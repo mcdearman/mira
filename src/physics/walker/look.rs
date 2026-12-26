@@ -53,8 +53,9 @@ pub(super) struct Look {
     made: Vec<Entity>,
     paint: [u32; 3],
     rig: Option<Box<Rig>>,
-    /// A skeleton that was looked at and is no person's: not looked at again.
-    not_one: Option<(Arc<Skeleton>, Vec<WalkerBone>)>,
+    /// A skeleton that was looked at and is no person's, as it is put on and by the names that
+    /// were asked for: not looked at again.
+    not_one: Option<(Arc<Skeleton>, Vec<WalkerBone>, [u32; 16])>,
 }
 
 impl Component for Look {}
@@ -403,7 +404,9 @@ pub(super) fn follow(world: &mut World) {
             let walker = world.get::<Parent>(entity)?.0;
             let figure = figure(world, walker)?;
             let height = world.get::<CharacterController>(walker)?.height;
+            // Scaled to nothing, it is nothing whatever its parts are.
             let scale = world.get::<Transform>(walker).map_or(Vec3::ONE, |own| own.scale);
+            let scale = Vec3::from_array(scale.to_array().map(|s| if s.is_finite() && s.abs() > 1e-6 { s } else { 1.0 }));
             let made = world.get::<Look>(walker).is_some_and(|look| look.made.contains(&entity));
             let at = figure.local(figure.shown.place[bone], height) / scale;
             Some((at, ROUND * figure.shown.turn[bone] * ROUND.inverse(), made.then_some(Vec3::splat(figure.size) / scale)))
@@ -447,17 +450,22 @@ fn dress(world: &mut World, entity: Entity) {
 fn find_rig(world: &mut World, entity: Entity, walker: &Walker, look: &mut Look) {
     let Some(model) = animated(world, entity) else { return };
     let Some(skeleton) = world.get::<Animator>(model).map(|animator| animator.skeleton.clone()) else { return };
-    if look.not_one.as_ref().is_some_and(|(not, asked)| Arc::ptr_eq(not, &skeleton) && *asked == walker.bones) {
+    let put = put_on(world, entity, model).unwrap_or_default().to_cols_array().map(f32::to_bits);
+    let known = look.not_one.as_ref().filter(|(not, asked, _)| Arc::ptr_eq(not, &skeleton) && *asked == walker.bones);
+    if known.is_some_and(|(.., was)| *was == put) {
         return;
     }
+    let said = known.is_some();
     match Rig::new(world, entity, model, &walker.bones) {
         Some(rig) => {
             world.insert(model, Led);
             look.rig = Some(Box::new(rig));
         }
         None => {
-            log::warn!("the model of walker {entity:?} has no hips and two legs that are known by their names: it plays its own clips. Say which bones they are in `bones` of its mira.Walker");
-            look.not_one = Some((skeleton, walker.bones.clone()));
+            if !said {
+                log::warn!("the model of walker {entity:?} has no hips and two legs that are known by their names: it plays its own clips. Say which bones they are in `bones` of its mira.Walker");
+            }
+            look.not_one = Some((skeleton, walker.bones.clone(), put));
         }
     }
 }

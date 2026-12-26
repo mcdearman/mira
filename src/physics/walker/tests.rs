@@ -1195,3 +1195,33 @@ fn played_again_from_where_it_began_the_camera_still_follows() {
         }
     }
 }
+
+const MIXAMO: [&str; 5] = ["mixamorig:Hips", "mixamorig:Spine", "mixamorig:Spine2", "mixamorig:Neck", "mixamorig:Head"];
+
+/// Scaled to nothing, as an editor may on the way to another size, there is no number that is
+/// none; and at a size again, all is as it was, a model's bones too.
+#[test]
+fn one_scaled_to_nothing_is_none_the_worse_for_it() {
+    for scale in [Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0), Vec3::splat(f32::NAN)] {
+        for bones in [false, true] {
+            let mut app = app();
+            app.init_resource::<Assets<Mesh>>();
+            with_animation(&mut app);
+            let person = app.world.spawn((Transform::from_xyz(0.0, 0.89, 0.0).with_scale(scale), Walker::default()));
+            if bones {
+                app.world.insert(person, Animator::new(rig(MIXAMO, mixamo, Quat::IDENTITY, 1.0), vec![]));
+            }
+            run(&mut app, 0.3, |app| {
+                for part in app.world.storage::<WalkerPart>().map_or(&[][..], |all| all.entities()) {
+                    let at = app.world.get::<Transform>(*part).unwrap();
+                    assert!(at.translation.is_finite() && at.scale.is_finite(), "at {scale}: {at:?}");
+                }
+            });
+            app.world.get_mut::<Transform>(person).unwrap().scale = Vec3::ONE;
+            app.world.get_mut::<Interpolate>(person).unwrap().reset();
+            run(&mut app, 0.3, |_| {});
+            let head = if bones { bone_at(&app, person, MIXAMO[4]) } else { app.world.get::<GlobalTransform>(part(&app, person, BodyPart::Head)).unwrap().translation() };
+            assert!((1.45..1.65).contains(&head.y), "at {scale} with bones {bones}, and then its own size: a head at {head}");
+        }
+    }
+}
