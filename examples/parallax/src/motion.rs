@@ -140,6 +140,8 @@ pub struct Wish {
     pub leap: bool,
     /// While the pack is lit: up, or down. In a jump, holding up lights it.
     pub rise: f32,
+    /// To fly in at a door, however low that takes one.
+    pub in_at: bool,
 }
 
 /// The place one moves in.
@@ -231,6 +233,9 @@ pub struct Traveller {
     pub pack: f32,
     pub thrust: f32,
     vector: [Sprung; 2],
+    /// How long they have been in a hurry on the pack, and whether they mean to come down.
+    haste: f32,
+    sets_down: bool,
     /// How far each foot in the air is behind where its swing would have it.
     short: [Option<Vec2>; 2],
     carried: Option<Carried>,
@@ -258,6 +263,8 @@ pub const RUN: f32 = 4.4;
 /// On the pack, going gently and going fast, and how fast it climbs.
 pub const CRUISE: f32 = 8.0;
 pub const DASH: f32 = 16.0;
+/// And as fast as the pack ever goes, high up and given time.
+pub const FASTEST: f32 = 120.0;
 pub const RISE: f32 = 5.5;
 const GRAVITY: f32 = 9.81;
 /// Swimming, gently and hard.
@@ -360,6 +367,8 @@ impl Traveller {
             pack: 0.0,
             thrust: 0.0,
             vector: Default::default(),
+            haste: 0.0,
+            sets_down: false,
             short: [None; 2],
             carried: None,
             changed: None,
@@ -431,7 +440,8 @@ impl Traveller {
             return vec![];
         }
         // In short steps where frames are long, so that a jump is as high however few there are.
-        let parts = (dt * 45.0).ceil().max(1.0) as usize;
+        // And no step so long that a wall could be in the middle of it.
+        let parts = (dt * 45.0).max(dt * self.velocity.length() / 0.9).ceil().max(1.0) as usize;
         if parts > 1 {
             return (0..parts).flat_map(|i| self.step(dt / parts as f32, Wish { leap: wish.leap && i == 0, ..wish }, ground)).collect();
         }
@@ -620,15 +630,19 @@ impl Traveller {
 
     fn on_the_pack(&mut self, dt: f32, t: f32, wish: &Wish, ground: &Ground) -> Vec<Footfall> {
         self.way = Way::Flying(t + dt);
+        self.sets_down = wish.rise < 0.0 || wish.go.length() < 0.1;
         let lit = smoothstep(0.0, 0.25, t);
         let floor = (ground.floor)(level(self.at), self.at.y);
         // Over water it is the water one is near.
         let height = (self.at.y - self.level.map_or(floor, |water| water.max(floor))).max(0.0);
-        let fast = if wish.run { DASH } else { CRUISE };
+        // Held to it, and with room beneath, the pack goes faster and faster.
+        self.haste = if wish.run && wish.go.length() > 0.5 && !wish.in_at { self.haste + dt } else { (self.haste - dt * 3.0).max(0.0) };
+        let more = (4.0 * (self.haste - 2.0).max(0.0).powf(1.5)).min((height - 5.0).max(0.0) * 1.3).min(FASTEST - DASH);
+        let fast = if wish.run { DASH + more } else { CRUISE };
         // Near a floor one goes gently.
         let want = wish.go.clamp_length_max(1.0) * fast * lerp(0.55, 1.0, smoothstep(0.3, 3.0, height));
         let gives = want.dot(self.velocity) < self.velocity.length_squared();
-        self.velocity += ((want - self.velocity) * if gives { 1.5 } else { 1.9 }).clamp_length_max(13.0) * dt;
+        self.velocity += ((want - self.velocity) * if gives { 1.5 } else { 1.9 }).clamp_length_max(13.0 + 0.3 * self.velocity.length()) * dt;
         // It hangs in the air, never quite still.
         let hangs = 0.16 * (self.clock * 1.9).sin() + 0.07 * (self.clock * 4.3).sin();
         let mut up = wish.rise * RISE * if wish.run { 1.5 } else { 1.0 } + hangs * (1.0 - wish.rise.abs());
@@ -636,12 +650,21 @@ impl Traveller {
             // Down gently at the last.
             up *= lerp(0.24, 1.0, smoothstep(0.2, 3.5, height));
         }
+        // Over land that rises before one, one rises too, unless one means to come down.
+        if !self.sets_down && !wish.in_at {
+            let over = [0.25f32, 0.6].map(|t| {
+                let ahead = level(self.at) + self.velocity * t;
+                let land = (ground.floor)(ahead, self.at.y).max((ground.water)(ahead).unwrap_or(f32::MIN));
+                (land + 1.3 - self.at.y - self.climb * 0.1) / t
+            });
+            up = up.max(over[0].max(over[1]).min(26.0));
+        }
         // Lit in a jump, it carries on upward.
         if t < 0.5 && wish.rise >= 0.0 {
             up = up.max(2.4);
         }
         let was = self.climb;
-        self.climb += ((up - self.climb) * 3.4).clamp(-GRAVITY, 14.0) * lit * dt - GRAVITY * (1.0 - lit) * dt;
+        self.climb += ((up - self.climb) * 3.4).clamp(-GRAVITY, 14.0 + 1.2 * self.velocity.length()) * lit * dt - GRAVITY * (1.0 - lit) * dt;
         self.sinks(dt);
         let lifts = ((self.climb - was) / dt + GRAVITY) / GRAVITY;
         let burns = (0.42 * lifts + 0.012 * self.velocity.length() + 0.09 * wish.rise.max(0.0)).clamp(0.12, 1.0) * lit.max(0.35);
@@ -693,9 +716,12 @@ impl Traveller {
                 return vec![];
             }
         }
-        if self.at.y > floor || self.climb > 0.05 {
+        // Skimming the ground on the way somewhere is not landing.
+        let skims = matches!(self.way, Way::Flying(_)) && !self.sets_down;
+        if self.at.y > floor || self.climb > 0.05 || skims {
             if self.at.y < floor {
                 self.at.y = floor;
+                self.climb = if skims { self.climb.max(1.2) } else { self.climb };
             }
             return vec![];
         }
@@ -1725,6 +1751,46 @@ mod tests {
         let mut t = Traveller::new(Vec3::ZERO, 0.0);
         go(&mut t, Wish { leap: true, rise: 1.0, ..ahead(true) }, &wall, 5.0);
         assert!(t.at.z < 6.05 && t.at.y > 3.0, "{}", t.tell());
+    }
+
+    /// At full speed over rolling country one goes on evenly, however many frames there are: up
+    /// and over what rises, never set down by it, and never stopped or thrown back.
+    #[test]
+    fn full_speed_over_hills_is_even() {
+        let high = |z: f32| 9.0 * (z * 0.045).sin() + 2.0 * (z * 0.21).sin();
+        let floor = |p: Vec2, _: f32| high(p.y);
+        // The land is a wall to one who would be in it.
+        let clear = |m: Vec3| (m.y - 0.95 + STEP - high(m.z)) * 0.7;
+        let hills = Ground { floor: &floor, clear: &clear, ..LEVEL };
+        for frames in [[60.0f32, 60.0], [25.0, 25.0], [12.0, 12.0], [40.0, 11.0]] {
+            let mut t = Traveller::new(Vec3::ZERO, 0.0);
+            let mut slowest = f32::MAX;
+            let mut clock = 0.0;
+            for k in 0..(40.0 * (frames[0] + frames[1]) * 0.5) as usize {
+                let dt = 1.0 / frames[k % 2];
+                clock += dt;
+                let was = t.at;
+                t.step(dt, Wish { leap: k == 0, rise: if clock < 1.2 { 1.0 } else { 0.0 }, ..ahead(true) }, &hills);
+                if clock > 6.0 {
+                    slowest = slowest.min((t.at.z - was.z) / dt);
+                    assert!(t.flying(), "set down after {clock} s: {}", t.tell());
+                    assert!(t.at.y >= high(t.at.z) - 0.02, "in the ground: {}", t.tell());
+                    assert!((t.at.y - was.y).abs() < 40.0 * dt, "it leaps: {} to {}", was.y, t.at.y);
+                }
+            }
+            assert!(slowest > 7.0, "slowed to {slowest} at {frames:?} frames a second");
+        }
+    }
+
+    /// High up, and given time, the pack goes far faster than near the ground.
+    #[test]
+    fn the_pack_goes_faster_and_faster() {
+        let mut t = Traveller::new(Vec3::ZERO, 0.0);
+        go(&mut t, Wish { leap: true, rise: 1.0, ..Default::default() }, &LEVEL, 3.0);
+        go(&mut t, Wish { rise: 1.0, ..ahead(true) }, &LEVEL, 16.0);
+        assert!(t.velocity.length() > 80.0 && t.velocity.length() < FASTEST + 1.0, "{}", t.velocity);
+        go(&mut t, Wish::default(), &LEVEL, 8.0);
+        assert!(t.velocity.length() < 1.0, "it stops: {}", t.velocity);
     }
 
     /// Up a stair each foot comes down on a tread, one after the other, and stays above it.

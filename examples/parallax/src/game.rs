@@ -11,6 +11,7 @@ use mira::{
 };
 
 use crate::{
+    door::{Comer, Door},
     camera::Orbit,
     case, country,
     globe::{Frame, Spot},
@@ -73,10 +74,7 @@ pub struct Game {
     palette: Palette,
     pub space: Space,
     pub orbit: Orbit,
-    /// How far the door is turned, and whether it is wanted open.
-    leaf: f32,
-    wanted: bool,
-    held: bool,
+    door: Door,
     voyage: Voyage,
     /// What the desk shows.
     pub choice: Choice,
@@ -262,9 +260,7 @@ pub fn make(world: &mut World) {
         palette,
         space: Space::Outside,
         orbit: Orbit::new(facing),
-        leaf: 0.0,
-        wanted: false,
-        held: false,
+        door: Door::default(),
         voyage: Voyage::No,
         choice: Choice { world: (here.choice.world + 1) % WORLDS, ..here.choice },
         charting: false,
@@ -417,7 +413,7 @@ impl Game {
         let land = self.here.country.here();
         // In the opening of the door, whichever space it is in, there are only its jambs.
         let gate = self.by_ship && p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && y < 1.0;
-        let open = self.leaf > 1.1;
+        let open = self.door.passable();
         if self.space == Space::Room {
             let shut = if open { 9.0 } else { -0.42 - p.y };
             return (-hall::bump(p, y)).min(shut);
@@ -427,7 +423,7 @@ impl Game {
         } else if !self.by_ship || y + motion::STEP >= case::TOP {
             9.0
         } else {
-            case::bump(p, self.leaf) - BODY
+            self.round_the_case(p) - BODY
         };
         for block in &self.here.country.blocks {
             // Low enough to step on, it is a floor.
@@ -446,7 +442,7 @@ impl Game {
     fn clear(&self, middle: Vec3) -> f32 {
         const BODY: f32 = 0.27;
         let (p, foot) = (Vec2::new(middle.x, middle.z), middle.y - 0.95);
-        let open = self.leaf > 1.1;
+        let open = self.door.passable();
         if self.space == Space::Room {
             if p.y > -0.6 && open {
                 return (case::WIDTH * 0.5 - 0.31 - p.x.abs()).min(case::SILL + case::TALL - 0.1 - foot - 1.75).max(p.y - 0.4);
@@ -454,18 +450,39 @@ impl Game {
             return hall::solid(middle).min(if open { 9.0 } else { -0.42 - p.y });
         }
         let gate = self.by_ship && p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && foot < 0.9;
+        // Land that is higher than a step is a wall, or a slope to be borne up by.
+        let land = self.here.country.here();
+        let into = foot + motion::STEP - land.height(p);
+        let land = if into < 0.0 {
+            let e = 0.5;
+            let slope = Vec2::new(land.height(p + Vec2::X * e) - land.height(p - Vec2::X * e), land.height(p + Vec2::Y * e) - land.height(p - Vec2::Y * e)) / (2.0 * e);
+            into / (1.0 + slope.length_squared()).sqrt()
+        } else {
+            into
+        };
         let mut free = if !self.by_ship {
             9.0
         } else if gate && open {
             (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36)
-        } else { (case::bump(p, self.leaf) - BODY).max(foot - case::TOP + 0.02) };
+        } else { (self.round_the_case(p) - BODY).max(foot - case::TOP + 0.02) };
         for block in &self.here.country.blocks {
             if block.at.distance_squared(p) < (block.wide + 1.0).powi(2) {
                 let top = block.over(p).unwrap_or(block.top);
                 free = free.min(crate::worlds::Block { top, ..*block }.free(Vec3::new(p.x, foot + 0.02, p.y), BODY, 1.75));
             }
         }
-        free
+        free.min(land)
+    }
+
+    /// How far a place is from the case and its door. The door gives way to one who is in a
+    /// hurry: only someone who stands or strolls is held off by it.
+    fn round_the_case(&self, p: Vec2) -> f32 {
+        if self.who.velocity.length() > 2.0 && self.door.turned > 0.02 { case::bump(p, 0.0) } else { case::bump(p, self.door.turned) }
+    }
+
+    /// The traveller as the door sees them.
+    fn comer(&self) -> Option<Comer> {
+        self.by_ship.then(|| Comer { at: self.who.at, going: Vec3::new(self.who.velocity.x, self.who.climb, self.who.velocity.y), within: self.space == Space::Room })
     }
 
     pub fn away(&self) -> bool {
@@ -474,7 +491,7 @@ impl Game {
 
     /// How open the door is, 0 to 1.
     pub fn open(&self) -> f32 {
-        self.leaf / case::WIDE
+        (self.door.turned / case::WIDE).min(1.0)
     }
 
     /// Where one is, from the ship.
@@ -567,8 +584,7 @@ impl Game {
         let land = self.here.country.land.with_pad(Some(Pad { spot, high, heading: heading as f32 }));
         self.here.country.press(world, land);
         self.ship = frame;
-        self.leaf = 0.0;
-        self.wanted = false;
+        self.door = Door::default();
         self.measure_from(world, frame);
         self.orbit.shake = 0.35;
         // What it blows off the ground.
@@ -602,23 +618,14 @@ impl Game {
 
         // The door.
         let near = self.by_the_door();
-        if !near {
-            self.held = false;
-        }
-        if !self.held && !self.away() {
-            self.wanted = near;
-        }
-        let want = if self.wanted && !self.away() { case::WIDE } else { 0.0 };
-        let was = self.leaf;
-        // It swings with weight: quick in the middle, slow at both ends.
-        let left = (want - self.leaf).abs();
-        let pace = 1.9 * smoothstep(-0.05, 0.5, left).max(0.08) * smoothstep(-0.25, 0.4, (self.leaf - (case::WIDE - want)).abs()).max(0.15);
-        self.leaf = if want > self.leaf { (self.leaf + pace * dt).min(want) } else { (self.leaf - pace * dt).max(want) };
+        let was = self.door.turned;
+        let comer = self.comer().filter(|_| !self.away());
+        self.door.step(dt, comer.unwrap_or(Comer { at: Vec3::Y * 1e4, going: Vec3::ZERO, within: false }), near, !self.away());
         let audio = world.resource::<Audio>();
         let ear = self.ear(Vec3::new(0.0, 1.4, 0.0));
-        if was < 0.02 && self.leaf >= 0.02 && want > 0.0 {
+        if was < 0.02 && self.door.turned >= 0.02 {
             audio.play_with(&self.sounds.opens, Playback { volume: ear.0 * 0.8, pan: ear.1, ..Default::default() });
-        } else if was >= 0.75 && self.leaf < 0.75 && want == 0.0 {
+        } else if was >= 0.75 && self.door.turned < 0.75 {
             audio.play_with(&self.sounds.shuts, Playback { volume: ear.0 * 0.8, pan: ear.1, ..Default::default() });
         }
 
@@ -626,8 +633,20 @@ impl Game {
         let ahead = Vec2::new(self.orbit.yaw.sin(), self.orbit.yaw.cos());
         let right = Vec2::new(-ahead.y, ahead.x);
         let go = if self.charting { Vec2::ZERO } else { ahead * asked.go.y + right * asked.go.x };
-        let go = if self.who.afoot() { self.guided(go) } else { go };
-        let wish = Wish { go, run: asked.run, leap: asked.leap && !self.charting, rise: if self.charting { 0.0 } else { asked.rise } };
+        let mut go = if self.who.afoot() { self.guided(go) } else { go };
+        // One who makes for the open door is led in through the middle of it.
+        let mut in_at = false;
+        if let Some(comer) = comer.filter(|comer| go.y * comer.going.z > 0.0 && self.door.turned > 0.02) {
+            let led = comer.led(self.who.flying());
+            in_at = comer.arrives().is_some_and(|(t, _)| t < 1.6);
+            if self.who.afoot() {
+                go = (go + Vec2::X * (led.x * 0.08).clamp(-0.5, 0.5)).clamp_length_max(1.0);
+            } else if self.who.flying() {
+                self.who.velocity.x += led.x * dt;
+                self.who.climb += led.y * dt;
+            }
+        }
+        let wish = Wish { in_at, go, run: asked.run, leap: asked.leap && !self.charting, rise: if self.charting { 0.0 } else { asked.rise } };
         let before = self.who.at;
         let mut who = std::mem::replace(&mut self.who, Traveller::new(Vec3::ZERO, 0.0));
         let room = self.space == Space::Room;
@@ -725,8 +744,8 @@ impl Game {
                 self.orbit.yaw = std::f32::consts::PI;
                 click(self, world, 1.2);
             } else if self.by_the_door() && !self.away() {
-                self.held = true;
-                self.wanted = !self.wanted;
+                self.door.held = true;
+                self.door.wanted = !self.door.wanted;
             }
         }
     }
@@ -742,7 +761,7 @@ impl Game {
             let _ = send.send(Made::new(choice, detail));
         });
         world.resource::<Audio>().play_with(&self.sounds.voyage, Playback { volume: 0.9, ..Default::default() });
-        self.wanted = false;
+        self.door.wanted = false;
         self.voyage = Voyage::Yes { t: 0.0, coming: Some(coming), made: None, swapped: false, landed: false };
     }
 
@@ -805,7 +824,7 @@ impl Game {
 
     fn passage(&self, world: &World) -> Passage {
         let home = case::passage();
-        Passage { leaf: self.leaf, sill: self.moor.transform_point3(home.sill), outward: self.moor.transform_vector3(home.outward).with_y(0.0).normalize(), ..*world.resource::<Passage>() }
+        Passage { leaf: self.door.turned, sill: self.moor.transform_point3(home.sill), outward: self.moor.transform_vector3(home.outward).with_y(0.0).normalize(), ..*world.resource::<Passage>() }
     }
 
     /// How loud something is where the camera is, and in which ear.
@@ -1015,14 +1034,14 @@ impl Game {
         {
             let p = world.resource_mut::<Passage>();
             (p.sill, p.outward) = (passage.sill, passage.outward);
-            p.leaf = self.leaf;
+            p.leaf = self.door.turned;
             p.eye = eye;
             p.lamplight = lerp(1.0, 0.82, way);
             p.daylight = lerp(1.0, 0.35, self.mist());
             p.glow = Vec3::new(1.0, 0.62, 0.34) * 0.5 * self.open();
         }
 
-        let (leaf, first) = (self.leaf, self.orbit.first && photo.is_none());
+        let (leaf, first) = (self.door.turned, self.orbit.first && photo.is_none());
         let mut q = world.query::<(&mut Transform, &case::Leaf)>();
         let moor = moved_by(self.moor);
         q.iter_mut().for_each(|(mut at, _)| *at = moor(case::hung(leaf)));

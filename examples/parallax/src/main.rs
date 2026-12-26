@@ -16,6 +16,7 @@ mod camera;
 mod case;
 mod country;
 mod crag;
+mod door;
 mod gait;
 mod game;
 mod globe;

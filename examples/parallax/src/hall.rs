@@ -1518,7 +1518,7 @@ mod tests {
             let mut who = Traveller::new(Vec3::new(0.0, SILL, -5.2), PI);
             for _ in 0..160 {
                 let a = dice.unit() * TAU;
-                let wish = Wish { go: if dice.unit() < 0.15 { Vec2::ZERO } else { Vec2::new(a.sin(), a.cos()) }, run: dice.unit() < 0.6, leap: dice.unit() < 0.35, rise: if dice.unit() < 0.45 { 1.0 } else if dice.unit() < 0.6 { -1.0 } else { 0.0 } };
+                let wish = Wish { go: if dice.unit() < 0.15 { Vec2::ZERO } else { Vec2::new(a.sin(), a.cos()) }, run: dice.unit() < 0.6, leap: dice.unit() < 0.35, rise: if dice.unit() < 0.45 { 1.0 } else if dice.unit() < 0.6 { -1.0 } else { 0.0 }, in_at: false };
                 for i in 0..(dice.between(0.3, 2.0) * 40.0) as usize {
                     who.step(1.0 / 40.0, Wish { leap: wish.leap && i == 0, ..wish }, &ground);
                     let p = who.at;

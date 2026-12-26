@@ -19,7 +19,8 @@ pub struct Orbit {
     pub space: Space,
     /// How long the boom is now.
     long: f32,
-    focus: Option<Vec3>,
+    /// The point it turns about, and where the head was then.
+    focus: Option<(Vec3, Vec3)>,
     pub shake: f32,
     /// How much further off it hangs than when one walks.
     pub back: f32,
@@ -33,6 +34,10 @@ pub struct Orbit {
 const ROOM: f32 = 0.16;
 /// Nearer than this it looks for somewhere better.
 const NEAR: f32 = 1.3;
+
+/// How fast the point it turns about comes up to the head, and how far behind it may be.
+const CLOSE: f32 = 14.0;
+const BEHIND: f32 = 0.7;
 
 impl Orbit {
     pub fn new(yaw: f32) -> Self {
@@ -59,7 +64,7 @@ impl Orbit {
     pub fn shift(&mut self, by: Mat4) {
         let ahead = by.transform_vector3(Vec3::Z);
         self.yaw = (self.yaw + ahead.x.atan2(ahead.z)).rem_euclid(std::f32::consts::TAU);
-        self.focus = self.focus.map(|p| by.transform_point3(p));
+        self.focus = self.focus.map(|(p, head)| (by.transform_point3(p), by.transform_point3(head)));
     }
 
     pub fn turn(&mut self, by: Vec2) {
@@ -90,9 +95,19 @@ impl Orbit {
             return self.shaken(at, way);
         }
         // The point it turns about follows the head, a little behind.
-        let near = 1.0 - (-14.0 * dt).exp();
-        let focus = self.focus.map_or(head, |f| if f.distance(head) > 1.5 { head } else { f.lerp(head, near) });
-        self.focus = Some(focus);
+        // How far behind is worked out as if the head had moved evenly since the last frame, so
+        // that it is the same however long the frames are, and it is never further than so much:
+        // one who flies fast would otherwise be let go of and caught up with, over and over.
+        let left = (-CLOSE * dt).exp();
+        let focus = match self.focus {
+            Some((focus, was)) if dt > 0.0 && was.distance(head) < 1.0 + 250.0 * dt => {
+                let behind = (was - focus) * left + (head - was) * ((1.0 - left) / (CLOSE * dt));
+                head - behind.clamp_length_max(BEHIND)
+            }
+            Some((focus, was)) if was == head => focus,
+            _ => head,
+        };
+        self.focus = Some((focus, head));
         let want = if space == Space::Room { 2.9 } else { 3.5 } + self.back;
         // It trails behind the head, so for a moment it is still on the other side of the door.
         let here = passage.follow(space, head, focus);
@@ -242,5 +257,30 @@ mod tests {
             }
         }
         assert!(near.is_empty(), "{} of {tried}: {:?}", near.len(), &near[..near.len().min(5)]);
+    }
+
+    /// At any speed, and however many frames there are, whoever is followed keeps their place on
+    /// the screen: the camera neither leaps ahead of them nor drops back.
+    #[test]
+    fn one_who_flies_fast_is_followed_without_a_jump() {
+        let passage = case::passage();
+        for frames in [[60.0, 60.0], [30.0, 30.0], [20.0, 20.0], [12.0, 12.0], [36.0, 18.0]] {
+            for speed in [8.0f32, 16.0, 18.5, 40.0, 120.0] {
+                let mut orbit = Orbit::new(0.0);
+                orbit.alone = true;
+                let (mut head, mut was, mut worst, mut t) = (Vec3::new(0.0, 60.0, 0.0), None, 0.0f32, 0.0);
+                for k in 0..120 {
+                    let dt = 1.0 / frames[k % 2];
+                    t += dt;
+                    head += Vec3::new(0.0, 0.2, 0.98) * speed * dt;
+                    let at = orbit.place(dt, head, head, Space::Outside, &passage, &|_| 0.0).translation;
+                    let off = at - head;
+                    if let Some(was) = was.replace(off).filter(|_| t > 1.5) {
+                        worst = worst.max(off.distance(was));
+                    }
+                }
+                assert!(worst < 0.02, "at {speed} m/s and {frames:?} frames a second it moves {worst} m from one frame to the next");
+            }
+        }
     }
 }
