@@ -204,7 +204,7 @@ mod tests {
         let front = Vec2::new(0.0, 0.05);
         assert!(bump(front, 0.0) < 0.1 && bump(Vec2::new(0.4, 0.6), WIDE) > 0.3);
         assert!(bump(Vec2::new(-1.0, 0.5), WIDE) < 0.35, "the open door is in the way");
-        assert!(TALL > WIDTH * 1.3, "taller than it is wide");
+        const { assert!(TALL > WIDTH * 1.3, "taller than it is wide") };
         assert!(on_plinth(front) && !on_plinth(Vec2::new(0.0, 0.5)));
     }
 }

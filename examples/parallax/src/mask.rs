@@ -9,7 +9,7 @@
 use mira::{
     glam::{Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{LodLevel, Lods, Mesh},
+    render::{LodLevel, Lods, Mesh, Surface},
 };
 
 use crate::{
@@ -100,7 +100,7 @@ struct Slice {
 }
 
 /// The head: skull, face, neck and ears, as a solid.
-pub struct Head {
+struct Head {
     slices: Vec<Slice>,
 }
 
@@ -108,7 +108,8 @@ const FOOT: f32 = 170.0;
 const CHIN: f32 = 284.0;
 
 impl Head {
-    pub fn new() -> Self {
+    /// Its slices, read off photographs from the front and the side.
+    fn carved() -> Self {
         let half = [(284.0, 34.0), (290.0, 39.5), (300.0, 47.5), (310.0, 54.5), (320.0, 60.5), (330.0, 65.5), (340.0, 69.0), (350.0, 71.7), (365.0, 74.2), (380.0, 75.5), (400.0, 76.0), (420.0, 76.0), (440.0, 75.5), (460.0, 73.5), (480.0, 68.0), (500.0, 56.0)];
         let front = [(284.0, 101.5), (296.0, 102.0), (308.0, 102.0), (325.0, 101.5), (345.0, 97.5), (360.0, 93.5), (380.0, 90.0), (400.0, 87.0), (415.0, 86.0), (430.0, 84.0), (445.0, 81.5), (460.0, 77.0), (480.0, 65.0), (500.0, 45.0)];
         let middle = [(284.0, 44.0), (300.0, 28.0), (320.0, 8.0), (340.0, -4.0), (370.0, -8.0), (400.0, -8.0), (450.0, -12.0)];
@@ -141,8 +142,8 @@ impl Head {
         let far = (u.powf(s.square) + v.powf(s.square)).powf(1.0 / s.square);
         let side = if far < 0.05 { -s.half } else { (1.0 - 1.0 / far) * Vec2::new(p.x, deep).length() };
         // The jaw is cut off underneath, higher toward the ear.
-        let under = 281.0 + (34.0 - p.z).max(0.0) * 0.42 + (p.x / 45.0).powi(2) * 13.0 - p.y;
-        soft_max(side, under, 13.0)
+        let under = 278.5 + (34.0 - p.z).max(0.0) * 0.42 + (p.x / 45.0).powi(2) * 13.0 - p.y;
+        soft_max(side, under, 22.0)
     }
 
     fn neck(&self, p: Vec3) -> f32 {
@@ -160,15 +161,15 @@ impl Head {
     fn relief(&self, x: f32, y: f32) -> f32 {
         let mut h = 0.0;
         // The hollows under the brow and beside the nose, and the eye's own roundness in them.
-        h -= 3.6 * swell(x, y, (32.0, 413.0), (17.0, 8.5));
+        h -= 1.3 * swell(x, y, (30.0, 413.0), (17.0, 9.0));
         h -= 6.0 * swell(x, y, (17.0, 402.0), (7.0, 10.5));
-        h += 4.2 * swell(x, y, (37.0, 400.0), (15.5, 10.0));
+        h += 3.2 * swell(x, y, (37.0, 400.0), (16.0, 11.0));
         h -= 2.0 * swell(x, y, (36.0, 385.0), (18.0, 6.5));
-        h += 1.6 * swell(x, y, (34.0, 425.0), (22.0, 5.0));
+        h += 0.5 * swell(x, y, (34.0, 427.0), (22.0, 6.0));
         // The fold over the upper lid.
         if (26.0..58.0).contains(&x) {
             let fold = 415.4 - ((x - 36.0) / 17.0).powi(2) * 6.0;
-            h -= 1.15 * (-((y - fold) / 1.9).powi(2)).exp() * smoothstep(22.0, 32.0, x) * (1.0 - smoothstep(48.0, 58.0, x));
+            h -= 1.0 * (-((y - fold) / 1.6).powi(2)).exp() * smoothstep(22.0, 32.0, x) * (1.0 - smoothstep(48.0, 58.0, x));
         }
         // Cheekbones, and the plane that runs down from them.
         h += 3.6 * swell(x, y, (44.0, 372.0), (17.0, 14.0));
@@ -218,10 +219,10 @@ impl Head {
         let ridge = round_cone(q * Vec3::new(1.22, 1.0, 1.0), Vec3::new(0.0, 420.0, 71.5), 9.0, Vec3::new(0.0, 368.0, 105.5), 10.0);
         let tip = ellipsoid(q, Vec3::new(0.0, 362.5, 113.0), Vec3::new(12.0, 10.5, 12.3));
         let wing = ellipsoid(q, Vec3::new(11.2, 357.5, 104.0), Vec3::new(6.2, 7.6, 11.0));
-        let post = round_cone(q, Vec3::new(0.0, 357.5, 114.0), 5.6, Vec3::new(0.0, 351.6, 106.5), 6.0);
+        let post = round_cone(q * Vec3::new(0.72, 1.0, 1.0), Vec3::new(0.0, 358.0, 114.0), 5.6, Vec3::new(0.0, 353.2, 105.0), 5.8);
         let body = soft_min(soft_min(ridge, tip, 9.0), post, 7.0);
         let nose = soft_min(body, wing, 6.5);
-        let hole = ellipsoid(q, Vec3::new(8.2, 349.2, 109.5), Vec3::new(4.2, 5.7, 6.0));
+        let hole = ellipsoid(q, Vec3::new(9.0, 349.4, 109.0), Vec3::new(4.0, 5.2, 6.0));
         soft_max(nose, -hole, 2.2)
     }
 
@@ -235,7 +236,7 @@ impl Head {
     }
 
     /// The face and neck. `whole` leaves out the openings of the eyes.
-    pub fn away(&self, p: Vec3, whole: bool) -> f32 {
+    fn away(&self, p: Vec3, whole: bool) -> f32 {
         let q = Vec3::new(p.x.abs(), p.y, p.z);
         let rough = self.block(q);
         let throat = if q.y < 340.0 { self.neck(q) } else { 60.0 };
@@ -255,12 +256,12 @@ impl Head {
             let k = 3.5 + 8.5 * smoothstep(366.0, 405.0, q.y);
             d = soft_min(d, self.nose(q), k);
         }
-        soft_min(d, throat, 9.0)
+        soft_min(d, throat, 16.0)
     }
 
     /// Where a level line from the head's middle comes out of the face: `turn` in degrees from
     /// straight ahead.
-    pub fn onto(&self, turn: f32, y: f32) -> Vec3 {
+    fn onto(&self, turn: f32, y: f32) -> Vec3 {
         let (sin, cos) = turn.to_radians().sin_cos();
         let at = |r: f32| Vec3::new(r * sin, y, r * cos);
         let mut r = 135.0;
@@ -276,7 +277,7 @@ impl Head {
     }
 
     /// The turn at which the face is so far across.
-    pub fn turn(&self, x: f32, y: f32) -> f32 {
+    fn turn(&self, x: f32, y: f32) -> f32 {
         let mut turn = (x / 80.0).atan();
         for _ in 0..5 {
             let r = Vec2::new(self.onto(turn.to_degrees(), y).x, self.onto(turn.to_degrees(), y).z).length();
@@ -285,7 +286,7 @@ impl Head {
         turn.to_degrees()
     }
 
-    pub fn normal(&self, p: Vec3) -> Vec3 {
+    fn normal(&self, p: Vec3) -> Vec3 {
         let f = |d: Vec3| self.away(p + d, true) - self.away(p - d, true);
         Vec3::new(f(Vec3::X), f(Vec3::Y), f(Vec3::Z)).normalize_or(Vec3::Z)
     }
@@ -454,72 +455,50 @@ fn plate_edge(u: f32) -> Vec3 {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
-    Gold,
-    Glass,
-}
-
 /// The mask in pieces, by what they are made of.
 #[derive(Default)]
-pub struct Parts {
+struct Parts {
     gold: Mesh,
+    /// The face, neck and ears, of the paler gold and more softly polished.
+    face: Mesh,
     glass: Mesh,
     /// The plate at the back, whose signs are in its own pictures.
     plate: Mesh,
 }
 
 impl Parts {
-    pub fn make(fine: bool) -> Self {
+    fn make(fine: bool) -> Self {
         let mut parts = Self::default();
-        let head = Head::new();
+        let head = Head::carved();
         parts.face(&head, if fine { 1.55 } else { 3.4 });
         let coarse = if fine { 1 } else { 2 };
-        parts.count("face");
         parts.eyes(&head, coarse);
-        parts.count("eyes");
-        parts.ears(if fine { 1.7 } else { 3.4 });
-        parts.count("ears");
+        parts.ears(if fine { 1.85 } else { 3.4 });
         parts.cloth(&head, coarse);
-        parts.count("cloth");
         parts.collar(coarse);
-        parts.count("collar");
         parts.shoulders(coarse);
-        parts.count("shoulders");
         parts.queue(coarse);
-        parts.count("queue");
         parts.brow(&head, if fine { 1.7 } else { 3.2 }, coarse);
-        parts.count("brow");
         parts.beard(coarse);
-        parts.count("beard");
         // Beaten metal is never quite flat, the cloth's less than the face's.
-        for mesh in [&mut parts.gold, &mut parts.plate] {
+        for (mesh, sway) in [(&mut parts.gold, 0.026), (&mut parts.face, 0.006), (&mut parts.plate, 0.045)] {
             for v in &mut mesh.vertices {
                 let p = Vec3::from(v.position);
-                let face = p.z > -30.0 && p.x.abs() < 74.0 && (268.0..446.0).contains(&p.y);
-                let sway = v3(gradient3(p * 0.075, 901), gradient3(p * 0.075, 902), gradient3(p * 0.075, 903)) + v3(gradient3(p * 0.19, 904), gradient3(p * 0.19, 905), gradient3(p * 0.19, 906)) * 0.7;
-                v.normal = (Vec3::from(v.normal) + sway * if face { 0.014 } else { 0.045 }).normalize_or(Vec3::Y).into();
+                let lean = |fine: f32, seed: u32| v3(gradient3(p * fine, seed), gradient3(p * fine, seed + 1), gradient3(p * fine, seed + 2));
+                v.normal = (Vec3::from(v.normal) + (lean(0.075, 901) + lean(0.19, 904) * 0.6) * sway).normalize_or(Vec3::Y).into();
             }
         }
-        for mesh in [&mut parts.gold, &mut parts.glass] {
+        for mesh in [&mut parts.gold, &mut parts.face, &mut parts.glass] {
             for v in &mut mesh.vertices {
                 v.uv = v.uv.map(|c| c * 0.001 / GOLD_ACROSS);
             }
         }
-        for mesh in [&mut parts.gold, &mut parts.glass, &mut parts.plate] {
+        for mesh in [&mut parts.gold, &mut parts.face, &mut parts.glass, &mut parts.plate] {
             for v in &mut mesh.vertices {
                 v.position = v.position.map(|c| c * 0.001);
             }
         }
         parts
-    }
-
-    fn count(&self, _what: &str) {
-        println!("  after {_what}: {} {}", self.gold.indices.len() / 3, self.glass.indices.len() / 3);
-    }
-
-    pub fn each(&self) -> [(&'static str, &Mesh, Kind); 3] {
-        [("gold", &self.gold, Kind::Gold), ("glass", &self.glass, Kind::Glass), ("plate", &self.plate, Kind::Gold)]
     }
 
     /// A strip of inlay laid along the face, standing a little proud: its middle as turns from
@@ -615,7 +594,7 @@ impl Parts {
         }
         // Its back lies against the cloth.
         let mesh = without_faces(&mesh, |n| n.dot(out) < -0.35);
-        self.gold.append(&both(&mesh), Mat4::IDENTITY);
+        self.face.append(&both(&mesh), Mat4::IDENTITY);
     }
 
     /// Bands side by side over a surface, gold standing over glass: each from and to a count
@@ -839,12 +818,13 @@ impl Parts {
         while a < 0.995 {
             let wide = 7.6 / (collar(a + 0.005, 0.94).distance(collar(a - 0.005, 0.94)) / 0.01);
             let tone = 0.75 + 0.5 * unit(mix(which + 71));
+            if a == 0.0 {
+                a = wide * 0.5;
+            }
             flat(a, wide, &[(0.0, 0.10), (-0.24, 0.42), (-0.38, 0.78), (-0.2, 0.95), (0.2, 0.95), (0.38, 0.78), (0.24, 0.42)], v3(0.065, 0.045, 0.085) * tone, 0.5);
             let bead: Vec<(f32, f32)> = (0..8).map(|i| Vec2::from_angle(-TAU * i as f32 / 8.0)).map(|p| (p.x * 0.23, 0.76 + p.y * 0.14)).collect();
             flat(a, wide, &bead, CARNELIAN * tone * 1.2, 0.9);
-            if a + wide * 0.5 < 1.0 {
-                flat(a + wide * 0.5, wide, &[(-0.38, 0.06), (0.0, 0.66), (0.38, 0.06)], TURQUOISE * tone * 1.15, 0.55);
-            }
+            flat(a - wide * 0.5, wide, &[(-0.38, 0.06), (0.0, 0.66), (0.38, 0.06)], TURQUOISE * tone * 1.15, 0.55);
             a += wide;
             which += 1;
         }
@@ -852,9 +832,8 @@ impl Parts {
 
     /// The falcons' heads at the shoulders, the plate behind and the rim round it all.
     fn shoulders(&mut self, coarse: u32) {
-        let steps = 72 / coarse;
-        let shape = |inward: f32| {
-            sheet(steps, 26 / coarse, move |u, v| {
+        let shape = |inward: f32, coarse: u32| {
+            sheet(72 / coarse, 26 / coarse, move |u, v| {
                 // Closer together where it bends over the shoulder; both corners kept.
                 let u = u * 2.0 - 1.0;
                 let p = plate(u, 1.0 - v);
@@ -862,15 +841,15 @@ impl Parts {
                 (q, Vec2::new(0.5 - p.x / SIGNS, 0.5 - (p.y - 160.0) / SIGNS))
             })
         };
-        let mut outer = shape(0.0);
+        let mut outer = shape(0.0, coarse);
         for t in outer.indices.as_chunks_mut::<3>().0 {
             t.swap(1, 2);
         }
         smooth(&mut outer);
         tint(&mut outer, GOLD);
         self.plate = outer;
-        let mut inner = shape(0.05);
-        tint(&mut inner, deepened(GOLD, 0.3) * 0.6);
+        let mut inner = shape(0.05, 2);
+        tint(&mut inner, deepened(GOLD, 0.45));
         self.gold.append(&inner, Mat4::IDENTITY);
         // The collar's own back, seen under the shoulder from behind.
         let mut back = sheet(48 / coarse, 10, |u, v| {
@@ -879,10 +858,14 @@ impl Parts {
             (v3(p.x * a.signum() * 0.97, p.y + 2.0, p.z - 4.0), Vec2::new(a * 300.0, v * 200.0))
         });
         smooth(&mut back);
-        tint(&mut back, deepened(GOLD, 0.3) * 0.6);
+        tint(&mut back, deepened(GOLD, 0.45));
         self.gold.append(&back, Mat4::IDENTITY);
         // What closes the head from below.
-        let mut lid = sheet(20 / coarse, 12 / coarse, |u, v| (v3((u * 2.0 - 1.0) * 178.0, 236.0, -228.0 + 236.0 * v), Vec2::new(u * 300.0, v * 200.0)));
+        let mut lid = sheet(20 / coarse, 12 / coarse, |u, v| {
+            let x = (u * 2.0 - 1.0) * 160.0;
+            let (back, front) = (-226.0 + 100.0 * (x / 165.0).powi(2), 2.0 - 72.0 * (x.abs() / 104.0).powf(1.15));
+            (v3(x, 238.0, back + (front.max(back) - back) * v), Vec2::new(u * 300.0, v * 200.0))
+        });
         smooth(&mut lid);
         tint(&mut lid, deepened(GOLD, 0.2) * 0.35);
         self.gold.append(&lid, Mat4::IDENTITY);
@@ -1035,7 +1018,7 @@ impl Parts {
             let upper = soft_min(round_cone(slim, v3(0.0, 507.0, 95.0), 7.0, v3(0.0, 505.5, 111.0), 5.0), round_cone(slim, v3(0.0, 505.0, 112.0), 4.6, v3(0.0, 498.5, 118.2), 1.1), 3.0);
             let lower = round_cone(slim, v3(0.0, 500.0, 92.0), 5.2, v3(0.0, 497.8, 110.0), 2.2);
             let mut d = soft_min(skull, soft_min(upper, lower, 1.2), 3.0);
-            let ribs = 0.16 * (p.y * TAU / 4.6).sin();
+            let ribs = 0.3 * (p.y * TAU / 5.6).sin();
             let neck = round_cone(q, v3(0.0, 499.0, 81.0), 8.6, v3(0.0, 478.0, 89.0), 8.2).min(round_cone(q, v3(0.0, 478.0, 89.0), 8.2, v3(0.0, 461.0, 90.0), 8.6)).min(round_cone(q, v3(0.0, 461.0, 90.0), 8.6, v3(0.0, 451.0, 80.0), 9.0)) + ribs;
             d = soft_min(d, neck, 5.0);
             // Its eye, ringed.
@@ -1089,7 +1072,7 @@ impl Parts {
             let (inner, outer) = (move |_: f32| 5.2 * side, move |y: f32| (wide(y) - 2.6) * side);
             let (from, to): (&dyn Fn(f32) -> f32, &dyn Fn(f32) -> f32) = if side > 0.0 { (&inner, &outer) } else { (&outer, &inner) };
             panel(443.0, 459.0, from, to, TURQUOISE);
-            panel(461.0, 482.0, from, to, CARNELIAN * 1.2);
+            panel(461.0, 482.0, from, to, CARNELIAN * 0.8);
             panel(484.0, 508.0, from, to, SLATE * 0.6);
         }
         for i in 0..20 / coarse {
@@ -1134,10 +1117,14 @@ impl Parts {
                 let turn = u * TAU;
                 (place(to + (from - to) * v, turn, out + ribs * (turn * 20.0).cos()), Vec2::new(u * 110.0, (to + (from - to) * v) * 160.0))
             });
-            tint(&mut mesh, color);
+            for v in &mut mesh.vertices {
+                // The glass has weathered, not all alike.
+                let p = Vec3::from(v.position);
+                v.color = (color * if gold { 1.0 } else { 0.95 + 0.55 * gradient3(p * 0.11, 77) + 0.35 * gradient3(p * 0.3, 78) }).into();
+            }
             if gold { &mut self.gold } else { &mut self.glass }.append(&mesh, Mat4::IDENTITY);
         };
-        part(0.05, 0.975, 16 / coarse, 0.0, v3(0.085, 0.10, 0.155), false, 0.0);
+        part(0.05, 0.975, 40 / coarse, 0.0, v3(0.060, 0.070, 0.115), false, 0.0);
         part(0.0, 0.07, 2, 0.0, deepened(GOLD, 0.95), true, 0.8);
         part(0.955, 1.16, 12 / coarse, 0.28, deepened(v3(1.0, 0.62, 0.30), 0.9), true, 0.5);
         for i in -1..11 {
@@ -1161,11 +1148,13 @@ impl Parts {
         let hidden = |p: Vec3| p.y > 449.0 || p.z < -40.0 || p.y < 330.0 && p.x.abs() > 62.0 && p.z < -33.0 || p.y < 268.0 && p.x.abs() > 53.0 || p.y < 195.0;
         let features = |p: Vec3, by: f32| p.x.abs() < 58.0 - by && p.y > 303.0 + by && p.y < 421.0 - by && p.z > 60.0 + by;
         let mouth = |p: Vec3, by: f32| p.x.abs() < 31.0 - by && p.y > 307.0 + by && p.y < 342.0 - by && p.z > 70.0 + by;
+        let lid = |p: Vec3, by: f32| p.x.abs() > 17.0 + by && p.x.abs() < 55.0 - by && p.y > 402.0 + by && p.y < 420.0 - by && p.z > 61.0 + by;
         // Each laps a little under the next finer.
         let wide = fitted(v3(-84.0, 186.0, -46.0), v3(84.0, 456.0, 130.0), step * 1.9, |p| head.away(p, false));
         let fine = fitted(v3(-62.0, 299.0, 56.0), v3(62.0, 425.0, 130.0), step, |p| head.away(p, false));
-        let finest = fitted(v3(-34.0, 304.0, 66.0), v3(34.0, 345.0, 130.0), step * 0.6, |p| head.away(p, false));
-        for mut mesh in [without(&wide, |p| hidden(p) || features(p, 3.5)), without(&fine, |p| !features(p, 0.0) || mouth(p, 2.0)), without(&finest, |p| !mouth(p, 0.0))] {
+        let finest = |low: Vec3, high: Vec3| fitted(low, high, step * 0.6, |p| head.away(p, false));
+        let (lips, lids) = (finest(v3(-34.0, 304.0, 66.0), v3(34.0, 345.0, 130.0)), finest(v3(-58.0, 399.0, 56.0), v3(58.0, 423.0, 110.0)));
+        for mut mesh in [without(&wide, |p| hidden(p) || features(p, 3.5)), without(&fine, |p| !features(p, 0.0) || mouth(p, 2.0) || lid(p, 2.0)), without(&lips, |p| !mouth(p, 0.0)), without(&lids, |p| !lid(p, 0.0))] {
             for v in &mut mesh.vertices {
                 let (p, n) = (Vec3::from(v.position), Vec3::from(v.normal));
                 // Hollows see themselves: less light gets in, and it comes back redder.
@@ -1173,7 +1162,7 @@ impl Parts {
                 v.color = deepened(PALE, open).into();
                 v.uv = [p.x.atan2(p.z) * 78.0, p.y];
             }
-            self.gold.append(&mesh, Mat4::IDENTITY);
+            self.face.append(&mesh, Mat4::IDENTITY);
         }
     }
 }
@@ -1439,6 +1428,9 @@ fn engraving() -> impl Fn(Vec2) -> f32 + Sync {
     }
 }
 
+/// What the mask needs that the engine's own shading does not do.
+pub const SHADERS: [(&str, &str); 1] = [("parallax::burnished", include_str!("burnished.wgsl"))];
+
 /// The mask, near and far, and its pictures: made on any thread.
 pub struct Mask {
     near: Parts,
@@ -1459,8 +1451,10 @@ const FORWARD: f32 = 0.11;
 
 impl Mask {
     pub fn make(size: u32) -> Self {
-        let cut = engraving();
-        Self { near: Parts::make(true), far: Parts::make(false), gold: beaten(size, GOLD_ACROSS, |_| 0.0).pictures(), signs: beaten(size * 2, SIGNS * 0.001, cut).pictures() }
+        let begun = std::time::Instant::now();
+        let mask = Self { near: Parts::make(true), far: Parts::make(false), gold: beaten(size, GOLD_ACROSS, |_| 0.0).pictures(), signs: beaten(size * 2, SIGNS * 0.001, engraving()).pictures() };
+        log::info!("the mask took {:.1?}", begun.elapsed());
+        mask
     }
 
     /// Sets it on its stand in the case.
@@ -1479,10 +1473,23 @@ impl Mask {
         let (gold, signs) = (worn(self.gold), worn(self.signs));
         let glass = Material { color: Color::WHITE, roughness: 0.13, metallic: 0.0, ..Default::default() };
         let at = Transform::from_translation(foot + Vec3::new(0.0, HUNG, FORWARD));
-        for (near, far, material) in [(self.near.gold, self.far.gold, gold), (self.near.glass, self.far.glass, glass), (self.near.plate, self.far.plate, signs)] {
+        let mut hang = |near: Mesh, far: Mesh, material: Material| {
             let levels = vec![LodLevel { mesh: meshes.add(near), material, max_distance: FAR }, LodLevel { mesh: meshes.add(far), material, max_distance: 400.0 }];
-            commands.spawn((at, Lods(levels)));
+            commands.spawn((at, Lods(levels))).id()
+        };
+        let golden = [
+            hang(self.near.gold, self.far.gold, Material { roughness: 1.25, ..gold }),
+            hang(self.near.face, self.far.face, Material { roughness: 2.0, ..gold }),
+            hang(self.near.plate, self.far.plate, signs),
+        ];
+        hang(self.near.glass, self.far.glass, glass);
+        for part in golden {
+            commands.entity(part).insert(Surface::new("parallax::burnished"));
         }
+
+        // The case's own lamp, warm and small, over the door. It reaches little but the mask.
+        let lamp = PointLight { color: Color::rgb(1.0, 0.90, 0.76), intensity: 0.55, range: 1.7, shadows: false };
+        commands.spawn((Transform::from_xyz(0.32, 2.42, -0.10), lamp));
 
         // The stand: painted wood on a dark foot set back beneath it.
         let mut block = Mesh::default();
@@ -1493,9 +1500,9 @@ impl Mask {
         slab(&mut reveal, Vec3::new(PLINTH - 0.03, 0.04, PLINTH - 0.03), 0.001, Mat4::from_translation(foot + Vec3::Y * 0.012));
         // The rod with its collar, and the cradle inside that the mask hangs on.
         let mut brass = Mesh::default();
-        let rod = [Vec2::new(0.034, 0.0), Vec2::new(0.034, 0.004), Vec2::new(0.031, 0.006), Vec2::new(0.012, 0.0075), Vec2::new(0.0085, 0.012), Vec2::new(0.0085, 0.40)];
+        let rod = [Vec2::new(0.034, 0.0), Vec2::new(0.034, 0.004), Vec2::new(0.031, 0.006), Vec2::new(0.012, 0.0075), Vec2::new(0.0085, 0.012), Vec2::new(0.0085, 0.39)];
         brass.append(&shapes::turned(&rod, 0.0, TAU, 32), Mat4::from_translation(foot + Vec3::Y * STAND));
-        for (a, b) in [(Vec3::new(-0.09, 0.20, 0.0), Vec3::new(0.09, 0.20, 0.0)), (Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 0.225, 0.115)), (Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 0.215, -0.12))] {
+        for (a, b) in [(Vec3::new(-0.055, 0.385, 0.0), Vec3::new(0.055, 0.385, 0.0)), (Vec3::new(0.0, 0.33, 0.0), Vec3::new(0.0, 0.345, 0.125))] {
             brass.append(&tube(&[a, b], 0.004, 12), Mat4::from_translation(foot + Vec3::Y * STAND));
         }
         commands.spawn((Transform::IDENTITY, Mesh3d(meshes.add(stuffs.brass.on(&brass))), stuffs.brass.material));
@@ -1503,11 +1510,53 @@ impl Mask {
     }
 }
 
-pub fn tell() {
-    let head = Head::new();
-    let goal = [(444.7, 81.5), (432.6, 83.7), (419.4, 88.5), (409.5, 91.4), (393.0, 99.1), (380.8, 107.9), (373.0, 116.7), (363.2, 125.1), (355.5, 123.8), (350.0, 119.0), (346.7, 111.9), (340.0, 111.9), (336.0, 114.1), (328.0, 113.6), (325.0, 111.9), (321.0, 112.3), (315.4, 112.3), (311.4, 105.7), (308.0, 105.0), (296.0, 105.7), (285.0, 101.0), (272.0, 37.0), (261.0, 33.0), (230.0, 26.0)];
-    for (y, z) in goal {
-        let p = head.onto(0.0, y);
-        println!("y {y:6.1} photo {z:6.1} here {:6.1}  {:+.1}", p.z, p.z - z);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_is_the_size_of_the_real_one_and_faces_outward() {
+        let (near, far) = (Parts::make(true), Parts::make(false));
+        for (parts, most) in [(&near, 160_000), (&far, 60_000)] {
+            let meshes = [&parts.gold, &parts.face, &parts.glass, &parts.plate];
+            let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+            for v in meshes.iter().flat_map(|m| &m.vertices) {
+                let p = Vec3::from(v.position);
+                assert!(p.is_finite() && (Vec3::from(v.normal).length() - 1.0).abs() < 1e-3);
+                (low, high) = (low.min(p), high.max(p));
+            }
+            let size = high - low;
+            assert!((size - Vec3::new(0.393, 0.54, 0.485)).abs().max_element() < 0.01, "{size}");
+            assert!(meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>() < most);
+            for mesh in meshes {
+                let triangles = mesh.indices.as_chunks::<3>().0;
+                let good = triangles.iter().filter(|t| {
+                    let [a, b, c] = t.map(|i| Vec3::from(mesh.vertices[i as usize].position));
+                    (b - a).cross(c - a).dot(t.iter().map(|i| Vec3::from(mesh.vertices[*i as usize].normal)).sum()) >= 0.0
+                });
+                assert!(good.count() as f32 > triangles.len() as f32 * 0.985);
+            }
+        }
+    }
+
+    #[test]
+    fn the_profile_is_his() {
+        // Heights and depths down the middle, read off a photograph from the side.
+        let head = Head::carved();
+        for (y, z) in [(444.7, 81.5), (409.5, 91.4), (380.8, 107.9), (363.2, 125.1), (340.0, 111.9), (328.0, 113.6), (311.4, 105.7), (296.0, 105.7), (261.0, 33.0)] {
+            let here = head.onto(0.0, y).z;
+            assert!((here - z).abs() < 3.0, "at {y}: {here}, not {z}");
+        }
+    }
+
+    #[test]
+    fn signs_are_cut_beside_the_queue_and_not_under_it() {
+        let cut = engraving();
+        let part = |from: f32, to: f32| {
+            let places = (0..4000).map(|i| Vec2::new(from + (to - from) * (i % 50) as f32 / 50.0, 0.3 + 0.4 * (i / 50) as f32 / 80.0));
+            places.filter(|p| cut(*p) > 0.5).count() as f32 / 4000.0
+        };
+        assert!(part(0.6, 0.8) > 0.06 && part(0.2, 0.4) > 0.06);
+        assert_eq!(part(0.46, 0.54), 0.0);
     }
 }

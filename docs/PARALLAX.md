@@ -1,7 +1,7 @@
 # Parallax
 
-A demo game. A glass display case stands on a hillside with nothing in it. You see the hills
-through it from every side, until its door swings open on the hall of a ship. From the ship's
+A demo game. A museum's glass display case stands on a hillside with a gold mask in it. You
+see the hills through it from every side, until its door swings open on the hall of a ship. From the ship's
 desk you choose a place and a time, and go.
 
 ```sh
@@ -42,6 +42,9 @@ There is not one picture, model or recording in `examples/parallax`.
   out texel by texel, with their heights, normals, roughness and shade.
 - **Shapes** (`shapes.rs`, `case.rs`, `hall.rs`): turned, swept and cut in code. The case is
   only in `case.rs`, for whoever wants the ship to look like something else.
+- **The mask** (`mask.rs`, `burnished.wgsl`): Tutankhamun's, at its true size. The face is a
+  skin over a solid sculpted from measurements; cloth, collar and beard are strips of inlay
+  between gold edges. No scan, model or picture of the real one is in it.
 - **Land** (`worlds.rs`, `ground.wgsl`, `grass.rs`): one height function for each world, the
   same early and late, so you know where you stand. Grass is made on the graphics card.
 - **Skies** (`sky.rs`): light scattered in air and dust, clouds lit by their sun, stars, a
@@ -78,7 +81,7 @@ the frames before it; F3 shows how much.
 
 ## For pictures and films
 
-`parallax tour <folder> <part>` takes pictures of a part (`case`, `door`, `hall`, `voyage`,
+`parallax tour <folder> <part>` takes pictures of a part (`case`, `mask`, `door`, `hall`, `voyage`,
 `traveller`, `downs`, `downs-late`, `kharis`, `kharis-late`, `ansa`, `ansa-late`,
 `uncharted`), and `parallax film <folder>` saves each frame of a walk into the ship.
 `parallax at kharis late` begins there. `PARALLAX_WIDTH`, `PARALLAX_HEIGHT` and

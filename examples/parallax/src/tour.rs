@@ -108,7 +108,8 @@ impl Tour {
                 vec![
                     Wait(0.3),
                     Photo("mask-front", v(0.0, 1.62, 1.75), m, Outside, 17.0),
-                    Photo("mask-face", v(0.06, 1.66, 0.62), v(0.0, 1.65, -0.58), Outside, 13.0),
+                    Photo("mask-face", v(0.05, 1.63, 0.0), v(0.0, 1.655, -0.56), Outside, 30.0),
+                    Photo("mask-face-aside", v(-0.42, 1.66, -0.10), v(0.0, 1.64, -0.6), Outside, 30.0),
                     Photo("mask-three-quarter", v(-1.25, 1.66, 1.15), m, Outside, 18.0),
                     Photo("mask-side", v(-2.5, 1.62, -0.6), m, Outside, 18.0),
                     Photo("mask-back", v(0.35, 1.68, -2.95), m, Outside, 18.0),

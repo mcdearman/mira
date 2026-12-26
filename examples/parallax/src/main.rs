@@ -1,4 +1,4 @@
-//! Parallax: a glass case on a hillside with nothing in it, and the ship behind its door.
+//! Parallax: a museum's glass case on a hillside, a gold mask in it, and the ship behind its door.
 //!
 //! ```text
 //! cargo run --release -p parallax
@@ -98,7 +98,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn shaders(mut gpu: ResMut<Gpu>) {
-    for (name, text) in hall::SHADERS.into_iter().chain(worlds::SHADERS).chain(traveller::SHADERS) {
+    for (name, text) in hall::SHADERS.into_iter().chain(worlds::SHADERS).chain(traveller::SHADERS).chain(mask::SHADERS) {
         gpu.shaders.add_text(name, text);
     }
 }
