@@ -311,7 +311,7 @@ impl SkySpec {
 
     /// What lights a thing high over the planet, and shines back from it: black, but for the side
     /// the planet is on.
-    pub fn from_space(&self) -> Environment {
+    pub fn space_light(&self) -> Environment {
         let (width, height) = (256, 128);
         let lit = (self.land * 0.7 + self.air * 0.6) * self.sunlight * self.sun.y.max(0.0) / std::f32::consts::PI;
         let pixels: Vec<Vec4> = (0..width * height)

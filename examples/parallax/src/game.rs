@@ -744,13 +744,15 @@ impl Game {
             let sky = self.here.sky.with_sun(Vec3::new(0.0, level.sin(), level.cos()));
             let (send, done) = channel();
             let width = self.detail * 4;
-            std::thread::spawn(move || send.send(sky.paint(width)));
+            std::thread::spawn(move || {
+                let _ = send.send(sky.paint(width));
+            });
             self.heaven.painting = Some((level, done));
         }
         let space = if self.heaven.ground.is_some() { high > AIRLESS * 0.985 } else { high > AIRLESS * 1.015 };
         if space != self.heaven.ground.is_some() {
             if space {
-                let lit = self.here.sky.with_sun(Vec3::new(0.0, level.sin(), level.cos())).from_space();
+                let lit = self.here.sky.with_sun(Vec3::new(0.0, level.sin(), level.cos())).space_light();
                 let sky = world.remove_resource::<Environment>();
                 world.insert_resource(lit);
                 self.heaven.ground = sky;
@@ -911,20 +913,24 @@ impl Game {
         let place = Ground { floor: &|p, y| self.floor(p, y), free: &|p, y| self.free(p, y), clear: &|p| self.clear(p), tread: &|p, y| if room && p.y < -4.0 { hall::tread(p, y) } else { None }, water: &|p| if room { None } else { self.water(p) } };
         // Nobody falls in space: past the plinth one floats, on a line to the door.
         let floats = self.in_space() && !room;
-        if floats && !case::on_plinth(Vec2::new(who.at.x, who.at.z)) {
-            if !who.flying() {
-                who.way = motion::Way::Flying(1.0);
-                who.climb *= 0.3;
-            }
-            let from = who.at + Vec3::Y - Vec3::new(0.0, 1.2, 0.0);
-            let over = from.length() - LINE;
-            if over > 0.0 {
-                let back = from.normalize() * (over * 2.5).min(12.0);
-                who.velocity -= Vec2::new(back.x, back.z) * dt * 2.0;
-                who.climb -= back.y * dt * 2.0;
-            }
+        if floats && !case::on_plinth(Vec2::new(who.at.x, who.at.z)) && !who.flying() {
+            who.way = motion::Way::Flying(1.0);
+            who.climb *= 0.3;
         }
         let falls = who.step(dt, wish, &place);
+        if floats {
+            // The line runs out slower and slower toward its end, and draws one in from beyond it.
+            let from = who.at - Vec3::Y * 0.2;
+            let far = from.length();
+            let out = from / far.max(0.1);
+            let going = Vec3::new(who.velocity.x, who.climb, who.velocity.y).dot(out);
+            let may = ((LINE - far) * 0.7).max(-14.0);
+            if going > may {
+                let back = out * (may - going) * (1.0 - (-9.0 * dt).exp());
+                who.velocity += Vec2::new(back.x, back.z);
+                who.climb += back.y;
+            }
+        }
         let lit = who.flying() && !self.burning;
         self.burning = who.flying();
         self.flown += if self.burning { dt } else { 0.0 };
@@ -1332,7 +1338,7 @@ impl Game {
         let mut eye = self.orbit.space;
         if self.helm {
             // What the monitor shows, all round one: the case from behind, and where it goes.
-            (camera, eye) = (self.from_the_helm(self.orbit.way(), 1.0), Space::Outside);
+            (camera, eye) = (self.helm_view(self.orbit.way(), 1.0), Space::Outside);
         }
         let hurry = smoothstep(6.0, 16.0, self.who.velocity.length());
         let mut fov = lerp(52.0, 62.0, if self.orbit.first { 1.0 } else { 0.0 }) + 9.0 * hurry;
@@ -1428,7 +1434,7 @@ impl Game {
         let high = self.here.country.frame.high(&self.here.country.land.globe).max(0.0) as f32;
         let down = lerp(0.1, 0.42, smoothstep(2000.0, 200_000.0, high));
         let way = Vec3::new(0.0, -down.sin(), down.cos());
-        *world.get_mut::<Transform>(which).unwrap() = self.from_the_helm(way, 1.0);
+        *world.get_mut::<Transform>(which).unwrap() = self.helm_view(way, 1.0);
         if on != was {
             world.with_commands(|commands| {
                 if on {
@@ -1443,7 +1449,7 @@ impl Game {
     }
 
     /// The view of the ship and what is before it, from so far behind, as one looks.
-    fn from_the_helm(&self, way: Vec3, near: f32) -> Transform {
+    fn helm_view(&self, way: Vec3, near: f32) -> Transform {
         let middle = self.moor.transform_point3(Vec3::new(0.0, 1.35, -0.75));
         let mut at = middle - way * (9.5 - 3.0 * near) + Vec3::Y * 0.7;
         let here = self.here.country.here();

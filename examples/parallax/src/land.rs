@@ -418,15 +418,6 @@ impl Land {
         }
     }
 
-    /// The level of its seas over its round, if it has any that are seen from above.
-    pub fn sea(&self) -> Option<f32> {
-        match (self.choice.world, self.choice.late) {
-            (0, false) => Some(DOWNS_SEA),
-            (1, false) => Some(KHARIS_SEA),
-            _ => None,
-        }
-    }
-
     /// The height of the ground at a spot, in metres over the round of the planet.
     pub fn height(&self, spot: Spot, cell: f32) -> f32 {
         self.stand(spot, cell).high

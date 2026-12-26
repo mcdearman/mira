@@ -118,7 +118,7 @@ fn air_along(from_eye: vec3<f32>, d: vec3<f32>, far: f32) -> Air {
             depth += within;
         }
     }
-    out.light *= 1.35;
+    out.light *= 0.95;
     out.clear = exp(-depth);
     return out;
 }
@@ -142,7 +142,7 @@ fn clouds_before(seen: vec3<f32>, from_eye: vec3<f32>, d: vec3<f32>, ends: f32) 
     // Their own hills and hollows, by how thick they are a little nearer the sun.
     let side = normalize(sun - up * high + 1e-4);
     let next = weather(round_by(view.game[4], normalize(up + side * 0.0035)));
-    let lit = sun_through(high, CLOUDS_AT) * (max(high, 0.0) * 0.8 + 0.06) * (1.0 - 0.45 * saturate(next - thick * 0.6)) / PI * 0.86;
+    let lit = sun_through(high, CLOUDS_AT) * (max(high, 0.0) * 0.8 + 0.06) * (1.0 - 0.45 * saturate(next - thick * 0.6)) / PI * 1.05;
     return mix(seen, lit, thick * 0.94);
 }
 

@@ -56,6 +56,8 @@ pub enum Do {
     Drop,
     /// Calls the ship.
     Call,
+    /// Has the desk choose the space over the next place, or its ground.
+    Aloft(bool),
     /// Hangs the ship over a spot: the side of the planet, how far over that and how high in kilometres, and which
     /// way it is turned in degrees; it is done when all that is seen from there has been made.
     Hang(u8, f64, f64, f64, f32),
@@ -111,7 +113,7 @@ const SOMEWHERE: Choice = Choice { world: 3, late: false, seed: 2718 };
 
 /// Where to begin for a set of steps.
 pub fn first(name: &str) -> Choice {
-    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_start_matches("far-").trim_start_matches("space-").trim_start_matches("down-").trim_start_matches("at-").trim_start_matches("dash-").trim_end_matches("-stand").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-plunge").trim_end_matches("-hover").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond") {
+    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_start_matches("far-").trim_start_matches("space-").trim_start_matches("down-").trim_start_matches("at-").trim_start_matches("land-").trim_start_matches("dash-").trim_end_matches("-stand").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-plunge").trim_end_matches("-hover").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond") {
         "downs-late" => DOWNS_LATE,
         "kharis" => KHARIS,
         "kharis-late" => KHARIS_LATE,
@@ -300,7 +302,8 @@ impl Tour {
                 Helm("space", 0.0, -24.0),
                 Helm("space-aside", 70.0, -14.0),
                 Photo("space-lookout", v(10.3, 6.4, -29.9), v(13.8, 5.7, -33.3), Room, 72.0),
-                Photo("space-monitor", v(0.2, 1.85, -12.9), crate::hall::monitor() - Vec3::Y * 0.1, Room, 50.0),
+                Hang(0, 60.0, 40.0, 420.0, 30.0),
+                Photo("space-monitor", crate::hall::monitor() + v(-1.5, 0.35, 0.9), crate::hall::monitor() - Vec3::Y * 0.12, Room, 50.0),
             ],
             name if name.starts_with("down") => vec![
                 over( 240.0, 0.0),
@@ -317,6 +320,38 @@ impl Tour {
                 Helm("down-900m", 0.0, -12.0),
             ],
             name if name.starts_with("at-") => vec![over(std::env::var("PARALLAX_HIGH").map_or(2.0, |h| h.parse().unwrap()), 0.0), Helm("at", 0.0, -13.0)],
+            // By the desk to the space over a world, out of the door there, and in again.
+            "out-in-space" => vec![
+                Aloft(true),
+                Travel(KHARIS),
+                Snap("orbit-hall"),
+                Photo("orbit-door", v(0.0, 1.9, -6.0), v(0.0, 1.5, 4.0), Room, 60.0),
+                Put(v(0.0, crate::case::SILL, -5.0), 0.0),
+                Wait(0.1),
+                Go(Some(0.0), false, false, 0.0, 6.0),
+                Tell("walked out"),
+                Snap("orbit-out"),
+                Go(Some(0.0), true, false, 0.5, 9.0),
+                Tell("flew off"),
+                Snap("orbit-off"),
+                Go(Some(0.0), true, false, 0.0, 12.0),
+                Tell("at the end of the line"),
+                Go(Some(180.0), true, false, 0.0, 10.0),
+                Tell("back"),
+                Snap("orbit-back"),
+            ],
+            // Down from high up to the ground, by the keys, and off again.
+            name if name.starts_with("land-") => vec![
+                over(3.0, 0.0),
+                Fly(v(0.0, -1.0, 0.25), true, 14.0),
+                Helm("land-going", 0.0, -13.0),
+                Fly(v(0.0, -1.0, 0.0), true, 30.0),
+                Helm("land-down", 0.0, -9.0),
+                Photo("land-lookout", v(10.3, 6.4, -29.9), v(13.8, 5.7, -33.3), Room, 72.0),
+                Photo("land-hall", v(1.2, 1.9, -9.0), v(0.0, 1.5, 4.0), Room, 60.0),
+                Fly(v(0.0, 1.0, 0.0), false, 4.0),
+                Helm("land-off", 0.0, -12.0),
+            ],
             // The ship called to where one is, and the ground beyond where the frame has hopped.
             "called" => vec![
                 Stand(1210.0, -940.0, 70.0),
@@ -621,6 +656,11 @@ impl Tour {
                     game.helm = true;
                     asked.go = Vec2::new(go.x, go.z);
                     (asked.rise, asked.run) = (go.y, fast);
+                }
+                Do::Aloft(aloft) => {
+                    game.aloft = aloft;
+                    self.done();
+                    continue;
                 }
                 Do::Call => {
                     asked.call = self.frames == 0;
