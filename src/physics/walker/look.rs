@@ -386,7 +386,7 @@ fn make(world: &mut World, entity: Entity, walker: &Walker) -> Vec<Entity> {
     PARTS
         .iter()
         .zip(meshes)
-        .map(|((part, name), mesh)| world.spawn((Transform::IDENTITY, Parent(entity), Name::new(*name), NotSaved, Mesh3d(mesh), paint.clone(), WalkerPart { part: *part })))
+        .map(|((part, name), mesh)| world.spawn((Transform::IDENTITY, Parent(entity), Name::new(*name), NotSaved, Mesh3d(mesh), paint, WalkerPart { part: *part })))
         .collect()
 }
 

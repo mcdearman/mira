@@ -586,9 +586,9 @@ fn settings_changed_while_the_game_stands_still_are_seen_and_kept() {
     // And they walk on, small.
     app.world.resource_mut::<Time>().set_fixed_step(Some(Duration::from_secs_f32(DT)));
     run(&mut app, 2.0, |app| {
-        for k in 0..2 {
+        for (k, thigh) in LEG.into_iter().enumerate() {
             let [tip, heel] = sole(app, person, k);
-            assert!(tip.y.min(heel.y) > -0.02 && joint(app, person, LEG[k]).distance(joint(app, person, LEG[k] + 2)) < 0.6);
+            assert!(tip.y.min(heel.y) > -0.02 && joint(app, person, thigh).distance(joint(app, person, thigh + 2)) < 0.6);
         }
     });
     assert!((state(&app, person).speed - 1.5).abs() < 0.05);

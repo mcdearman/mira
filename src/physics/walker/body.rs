@@ -708,7 +708,7 @@ impl Body {
                         Some(_) => 0.75,
                         None => 0.0,
                     };
-                    ([lerp(0.35, 0.95, up) + first * 0.7, lerp(0.85, 0.45, up) + 0.05 * (t * 9.0 + side).sin(), lerp(0.6, 0.8, up)], 13.0, 0.7)
+                    ([lerp(0.25, 0.62, up) + first * 0.7, lerp(0.85, 0.58, up) + 0.05 * (t * 9.0 + side).sin(), lerp(0.6, 1.1, up)], 13.0, 0.7)
                 }
             };
             for (s, to) in self.arms[k].iter_mut().zip(to) {
@@ -990,7 +990,7 @@ impl Body {
         let over = lerp(0.021, 0.009, run) * wave(1.0, bears * 0.5) * go + self.rest.x * 0.034 * (1.0 - go);
         let surge = 0.011 * (TAU * 2.0 * (self.phase - 0.05)).sin() * go * (1.0 - run * 0.5);
         let sinks = lerp(0.004, lerp(0.009, 0.038, run), go) + 0.02 * climbs * go + self.rest.x.abs() * 0.006 * (1.0 - go);
-        let mut hips = Vec3::new(over + aside * 0.3, build.stands - sinks + bob + breath * 0.0015 * (1.0 - go) + self.dip.x, surge + ahead * 0.2 + self.dip.x * 0.28 - 0.008);
+        let mut hips = Vec3::new(over + aside * 0.3, build.stands - sinks + bob + (0.0145 + breath * 0.0015) * (1.0 - go) + self.dip.x, surge + ahead * 0.2 + self.dip.x * 0.28 - 0.008);
         // They turn with the leg that swings, and drop on its side.
         let turns = lerp(0.085 + 0.02 * gait.speed.min(2.0), 0.15, run) * go * (1.0 - 0.4 * climbs);
         let drops = lerp(0.062, 0.075, run) * go * wave(1.0, lerp(0.14, 0.15, run)) + self.rest.x * 0.075 * (1.0 - go);

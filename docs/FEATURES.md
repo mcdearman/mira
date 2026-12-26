@@ -8,6 +8,7 @@ game, and how to write one of your own. Which come next, and why, is in
 | Feature | What it is | More |
 |---|---|---|
 | Car, Van, Bus | A vehicle on sprung wheels, for the player or a script to drive | [VEHICLES.md](VEHICLES.md) |
+| Person | Someone on foot, who walks, runs, jumps and takes stairs as people do | [WALKING.md](WALKING.md) |
 
 ## Putting one down
 

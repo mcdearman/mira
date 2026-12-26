@@ -44,7 +44,7 @@ read and change.
 | Rendering | Forward HDR + MSAA + TAA, PBR, image-based lighting, cascaded sun shadows, bloom, light shafts, decals, GPU skinning, LODs; the frame as a graph of passes; culling on the card; thousands of lights with shadows; surface shaders; particles; temporal upscaling | Occlusion culling, bindless textures, shading each pixel once, particles on the card, virtualized geometry |
 | Lighting | Ray-traced shadows, AO and reflections (Vulkan), probes baked once | Dynamic global illumination; anything ray-traced on Metal |
 | Voxels | Chunks, threaded generation and greedy meshing with AO, streaming, raycasts, saved edits | Chunk LOD, transparent blocks, voxel lighting, region files |
-| Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes, vehicles on sprung wheels | Convex hulls, continuous collision, ragdolls, cloth, destruction |
+| Simulation | Rigid bodies with sleeping, joints, character controller, fluids, triangle meshes, vehicles on sprung wheels, people on foot | Convex hulls, continuous collision, ragdolls, cloth, destruction |
 | Animation | Clips, cross-fades, masks, two-bone IK, procedural gait; an animation graph of states and transitions on signals with blends in one or two dimensions kept in step, root motion that moves and turns, layers on some bones or all, replacing or adding, and clips retargeted between skeletons by bone name | A map of bones for retargeting |
 | Runtime | Keys, mouse, touch and controllers bound to named actions; sound; saved games; finding a way on a grid; text and panels in the game | Behaviour trees, a true navmesh, networking |
 | Scripts and plugins | Games written as Idyll scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts, past its first edit (renaming); Idyll building for phones itself; removing a plugin at runtime |
@@ -503,6 +503,9 @@ dying in any order; the timer is right in every case because no code ever sets i
       custom solver or adopt Rapier
 - [x] Physics: vehicles on sprung wheels, any size from a car to a bus, driven by the player, a
       script or an agent (`mira.Vehicle`; see [VEHICLES.md](VEHICLES.md))
+- [x] Animation: walking like a person, heel and toe, on stairs, slopes and what moves, for a
+      plain figure, a game's own parts or a model's bones (`mira.Walker`), and for the two legs
+      of a `mira.Gait` (`person`); see [WALKING.md](WALKING.md)
 - [x] Features: things that work as they come, in one list that the editor's Place panel,
       scripts and agents all put them down from (`App::add_feature`; see
       [FEATURES.md](FEATURES.md)). What comes next, lifted from the two games of December 2026,
