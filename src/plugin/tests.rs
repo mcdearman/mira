@@ -4100,3 +4100,44 @@ fn the_driving_sample_is_driven_from_its_script() {
     let behind = eye - car_now.translation;
     assert!(behind.z > 2.0 && behind.length() < 25.0, "{behind}");
 }
+
+/// The day sample: its sky goes from the morning to the night by itself, and its lamps come on
+/// with the dark and go out with the day.
+#[test]
+fn the_day_sample_goes_from_morning_to_night_and_lights_its_lamps() {
+    use crate::{
+        assets::Assets,
+        physics::{vehicle::Vehicle, PhysicsPlugin},
+        render::{Image, Material, Mesh, PointLight, Sky, SkyPlugin, SkyState},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("day");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/day/Day.idl");
+    std::fs::copy(script, workspace.dir.join("Day.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(PhysicsPlugin).add_plugins(SkyPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.register_type::<PointLight>().register_type::<Material>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 30.0)));
+    let run = |app: &mut App, seconds: u32| (0..seconds * 30).for_each(|_| app.update());
+    run(&mut app, 2);
+    let car = app.world.query::<(crate::ecs::Entity, &Vehicle)>().iter().map(|(entity, _)| entity).next().expect("a car");
+    let at = |app: &App| app.world.get::<Transform>(car).unwrap().translation;
+    let (first, sky) = (at(&app), app.world.query::<&Sky>().single().clone());
+    assert!(sky.day_minutes == 2.0 && (9.3..9.5).contains(&sky.hour), "{}", sky.hour);
+    let lamps = |app: &mut App| app.world.query::<&PointLight>().iter().map(|lamp| lamp.intensity).collect::<Vec<_>>();
+    let by_day = lamps(&mut app);
+    assert!(by_day.len() == 6 && by_day.iter().all(|light| *light < 0.1), "{by_day:?}");
+    // A minute more is half a day.
+    run(&mut app, 60);
+    let state = app.world.query::<&SkyState>().single().clone();
+    assert!(state.sun_height < -10.0 && state.daylight == 0.0, "{state:?}");
+    assert!(lamps(&mut app).iter().all(|light| *light > 5.0));
+    let now = at(&app);
+    assert!(now.distance(first) > 2.0 && now.length() < 25.0 && now.y < 1.5, "the car goes round and has not gone off: {now}");
+}

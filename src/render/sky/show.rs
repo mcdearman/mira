@@ -1,0 +1,270 @@
+//! What each frame has of the sky: the light in the scene, how far the eye is used to the
+//! dark, the haze, and what the shaders draw the sky from.
+
+use std::time::Instant;
+
+use glam::{Vec2, Vec3, Vec4};
+
+use super::{
+    super::{
+        environment::{uv_to_direction, GpuEnvironment},
+        gpu::Gpu,
+        Fog,
+    },
+    canvas::HIGH,
+    look::{self, within, Look},
+    paint::{Neighbour, SkySpec},
+    pictures::{self, Moment, Pace, Reel, Sheet, FULL, LEVELS},
+    Sky,
+};
+use crate::{ecs::Pool, noise::smoothstep, tasks::Mailbox};
+
+/// The light on level ground below which the eye begins to open to it, and how far it goes.
+const DIM: f32 = 0.55;
+const OPENS: f32 = 0.72;
+const MOST: f32 = 9.0;
+/// How bright the moon's face is by day, and what is left of that, and of a neighbour world,
+/// as the eye opens at night: a part of what it opens by.
+const MOON: f32 = 0.16;
+const NEIGHBOUR: f32 = 0.55;
+
+/// Must match `Heavens` in `pbr.wgsl`, which says what each is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Heavens {
+    pictures: [f32; 4],
+    sizes: [f32; 4],
+    carried: [f32; 4],
+    sun: [f32; 4],
+    sun_light: [f32; 4],
+    moon: [f32; 4],
+    air: [f32; 4],
+    pole: [f32; 4],
+    turned: [f32; 4],
+}
+
+/// The sky as one frame has it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lighting {
+    /// Toward what lights the scene, the sun or the moon, and its light there.
+    pub toward: Vec3,
+    pub light: Vec3,
+    pub sh: [Vec3; 9],
+    /// What the picture's own exposure is to be multiplied by.
+    pub exposure: f32,
+    /// The haze there is where the scene has none of its own.
+    pub haze: Fog,
+    pub heavens: Heavens,
+}
+
+/// A neighbour world's own picture, by itself on a layer of the sky's.
+#[derive(Default)]
+struct Portrait {
+    /// What it was painted as, and under which sun.
+    of: Option<(Neighbour, Vec3, Vec3)>,
+    /// Whether one is being painted, and those that are done.
+    at_work: bool,
+    done: Mailbox<Sheet>,
+    putting: Option<Sheet>,
+    there: bool,
+}
+
+/// The pictures of the scene's sky, and what is made of them each frame. A resource, empty in
+/// a scene with no sky.
+#[derive(Default)]
+pub(crate) struct SkyShow {
+    reel: Reel,
+    done: Mailbox<pictures::Picture>,
+    portrait: Portrait,
+    pub now: Option<Lighting>,
+    /// When the last frame was, and how fast the game's time goes by the clock.
+    last: Option<Instant>,
+    speed: f64,
+    /// Paints where there is no card to show it: for tests.
+    #[cfg(test)]
+    pub anyhow: bool,
+}
+
+impl SkyShow {
+    /// Whether there is anything to clear away.
+    pub fn is_empty(&self) -> bool {
+        self.last.is_none()
+    }
+
+    /// Goes on by a frame, in which the game's own time went on by so many seconds.
+    pub(super) fn go_on(&mut self, sky: &Sky, now: Moment, seconds: f64, card: Option<&wgpu::Device>) {
+        #[cfg(test)]
+        let anyhow = self.anyhow;
+        #[cfg(not(test))]
+        let anyhow = false;
+        if card.is_none() && !anyhow {
+            return;
+        }
+        let clock = Instant::now();
+        // A frame that was held up doesn't hurry the sky on.
+        let passed = self.last.replace(clock).map_or(0.0, |last| (clock - last).as_secs_f64()).min(0.1);
+        self.speed = match (seconds > 0.0, self.speed > 0.0) {
+            (false, _) => 0.0,
+            (true, false) => 1.0,
+            (true, true) => self.speed + (seconds / passed.max(1e-4) - self.speed).clamp(-10.0, 10.0) * 0.05,
+        };
+        let day = f64::from(sky.day_minutes) * 60.0;
+        let hours = if day > 0.0 && day.is_finite() { 24.0 / day.max(1.0) } else { 0.0 };
+        let wind = if sky.wind.is_finite() && (sky.clouds > 0.0 || sky.high_clouds > 0.0) { f64::from(sky.wind.clamp(-1e3, 1e3)) } else { 0.0 };
+        let pace = Pace { hours: hours * self.speed, metres: wind * self.speed };
+
+        let look = Look::of(sky);
+        while let Ok(picture) = self.done.try_recv() {
+            self.reel.take(picture);
+        }
+        if let Some((order, stop)) = self.reel.step(passed, &look, now, pace) {
+            pictures::paint(order, stop, card.cloned(), self.done.sender.clone());
+        }
+        self.portray(sky, &look, now, card);
+        self.now = self.lighting(sky, &look, now);
+    }
+
+    /// Keeps the neighbour's picture as its settings and the sun have it.
+    fn portray(&mut self, sky: &Sky, look: &Look, now: Moment, card: Option<&wgpu::Device>) {
+        let portrait = &mut self.portrait;
+        if let Ok(done) = portrait.done.try_recv() {
+            portrait.at_work = false;
+            portrait.putting = Some(done);
+        }
+        let Some(neighbour) = look::neighbour(sky) else {
+            (portrait.of, portrait.there, portrait.putting) = (None, false, None);
+            return;
+        };
+        let [sun, _] = look.lamps(now.hour);
+        // Two degrees more of the sun's way changes nothing that is seen.
+        let same = portrait.of.is_some_and(|(was, light, toward)| was == neighbour && light == sun.light && toward.dot(sun.toward) > 0.9994);
+        if same || portrait.at_work {
+            return;
+        }
+        portrait.of = Some((neighbour, sun.light, sun.toward));
+        portrait.at_work = true;
+        let (card, sender) = (card.cloned(), portrait.done.sender.clone());
+        Pool::global().spawn(move || {
+            let _ = sender.send(portrait_of(neighbour, sun.toward, sun.light, card.as_ref()));
+        });
+    }
+
+    fn lighting(&self, sky: &Sky, look: &Look, now: Moment) -> Option<Lighting> {
+        let shown = self.reel.shown()?;
+        let [sun, moon] = look.lamps(now.hour);
+        let [sun_left, moon_left] = shown.left([sun.toward.y, moon.toward.y]);
+        let lights = [(sun.toward, sun.light * sun_left), (moon.toward, moon.light * moon_left)];
+        let brighter = usize::from(lights[1].1.max_element() > lights[0].1.max_element());
+        let (toward, light) = lights[brighter];
+        // One on the horizon lights nothing from below, and its shadows end somewhere.
+        let lights_from = toward.with_y(toward.y.max(0.03)).normalize();
+        let sh = shown.sh();
+
+        let bright = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(0.0);
+        let falls = bright(light) * lights_from.y + bright(sh[0] * 0.282_095 + sh[1] * 0.488_603) * std::f32::consts::PI;
+        let brightness = within(sky.brightness, 1e-3, 1e3, 1.0);
+        let dim = DIM * brightness;
+        let opened = (1.0 + (dim / falls.max(1e-6)).powi(2)).powf(OPENS * 0.5).min(MOST);
+        let exposure = opened.powf(within(sky.night_sight, 0.0, 2.0, 1.0));
+
+        let air = look.air;
+        // Haze that thins to a third in twelve hundred metres, and air that hardly does.
+        let near = air.haze / 1_200.0 + air.scatters.y / 8_000.0;
+        let four = |v: Vec3, w: f32| v.extend(w).to_array();
+        let gone = |picture: &pictures::Picture| look.wind * ((now.carried - picture.moment.carried) as f32 / HIGH);
+        let (from, to): (Vec2, Vec2) = (gone(shown.from), gone(shown.to));
+        let size = |size: f32, looks: f32| within(size, 0.0, 200.0, 1.0) * looks;
+        // The stars go out as the sky about them gets light; without air they never do.
+        let overhead = bright(sh[0] * 0.282_095 + sh[1] * 0.488_603) * exposure;
+        let stars = within(sky.stars, 0.0, 100.0, 1.0) * (1.0 - smoothstep(0.02, 0.09, overhead));
+        // What shines by the sun is as bright by night: the eye opens to all else.
+        let shines = exposure.powf(-0.55) * brightness;
+        let heavens = Heavens {
+            pictures: [shown.layers[0] as f32, shown.layers[1] as f32, shown.part, 1.0],
+            sizes: [shown.from.floor() as f32, shown.to.floor() as f32, if self.portrait.there || self.portrait.putting.is_some() { 2.0 } else { -1.0 }, size(sky.sun_size, 0.0047).max(1e-4)],
+            carried: Vec4::new(from.x, from.y, to.x, to.y).to_array(),
+            sun: four(sun.toward, stars),
+            sun_light: four(sun.light * shown.to.air.through(0.0, sun.toward.y.max(-0.002)), size(sky.moon_size, 0.0045)),
+            moon: four(moon.toward, MOON * shines),
+            air: four(air.scatters + Vec3::splat(air.haze), NEIGHBOUR * shines),
+            pole: four(look.pole(), 0.0),
+            turned: Vec4::from(look.stars_turned(now.hour)).to_array(),
+        };
+        Some(Lighting { toward: lights_from, light, sh, exposure, haze: Fog { density: near, height_falloff: 1.0 / 2_500.0, base_height: 0.0, start: 0.0 }, heavens })
+    }
+}
+
+/// Paints a neighbour world by itself, lit by this sun: its light, and how much of what is
+/// beyond it shows.
+fn portrait_of(neighbour: Neighbour, sun: Vec3, sunlight: Vec3, card: Option<&wgpu::Device>) -> Sheet {
+    let spec = SkySpec { sun, sunlight, sun_radius: 0.0, air: Vec3::ZERO, dust: 0.0, dust_color: Vec3::ONE, clouds: None, veil: 0.0, stars: 0.0, neighbour: Some(neighbour), land: Vec3::ZERO };
+    let (wide, high) = (FULL as usize, FULL as usize / 2);
+    let texel = std::f32::consts::TAU / wide as f32;
+    // How far from its middle anything of it is: its rings, or its edge and a little over.
+    let far = (neighbour.radius.sin() * neighbour.rings.map_or(1.0, |rings| rings.1) * 1.1 + 0.02).atan().cos();
+    let pixels = (0..wide * high).map(|n| {
+        let at = |across: f32, down: f32| uv_to_direction(Vec2::new((n % wide) as f32 + across, (n / wide) as f32 + down) / Vec2::new(wide as f32, high as f32));
+        if at(0.5, 0.5).dot(neighbour.toward) < far {
+            return Vec4::W;
+        }
+        // Its edge and its rings are finer than a pixel.
+        [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].into_iter().fold(Vec4::ZERO, |sum, (across, down)| {
+            let (light, hides) = spec.neighbour(at(across, down), texel);
+            sum + light.extend(1.0 - hides) * 0.25
+        })
+    }).collect();
+    Sheet::new(pixels, wide, card, |_, _| {})
+}
+
+/// The card's side of it: a texture with a layer for each of the two pictures, and one for a
+/// neighbour world where there is one.
+pub(crate) struct Painted {
+    texture: wgpu::Texture,
+    pub shown: GpuEnvironment,
+}
+
+impl Painted {
+    fn new(gpu: &Gpu, layers: u32) -> Self {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("painted sky"),
+            size: wgpu::Extent3d { width: FULL, height: FULL / 2, depth_or_array_layers: layers },
+            mip_level_count: LEVELS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        Self { texture, shown: GpuEnvironment { view, mip_count: LEVELS, generation: 0 } }
+    }
+
+    /// Puts on the card what a frame is to show, if the scene has a sky, and lets go of what is
+    /// there if it has none. Answers whether there is another texture to bind.
+    pub fn keep_up(painted: &mut Option<Self>, gpu: &Gpu, show: &mut SkyShow) -> bool {
+        if show.now.is_none() {
+            return painted.take().is_some();
+        }
+        let layers = if show.portrait.of.is_some() { 3 } else { 2 };
+        let had = painted.take_if(|painted| painted.texture.depth_or_array_layers() != layers);
+        let fresh = painted.is_none();
+        let there = painted.get_or_insert_with(|| Self::new(gpu, layers));
+        if !fresh && show.reel.on_the_card() && show.portrait.putting.is_none() {
+            return false;
+        }
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sky pictures") });
+        if let Some(had) = had {
+            for level in 0..LEVELS {
+                let of = |texture| wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
+                encoder.copy_texture_to_texture(of(&had.texture), of(&there.texture), wgpu::Extent3d { width: FULL >> level, height: FULL / 2 >> level, depth_or_array_layers: 2 });
+            }
+        }
+        show.reel.put(&mut encoder, &there.texture);
+        if let Some(sheet) = show.portrait.putting.take() {
+            sheet.put(&mut encoder, &there.texture, 2);
+            show.portrait.there = true;
+        }
+        gpu.queue.submit([encoder.finish()]);
+        fresh
+    }
+}

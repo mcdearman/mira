@@ -11,7 +11,7 @@
 //! What depends on the air alone is kept ([`Air`]); what depends on where the sun is
 //! ([`Glow`]) is a small table, and takes a few milliseconds.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use glam::Vec3;
 
@@ -287,6 +287,8 @@ impl Glow {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::TAU;
+
     use super::*;
 
     fn sine(degrees: f32) -> f32 {

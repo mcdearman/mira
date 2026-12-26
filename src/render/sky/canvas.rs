@@ -38,6 +38,9 @@ pub(super) struct Scene {
     /// What the night gives by itself, with nothing up.
     pub night: Vec3,
     pub clouds: Clouds,
+    /// How near it is to having no gap in it, 0 to 1. Then the sun is on none of the air
+    /// below the clouds, and what is far off is as grey as they are.
+    pub overcast: f32,
     /// The thin high layer, 0 to 1.
     pub veil: f32,
     /// Which way the wind blows, over the plane, and how far it has carried the clouds, in
@@ -62,6 +65,8 @@ struct Lit {
 pub(super) struct Canvas {
     scene: Scene,
     lit: Vec<Lit>,
+    /// The light of the air at the horizon under a sky all cloud.
+    grey: Vec3,
 }
 
 /// Where a way up meets the clouds' layer, in metres from overhead.
@@ -77,6 +82,16 @@ pub(super) fn before(d: Vec3, gone: Vec2) -> Vec3 {
     let far = q.length_squared();
     let up = ((1.0 + far - far * BENDS * BENDS).max(0.0).sqrt() - far * BENDS) / (1.0 + far);
     Vec3::new(q.x * (up + BENDS), up, q.y * (up + BENDS))
+}
+
+impl Lit {
+    /// What clouds this thick send down of its light and of the sky's about them, toward an eye
+    /// that looks this far up: what has been turned about in them till it comes out below, the
+    /// same from every side. It is all the light there is under a sky with no gap in it.
+    fn below(&self, thick: f32, depth: f32, up: f32) -> Vec3 {
+        let through = (1.0 + 2.0 * up) / 2.4 / (1.0 + thick * (1.0 + 4.0 * depth));
+        self.on_clouds * (self.lamp.toward.y.max(0.04) / PI * through) + self.around * lerp(1.0, 0.1, thick * (0.4 + 0.6 * depth))
+    }
 }
 
 impl Canvas {
@@ -96,7 +111,9 @@ impl Canvas {
                 glow,
             }
         }).collect();
-        Self { scene, lit }
+        let mut canvas = Self { scene, lit, grey: Vec3::ZERO };
+        canvas.grey = canvas.lit.iter().fold(canvas.scene.night * 0.8, |sum, lit| sum + lit.below(1.0, canvas.scene.clouds.depth, 0.35));
+        canvas
     }
 
     /// The night's own light: a little more of it low down, where there is more air to glow.
@@ -104,8 +121,10 @@ impl Canvas {
         self.scene.night * (1.0 + (1.0 - up.clamp(0.0, 1.0)).powi(4))
     }
 
+    /// The air's light, and under cloud its greyness, more of it the further it is seen through.
     fn glow(&self, d: Vec3) -> Vec3 {
-        self.lit.iter().fold(self.night(d.y), |sum, lit| sum + lit.lamp.light * lit.glow.toward(d))
+        let air = self.lit.iter().fold(self.night(d.y), |sum, lit| sum + lit.lamp.light * lit.glow.toward(d));
+        air.lerp(self.grey, self.scene.overcast)
     }
 
     /// The light from a way, and how much of what is beyond the sky shows there.
@@ -153,16 +172,12 @@ impl Canvas {
                     let away = 1.0 + g * g - 2.0 * g * toward;
                     let forward = (1.0 - g * g) / (away * away.sqrt()) * 0.045;
                     let straight = (-(shade * 1.5 + thick * 0.8) * (0.7 + c.depth)).exp() * (0.34 + forward * 2.2) * (0.6 + 0.4 * powder);
-                    // What has been turned about in the cloud until it comes out below, the
-                    // same from every side: all the light there is under an overcast sky.
-                    let through = 1.0 / (1.0 + thick * (1.0 + 4.0 * c.depth)) * (1.0 + 2.0 * d.y) / 2.4;
-                    let turned = sun.y.max(0.04) / PI * through;
-                    sum + lit.on_clouds * (straight + turned) + lit.around * lerp(1.0, 0.35, thick * c.depth)
+                    sum + lit.on_clouds * straight + lit.below(thick, c.depth, d.y)
                 });
                 let hide = 1.0 - (-thick * (2.2 + 5.0 * c.depth)).exp();
                 // Far clouds are seen through as much air as the sky at the horizon.
                 let near = smoothstep(0.0, 0.2, d.y);
-                let hide = hide * lerp(0.12 + 0.6 * smoothstep(0.75, 1.0, c.cover), 1.0, near);
+                let hide = hide * lerp(0.12 * smoothstep(0.0, 0.05, d.y), 1.0, near);
                 light = light.lerp(lit.lerp(air, (1.0 - near) * 0.6), hide);
                 clear *= 1.0 - hide;
             }
@@ -196,6 +211,7 @@ mod tests {
             lamps: vec![Lamp { toward: Vec3::new(0.0, sin, cos), light: Vec3::splat(4.0) }],
             night: Vec3::ZERO,
             clouds: Clouds { cover, size: 1_700.0, depth: 0.6, drawn: 0.2, seed: 12 },
+            overcast: 0.0,
             veil: 0.0,
             wind: Vec2::X,
             carried: 0.0,
@@ -215,7 +231,7 @@ mod tests {
 
     #[test]
     fn a_sky_all_cloud_is_grey_and_hides_the_sun() {
-        let sky = Canvas::new(scene(45.0, 2.0));
+        let sky = Canvas::new(Scene { overcast: 1.0, ..scene(45.0, 2.0) });
         let clear = Canvas::new(scene(45.0, 0.0));
         assert!(sky.open(sky.scene.lamps[0].toward) < 0.05 && clear.open(sky.scene.lamps[0].toward) == 1.0);
         let mean = |sky: &Canvas| ways().fold(Vec3::ZERO, |sum, d| sum + sky.toward(d).truncate() / 600.0);

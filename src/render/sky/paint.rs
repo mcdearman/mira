@@ -8,7 +8,7 @@ use super::super::environment::{uv_to_direction, Environment};
 use crate::noise::{fractal2, fractal3, gradient2, hash3, lerp, on_every_core, smoothstep, unit};
 
 /// A world seen from this one.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Neighbour {
     pub toward: Vec3,
     /// How large it looks: its radius, in radians.
@@ -22,7 +22,7 @@ pub struct Neighbour {
     pub rings: Option<(f32, f32, Vec3)>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clouds {
     /// How much of the sky they cover, 0 to 1.
     pub cover: f32,
