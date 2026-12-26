@@ -150,6 +150,7 @@ impl MotionRenderer {
 
     /// Draws how far each moved mesh has come, and then what `others` draws. Returns whether
     /// anything was drawn: if not, the target was left alone and holds nothing to read.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, meshes: &MeshRenderer, frame: &RenderFrame, others: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>) -> bool {
         if frame.moved.is_empty() && others.is_none() {
             return false;

@@ -97,7 +97,8 @@ impl Trodden {
         let turn = self.turn;
         self.squares.retain(|at, square| {
             square.waited += seconds;
-            if square.waited <= 0.0 || (at.x as u32).wrapping_add((at.y as u32).wrapping_mul(5)).wrapping_add(turn) % TURNS != 0 {
+            let its_turn = (at.x as u32).wrapping_add((at.y as u32).wrapping_mul(5)).wrapping_add(turn).is_multiple_of(TURNS);
+            if square.waited <= 0.0 || !its_turn {
                 return true;
             }
             let less = std::mem::take(&mut square.waited) / rises.max(0.01);

@@ -83,11 +83,25 @@ struct OnCard {
     before: Option<(f32, Vec2)>,
 }
 
+/// How many blades of a patch are drawn, of how many corners each, and whether they are near.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Count {
+    pub blades: u32,
+    pub corners: u32,
+    near: bool,
+}
+
+impl Count {
+    pub fn triangles(&self) -> u32 {
+        self.blades * (self.corners - 2)
+    }
+}
+
 struct Draw {
     ring: (Entity, Entity),
     shader: String,
-    /// For each patch, how many blades of so many corners, and whether it is near.
-    patches: Vec<(u32, u32, bool)>,
+    /// For each patch.
+    patches: Vec<Count>,
     /// The first of them have thatch.
     thatched: u32,
     blades: u32,
@@ -277,7 +291,7 @@ fn rebuild(world: &World) -> Option<Install> {
 
 /// Chooses the patches of a ring that are seen: what the card is told of each, and what is drawn
 /// of it. Also how many of them have thatch, which are the first.
-pub(super) fn choose(ring: &Ring, eye: Vec3, planes: &[Vec4], set: &super::Grass) -> (Vec<(Patch, (u32, u32, bool))>, u32) {
+pub(super) fn choose(ring: &Ring, eye: Vec3, planes: &[Vec4], set: &super::Grass) -> (Vec<(Patch, Count)>, u32) {
     let level = Vec2::new(eye.x, eye.z);
     let full = (BLADES as f32 * set.thick).max(1.0);
     let mut patches = Vec::new();
@@ -297,7 +311,7 @@ pub(super) fn choose(ring: &Ring, eye: Vec3, planes: &[Vec4], set: &super::Grass
             let part = part(away, set.quality);
             let count = (part * full).ceil();
             let patch = Patch { corner: corner.to_array(), part, wide: wider(part), seed: seed(corner), risen, last: [part * full * (1.0 - coming(away)), part * full] };
-            patches.push((away, patch, (count as u32, corners(part), away < MOVES)));
+            patches.push((away, patch, Count { blades: count as u32, corners: corners(part), near: away < MOVES }));
         }
     }
     patches.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -401,11 +415,11 @@ fn gather(world: &mut World, drawn: &mut Drawn, camera: Entity) {
                 thatch: [set.thatch, set.far * THATCH, 0.0, 0.0],
             };
             gpu.queue.write_buffer(&card.params, 0, bytemuck::bytes_of(&params));
-            let (data, draws): (Vec<Patch>, Vec<(u32, u32, bool)>) = patches.into_iter().unzip();
+            let (data, draws): (Vec<Patch>, Vec<Count>) = patches.into_iter().unzip();
             if !data.is_empty() {
                 gpu.queue.write_buffer(&card.patches, 0, bytemuck::cast_slice(&data));
             }
-            counts = draws.iter().fold((0, 0, 0), |(patches, all, triangles), (blades, corners, _)| (patches + 1, all + blades, triangles + blades * (corners - 2)));
+            counts = draws.iter().fold((0, 0, 0), |(patches, blades, triangles), count| (patches + 1, blades + count.blades, triangles + count.triangles()));
             counts.2 += thatched * THATCHED / 3;
             drawn.draws.push(Draw { ring: key, shader: set.shader.clone(), patches: draws, thatched, blades });
         }
@@ -424,9 +438,9 @@ fn each(world: &World, pass: &mut wgpu::RenderPass<'_>, motion: bool) {
         let (Some(card), Some(pipelines)) = (drawn.rings.get(&draw.ring), drawn.pipelines(&draw.shader)) else { continue };
         pass.set_bind_group(1, &card.bound, &[]);
         pass.set_pipeline(if motion { &pipelines.motion } else { &pipelines.main });
-        for (n, (blades, corners, _)) in draw.patches.iter().enumerate().filter(|(_, (.., near))| *near || !motion) {
+        for (n, count) in draw.patches.iter().enumerate().filter(|(_, count)| count.near || !motion) {
             let first = n as u32 * draw.blades;
-            pass.draw(0..*corners, first..first + blades);
+            pass.draw(0..count.corners, first..first + count.blades);
         }
         if !motion && draw.thatched > 0 {
             pass.set_pipeline(&pipelines.thatch);
@@ -441,7 +455,7 @@ fn draw(world: &World, pass: &mut wgpu::RenderPass<'_>) {
 
 /// Whether any of it moves near enough to be followed.
 fn moves(world: &World) -> bool {
-    world.get_resource::<Drawn>().is_some_and(|drawn| drawn.draws.iter().any(|draw| draw.patches.first().is_some_and(|(.., near)| *near)))
+    world.get_resource::<Drawn>().is_some_and(|drawn| drawn.draws.iter().any(|draw| draw.patches.first().is_some_and(|count| count.near)))
 }
 
 fn draw_motion(world: &World, pass: &mut wgpu::RenderPass<'_>) {

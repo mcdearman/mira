@@ -357,7 +357,7 @@ struct Own;
 
 impl Ground for Own {
     fn height(&self, place: Vec2) -> Option<f32> {
-        (place.length() < 100.0).then(|| place.x * 0.1)
+        (place.length() < 100.0).then_some(place.x * 0.1)
     }
 
     fn water(&self, place: Vec2) -> Option<f32> {
@@ -536,9 +536,9 @@ fn only_what_is_in_sight_is_drawn_and_less_of_it_further_off() {
     let sees = Camera::default().projection(16.0 / 9.0) * Mat4::from_rotation_translation(Quat::IDENTITY, eye).inverse();
     let planes: Vec<Vec4> = [3, 3, 3, 3, 3].iter().zip([0, 0, 1, 1, 2]).zip([1.0, -1.0, 1.0, -1.0, -1.0]).map(|((w, other), way)| sees.row(*w) + sees.row(other) * way).collect();
     let seen = draw::choose(ring, eye, &planes, &works.set).0;
-    let count = |patches: &[(draw::Patch, (u32, u32, bool))]| patches.iter().fold((0, 0), |(blades, triangles), (_, (all, corners, _))| (blades + all, triangles + all * (corners - 2)));
+    let count = |patches: &[(draw::Patch, draw::Count)]| patches.iter().fold((0, 0), |(blades, triangles), (_, count)| (blades + count.blades, triangles + count.triangles()));
     println!("{} patches all round, {:?} blades and triangles; {} in sight, {:?}", all.len(), count(&all), seen.len(), count(&seen));
-    let near = seen.iter().filter(|(patch, _)| (Vec2::from(patch.corner) + PATCH * 0.5).distance(Vec2::new(eye.x, eye.z)) < 14.0).fold(0, |all, (_, (blades, corners, _))| all + blades * (corners - 2));
+    let near = seen.iter().filter(|(patch, _)| (Vec2::from(patch.corner) + PATCH * 0.5).distance(Vec2::new(eye.x, eye.z)) < 14.0).fold(0, |all, (_, count)| all + count.triangles());
     let half = count(&draw::choose(ring, eye, &planes, &Grass { quality: 0.5, ..works.set.clone() }).0);
     println!("{near} of the triangles within 12 m; at half the quality {half:?}");
     assert!(near * 2 > count(&seen).1 && half.1 * 3 < count(&seen).1);
