@@ -58,6 +58,11 @@ pub fn hung(turned: f32) -> Transform {
     Transform::from_translation(Vec3::new(-OPENING * 0.5, SILL, 0.03)).with_rotation(Quat::from_rotation_y(-turned))
 }
 
+/// What stands on the ground outside and goes with the ship, and where in the ship's own frame.
+#[derive(Clone, Copy)]
+pub struct Moored(pub Transform);
+impl Component for Moored {}
+
 /// How far outside the case and its door a place on the ground is; less than nought in it.
 pub fn bump(at: Vec2, leaf: f32) -> f32 {
     let half = Vec2::new(WIDTH, DEPTH) * 0.5 + 0.02;

@@ -482,7 +482,7 @@ impl Tour {
                         name
                     }
                     Do::Rock(name, away, wide) => {
-                        let (at, to) = game.here.land.before_a_face(away, crate::worlds::Look::of(game.here.choice).sky.sun);
+                        let (at, to) = game.here.country.here().before_a_face(away, crate::worlds::Look::of(game.here.choice).sky.sun);
                         photo = Some((Transform::from_translation(at).looking_at(to, Vec3::Y), Space::Outside, wide));
                         name
                     }

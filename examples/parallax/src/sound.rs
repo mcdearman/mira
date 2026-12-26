@@ -551,6 +551,16 @@ pub fn voyage() -> Sound {
 }
 
 /// All of them, made at once.
+/// How long before it sets down the ship is heard coming.
+pub const COMES: f32 = 3.2;
+
+fn comes(voyage: &Sound) -> Sound {
+    let ears = voyage.channels as usize;
+    let from = seconds(LANDS - COMES) * ears;
+    let samples = voyage.samples[from..].iter().enumerate().map(|(i, x)| x * smoothstep(0.0, 1.8, (i / ears) as f32 / RATE as f32)).collect();
+    Sound::new(voyage.rate, voyage.channels, samples)
+}
+
 pub struct Sounds {
     pub wind: Sound,
     pub howl: Sound,
@@ -558,6 +568,8 @@ pub struct Sounds {
     pub birds: Sound,
     pub hum: Sound,
     pub voyage: Sound,
+    /// The end of it, as heard by one the ship comes to.
+    pub comes: Sound,
     pub opens: Sound,
     pub shuts: Sound,
     pub click: Sound,
@@ -575,8 +587,10 @@ impl Sounds {
         let makers: [fn() -> Sound; 13] = [voyage, wind, howl, water, birds, hum, || door(false), || door(true), click, jets, rush, lights, lands];
         let mut made = on_every_core(makers.len(), |i| makers[i]()).into_iter();
         let mut next = || made.next().unwrap();
+        let voyage = next();
         Self {
-            voyage: next(),
+            comes: comes(&voyage),
+            voyage,
             wind: next(),
             howl: next(),
             water: next(),

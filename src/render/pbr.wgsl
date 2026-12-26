@@ -54,6 +54,8 @@ struct View {
     // Tracing against the last frame's picture (see screen_trace.rs), each from 0 for none:
     // x: occlusion, y: contact shadows, z: reflections, w: light bounced
     screen: vec4<f32>,
+    // Numbers of the game's own (see shift.rs)
+    game: array<vec4<f32>, 4>,
 };
 
 // A storage buffer rather than a uniform: the same group may hold a texture binding array.

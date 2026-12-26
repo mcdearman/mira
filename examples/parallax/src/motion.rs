@@ -244,9 +244,6 @@ pub const CRUISE: f32 = 8.0;
 pub const DASH: f32 = 16.0;
 pub const RISE: f32 = 5.5;
 const GRAVITY: f32 = 9.81;
-/// How far from the ship the country goes that one may be in, and how high the pack climbs.
-pub const FAR: f32 = 105.0;
-pub const HIGH: f32 = 70.0;
 /// How high a step is taken without a jump.
 pub const STEP: f32 = 0.45;
 
@@ -338,6 +335,32 @@ impl Traveller {
 
     pub fn flying(&self) -> bool {
         matches!(self.way, Way::Flying(_))
+    }
+
+    /// The scene has been moved under them, and they with it: every place they know of is where
+    /// it was on the ground, and they face and go the same way over it.
+    pub fn shift(&mut self, by: Mat4) {
+        let ahead = by.transform_vector3(Vec3::Z);
+        let turn = ahead.x.atan2(ahead.z);
+        let place = |p: &mut Vec3| *p = by.transform_point3(*p);
+        let way = |v: &mut Vec2| {
+            let w = by.transform_vector3(Vec3::new(v.x, 0.0, v.y));
+            *v = Vec2::new(w.x, w.z);
+        };
+        place(&mut self.at);
+        way(&mut self.velocity);
+        way(&mut self.push);
+        self.facing = turn_between(0.0, self.facing + turn);
+        self.meant = turn_between(0.0, self.meant + turn);
+        for foot in &mut self.feet {
+            place(&mut foot.at);
+            place(&mut foot.from);
+            foot.way += turn;
+            foot.from_way += turn;
+        }
+        self.reach.iter_mut().flatten().for_each(place);
+        self.reached.iter_mut().for_each(|(p, _)| place(p));
+        self.short.iter_mut().flatten().for_each(way);
     }
 
     pub fn afoot(&self) -> bool {

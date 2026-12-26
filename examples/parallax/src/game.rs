@@ -5,21 +5,24 @@ use std::sync::mpsc::{channel, Receiver};
 
 use mira::{
     audio::{Audio, Playback, VoiceId},
-    glam::{Quat, Vec2, Vec3},
+    glam::{Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{Palette, Particles, Passage, Space, Surface, Within},
+    render::{Palette, Particles, Passage, Shifted, Space, Surface, Within},
 };
 
 use crate::{
     camera::Orbit,
-    case,
+    case, country,
+    globe::{Frame, Spot},
     grass,
     hall::{self, Hall},
     hud::Words,
+    land::Pad,
     mask::Mask,
     motion::{self, Ground, Traveller, Wish},
     noise::{lerp, smoothstep},
-    sound::{Sounds, LANDS, VOYAGE},
+    sound::{self, Sounds, LANDS, VOYAGE},
+    strew,
     stuff::{RawStuffs, Stuffs},
     tour::Tour,
     traveller::{self, Figure},
@@ -42,6 +45,8 @@ pub struct Asked {
     /// To jump, this moment; and up or down on the pack while a key is held.
     pub leap: bool,
     pub rise: f32,
+    /// To have the ship come.
+    pub call: bool,
 }
 
 /// Under way, or not.
@@ -92,13 +97,37 @@ pub struct Game {
     /// How much the eye is used to the hall's light, from 0 out of doors.
     used: f32,
     globe: f32,
+    /// Something to say for some seconds.
+    says: (&'static str, f32),
     pub tour: Option<Tour>,
     /// Nothing is written on the screen.
     pub quiet: bool,
     pub detail: u32,
     pub figures: bool,
     pace: Pace,
+    /// What the ship itself is measured from, and what moves things from there into the scene:
+    /// nothing, while the scene is measured from the ship.
+    ship: Frame,
+    moor: Mat4,
+    by_ship: bool,
+    /// The ship has been called, and comes.
+    coming: Option<Coming>,
 }
+
+/// The ship on its way to one who has called it.
+struct Coming {
+    t: f32,
+    spot: Spot,
+    high: f32,
+    came: bool,
+}
+
+/// How deep one stands in water that is over one's head.
+const DEEP: f32 = 1.12;
+/// How far from what the scene is measured from one may go before it is measured from somewhere
+/// nearer, and how near the ship before it is measured from there again.
+const LONG: f32 = 4000.0;
+const HOMEWARD: f32 = 2500.0;
 
 /// How long frames take, and the size the scene is drawn at to keep it steady.
 #[derive(Default)]
@@ -187,9 +216,22 @@ pub fn make(world: &mut World) {
         std::thread::yield_now();
     };
     world.insert_resource(light);
-    let (palette, here, meadow) = world.resource_scope_all(|commands, meshes, images| {
+    // What stands on the ground, and goes with the ship wherever it comes down.
+    let before: std::collections::HashSet<Entity> = world.query::<Entity>().iter().collect();
+    world.resource_scope_all(|commands, meshes, images| {
         case::build(commands, meshes, &stuffs);
         mask.stand(commands, meshes, images, &stuffs);
+    });
+    let moored: Vec<(Entity, Transform)> = {
+        let q = world.query::<(Entity, &Transform, Option<&Parent>, Option<&case::Leaf>)>();
+        q.iter().filter(|(e, _, parent, leaf)| !before.contains(e) && parent.is_none() && leaf.is_none()).map(|(e, at, ..)| (e, *at)).collect()
+    };
+    world.with_commands(|commands| {
+        for (e, at) in moored {
+            commands.entity(e).insert(case::Moored(at));
+        }
+    });
+    let (palette, here, meadow) = world.resource_scope_all(|commands, meshes, images| {
         hall.stand(commands, meshes, &stuffs);
         let palette = figure.stand(commands, meshes);
         let (here, meadow) = made.stand(commands, meshes, images);
@@ -212,8 +254,9 @@ pub fn make(world: &mut World) {
     let audio = world.resource::<Audio>();
     let quiet = |s: &mira::audio::Sound, audio: &Audio| Loop { voice: audio.play_with(s, Playback { looping: true, volume: 0.0, ..Default::default() }), loud: 0.0 };
     let loops = [quiet(&sounds.wind, audio), quiet(&sounds.howl, audio), quiet(&sounds.water, audio), quiet(&sounds.birds, audio), quiet(&sounds.hum, audio), quiet(&sounds.jets, audio), quiet(&sounds.rush, audio)];
-    let start = Vec3::new(2.9, here.land.height(Vec2::new(2.9, 7.4)), 7.4);
+    let start = Vec3::new(2.9, here.country.here().height(Vec2::new(2.9, 7.4)), 7.4);
     let facing = (0.0f32 - 2.9).atan2(-1.2 - 7.4);
+    let ship = here.country.frame;
     let game = Game {
         who: Traveller::new(start, facing),
         palette,
@@ -238,11 +281,16 @@ pub fn make(world: &mut World) {
         flown: 0.0,
         used: 0.0,
         globe: 1.0,
+        says: ("", 0.0),
         quiet: making.tour.is_some(),
         tour: making.tour.take(),
         detail: making.detail,
         figures: false,
         pace: Pace::default(),
+        ship,
+        moor: Mat4::IDENTITY,
+        by_ship: true,
+        coming: None,
     };
     world.resource_mut::<Words>().waiting = None;
     world.insert_resource(game);
@@ -286,6 +334,7 @@ fn listen(world: &World, game: &Game) -> Asked {
     asked.act = now(KeyCode::KeyE) || now(KeyCode::Enter);
     asked.back = now(KeyCode::KeyQ) || now(KeyCode::Backspace);
     asked.eyes = now(KeyCode::KeyV);
+    asked.call = now(KeyCode::KeyR);
     asked
 }
 
@@ -323,13 +372,15 @@ impl Game {
     /// The highest floor at a place that is no more than a step above a height.
     fn floor(&self, p: Vec2, y: f32) -> f32 {
         let outside = |p: Vec2| {
-            let land = self.here.land.height(p);
-            let mut best = if case::on_plinth(p) { case::SILL } else { land };
+            let here = self.here.country.here();
+            // In deep water one is borne up to the chest.
+            let land = here.height(p).max(here.water(p).map_or(f32::MIN, |water| water - DEEP));
+            let mut best = if self.by_ship && case::on_plinth(p) { case::SILL } else { land };
             let most = y + motion::STEP;
-            if case::under_top(p) && case::TOP <= most {
+            if self.by_ship && case::under_top(p) && case::TOP <= most {
                 best = best.max(case::TOP);
             }
-            for block in &self.here.blocks {
+            for block in &self.here.country.blocks {
                 if let Some(top) = block.over(p).filter(|top| *top <= most) {
                     best = best.max(top);
                 }
@@ -358,9 +409,9 @@ impl Game {
     /// than nought within it.
     fn free(&self, p: Vec2, y: f32) -> f32 {
         const BODY: f32 = 0.27;
-        let land = &self.here.land;
+        let land = self.here.country.here();
         // In the opening of the door, whichever space it is in, there are only its jambs.
-        let gate = p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && y < 1.0;
+        let gate = self.by_ship && p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && y < 1.0;
         let open = self.leaf > 1.1;
         if self.space == Space::Room {
             let shut = if open { 9.0 } else { -0.42 - p.y };
@@ -368,24 +419,22 @@ impl Game {
         }
         let mut free = if gate && open {
             (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36)
-        } else if y + motion::STEP >= case::TOP {
+        } else if !self.by_ship || y + motion::STEP >= case::TOP {
             9.0
         } else {
             case::bump(p, self.leaf) - BODY
         };
-        for block in &self.here.blocks {
+        for block in &self.here.country.blocks {
             // Low enough to step on, it is a floor.
             if block.over(p).unwrap_or(block.top) > y + motion::STEP {
                 free = free.min(block.free(Vec3::new(p.x, y, p.y), BODY, 1.75));
             }
         }
-        // Not up what is too steep, nor out of the country that was made to be walked.
+        // Not up what is too steep.
         let e = 0.35;
         let slope = Vec2::new(land.height(p + Vec2::X * e) - land.height(p - Vec2::X * e), land.height(p + Vec2::Y * e) - land.height(p - Vec2::Y * e)).length() / (2.0 * e);
         let slope = if y > land.height(p) + 0.6 { 0.0 } else { slope };
-        // Wading, and no deeper.
-        let deep = land.water(p).map_or(0.0, |water| water - land.height(p));
-        free.min((2.2 - slope) * 0.3).min(motion::FAR - p.length()).min(0.55 - deep)
+        free.min((2.2 - slope) * 0.3)
     }
 
     /// The same for the middle of a body in the air.
@@ -399,15 +448,19 @@ impl Game {
             }
             return hall::solid(middle).min(if open { 9.0 } else { -0.42 - p.y });
         }
-        let gate = p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && foot < 0.9;
-        let mut free = if gate && open { (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36) } else { (case::bump(p, self.leaf) - BODY).max(foot - case::TOP + 0.02) };
-        for block in &self.here.blocks {
+        let gate = self.by_ship && p.x.abs() < case::WIDTH * 0.5 && p.y > -0.5 && p.y < 0.4 && foot < 0.9;
+        let mut free = if !self.by_ship {
+            9.0
+        } else if gate && open {
+            (case::WIDTH * 0.5 - 0.31 - p.x.abs()).max(p.y - 0.36)
+        } else { (case::bump(p, self.leaf) - BODY).max(foot - case::TOP + 0.02) };
+        for block in &self.here.country.blocks {
             if block.at.distance_squared(p) < (block.wide + 1.0).powi(2) {
                 let top = block.over(p).unwrap_or(block.top);
                 free = free.min(crate::worlds::Block { top, ..*block }.free(Vec3::new(p.x, foot + 0.02, p.y), BODY, 1.75));
             }
         }
-        free.min(motion::FAR - p.length()).min(motion::HIGH - foot)
+        free
     }
 
     pub fn away(&self) -> bool {
@@ -419,13 +472,116 @@ impl Game {
         self.leaf / case::WIDE
     }
 
+    /// Where one is, from the ship.
+    fn from_ship(&self) -> Vec3 {
+        if self.by_ship { self.who.at } else { self.moor.inverse().transform_point3(self.who.at) }
+    }
+
+    /// Goes on with the country about one, wherever one goes.
+    fn roam(&mut self, world: &mut World, dt: f32, call: bool) {
+        if self.away() {
+            return;
+        }
+        if self.space == Space::Outside {
+            let far = self.who.at.with_y(0.0).length();
+            if !self.by_ship && self.from_ship().length() < HOMEWARD {
+                self.measure_from(world, self.ship);
+            } else if far > LONG {
+                // Whole steps of the grass, so that it grows on where it grew.
+                let to = Vec2::new((self.who.at.x / 32.0).round(), (self.who.at.z / 32.0).round()) * 32.0;
+                let frame = self.here.country.frame.gone(&self.here.country.land.globe, to);
+                self.measure_from(world, frame);
+            }
+        }
+        self.come(world, dt, call);
+        let eye = if self.space == Space::Outside { self.who.at + Vec3::Y * 1.6 } else { hall::lookout() };
+        let speed = if self.space == Space::Outside { self.who.velocity.length().max(self.who.climb.abs()) } else { 0.0 };
+        if let Some(meadow) = self.here.country.follow(world, eye, speed, dt) {
+            grass::grow(world, Some(meadow));
+        }
+    }
+
+    /// Measures the scene from somewhere else. Nothing is seen of it.
+    fn measure_from(&mut self, world: &mut World, frame: Frame) {
+        let by = self.here.country.reframe(world, frame);
+        self.who.shift(by);
+        self.orbit.shift(by);
+        self.by_ship = frame == self.ship;
+        self.moor = if self.by_ship { Mat4::IDENTITY } else { country::shift(&self.ship, &frame) };
+        self.orbit.alone = !self.by_ship;
+        let moor = moved_by(self.moor);
+        let mut q = world.query::<(&mut Transform, &case::Moored)>();
+        q.iter_mut().for_each(|(mut at, home)| *at = moor(home.0));
+        world.resource_mut::<Particles>().shift(by);
+        world.insert_resource(Shifted(Some(by)));
+        world.insert_resource(self.here.country.values());
+        // The sun is where it was over the planet.
+        let turn = Quat::from_mat4(&by);
+        let mut q = world.query::<(&mut Transform, &DirectionalLight)>();
+        q.iter_mut().for_each(|(mut at, _)| at.rotation = turn * at.rotation);
+    }
+
+    /// The ship comes to one who calls it, to level ground near by.
+    fn come(&mut self, world: &mut World, dt: f32, call: bool) {
+        if call && self.coming.is_none() && self.space == Space::Outside && self.from_ship().length() > 14.0 {
+            let country = &self.here.country;
+            let (spot, _) = country.frame.under(&country.land.globe, self.who.at);
+            // By the chart's own ways: ahead of where they look.
+            let near = country.frame.chart(&country.land.globe, Vec2::new(self.who.at.x, self.who.at.z));
+            let ahead = self.orbit.way();
+            let ahead = (near.x * ahead.x as f64 + near.y * ahead.z as f64).as_vec2();
+            match strew::level_ground(&country.land, spot, 8.0, ahead) {
+                Some((spot, high)) => {
+                    world.resource::<Audio>().play_with(&self.sounds.comes, Playback { volume: 0.8, ..Default::default() });
+                    self.coming = Some(Coming { t: 0.0, spot, high, came: false });
+                }
+                None => self.says = ("There is nowhere level for the ship to stand here", 4.0),
+            }
+        }
+        let Some(coming) = &mut self.coming else { return };
+        coming.t += dt;
+        let (t, spot, high) = (coming.t, coming.spot, coming.high);
+        if t > sound::COMES - 0.15 && !coming.came {
+            coming.came = true;
+            self.set_down(world, spot, high);
+        }
+        if t > sound::COMES + 1.6 {
+            self.coming = None;
+        }
+    }
+
+    /// Stands the ship at a spot, with its door to whoever called it.
+    fn set_down(&mut self, world: &mut World, spot: Spot, high: f32) {
+        let globe = self.here.country.land.globe;
+        let level = Frame::standing(&globe, spot, high as f64, 0.0);
+        let to = level.to_scene(self.here.country.frame.to_planet(self.who.at));
+        // The door is before the middle of the case.
+        let heading = to.x.atan2(to.z);
+        let frame = Frame::standing(&globe, spot, high as f64, heading);
+        let land = self.here.country.land.with_pad(Some(Pad { spot, high, heading: heading as f32 }));
+        self.here.country.press(world, land);
+        self.ship = frame;
+        self.leaf = 0.0;
+        self.wanted = false;
+        self.measure_from(world, frame);
+        self.orbit.shake = 0.35;
+        // What it blows off the ground.
+        let particles = world.resource_mut::<Particles>();
+        for k in 0..70 {
+            let way = Vec2::from_angle(k as f32 * 2.4);
+            let (a, b) = (particles.random(), particles.random());
+            let puff = particles.puff(Vec3::new(way.x * 1.3, 0.1, way.y * 1.3 - case::DEPTH * 0.5), Vec3::new(way.x, 0.12 + 0.2 * a, way.y) * (1.6 + 2.6 * b));
+            particles.emit(mira::render::Particle { life: 1.0 + b * 1.4, size: 0.16 + 0.14 * a, spread: 5.0, color: Vec3::splat(0.6), opacity: 0.1, rise: 0.08, drag: 2.0, ..puff });
+        }
+    }
+
     fn at_the_desk(&self) -> bool {
         self.space == Space::Room && self.who.afoot() && Vec2::new(self.who.at.x - hall::PLATFORM.x, self.who.at.z - hall::PLATFORM.z).length() < 1.5
     }
 
     fn by_the_door(&self) -> bool {
         let p = Vec2::new(self.who.at.x, self.who.at.z);
-        p.distance(Vec2::new(0.0, 0.0)) < if self.space == Space::Room { 3.4 } else { 3.1 } && (self.space == Space::Room || p.y > 0.0)
+        self.by_ship && p.distance(Vec2::new(0.0, 0.0)) < if self.space == Space::Room { 3.4 } else { 3.1 } && (self.space == Space::Room || p.y > 0.0)
     }
 
     /// Moves everything on by a moment.
@@ -488,6 +644,7 @@ impl Game {
         let aside = turn(self.who.facing, self.orbit.yaw);
         self.who.gaze = if self.charting { Vec2::new(0.0, 0.08) } else if aside.abs() < 1.9 { Vec2::new(aside, self.orbit.pitch * 0.7) } else { Vec2::ZERO };
 
+        self.roam(world, dt, asked.call);
         self.weather(world, dt);
         self.blast(world, dt);
         self.hear(world, dt);
@@ -631,18 +788,23 @@ impl Game {
         }
         let (here, meadow) = world.resource_scope_all(|commands, meshes, images| made.stand(commands, meshes, images));
         let last = std::mem::replace(&mut self.here, here);
-        world.resource_scope_all(|_, meshes, images| last.borrowed.give_back(meshes, images));
+        world.resource_scope_all(|_, meshes, images| last.give_back(meshes, images));
         grass::grow(world, meadow);
         *world.resource_mut::<Particles>() = Particles::default();
+        // The ship is where this world is measured from.
+        self.ship = self.here.country.frame;
+        self.coming = None;
+        self.measure_from(world, self.ship);
     }
 
     fn passage(&self, world: &World) -> Passage {
-        Passage { leaf: self.leaf, ..*world.resource::<Passage>() }
+        let home = case::passage();
+        Passage { leaf: self.leaf, sill: self.moor.transform_point3(home.sill), outward: self.moor.transform_vector3(home.outward).with_y(0.0).normalize(), ..*world.resource::<Passage>() }
     }
 
     /// How loud something is where the camera is, and in which ear.
     fn ear(&self, at: Vec3) -> (f32, f32) {
-        let to = at - self.who.at - Vec3::Y * 1.5;
+        let to = self.moor.transform_point3(at) - self.who.at - Vec3::Y * 1.5;
         let right = self.orbit.way().cross(Vec3::Y).normalize_or(Vec3::X);
         let away = to.length();
         ((1.0 / (1.0 + (away / 5.0).powi(2))).max(0.02), to.normalize_or_zero().dot(right) * smoothstep(0.5, 3.0, away) * 0.7)
@@ -652,7 +814,7 @@ impl Game {
         let p = Vec2::new(self.who.at.x, self.who.at.z);
         match self.space {
             Space::Room => Underfoot::Deck,
-            Space::Outside if case::on_plinth(p) => Underfoot::Stone,
+            Space::Outside if self.by_ship && case::on_plinth(p) => Underfoot::Stone,
             Space::Outside => self.here.underfoot,
         }
     }
@@ -694,7 +856,7 @@ impl Game {
         let floor = self.floor(p, at.y);
         let high = at.y + 0.5 - floor;
         let room = self.space == Space::Room;
-        let floor = if room { floor } else { self.here.land.water(p).map_or(floor, |water| water.max(floor)) };
+        let floor = if room { floor } else { self.here.country.here().water(p).map_or(floor, |water| water.max(floor)) };
         let (color, much) = match self.underfoot() {
             _ if room => (Vec3::splat(0.5), 0.25),
             Underfoot::Sand => (Vec3::new(0.5, 0.34, 0.2), 1.0),
@@ -731,7 +893,7 @@ impl Game {
         }
         // About the eye, or before the door when that is all that is seen of the outside.
         let eye = if self.space == Space::Outside { self.who.at } else { Vec3::new(0.0, 0.0, 5.0) };
-        let land = self.here.land;
+        let land = self.here.country.here();
         let particles = world.resource_mut::<Particles>();
         particles.wind = match self.here.air {
             Air::Snow => Vec3::new(1.6, 0.0, -0.5),
@@ -750,7 +912,7 @@ impl Game {
             let (a, r, h) = (particles.random() * std::f32::consts::TAU, particles.random(), particles.random());
             let p = Vec2::new(eye.x, eye.z) + Vec2::from_angle(a) * lerp(near, far, r.sqrt());
             // Not through the glass.
-            if case::bump(p, 0.0) < 0.3 {
+            if self.by_ship && case::bump(p, 0.0) < 0.3 {
                 continue;
             }
             let floor = land.height(p).max(land.water(p).unwrap_or(-99.0));
@@ -769,7 +931,7 @@ impl Game {
 
     /// The sounds that go on, each as loud as where one stands makes it.
     fn hear(&mut self, world: &mut World, dt: f32) {
-        let away = self.who.at.with_y(0.0).length();
+        let away = self.from_ship().with_y(0.0).length();
         let through = 0.06 + 0.94 * self.open();
         let quiet = 1.0 - smoothstep(0.0, 0.5, self.mist());
         let (out, within) = match self.space {
@@ -807,8 +969,8 @@ impl Game {
         let away = if self.who.flying() { 0.5 + 1.8 * smoothstep(4.0, 16.0, self.who.velocity.length()) } else { 0.0 };
         orbit.back += (away - orbit.back) * (1.0 - (-1.8 * dt).exp());
         let mut camera = orbit.place(dt, head, eyes, self.space, &passage, &{
-            let land = self.here.land;
-            move |p| if case::on_plinth(p) { case::SILL } else { land.height(p) }
+            let (land, by_ship) = (self.here.country.here(), self.by_ship);
+            move |p| if by_ship && case::on_plinth(p) { case::SILL } else { land.height(p).max(land.water(p).unwrap_or(f32::MIN)) }
         });
         orbit.shake *= (-3.2 * dt).exp();
         let (way, shake) = (self.way_on(), orbit.shake);
@@ -830,6 +992,7 @@ impl Game {
         *world.resource_mut::<PostProcess>() = blend(&self.here.post, &hall_look(), self.used, world.resource::<PostProcess>().render_scale);
         {
             let p = world.resource_mut::<Passage>();
+            (p.sill, p.outward) = (passage.sill, passage.outward);
             p.leaf = self.leaf;
             p.eye = eye;
             p.lamplight = lerp(1.0, 0.82, way);
@@ -839,12 +1002,13 @@ impl Game {
 
         let (leaf, first) = (self.leaf, self.orbit.first && photo.is_none());
         let mut q = world.query::<(&mut Transform, &case::Leaf)>();
-        q.iter_mut().for_each(|(mut at, _)| *at = case::hung(leaf));
+        let moor = moved_by(self.moor);
+        q.iter_mut().for_each(|(mut at, _)| *at = moor(case::hung(leaf)));
         let mut q = world.query::<(&mut Transform, &traveller::Root)>();
         // Through their own eyes they don't see themselves.
         q.iter_mut().for_each(|(mut at, _)| *at = if first { stands.with_scale(Vec3::splat(1e-4)) } else { stands });
         let space = self.space;
-        let body = case::body_in(space, self.who.at);
+        let body = if self.by_ship { case::body_in(space, self.who.at) } else { space.into() };
         let mut q = world.query::<(&mut Within, &traveller::Bodily)>();
         q.iter_mut().filter(|(within, _)| **within != body).for_each(|(mut within, _)| *within = body);
         let mut q = world.query::<(&mut Transform, &mut Within, &traveller::PackLamp)>();
@@ -879,7 +1043,9 @@ impl Game {
         let mut q = world.query::<(&mut PointLight, &hall::Lit)>();
         q.iter_mut().for_each(|(mut light, lit)| light.intensity = lit.0 * if lit.0 > 20.0 { lerp(1.0, 1.9, way) } else { lerp(1.0, 0.62, way) });
         let mut q = world.query::<(&mut PointLight, &BetweenLight)>();
-        q.iter_mut().for_each(|(mut light, _)| light.intensity = 9.0 * mist);
+        // And it shines about the ship as it comes to one.
+        let shines = self.coming.as_ref().map_or(0.0, |c| if c.came { smoothstep(1.6, 0.0, c.t - sound::COMES) * 14.0 } else { 0.0 });
+        q.iter_mut().for_each(|(mut light, _)| light.intensity = 9.0 * mist + shines);
         let mut q = world.query::<(&mut Transform, &mut Material, &Between)>();
         q.iter_mut().for_each(|(mut at, mut look, _)| {
             look.flow.x = mist;
@@ -890,14 +1056,20 @@ impl Game {
     }
 
     fn speak(&mut self, world: &mut World, dt: f32) {
+        self.says.1 -= dt;
+        let away = self.from_ship().with_y(0.0).length();
         let hint = if self.away() || self.quiet {
             ""
+        } else if self.says.1 > 0.0 {
+            self.says.0
         } else if self.charting {
             "A and D: where    W and S: when    E: go    Q: leave the desk"
         } else if self.at_the_desk() {
             "E: the chart desk"
         } else if self.who.flying() {
-            if self.flown < 12.0 { "Space: up    C: down, and land    Shift: faster" } else { "" }
+            if self.flown < 12.0 { "Space: up    C: down, and land    Shift: faster, and faster" } else { "" }
+        } else if self.space == Space::Outside && (150.0..230.0).contains(&away) && self.coming.is_none() {
+            "R: the ship comes to you"
         } else if self.clock < 14.0 {
             "W A S D: walk    Shift: run    Space: jump, and hold it to fly    Mouse: look    V: through their eyes"
         } else {
@@ -960,6 +1132,12 @@ impl Game {
         let words = world.resource_mut::<Words>();
         words.figures = self.figures.then(|| format!("{:.0} frames a second, {:.1} ms, drawn at {:.0}%{}", 1.0 / each, each * 1000.0, scale * 100.0, match self.pace.held { None => ", as it sees fit", Some(s) if s > 0.75 => ", always sharp", Some(_) => ", always quick" }));
     }
+}
+
+/// Puts a thing where a move that turns and does not stretch takes it.
+fn moved_by(by: Mat4) -> impl Fn(Transform) -> Transform {
+    let turn = Quat::from_mat4(&by);
+    move |at| Transform { translation: by.transform_point3(at.translation), rotation: turn * at.rotation, ..at }
 }
 
 /// How the camera is set for the hall.

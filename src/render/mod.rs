@@ -30,6 +30,7 @@ mod room_light;
 mod screen_trace;
 mod screenshot;
 mod shaders;
+mod shift;
 mod shadow;
 mod skin;
 mod taa;
@@ -60,6 +61,7 @@ pub use passage::{Passage, Porthole, Space, Within};
 pub use post::PostProcess;
 pub use room_light::{BakeLamp, RoomBake, RoomLight};
 pub use screen_trace::ScreenTracing;
+pub use shift::{Shifted, SurfaceValues};
 pub use shaders::{Install, Rebuild, Shader, ShaderReload};
 pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
 pub use anim_graph::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition, BlendPoint};
@@ -581,6 +583,10 @@ pub struct RenderFrame {
     pub(crate) through: Option<crate::ecs::Entity>,
     /// The camera a frame ago, without the jitter.
     pub(crate) previous_view_proj: Mat4,
+    /// Whether everything was moved at once since the last frame, and the game's own numbers
+    /// for its shaders (see `shift`).
+    pub(crate) shifted: bool,
+    pub(crate) game: [glam::Vec4; 4],
     /// The meshes in view that are not where they were (see `motion`).
     pub(crate) moved: Vec<motion::Moved>,
 }
@@ -1008,7 +1014,7 @@ fn prepare(    gpu: Res<Gpu>,
         camera: frame.camera_position,
         cascades: if frame.shadows { frame.cascades.matrices.to_vec() } else { vec![] },
         shadow_reach: frame.shadow_reach,
-        blended: frame.temporal,
+        blended: frame.temporal && !frame.shifted,
         lights: frame.light_shadows.clone(),
         rooms: lights::rooms(&frame.lights),
         spaces: frame.passage.map_or(3, |passage| passage.seen(&instances::unit_planes(frame.view_proj))),
@@ -1611,7 +1617,7 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::Last, particles::simulate)
             .add_systems(Stage::Last, follow_sun)
             .add_systems(Stage::Last, motion_recording::record_motion)
-            .add_systems(Stage::Extract, (sync_instances, extract_beside, extract, extract_skins, glass::extract_glass))
+            .add_systems(Stage::Extract, (sync_instances, extract_beside, shift::extract_shift, extract, extract_skins, glass::extract_glass))
             .add_systems(Stage::Prepare, (prepare_beside, prepare, particles::prepare))
             .add_systems(Stage::Render, render);
         app.world.insert_resource(frame_graph());

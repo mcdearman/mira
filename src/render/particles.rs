@@ -100,6 +100,14 @@ impl Particles {
         (self.seed >> 8) as f32 / (1u32 << 24) as f32
     }
 
+    /// The scene has been moved, and what is in the air with it.
+    pub fn shift(&mut self, by: glam::Mat4) {
+        for particle in &mut self.particles {
+            particle.position = by.transform_point3(particle.position);
+            particle.velocity = by.transform_vector3(particle.velocity);
+        }
+    }
+
     /// Lets a particle out. Lost if there are as many as there may be.
     pub fn emit(&mut self, particle: Particle) {
         if self.particles.len() < MAX_PARTICLES {

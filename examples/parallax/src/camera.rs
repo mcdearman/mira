@@ -3,7 +3,7 @@
 //! doorway the camera is in whichever of the two spaces the boom has led it to.
 
 use mira::{
-    glam::{Vec2, Vec3},
+    glam::{Mat4, Vec2, Vec3},
     prelude::*,
     render::{Passage, Space},
 };
@@ -25,6 +25,8 @@ pub struct Orbit {
     pub back: f32,
     /// How far the boom is swung from where it is wanted, round and up, to find room.
     swing: Vec2,
+    /// The ship is far away, and its case is not in the way of anything.
+    pub alone: bool,
 }
 
 /// How far one may stand off from a thing, the camera's own size.
@@ -34,7 +36,7 @@ const NEAR: f32 = 1.3;
 
 impl Orbit {
     pub fn new(yaw: f32) -> Self {
-        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0, back: 0.0, swing: Vec2::ZERO }
+        Self { yaw, pitch: -0.06, first: false, space: Space::Outside, long: 3.0, focus: None, shake: 0.0, back: 0.0, swing: Vec2::ZERO, alone: false }
     }
 
     pub fn way(&self) -> Vec3 {
@@ -53,17 +55,24 @@ impl Orbit {
         self.shake = self.shake.max((hard - 0.5).max(0.0) * 0.5);
     }
 
+    /// The scene has been moved, and it with it.
+    pub fn shift(&mut self, by: Mat4) {
+        let ahead = by.transform_vector3(Vec3::Z);
+        self.yaw = (self.yaw + ahead.x.atan2(ahead.z)).rem_euclid(std::f32::consts::TAU);
+        self.focus = self.focus.map(|p| by.transform_point3(p));
+    }
+
     pub fn turn(&mut self, by: Vec2) {
         self.yaw = (self.yaw - by.x).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch - by.y).clamp(-1.25, 1.2);
     }
 
     /// Whether the camera may be at a place in a space.
-    fn free(p: Vec3, space: Space, leaf: f32, ground: &dyn Fn(Vec2) -> f32) -> bool {
+    fn free(p: Vec3, space: Space, leaf: f32, alone: bool, ground: &dyn Fn(Vec2) -> f32) -> bool {
         let q = Vec2::new(p.x, p.z);
         match space {
             Space::Outside => {
-                let over = p.y > case::SILL + case::TALL + ROOM;
+                let over = alone || p.y > case::SILL + case::TALL + ROOM;
                 p.y > ground(q) + 0.22 && (over || case::bump(q, leaf) > ROOM)
             }
             Space::Room => hall::clear(p) > ROOM,
@@ -87,7 +96,8 @@ impl Orbit {
         let want = if space == Space::Room { 2.9 } else { 3.5 } + self.back;
         // It trails behind the head, so for a moment it is still on the other side of the door.
         let here = passage.follow(space, head, focus);
-        let boom = |way: Vec3| Self::boom(focus, here, way, want, passage, ground);
+        let alone = self.alone;
+        let boom = |way: Vec3| Self::boom(focus, here, way, want, alone, passage, ground);
         let long = |places: &[(Vec3, Space, f32)]| places.last().map_or(0.0, |p| p.2);
         // With a wall close behind, it swings aside or over until there is room, and is never
         // so near as to be within the one it follows.
@@ -134,7 +144,7 @@ impl Orbit {
 
     /// The places the camera may be along its boom: out to the shoulder first, as far as there is
     /// room to, and then back. With each, which space it is in and how far back.
-    fn boom(focus: Vec3, mut here: Space, way: Vec3, want: f32, passage: &Passage, ground: &dyn Fn(Vec2) -> f32) -> Vec<(Vec3, Space, f32)> {
+    fn boom(focus: Vec3, mut here: Space, way: Vec3, want: f32, alone: bool, passage: &Passage, ground: &dyn Fn(Vec2) -> f32) -> Vec<(Vec3, Space, f32)> {
         let side = way.cross(Vec3::Y).normalize_or(Vec3::X);
         let shoulder = side * 0.42 + Vec3::Y * 0.12;
         let step = 0.05;
@@ -150,7 +160,7 @@ impl Orbit {
                 then = passage.follow(here, at, next);
             }
             // In the plane of the doorway itself a thing is on one side of it or the other.
-            if !Self::free(next, then, passage.leaf, ground) && passage.before(next).abs() > 0.3 {
+            if !Self::free(next, then, passage.leaf, alone, ground) && passage.before(next).abs() > 0.3 {
                 return false;
             }
             (at, here) = (next, then);

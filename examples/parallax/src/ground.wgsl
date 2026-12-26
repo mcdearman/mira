@@ -1,11 +1,43 @@
 // The land: one material on the level and another where rock shows, in one set of textures.
 // The first's colour is the base colour (its height in alpha), the second's the height map's;
 // the normal picture has the first's in xy and the second's in zw, the finish picture shade
-// and roughness the same way. `flow` is how often each repeats in a metre. The vertex colour
-// says how much rock (r), how wet (g) and how open to the sky (b) each place is; the emissive
-// is the colour of what lies on the rock's ledges, and `subsurface` how much of it. In place
-// of a texture's place the mesh carries how much of the sun reaches it past the mountains (x)
-// and how much of it is rubble (y). `weathering` is 1 for rock laid down in beds.
+// and roughness the same way. `flow` is how often each repeats in a metre.
+//
+// Everything is laid on by the planet's own charts and not by the scene, which goes along with
+// the traveller. `in.uv` is where a place is on its chart, in metres from the last seam: all
+// that is laid on here begins again after `view.game[1].x` metres, so that the seams cannot be
+// seen. The vertex colour says how much rock (r), how wet and, below nought, how much of it is
+// rubble (g), and how open to the sky (b) each place is; the normal is as much longer than 1 as
+// the sun reaches it past the mountains. The emissive is the colour of what lies on the rock's
+// ledges, and `subsurface` how much of it. `weathering` is 1 for rock laid down in beds, and
+// `translucency` says how far the piece has come in, or below nought gone out.
+//
+// view.game[0]: the middle of the planet, and its radius
+// view.game[1]: x: metres from seam to seam, yz: how the scene is turned from the chart,
+//               w: how high the scene's level is over the round of the planet
+const TURN: f32 = 6.2831853;
+
+// Noise that begins again at the seams: `often` is how many cells there are in a metre.
+fn grain(p: vec3<f32>, often: vec3<f32>) -> f32 {
+    let every = view.game[1].x;
+    let cells = max(round(often.xz * every), vec2<f32>(1.0));
+    let q = vec3<f32>(p.x / every * cells.x, p.y * often.y, p.z / every * cells.y);
+    let i = floor(q);
+    let f = q - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = vec3<f32>(i.x - cells.x * floor(i.x / cells.x), i.y, i.z - cells.y * floor(i.z / cells.y));
+    let b = vec3<f32>(select(a.x + 1.0, 0.0, a.x + 1.5 > cells.x), a.y + 1.0, select(a.z + 1.0, 0.0, a.z + 1.5 > cells.y));
+    return mix(
+        mix(mix(hash31(a), hash31(vec3<f32>(b.x, a.y, a.z)), u.x), mix(hash31(vec3<f32>(a.x, b.y, a.z)), hash31(vec3<f32>(b.x, b.y, a.z)), u.x), u.y),
+        mix(mix(hash31(vec3<f32>(a.x, a.y, b.z)), hash31(vec3<f32>(b.x, a.y, b.z)), u.x), mix(hash31(vec3<f32>(a.x, b.y, b.z)), hash31(b), u.x), u.y),
+        u.z,
+    );
+}
+
+fn grain1(p: vec3<f32>, often: f32) -> f32 {
+    return grain(p, vec3<f32>(often));
+}
+
 fn lean(xy: vec2<f32>) -> vec2<f32> {
     return (xy * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
 }
@@ -26,7 +58,7 @@ fn hash23(p: vec2<f32>) -> vec3<f32> {
 
 // One picture of the rock, laid on from one side. `wide` is a second reading of it at a longer
 // repeat, that takes over with distance so that neither ever shows as a pattern.
-fn rock_side(near: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, u: vec3<f32>, v: vec3<f32>, broad: f32, bow: vec2<f32>) -> Rock {
+fn rock_side(near: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, u: vec3<f32>, v: vec3<f32>, broad: f32, bow: vec2<f32>, k: f32) -> Rock {
     var c = vec4<f32>(0.0);
     var l = vec2<f32>(0.0);
     var f = vec2<f32>(0.0);
@@ -36,7 +68,6 @@ fn rock_side(near: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, u: vec3<f32>, v: vec
         f += textureSampleGrad(metallic_roughness_texture, material_sampler, near, dx, dy).ba * (1.0 - broad);
     }
     if broad > 0.01 {
-        let k = 0.19;
         let wide = near * k + bow;
         c += textureSampleGrad(height_texture, material_sampler, wide, dx * k, dy * k) * broad;
         l += lean(textureSampleGrad(normal_texture, material_sampler, wide, dx * k, dy * k).zw) * 2.6 * broad;
@@ -57,14 +88,15 @@ struct Stone {
 
 // Broken stones lying about, one to a cell or none: `p` in cells. Each is a block with sides
 // that were split, turned and tipped its own way.
-fn stones(p: vec2<f32>, few: f32) -> Stone {
+fn stones(p: vec2<f32>, few: f32, cells: f32) -> Stone {
     let i = floor(p);
     var best = Stone(vec2<f32>(0.0), 0.0, 0.0, 1.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let cell = i + vec2<f32>(f32(x), f32(y));
-            let h = hash23(cell);
-            let g = hash23(cell + 71.3);
+            let own = cell - cells * floor(cell / cells);
+            let h = hash23(own);
+            let g = hash23(own + 71.3);
             if g.x < few {
                 continue;
             }
@@ -95,23 +127,46 @@ fn stones(p: vec2<f32>, few: f32) -> Stone {
 
 fn surface(s: Surface, in: VertexOutput) -> Surface {
     var out = s;
-    let p = in.world_position;
+    // Which way each comes in is by a dot of its own, and by another every frame: the frames
+    // are blended, and it is seen to pass smoothly from the one to the other.
+    let comes = in.emissive.w;
+    if comes != 0.0 {
+        let own = fract(interleaved_gradient_noise(in.clip_position.xy) + view.temporal.x * 0.61803399);
+        if (comes > 0.0 && own >= comes) || (comes < 0.0 && own < -comes) {
+            discard;
+        }
+    }
+    let at = in.world_position;
+    let away = distance(at, view.camera_position.xyz);
+    let every = view.game[1].x;
+    let out_of = at - view.game[0].xyz;
+    let up = normalize(out_of);
+    // How high it is over the round of the planet: by the numbers that keep their last
+    // centimetre, near by, and further off by those that keep the round.
+    let level = dot(at.xz, at.xz);
+    let high = select(length(out_of) - view.game[0].w, view.game[1].w + at.y + level / (2.0 * view.game[0].w), level < 4.0e8);
+    // The place, and the way the ground faces, by the chart.
+    let p = vec3<f32>(in.uv.x, high, in.uv.y);
     let dpx = dpdx(p);
     let dpy = dpdy(p);
-    let n = normalize(in.world_normal);
-    let away = distance(p, view.camera_position.xyz);
+    let turned = view.game[1].yz;
+    let faces = normalize(in.world_normal);
+    let n = normalize(vec3<f32>(dot(faces.xz, vec2<f32>(turned.x, -turned.y)), dot(faces, up), dot(faces.xz, turned.yx)));
     let often = in.more.zw;
+    let sunlit = saturate(length(in.world_normal) - 1.0);
+    let wet = max(in.color.g, 0.0);
+    let rubble = max(-in.color.g, 0.0);
 
     // The level ground, near and then far off at a longer repeat turned aside, so that no
     // pattern shows.
-    let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    let turn = mat2x2<f32>(round(vec2<f32>(0.8, 0.6) * often.x * 0.31 * every) / every, round(vec2<f32>(-0.6, 0.8) * often.x * 0.31 * every) / every);
     let uv = p.xz * often.x;
-    let wide = turn * p.xz * often.x * 0.31;
+    let wide = turn * p.xz;
     let far = smoothstep(6.0, 45.0, away) * 0.75 + 0.12;
     let near_color = textureSampleGrad(base_color_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x);
-    let wide_color = textureSampleGrad(base_color_texture, material_sampler, wide, turn * dpx.xz * often.x * 0.31, turn * dpy.xz * often.x * 0.31);
+    let wide_color = textureSampleGrad(base_color_texture, material_sampler, wide, turn * dpx.xz, turn * dpy.xz);
     let near_lean = lean(textureSampleGrad(normal_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x).xy);
-    let wide_lean = lean(textureSampleGrad(normal_texture, material_sampler, wide, turn * dpx.xz * often.x * 0.31, turn * dpy.xz * often.x * 0.31).xy) * turn;
+    let wide_lean = lean(textureSampleGrad(normal_texture, material_sampler, wide, turn * dpx.xz, turn * dpy.xz).xy) * mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
     let finish = textureSampleGrad(metallic_roughness_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x);
     var color = mix(near_color.rgb, wide_color.rgb, far);
     let l = mix(near_lean, wide_lean, far);
@@ -122,36 +177,36 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
 
     // Rock, from the sides it can be seen from.
     let steep = smoothstep(0.86, 0.66, n.y) * smoothstep(0.02, 0.09, in.color.r);
-    let rubble = in.uv.y;
     let bedded = in.extra.z;
-    let ground = saturate(in.color.r + steep * 0.95 + (noise3d(p * 0.35) - 0.5) * 0.5 * in.color.r);
+    let ground = saturate(in.color.r + steep * 0.95 + (grain1(p, 0.35) - 0.5) * 0.5 * in.color.r);
     if ground > 0.01 {
         let broad = smoothstep(22.0, 150.0, away) * 0.92;
-        let bow = vec2<f32>(noise3d(p * 0.011) * 0.9, noise3d(p * 0.015 + 5.0) * 0.7);
+        let bow = vec2<f32>(grain1(p, 0.011) * 0.9, grain1(p, 0.015) * 0.7);
         var w = pow(abs(n), vec3<f32>(6.0));
         w /= w.x + w.y + w.z;
         w = max(w - 0.03, vec3<f32>(0.0));
         w /= w.x + w.y + w.z;
         let k = often.y;
+        let k_wide = round(0.19 * k * every) / (k * every);
         var rock = Rock(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0, 0.0);
         if w.x > 0.0 {
-            let r = rock_side(vec2<f32>(p.z, -p.y) * k, vec2<f32>(dpx.z, -dpx.y) * k, vec2<f32>(dpy.z, -dpy.y) * k, vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow);
+            let r = rock_side(vec2<f32>(p.z, -p.y) * k, vec2<f32>(dpx.z, -dpx.y) * k, vec2<f32>(dpy.z, -dpy.y) * k, vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow, k_wide);
             rock = Rock(rock.color + r.color * w.x, rock.height + r.height * w.x, rock.lean + r.lean * w.x, rock.shade + r.shade * w.x, rock.rough + r.rough * w.x);
         }
         if w.y > 0.0 {
-            let r = rock_side(p.xz * k, dpx.xz * k, dpy.xz * k, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), broad, bow);
+            let r = rock_side(p.xz * k, dpx.xz * k, dpy.xz * k, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), broad, bow, k_wide);
             rock = Rock(rock.color + r.color * w.y, rock.height + r.height * w.y, rock.lean + r.lean * w.y, rock.shade + r.shade * w.y, rock.rough + r.rough * w.y);
         }
         if w.z > 0.0 {
-            let r = rock_side(vec2<f32>(p.x, -p.y) * k + 0.37, vec2<f32>(dpx.x, -dpx.y) * k, vec2<f32>(dpy.x, -dpy.y) * k, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow);
+            let r = rock_side(vec2<f32>(p.x, -p.y) * k + 0.37, vec2<f32>(dpx.x, -dpx.y) * k, vec2<f32>(dpy.x, -dpy.y) * k, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), broad, bow, k_wide);
             rock = Rock(rock.color + r.color * w.z, rock.height + r.height * w.z, rock.lean + r.lean * w.z, rock.shade + r.shade * w.z, rock.rough + r.rough * w.z);
         }
         rock.color *= mix(1.0, 0.45 + 1.0 * rock.height, broad);
         let sheer = smoothstep(0.62, 0.3, n.y);
         if bedded > 0.5 {
             // Each bed its own shade, wherever it comes out: the beds dip, and are bent.
-            let y = p.y + p.x * 0.03 - p.z * 0.021 + (noise3d(vec3<f32>(p.x * 0.011, 1.0, p.z * 0.011)) - 0.5) * 8.0;
-            let bend = (noise3d(p * 0.4) - 0.5) * 0.5;
+            let y = p.y + (grain(p, vec3<f32>(0.011, 0.0, 0.011)) - 0.5) * 8.0 + (grain(p, vec3<f32>(0.0025, 0.0, 0.0025)) - 0.5) * 30.0;
+            let bend = (grain1(p, 0.4) - 0.5) * 0.5;
             let broad_bed = noise3d(vec3<f32>(0.3, y * 0.13, 0.7));
             let thin_bed = noise3d(vec3<f32>(0.6, (y + bend) * 0.62, 0.2));
             let line = noise3d(vec3<f32>(0.9, (y + bend * 0.5) * 2.3, 0.4));
@@ -161,28 +216,28 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             rock.color *= mix(vec3<f32>(0.92, 0.88, 0.86), tint, sheer * 0.9 + 0.1);
             // What runs down a wall after rain leaves it black, in streaks from every ledge,
             // more on some stretches than others; and here and there white.
-            let stretch = smoothstep(0.38, 0.68, noise3d(p * vec3<f32>(0.022, 0.03, 0.022) + 7.0));
-            let run = noise3d(p * vec3<f32>(0.42, 0.016, 0.42)) * 0.55 + noise3d(p * vec3<f32>(1.7, 0.05, 1.7)) * 0.3 + noise3d(p * vec3<f32>(5.5, 0.16, 5.5)) * 0.15;
+            let stretch = smoothstep(0.38, 0.68, grain(p, vec3<f32>(0.022, 0.03, 0.022)));
+            let run = grain(p, vec3<f32>(0.42, 0.016, 0.42)) * 0.55 + grain(p, vec3<f32>(1.7, 0.05, 1.7)) * 0.3 + grain(p, vec3<f32>(5.5, 0.16, 5.5)) * 0.15;
             let varnish = smoothstep(0.5, 0.68, run + (stretch - 0.6) * 0.22) * sheer * (0.35 + 0.65 * stretch);
             rock.color = mix(rock.color, vec3<f32>(0.052, 0.04, 0.038) + rock.color * 0.14, varnish * 0.68);
             rock.rough = mix(rock.rough, 0.55, varnish * 0.7);
-            let white = smoothstep(0.66, 0.78, noise3d(p * vec3<f32>(0.9, 0.03, 0.9) + 31.0)) * sheer * (1.0 - varnish);
+            let white = smoothstep(0.66, 0.78, grain(p, vec3<f32>(0.9, 0.03, 0.9))) * sheer * (1.0 - varnish);
             rock.color = mix(rock.color, rock.color * 1.5 + 0.09, white * 0.45);
         } else {
             // Wet and shaded gullies are darker, and ribs paler, down the way the rock falls.
-            let run = noise3d(p * vec3<f32>(0.12, 0.018, 0.12)) * 0.6 + noise3d(p * vec3<f32>(0.6, 0.06, 0.6)) * 0.4;
+            let run = grain(p, vec3<f32>(0.12, 0.018, 0.12)) * 0.6 + grain(p, vec3<f32>(0.6, 0.06, 0.6)) * 0.4;
             rock.color *= 0.3 + 1.45 * run;
             // Whole buttresses are of another stone: a browner, a greyer, a rusted one.
-            let kind = noise3d(p * 0.021 + 3.0);
+            let kind = grain1(p, 0.021);
             rock.color *= mix(vec3<f32>(1.06, 0.97, 0.88), vec3<f32>(0.78, 0.84, 0.92), smoothstep(0.35, 0.65, kind));
         }
         // Rubble at the foot: boulders among blocks among grit, all of the wall's own stone.
         let heaped = rubble * smoothstep(0.7, 0.82, n.y);
         if heaped > 0.01 {
-            let turned = vec2<f32>(p.x * 0.8 + p.z * 0.6, -p.x * 0.6 + p.z * 0.8) + vec2<f32>(noise3d(p * 0.9), noise3d(p * 0.9 + 9.0)) * 0.35;
+            let lies_at = p.xz + vec2<f32>(grain1(p, 0.9), grain1(p + 31.0, 0.9)) * 0.35;
             var often_ = 0.85;
             var l = vec2<f32>(0.0);
-            var own = noise3d(p * 0.8) * 0.5 + 0.1;
+            var own = grain1(p, 0.8) * 0.5 + 0.1;
             var open = 1.0;
             var top = 0.0;
             // From the largest down: what is not under a stone shows the next size.
@@ -192,7 +247,8 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
                 if seen <= 0.0 {
                     break;
                 }
-                let lying = stones(turned * often_ + f32(size) * 5.3, 0.34 - 0.08 * f32(size));
+                let cells = round(often_ * every);
+                let lying = stones(lies_at * cells / every + f32(size) * 5.3, 0.34 - 0.08 * f32(size), cells);
                 if lying.there > 0.0 {
                     l = lying.lean * seen;
                     own = mix(own, lying.own, seen);
@@ -210,12 +266,12 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             let qy = vec2<f32>(dot(dpy.xz, turn), turn.x * dpy.z - turn.y * dpy.x) * k2;
             let fine = textureSampleGrad(height_texture, material_sampler, q, qx, qy);
             let plain = textureSampleGrad(height_texture, material_sampler, q, qx * 60.0 + vec2<f32>(0.12, 0.0), qy * 60.0 + vec2<f32>(0.0, 0.12)).rgb;
-            let earth = plain * vec3<f32>(0.92, 0.86, 0.8) * (0.72 + 0.5 * noise3d(p * 5.0));
+            let earth = plain * vec3<f32>(0.92, 0.86, 0.8) * (0.72 + 0.5 * grain1(p, 5.0));
             let stone = mix(plain, fine.rgb, 0.75) * (0.62 + 0.7 * own);
             rock.color = mix(rock.color, select(earth, stone, top > 0.0) * mix(0.55, 1.0, open), heaped);
             let rough_lean = lean(textureSampleGrad(normal_texture, material_sampler, q, qx, qy).zw);
             let tip = l + rough_lean * 0.6;
-            rock.lean = mix(rock.lean, vec3<f32>(tip.x * 0.8 - tip.y * 0.6, 0.0, tip.x * 0.6 + tip.y * 0.8), heaped);
+            rock.lean = mix(rock.lean, vec3<f32>(tip.x, 0.0, tip.y), heaped);
             rock.shade = mix(rock.shade, open, heaped * 0.9);
             rock.height = mix(rock.height, 0.3 + 0.5 * top, heaped * 0.8);
         }
@@ -233,7 +289,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         // Whichever stands higher shows, near where they meet.
         let mixed = smoothstep(-0.2, 0.2, (ground - 0.5) * 2.7 + rock.height - height);
         // Sand, snow or moss on its ledges, and in its gullies when they are not too steep.
-        let lies = n.y + (rock.height - 0.5) * 0.3 + (noise3d(p * 0.055) - 0.5) * 0.24 + (noise3d(p * 0.31) - 0.5) * 0.12;
+        let lies = n.y + (rock.height - 0.5) * 0.3 + (grain1(p, 0.055) - 0.5) * 0.24 + (grain1(p, 0.31) - 0.5) * 0.12;
         let ledge = smoothstep(mix(0.7, 0.66, bedded), mix(0.78, 0.92, bedded), lies) * in.extra.y;
         color = mix(color, mix(rock.color, in.emissive.rgb, ledge), mixed);
         bend = mix(bend, rock.lean * (1.0 - ledge * 0.75), mixed);
@@ -241,22 +297,24 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         shade = mix(shade, mix(rock.shade, 1.0, ledge * 0.6), mixed);
     }
     // The land is not of one colour: over tens and hundreds of metres it is paler and darker.
-    let patches = noise3d(vec3<f32>(p.x * 0.021, 3.0, p.z * 0.021)) * 0.6 + noise3d(vec3<f32>(p.x * 0.11, 9.0, p.z * 0.11)) * 0.4;
+    let patches = grain(p, vec3<f32>(0.021, 0.0, 0.021)) * 0.6 + grain(p + vec3<f32>(0.0, 9.0, 0.0), vec3<f32>(0.11, 1.0e-6, 0.11)) * 0.4;
     color *= 0.72 + 0.56 * patches;
 
     // Wet ground is darker and shines; in its hollows water stands.
-    let damp = saturate(in.color.g * 1.3 - height * 0.35);
+    let damp = saturate(wet * 1.3 - height * 0.35);
     color *= mix(1.0, 0.45, damp);
     rough = mix(rough, 0.28, damp);
-    let pooled = smoothstep(0.55, 0.75, in.color.g * 1.25 - height * 0.5);
+    let pooled = smoothstep(0.55, 0.75, wet * 1.25 - height * 0.5);
     rough = mix(rough, 0.03, pooled);
     bend *= 1.0 - pooled;
 
     // Beyond the shadow maps, what stands between here and the sun was worked out beforehand.
-    out.sun_occlusion = s.sun_occlusion * mix(1.0, in.uv.x, smoothstep(140.0, 210.0, away));
+    out.sun_occlusion = s.sun_occlusion * mix(1.0, sunlit, smoothstep(140.0, 210.0, away));
     out.albedo = color;
-    out.normal = normalize(n + bend * mix(1.0, 0.75, smoothstep(40.0, 400.0, away)));
-    out.geometric = n;
+    // Bent by the chart, and turned back to the scene's own ways.
+    bend *= mix(1.0, 0.75, smoothstep(40.0, 400.0, away)) * smoothstep(9000.0, 1500.0, away);
+    out.normal = normalize(faces + vec3<f32>(bend.x * turned.x + bend.z * turned.y, bend.y, bend.z * turned.x - bend.x * turned.y));
+    out.geometric = faces;
     out.roughness = clamp(rough, 0.03, 1.0);
     out.metallic = 0.0;
     out.occlusion = s.occlusion / max(finish.r, 0.05) * shade * in.color.b;

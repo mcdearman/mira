@@ -14,20 +14,25 @@
 
 mod camera;
 mod case;
+mod country;
 mod crag;
 mod gait;
 mod game;
+mod globe;
 mod grass;
 mod hall;
 mod hud;
+mod land;
 mod lith;
 mod mask;
 mod motion;
 mod noise;
+mod pieces;
 mod shapes;
 mod sky;
 mod sound;
 mod study;
+mod strew;
 mod stuff;
 mod textures;
 mod tour;
