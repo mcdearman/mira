@@ -41,11 +41,16 @@ fn main() -> anyhow::Result<()> {
     let mut choice = worlds::Choice { world: 0, late: false, seed: 7 };
     let tour = match word(0) {
         Some("tour") => {
-            let part = word(2).unwrap_or("case");
+            let (folder, part) = (word(1).unwrap_or("pictures"), word(2).unwrap_or("case"));
+            std::fs::create_dir_all(folder)?;
             choice = tour::first(part);
-            Some(tour::Tour::pictures(word(1).unwrap_or("pictures").into(), part))
+            Some(tour::Tour::pictures(folder.into(), part))
         }
-        Some("film") => Some(tour::Tour::film(word(1).unwrap_or("film").into())),
+        Some("film") => {
+            let folder = word(1).unwrap_or("film");
+            std::fs::create_dir_all(folder)?;
+            Some(tour::Tour::film(folder.into()))
+        }
         Some("bench") => Some(tour::Tour::bench()),
         Some("at") => {
             // Any world, by its name or by a number for one on no chart.
