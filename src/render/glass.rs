@@ -96,7 +96,8 @@ pub(crate) struct GlassRenderer {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     panes: wgpu::Buffer,
-    copy: Option<((u32, u32), wgpu::Texture)>,
+    /// The picture behind the panes; each view has its own (see `ViewState::swap`).
+    pub copy: Option<((u32, u32), wgpu::Texture)>,
 }
 
 impl GlassRenderer {

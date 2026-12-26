@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use super::{
+    glass::GlassRenderer,
     gpu::Gpu,
     post::PostRenderer,
     taa::Taa,
@@ -52,6 +53,7 @@ struct ViewState {
     frame: RenderFrame,
     offscreen: Option<Offscreen>,
     bloom: Option<(u32, u32, Vec<wgpu::TextureView>)>,
+    behind_glass: Option<((u32, u32), wgpu::Texture)>,
 }
 
 impl ViewState {
@@ -63,6 +65,7 @@ impl ViewState {
             frame: RenderFrame::default(),
             offscreen: None,
             bloom: None,
+            behind_glass: None,
         }
     }
 
@@ -76,6 +79,9 @@ impl ViewState {
         std::mem::swap(world.resource_mut::<Taa>(), &mut self.taa);
         std::mem::swap(world.resource_mut::<RenderFrame>(), &mut self.frame);
         world.resource_mut::<PostRenderer>().swap_bloom(&mut self.bloom);
+        if let Some(glass) = world.get_resource_mut::<GlassRenderer>() {
+            std::mem::swap(&mut glass.copy, &mut self.behind_glass);
+        }
         let theirs = world.remove_resource::<Offscreen>();
         if let Some(mine) = self.offscreen.take() {
             world.insert_resource(mine);
@@ -221,6 +227,9 @@ pub(crate) fn draw(app: &mut App) {
             app.run_stage(stage);
         }
         view.swap(&mut app.world);
+        // The shadow maps are shared, and now hold what this view saw: the frame draws its own
+        // afresh.
+        app.world.resource_mut::<RenderFrame>().maps_hold = false;
         views.insert(camera, view);
     }
     app.world.resource_mut::<ExtraViews>().0 = views;

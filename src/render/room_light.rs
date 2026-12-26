@@ -122,6 +122,9 @@ impl Tree {
     /// What a ray meets first within `reach`: how far off, and which triangle. With `any`,
     /// whatever it finds first.
     fn meet(&self, from: Vec3, toward: Vec3, reach: f32, any: bool) -> Option<(f32, &Triangle)> {
+        if self.triangles.is_empty() {
+            return None;
+        }
         let inverse = toward.recip();
         let enters = |node: &Node, reach: f32| {
             let (a, b) = ((node.low - from) * inverse, (node.high - from) * inverse);
@@ -470,6 +473,11 @@ mod tests {
         bake.add(&inward, Mat4::IDENTITY, wall, Color::BLACK);
         bake.lamps.push(BakeLamp { position: Vec3::new(-2.0, 0.0, 0.0), light: Vec3::splat(20.0), range: 20.0, cone: None });
         bake
+    }
+
+    #[test]
+    fn a_ray_among_nothing_meets_nothing() {
+        assert!(Tree::new(Vec::new()).meet(Vec3::ZERO, Vec3::X, 100.0, false).is_none());
     }
 
     #[test]

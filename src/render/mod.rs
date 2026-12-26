@@ -1224,7 +1224,8 @@ fn render(world: &mut World) {
 
     // The frame is done, with what is drawn over it; a screenshot is of the two together.
     let gpu = world.resource::<Gpu>();
-    let path = world.resource::<Screenshot>().path.clone();
+    // One asked for while a game is loading waits for the scene.
+    let path = world.resource::<Screenshot>().path.clone().filter(|_| has_camera);
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

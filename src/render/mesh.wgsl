@@ -223,7 +223,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // it a lamp's glint is in one frame's sample and out of the next's.
     let turn_x = dpdx(n);
     let turn_y = dpdy(n);
-    let turns = min(0.5 * (dot(turn_x, turn_x) + dot(turn_y, turn_y)), 0.18);
+    var turns = min(0.5 * (dot(turn_x, turn_x) + dot(turn_y, turn_y)), 0.18);
 
     let geometric = select(-1.0, 1.0, front) * normalize(in.world_normal);
     let decal = in.extra.w > 0.5;
@@ -255,6 +255,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
         albedo *= mix(1.0, 0.5, damp) * mix(1.0, 0.7, water);
         roughness = mix(roughness, roughness * 0.35, damp);
         roughness = mix(roughness, 0.015, water);
+        // The water lies flat over whatever turns beneath it.
+        turns *= 1.0 - water;
         // Still water, but not dead: a breeze stirs faint ripples across it.
         n = normalize(mix(n, water_normal(p, geometric, 0.35, vec2<f32>(0.25, -0.1)), water));
     }

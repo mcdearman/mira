@@ -147,6 +147,10 @@ pub(crate) fn wanted(world: &World) -> bool {
 
 /// The pass that keeps this frame's distances for the next.
 pub(crate) fn keep_depth(world: &mut World, cx: &mut PassContext) {
+    // What is kept is the frame's own: a view drawn beside it neither has nor spoils it.
+    if world.resource::<RenderFrame>().through.is_some() {
+        return;
+    }
     if !wanted(world) {
         world.resource_mut::<ScreenTracer>().valid = false;
         return;
