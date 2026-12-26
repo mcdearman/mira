@@ -6,12 +6,16 @@
 //!
 //! Everything here is made by the code when it starts. See `docs/FIELD_TRIP.md`.
 
+mod chase;
 mod hud;
 mod land;
 mod models;
 mod overlay;
+mod pilot;
+mod police;
 mod sound;
 mod specs;
+mod vehicle;
 mod world;
 
 fn main() -> anyhow::Result<()> {

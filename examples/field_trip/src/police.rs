@@ -1,0 +1,905 @@
+//! The Harrow County police: how they follow, ram, box in, lay spikes, and at last shoot.
+//!
+//! Each car drives by the same rules the bus does, with a pedal and a wheel and nothing more.
+//! What a car is about is its [`Job`]; who does what next is settled for all of them together,
+//! by [`dispatch`], so that they come one or two at a time and each is seen coming.
+
+use std::collections::HashMap;
+
+use mira::{
+    glam::{Quat, Vec2, Vec3},
+    physics::RigidBody,
+    prelude::*,
+};
+
+use crate::{
+    chase::{Bus, Chase, Event, Happened},
+    hud,
+    land::{self, Kind, Line},
+    models,
+    specs::{ARMOUR, CRUISER, PICKUP},
+    vehicle::{self, lean, Input, Vehicle},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Job {
+    /// Keeps a place in the pack behind the bus, or round it when it is slow.
+    Follow,
+    /// Comes up to one back corner of the bus.
+    LineUp,
+    /// There: horn and high beams, and then it comes.
+    Warn,
+    Strike,
+    BackOff,
+    /// Stands beside a spike strip.
+    Park,
+}
+
+/// A police car.
+#[derive(Component, Clone, Debug)]
+pub struct Cop {
+    pub id: u32,
+    pub kind: hud::Kind,
+    pub job: Job,
+    /// Seconds at the job.
+    pub clock: f32,
+    /// Which side of the bus it works: -1 left, 1 right.
+    pub side: f32,
+    /// Its place in the pack.
+    pub place: usize,
+    pub health: f32,
+    /// Seconds since it was put out of the chase.
+    pub wrecked: Option<f32>,
+    /// Seconds until whoever is in it has their wits back.
+    pub dazed: f32,
+    pub age: f32,
+    stuck: f32,
+    backing: f32,
+    tipped: f32,
+    pub gun: Option<Gun>,
+}
+
+/// Whoever stands in an armoured truck's roof.
+#[derive(Clone, Copy, Debug)]
+pub struct Gun {
+    /// Which way it points, in the world.
+    pub way: Vec3,
+    pub does: Aim,
+    pub clock: f32,
+    /// The wheel it is after, or the engine.
+    pub after: Option<usize>,
+    pub rounds: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aim {
+    Rest,
+    /// The red line is on the bus.
+    Line,
+    Fire,
+}
+
+/// A strip of spikes across a road.
+#[derive(Component, Clone, Debug)]
+pub struct Strip {
+    pub at: Vec3,
+    /// Along the strip, and along the road the way the bus was coming.
+    pub across: Vec3,
+    pub ahead: Vec3,
+    pub half: f32,
+    pub age: f32,
+    /// Seconds since the bus went by: then it is pulled in.
+    pub passed: Option<f32>,
+    pub hits: u32,
+}
+
+/// What else a spike team puts out: whoever pulls the strip, and flares.
+#[derive(Component, Clone, Copy, Debug)]
+pub enum Post {
+    Officer,
+    Flare,
+}
+
+/// What stands on the land and would stop a car, a section at a time. A resource.
+#[derive(Default)]
+pub struct Solids(HashMap<(i32, i32), Vec<(Vec2, f32)>>);
+
+impl Solids {
+    fn about(&mut self, at: Vec2) -> impl Iterator<Item = (Vec2, f32)> + '_ {
+        let (i, j) = land::section(at);
+        if self.0.len() > 60 {
+            self.0.clear();
+        }
+        // The section and its nearer neighbours.
+        let part = land::within(at, (i, j));
+        let (di, dj) = (if part.x > 0.5 { 1 } else { -1 }, if part.y > 0.5 { 1 } else { -1 });
+        let cells = [(i, j), (i + di, j), (i, j + dj), (i + di, j + dj)];
+        for (i, j) in cells {
+            self.0.entry((i, j)).or_insert_with(|| {
+                land::props(i, j)
+                    .iter()
+                    .filter_map(|prop| {
+                        let radius = match prop.kind {
+                            Kind::Tree(_) => 0.5,
+                            Kind::Pole => 0.4,
+                            Kind::Bale => 1.0,
+                            Kind::Barn => 9.0,
+                            Kind::Silo => 3.3,
+                            Kind::House => 7.0,
+                            Kind::Fence | Kind::Sign => return None,
+                        };
+                        Some((prop.at, radius))
+                    })
+                    .collect()
+            });
+        }
+        let all = &self.0;
+        cells.into_iter().flat_map(|cell| all[&cell].iter().copied())
+    }
+}
+
+/// Places in the pack, from the middle of the bus: to its right, and back.
+const PACK: [(f32, f32); 8] = [(-3.6, 15.0), (3.8, 18.0), (-8.5, 21.0), (9.0, 24.0), (0.5, 29.0), (-14.0, 27.0), (14.5, 31.0), (-5.0, 38.0)];
+/// And round a bus that has slowed: ahead of it first.
+const ROUND: [(f32, f32); 8] = [(-1.2, -9.6), (4.4, -4.6), (-4.4, -3.4), (1.0, 10.4), (4.6, 4.8), (-4.6, 5.4), (6.5, -11.0), (-6.0, 12.0)];
+
+fn flat(v: Vec3) -> Vec2 {
+    Vec2::new(v.x, v.z)
+}
+
+/// What every car knows of the bus.
+#[derive(Clone, Copy)]
+struct Quarry {
+    at: Vec2,
+    v: Vec2,
+    ahead: Vec2,
+    right: Vec2,
+    speed: f32,
+}
+
+/// Works out what each car's driver does with the pedals and the wheel.
+#[allow(clippy::type_complexity)]
+pub fn think(
+    fixed: Res<FixedTime>,
+    mut chase: ResMut<Chase>,
+    mut solids: ResMut<Solids>,
+    mut happened: ResMut<Happened>,
+    bus: Query<(&Transform, &RigidBody), (With<Bus>, Without<Cop>)>,
+    strips: Query<&Strip>,
+    mut cops: Query<(&Transform, &RigidBody, &mut Vehicle, &mut Cop)>,
+) {
+    let dt = fixed.timestep_secs();
+    let Some((transform, body)) = bus.iter().next() else { return };
+    let ahead = flat(transform.forward()).normalize_or(Vec2::NEG_Y);
+    let quarry = Quarry { at: flat(transform.translation), v: flat(body.linear_velocity), ahead, right: Vec2::new(-ahead.y, ahead.x), speed: flat(body.linear_velocity).dot(ahead) };
+    let ended = chase.over.is_some();
+    let others: Vec<(u32, Vec2)> = cops.iter_mut().map(|(t, _, _, cop)| (cop.id, flat(t.translation))).collect();
+
+    for (transform, body, mut vehicle, mut cop) in &mut cops {
+        cop.age += dt;
+        cop.clock += dt;
+        cop.dazed = (cop.dazed - dt).max(0.0);
+        let leaning = lean(transform.rotation).abs();
+        cop.tipped = if leaning > 1.0 { cop.tipped + dt } else { 0.0 };
+        if let Some(since) = &mut cop.wrecked {
+            *since += dt;
+            vehicle.input = Input { throttle: 0.0, steer: vehicle.input.steer, handbrake: true };
+            continue;
+        }
+        let flats = vehicle.flats();
+        if cop.health <= 0.0 || cop.tipped > 1.6 || flats >= 3 {
+            cop.wrecked = Some(0.0);
+            vehicle.engine = 0.0;
+            happened.0.push(Event::Wrecked { at: transform.translation });
+            if chase.on && !ended && cop.job != Job::Park {
+                chase.wrecked += 1;
+                chase.trouble += 5.0;
+                chase.reward(if cop.kind == hud::Kind::Armour { "ARMOUR WRECKED" } else { "WRECKED" }, if cop.kind == hud::Kind::Armour { 1000.0 } else { 400.0 });
+                let id = 10 + cop.id % 80;
+                let line = chase.pick(&["IS OUT OF IT.", "IS DOWN. DRIVER'S FINE. DRIVER IS FURIOUS.", "NEEDS A TOW.", "HAS LOST A WHEEL. AND A DOOR."]);
+                chase.say(format!("UNIT {id} {line}"));
+            }
+            continue;
+        }
+        if cop.job == Job::Park {
+            vehicle.input = Input { handbrake: true, ..Default::default() };
+            continue;
+        }
+
+        let at = flat(transform.translation);
+        let v = flat(body.linear_velocity);
+        let nose = flat(transform.forward()).normalize_or(Vec2::NEG_Y);
+        let side = Vec2::new(-nose.y, nose.x);
+        let speed = v.dot(nose);
+        let off = at - quarry.at;
+        let (beside, behind) = (off.dot(quarry.right), -off.dot(quarry.ahead));
+        let place = |right: f32, back: f32| quarry.at + quarry.right * right - quarry.ahead * back;
+
+        // ---- What it is after, and how fast to be going when it gets there.
+        let slow = quarry.speed < 6.5;
+        let mut goal;
+        let mut wants;
+        match cop.job {
+            Job::Follow | Job::BackOff | Job::Park => {
+                let spots = if slow && cop.job == Job::Follow { &ROUND } else { &PACK };
+                let (right, back) = spots[cop.place % spots.len()];
+                let back = back + if cop.job == Job::BackOff { 10.0 } else { 0.0 };
+                goal = place(right, back) + quarry.v * 0.45;
+                let short = (goal - at).dot(quarry.ahead);
+                wants = quarry.speed.max(0.0) + (short * 0.42).clamp(-9.0, 15.0);
+                if slow && cop.job == Job::Follow {
+                    // Round the outside of the bus to get ahead of it, not through it.
+                    let away = goal.distance(at);
+                    if behind > -6.0 && back < 0.0 && beside.abs() < 5.5 {
+                        goal = place(if beside >= 0.0 { 6.5 } else { -6.5 }, back - 3.0);
+                    }
+                    wants = (away * 0.75).min(17.0);
+                    if away < 2.2 {
+                        wants = 0.0;
+                    }
+                }
+                if cop.job == Job::BackOff && cop.clock > 2.4 {
+                    (cop.job, cop.clock) = (Job::Follow, 0.0);
+                }
+            }
+            Job::LineUp | Job::Warn => {
+                let wide = 2.3 + vehicle.spec.width * 0.5;
+                goal = place(cop.side * wide, 6.8) + quarry.v * 0.35;
+                let short = (goal - at).dot(quarry.ahead);
+                wants = quarry.speed.max(0.0) + (short * 0.8).clamp(-9.0, 14.0);
+                if cop.job == Job::Warn {
+                    wants += 1.5;
+                    if cop.clock > 0.85 {
+                        (cop.job, cop.clock) = (Job::Strike, 0.0);
+                    }
+                } else if (beside * cop.side - wide).abs() < 2.4 && (behind - 5.6).abs() < 3.8 && (v - quarry.v).length() < 7.0 {
+                    (cop.job, cop.clock) = (Job::Warn, 0.0);
+                    happened.0.push(Event::Warned { at: transform.translation });
+                } else if cop.clock > 9.0 || slow {
+                    (cop.job, cop.clock) = (Job::Follow, 0.0);
+                }
+            }
+            Job::Strike => {
+                // Into the back wheel, to swing the back round.
+                goal = place(-cop.side * 0.8, 0.5) + quarry.v * 0.4;
+                wants = quarry.speed + 13.0;
+                if cop.clock > 1.5 || beside * cop.side < 0.6 {
+                    (cop.job, cop.clock) = (Job::BackOff, 0.0);
+                }
+            }
+        }
+        if ended {
+            // It is over: they pull up round it.
+            let (right, back) = ROUND[cop.place % ROUND.len()];
+            goal = place(right * 1.5, back * 1.2);
+            wants = if goal.distance(at) < 6.0 { 0.0 } else { (goal.distance(at) * 0.5).min(12.0) };
+        }
+
+        // ---- Round whatever is in the way.
+        let striking = cop.job == Job::Strike;
+        let reach = (speed.max(0.0) * 1.5).clamp(9.0, 42.0);
+        let mut shy = 0.0f32;
+        let mut hurry = 1.0f32;
+        let mut dodge = |place: Vec2, room: f32, weight: f32| {
+            let to = place - at;
+            let (on, aside) = (to.dot(nose), to.dot(side));
+            if on < -1.0 || on > reach || aside.abs() > room {
+                return;
+            }
+            let near = 1.0 - (on.max(0.0) / reach);
+            shy -= if aside >= 0.0 { 1.0 } else { -1.0 } * (1.0 - aside.abs() / room) * near * weight;
+        };
+        let half = vehicle.spec.width * 0.5;
+        for (place, radius) in solids.about(at) {
+            if place.distance_squared(at) < 2400.0 {
+                dodge(place, radius + half + 1.3, 2.6);
+            }
+        }
+        for (id, place) in &others {
+            if *id != cop.id {
+                dodge(*place, half + 2.4, 0.9);
+                let to = *place - at;
+                // Nose to tail: ease off.
+                if to.dot(nose) > 0.0 && to.dot(nose) < 7.5 && to.dot(side).abs() < 1.9 && !striking {
+                    hurry = 0.75;
+                }
+            }
+        }
+        for strip in &strips {
+            if strip.age > 0.0 && at.distance(flat(strip.at)) < 60.0 {
+                let to = flat(strip.at) - at;
+                if to.dot(nose) > 0.0 {
+                    let clear = if to.dot(side) > 0.0 { -1.0 } else { 1.0 };
+                    goal += side * clear * 7.0;
+                }
+            }
+        }
+        if !striking {
+            // The bus itself, by its length.
+            for back in [-3.5, 0.0, 3.5] {
+                dodge(place(0.0, back), half + 2.0, 0.8);
+            }
+        }
+
+        // ---- The wheel and the pedal.
+        let to = goal - at;
+        let angle = to.dot(side).atan2(to.dot(nose));
+        let mut steer = (angle * 2.6 + shy * 1.6).clamp(-1.0, 1.0);
+        let turning = angle.abs().min(1.5);
+        wants *= hurry * (1.0 - 0.5 * turning);
+        wants = wants.max(if to.length() > 25.0 { 7.0 } else { 0.0 });
+        let far = off.length();
+        vehicle.might = 1.0 + ((far - 55.0) / 90.0).clamp(0.0, 0.9);
+        vehicle.most = if vehicle.spec.mass > 6000.0 { 37.0 } else { 47.0 };
+        let mut throttle = ((wants - speed) * 0.45).clamp(-1.0, 1.0);
+        if wants < 0.5 && speed.abs() < 0.8 {
+            throttle = 0.0;
+        }
+        // Against something, or in a ditch: back out, the wheel the other way.
+        cop.stuck = if speed.abs() < 0.9 && throttle > 0.4 { cop.stuck + dt } else { 0.0 };
+        if cop.stuck > 1.3 {
+            (cop.stuck, cop.backing) = (0.0, 1.4);
+        }
+        if cop.backing > 0.0 {
+            cop.backing -= dt;
+            throttle = -0.9;
+            steer = -steer;
+        }
+        if cop.dazed > 0.0 {
+            throttle = throttle.min(0.2);
+            steer *= 0.4;
+        }
+        vehicle.input = Input { throttle, steer, handbrake: wants < 0.5 && speed.abs() < 0.8 };
+    }
+}
+
+/// How many cars are wanted, of which kind, by how bad it has got.
+fn wanted(chase: &Chase) -> (usize, usize) {
+    let late = (chase.trouble - 190.0).max(0.0);
+    match chase.stage {
+        1 => (if chase.time < 16.0 { 2 } else { 3 }, 0),
+        2 => (5, 0),
+        3 => (6, 0),
+        _ => (6, (1 + (late / 55.0) as usize).min(3)),
+    }
+}
+
+/// Sends cars, gives out the ramming, has spikes laid, and lets go of what is left behind.
+#[allow(clippy::type_complexity)]
+pub fn dispatch(
+    fixed: Res<FixedTime>,
+    mut commands: Commands,
+    mut chase: ResMut<Chase>,
+    mut solids: ResMut<Solids>,
+    mut happened: ResMut<Happened>,
+    bus: Query<(&Transform, &RigidBody), With<Bus>>,
+    mut cops: Query<(Entity, &Transform, &mut Cop)>,
+    strips: Query<(Entity, &Strip)>,
+    posts: Query<(Entity, &Transform), With<Post>>,
+) {
+    let dt = fixed.timestep_secs();
+    let Some((transform, body)) = bus.iter().next() else { return };
+    let at = transform.translation;
+    let v = flat(body.linear_velocity);
+    let (ahead, right) = (flat(transform.forward()).normalize_or(Vec2::NEG_Y), flat(transform.right()).normalize_or(Vec2::X));
+
+    // ---- Those left behind.
+    let mut counted = (0, 0);
+    let mut held = [false; 8];
+    let mut ramming = 0;
+    for (entity, place, cop) in &mut cops {
+        let far = place.translation.distance(at);
+        let gone = match (cop.wrecked, cop.job) {
+            (Some(since), _) => far > 230.0 || since > 45.0 && far > 90.0,
+            (None, Job::Park) => far > 170.0 && cop.age > 14.0,
+            _ => far > 420.0 && cop.age > 6.0,
+        };
+        if gone {
+            commands.add(move |world: &mut World| {
+                mira::transform::despawn_recursive(world, entity);
+            });
+            continue;
+        }
+        if cop.wrecked.is_none() && cop.job != Job::Park {
+            if cop.kind == hud::Kind::Armour { counted.1 += 1 } else { counted.0 += 1 }
+            held[cop.place % 8] = true;
+            ramming += matches!(cop.job, Job::LineUp | Job::Warn | Job::Strike) as i32;
+        }
+    }
+    for (entity, place) in &posts {
+        if place.translation.distance(at) > 230.0 {
+            commands.add(move |world: &mut World| {
+                mira::transform::despawn_recursive(world, entity);
+            });
+        }
+    }
+    for (entity, strip) in &strips {
+        if strip.passed.is_some_and(|since| since > 1.1) || strip.age > 40.0 || strip.at.distance(at) > 420.0 {
+            commands.add(move |world: &mut World| {
+                mira::transform::despawn_recursive(world, entity);
+            });
+        }
+    }
+    if !chase.on || chase.over.is_some() {
+        return;
+    }
+    let chase = &mut *chase;
+
+    // Places nearer the bus are taken up by whoever is further back.
+    if let Some(free) = held.iter().position(|taken| !taken) {
+        let last = cops.iter_mut().filter(|(_, _, cop)| cop.wrecked.is_none() && cop.job == Job::Follow && cop.place > free).max_by_key(|(_, _, cop)| cop.place);
+        if let Some((_, _, mut cop)) = last {
+            cop.place = free;
+        }
+    }
+
+    // ---- More cars.
+    chase.car_in -= dt;
+    let want = wanted(chase);
+    let armoured = counted.1 < want.1;
+    if chase.car_in <= 0.0 && (counted.0 < want.0 || armoured) {
+        chase.car_in = 0.4;
+        // From behind and to one side, far enough off to be only dust; the first are closer.
+        let first = chase.given < 2;
+        let turn = (chase.random() - 0.5) * 1.7;
+        let away = if first { 60.0 } else { 190.0 + 40.0 * chase.random() };
+        let out = -ahead * turn.cos() + right * turn.sin();
+        let place = flat(at) + out * away;
+        let clear = solids.about(place).all(|(p, r)| p.distance(place) > r + 5.0);
+        let crowd = cops.iter_mut().any(|(_, t, _)| flat(t.translation).distance(place) < 9.0);
+        if clear && !crowd {
+            chase.car_in = if first { 1.2 } else { 2.6 };
+            chase.given += 1;
+            let kind = if armoured { hud::Kind::Armour } else if chase.stage >= 2 && chase.random() < 0.3 { hud::Kind::Truck } else { hud::Kind::Car };
+            let spec = match kind {
+                hud::Kind::Armour => &ARMOUR,
+                hud::Kind::Truck => &PICKUP,
+                hud::Kind::Car => &CRUISER,
+            };
+            let to = flat(at) + v * 2.0 - place;
+            let cop = cop(chase.given, kind, Job::Follow, held.iter().position(|taken| !taken).unwrap_or(7));
+            commands.spawn((vehicle::bundle(spec, place, to.x.atan2(-to.y), v.length() + 7.0), cop));
+            match kind {
+                hud::Kind::Armour => chase.say("SWAT IS ROLLING. EVERYONE ELSE, GIVE THEM ROOM."),
+                _ if chase.given == 1 => chase.say("ALL UNITS: STOLEN SCHOOL BUS. YES. A SCHOOL BUS."),
+                _ if chase.given == 3 => chase.say("IT HAS A FLAG ON IT. A BIG ONE."),
+                _ => {}
+            }
+        }
+    }
+
+    // ---- Ramming.
+    chase.ram_in -= dt;
+    let most = if chase.stage >= 3 { 2 } else { 1 };
+    if chase.ram_in <= 0.0 && ramming < most && v.length() > 7.5 {
+        let next = cops
+            .iter_mut()
+            .filter(|(_, place, cop)| cop.wrecked.is_none() && cop.job == Job::Follow && cop.dazed <= 0.0 && place.translation.distance(at) < 48.0)
+            .min_by(|a, b| a.1.translation.distance(at).total_cmp(&b.1.translation.distance(at)));
+        if let Some((_, place, mut cop)) = next {
+            let off = flat(place.translation - at).dot(right);
+            cop.side = if off.abs() < 1.5 { if chase.random() < 0.5 { -1.0 } else { 1.0 } } else { off.signum() };
+            (cop.job, cop.clock) = (Job::LineUp, 0.0);
+            chase.ram_in = [12.0, 7.5, 6.0, 5.0][chase.stage as usize - 1] * (0.8 + 0.4 * chase.random());
+            if chase.random() < 0.4 {
+                let id = 10 + cop.id % 80;
+                let line = chase.pick(&["GOING IN.", "HAS THE BACK CORNER.", "MOVING UP. HOLD ON.", "PUTTING IT ROUND."]);
+                chase.say(format!("UNIT {id} {line}"));
+            }
+        }
+    }
+
+    // ---- Spikes: only on a road, and only one that is being driven along.
+    chase.strip_in -= dt;
+    if chase.stage >= 2 && chase.strip_in <= 0.0 && chase.on_road > 3.0 && strips.iter().next().is_none() && v.length() > 9.0 {
+        chase.strip_in = 1.0;
+        if let Some(line) = land::nearest_road(flat(at)).map(|near| near.line) {
+            let way = if line.toward(line.along(flat(at))).dot(v) > 0.0 { 1.0 } else { -1.0 };
+            let along = line.along(flat(at)) + way * (v.length() * 6.0 + 55.0).clamp(120.0, 250.0);
+            if lay(&mut commands, chase, line, along, way) {
+                chase.strip_in = if chase.stage >= 3 { 9.0 } else { 17.0 };
+                let place = line.at(along);
+                happened.0.push(Event::Laid { at: Vec3::new(place.x, land::height(place.x, place.y), place.y) });
+                let line = chase.pick(&["SPIKES ARE DOWN AHEAD OF IT.", "STRIP'S OUT. STAND CLEAR.", "WE'RE SET UP ON THE ROAD."]);
+                chase.say(line);
+            }
+        }
+    }
+}
+
+pub fn cop(id: u32, kind: hud::Kind, job: Job, place: usize) -> Cop {
+    let gun = (kind == hud::Kind::Armour).then_some(Gun { way: Vec3::NEG_Z, does: Aim::Rest, clock: 0.0, after: None, rounds: 0 });
+    Cop { id, kind, job, clock: 0.0, side: 1.0, place, health: if kind == hud::Kind::Armour { 2.2 } else { 1.0 }, wrecked: None, dazed: 0.0, age: 0.0, stuck: 0.0, backing: 0.0, tipped: 0.0, gun }
+}
+
+/// Lays a strip across a road, with a car, someone to pull it and flares to say so. There is
+/// always a way past on one side for whoever is quick, or slow, enough.
+fn lay(commands: &mut Commands, chase: &mut Chase, line: Line, along: f32, way: f32) -> bool {
+    let place = line.at(along);
+    let spot = land::spot(place.x, place.y);
+    // On road, and not in a crossing.
+    if !spot.road.is_some_and(|near| near.line == line && near.off.abs() < 1.0) {
+        return false;
+    }
+    let (i, j) = land::section(place);
+    if [land::north(i), land::north(i + 1), land::east(j), land::east(j + 1)].iter().any(|other| *other != line && other.off(place).abs() < 22.0) {
+        return false;
+    }
+    let ahead = line.toward(along) * way;
+    let across = Vec2::new(-ahead.y, ahead.x);
+    let covered = if chase.random() < 0.5 { -1.0 } else { 1.0 };
+    let on = |p: Vec2| Vec3::new(p.x, land::height(p.x, p.y), p.y);
+    let turn = Quat::from_rotation_y(-(ahead.x.atan2(-ahead.y)));
+    let half = 3.7;
+    let middle = place + across * covered * 2.1;
+    let deep = |v: Vec2| Vec3::new(v.x, 0.0, v.y);
+    commands.spawn((Transform::from_translation(on(middle) + Vec3::Y * 0.02).with_rotation(turn), Strip { at: on(middle), across: deep(across), ahead: deep(ahead), half, age: 0.0, passed: None, hits: 0 }));
+    let officer = place + across * covered * 7.2 - ahead * 0.5;
+    commands.spawn((Transform::from_translation(on(officer)).with_rotation(turn * Quat::from_rotation_y(std::f32::consts::PI)), Post::Officer));
+    for n in 0..4 {
+        let at = place + across * covered * (4.6 - n as f32 * 0.9) - ahead * (14.0 + n as f32 * 9.0);
+        commands.spawn((Transform::from_translation(on(at)).with_rotation(turn * Quat::from_rotation_y(n as f32)), Post::Flare));
+    }
+    chase.given += 1;
+    let car = place + across * covered * 5.4 + ahead * 7.0;
+    let heading = ahead.x.atan2(-ahead.y) + covered * 0.7;
+    commands.spawn((vehicle::bundle(&CRUISER, car, heading, 0.0), cop(chase.given, hud::Kind::Car, Job::Park, 0)));
+    true
+}
+
+/// Tyres and strips.
+pub fn spikes(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: ResMut<Happened>, mut strips: Query<&mut Strip>, mut vehicles: Query<(Entity, &RigidBody, &mut Vehicle, Option<&Bus>)>) {
+    let dt = fixed.timestep_secs();
+    for mut strip in &mut strips {
+        strip.age += dt;
+        if let Some(since) = &mut strip.passed {
+            *since += dt;
+            if *since > 0.7 {
+                continue;
+            }
+        }
+        for (entity, body, mut vehicle, bus) in &mut vehicles {
+            let mut clear = bus.is_some();
+            for n in 0..4 {
+                let twin = vehicle.spec.axles[n / 2].twin;
+                let wheel = &mut vehicle.wheels[n];
+                let off = wheel.at - strip.at;
+                let (on, aside) = (off.dot(strip.ahead), off.dot(strip.across));
+                clear &= on > 0.5;
+                // Between this step and the last it went over.
+                let step = body.linear_velocity.dot(strip.ahead) * dt;
+                if !wheel.touching || aside.abs() > strip.half + 0.1 || on.abs() > 0.18 + step.abs() {
+                    continue;
+                }
+                let tyre = if twin && wheel.tyres[0] <= 0.0 { 1 } else { 0 };
+                // The second of a pair goes with the next strip, not the same one.
+                if wheel.tyres[tyre] > 0.0 && (tyre == 0 || strip.hits & (1 << n) == 0) {
+                    wheel.tyres[tyre] = 0.0;
+                    strip.hits |= 1 << n;
+                    happened.0.push(Event::Burst { who: entity, at: wheel.at });
+                    if bus.is_some() {
+                        chase.hurt = 0.7;
+                    }
+                }
+            }
+            if clear && strip.passed.is_none() && (vehicle.wheels[0].at - strip.at).length() < 40.0 {
+                strip.passed = Some(0.0);
+                if strip.hits == 0 && chase.on && chase.over.is_none() {
+                    chase.reward("MISSED THE SPIKES", 250.0);
+                }
+            }
+        }
+    }
+}
+
+/// How far a gun carries, and how long its line is on the bus before it fires.
+pub const RANGE: f32 = 85.0;
+pub const LINE: f32 = 1.15;
+const ROUNDS: u32 = 7;
+
+/// The guns: they rest, put a red line on the bus, and fire a burst where the line was.
+pub fn shoot(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: ResMut<Happened>, mut bus: Query<(&Transform, &RigidBody, &mut Vehicle), (With<Bus>, Without<Cop>)>, mut cops: Query<(&Transform, &mut Cop)>) {
+    let dt = fixed.timestep_secs();
+    let Some((at, body, mut bus)) = bus.iter_mut().next() else { return };
+    let ended = chase.over.is_some() || !chase.on;
+    for (transform, mut cop) in &mut cops {
+        let out = cop.wrecked.is_some();
+        let Some(mut gun) = cop.gun else { continue };
+        let from = transform.translation + transform.rotation * (models::TURRET_AT - Vec3::Y * ARMOUR.weight_at);
+        let away = from.distance(at.translation);
+        gun.clock += dt;
+        // Where it aims: a wheel on the near side, or the engine.
+        let point = match gun.after {
+            Some(n) => at.translation + at.rotation * bus.hub(n).1,
+            None => at.translation + at.rotation * Vec3::new(0.0, 0.1, bus.spec.front + 1.1),
+        };
+        let to = (point - from).normalize_or(Vec3::NEG_Z);
+        // It is swung round no faster than someone can.
+        let quick = if gun.does == Aim::Rest { 1.6 } else { 5.0 };
+        gun.way = (gun.way + (to - gun.way) * (dt * quick).min(1.0)).normalize_or(to);
+        let on = gun.way.dot(to) > 0.996;
+        if out || ended || away > RANGE * 1.2 {
+            (gun.does, gun.clock) = (Aim::Rest, 0.0);
+            cop.gun = Some(gun);
+            continue;
+        }
+        match gun.does {
+            Aim::Rest => {
+                if gun.clock > 2.6 && away < RANGE && transform.rotation.mul_vec3(Vec3::Y).y > 0.8 {
+                    let side = (at.rotation.inverse() * (from - at.translation)).x;
+                    let near = if side < 0.0 { 0 } else { 1 };
+                    let pick = chase.random();
+                    gun.after = if pick < 0.42 { Some(2 + near) } else if pick < 0.75 { Some(near) } else { None };
+                    (gun.does, gun.clock) = (Aim::Line, 0.0);
+                }
+            }
+            Aim::Line => {
+                if gun.clock > LINE && on {
+                    (gun.does, gun.clock, gun.rounds) = (Aim::Fire, 0.0, 0);
+                }
+            }
+            Aim::Fire => {
+                if gun.clock > 0.105 {
+                    gun.clock = 0.0;
+                    gun.rounds += 1;
+                    // Dust behind the bus, and its own jolting, throw the aim off.
+                    let dusty = bus.wheels[2].ground.feel().dust * (body.linear_velocity.length() / 16.0).min(1.0);
+                    let spread = 0.006 + 0.011 * dusty + away * 0.00006;
+                    let mut aside = || (chase.random() - 0.5) * 2.0 * spread;
+                    let way = (gun.way + Vec3::new(aside(), aside(), aside())).normalize();
+                    let muzzle = from + Quat::from_rotation_arc(Vec3::NEG_Z, gun.way) * (models::MUZZLE - Vec3::Y * 0.0);
+                    let hit = strike(at, bus.spec, muzzle, way);
+                    let far = hit.unwrap_or_else(|| ((muzzle.y - land::height(muzzle.x, muzzle.z)) / (-way.y).max(0.012)).min(170.0));
+                    let end = muzzle + way * far;
+                    happened.0.push(Event::Round { from: muzzle, to: end, hit: hit.is_some() });
+                    if hit.is_some() {
+                        wound(&mut bus, &mut chase, &mut happened, at, end, gun.after);
+                    }
+                    if gun.rounds >= ROUNDS {
+                        (gun.does, gun.clock) = (Aim::Rest, 0.0);
+                    }
+                }
+            }
+        }
+        cop.gun = Some(gun);
+    }
+}
+
+/// How far along a shot meets the bus, if it does. Wheels stand out below the body, so the box
+/// goes down to the ground.
+fn strike(at: &Transform, spec: &crate::specs::Spec, from: Vec3, way: Vec3) -> Option<f32> {
+    let turn = at.rotation.inverse();
+    let (o, d) = (turn * (from - at.translation), turn * way);
+    let low = Vec3::new(-spec.width * 0.5, 0.08 - spec.weight_at, spec.front);
+    let high = Vec3::new(spec.width * 0.5, spec.height - spec.weight_at, spec.back);
+    let (a, b) = ((low - o) / d, (high - o) / d);
+    let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+    (enter > 0.0 && enter < leave).then_some(enter)
+}
+
+/// What one round does: to a tyre, if that was aimed at and it came near; else to the engine
+/// or to the bodywork.
+fn wound(bus: &mut Vehicle, chase: &mut Chase, happened: &mut Happened, at: &Transform, end: Vec3, after: Option<usize>) {
+    chase.hurt = chase.hurt.max(0.35);
+    chase.body = (chase.body - 0.006).max(0.0);
+    let place = at.rotation.inverse() * (end - at.translation);
+    for n in 0..4 {
+        let (axle, hub) = bus.hub(n);
+        let twin = bus.spec.axles[axle].twin;
+        let off = place - hub;
+        if after == Some(n) && Vec2::new(off.y, off.z).length() < bus.spec.wheel_radius + 0.18 {
+            let wheel = &mut bus.wheels[n];
+            let tyre = if twin && wheel.tyres[0] <= 0.0 { 1 } else { 0 };
+            if wheel.tyres[tyre] > 0.0 {
+                wheel.tyres[tyre] -= 0.3;
+                if wheel.tyres[tyre] <= 0.0 {
+                    wheel.tyres[tyre] = 0.0;
+                    happened.0.push(Event::Burst { who: Entity::from_bits(0), at: end });
+                }
+            }
+            return;
+        }
+    }
+    if place.z < bus.spec.front + 2.3 {
+        bus.engine = (bus.engine - 0.035).max(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        chase::{self, Event},
+        pilot::{Pilot, Way},
+        specs::BUS,
+        vehicle::tests::{road, run, soil},
+    };
+    use mira::{physics::PhysicsPlugin, time::TimePlugin, transform::TransformPlugin};
+
+    /// A whole chase with no window, all that happens in it kept.
+    struct Sim {
+        app: App,
+        told: Vec<(f32, Event)>,
+    }
+
+    impl Sim {
+        fn new(seed: u32) -> Self {
+            let mut app = App::new();
+            app.add_plugins(TimePlugin).add_plugins(TransformPlugin).insert_resource(FixedTime::from_hz(vehicle::STEPS));
+            app.add_plugins(chase::before).add_plugins(PhysicsPlugin).add_plugins(chase::after);
+            app.add_systems(Stage::PreUpdate, crate::pilot::drive);
+            app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+            chase::begin(&mut app.world, seed, 0, true);
+            Self { app, told: Vec::new() }
+        }
+
+        fn pilot(mut self, way: Way, pace: f32) -> Self {
+            self.app.insert_resource(Pilot { way, pace });
+            self
+        }
+
+        fn place(&mut self, at: Vec2, heading: f32, speed: f32) {
+            let bus = self.bus();
+            let (t, body, collider, vehicle, _) = vehicle::bundle(&BUS, at, heading, speed);
+            self.app.world.insert(bus, (t, body, collider, vehicle));
+        }
+
+        fn chase(&mut self) -> &mut Chase {
+            self.app.world.resource_mut::<Chase>()
+        }
+
+        fn bus(&mut self) -> Entity {
+            self.app.world.query_filtered::<Entity, With<Bus>>().iter().next().unwrap()
+        }
+
+        fn run(&mut self, seconds: f32, mut each: impl FnMut(&mut World)) {
+            let told = &mut self.told;
+            run(&mut self.app, seconds, |world, _| {
+                each(world);
+                let now = world.resource::<Chase>().time;
+                told.extend(world.resource_mut::<Happened>().0.drain(..).map(|event| (now, event)));
+            });
+        }
+
+        fn count(&self, which: impl Fn(&Event) -> bool) -> usize {
+            self.told.iter().filter(|(_, event)| which(event)).count()
+        }
+    }
+
+    #[test]
+    fn a_bus_that_stops_is_boxed_in() {
+        let mut sim = Sim::new(3);
+        let at = soil();
+        sim.place(at, 0.0, 0.0);
+        sim.run(45.0, |_| {});
+        let chase = sim.chase();
+        assert_eq!(chase.over, Some(hud::Ending::BoxedIn), "{chase:?}");
+        assert!((8.0..40.0).contains(&chase.time), "{}", chase.time);
+    }
+
+    #[test]
+    fn the_police_keep_up_and_ram_and_say_so_first() {
+        let mut sim = Sim::new(5).pilot(Way::Fields, 17.0);
+        let at = soil();
+        sim.place(at, 0.5, 10.0);
+        let mut near = 0;
+        let mut frames = 0;
+        sim.run(75.0, |world| {
+            let bus = world.query_filtered::<&Transform, With<Bus>>().iter().next().unwrap().translation;
+            let close = world.query::<(&Transform, &Cop)>().iter().filter(|(t, cop)| cop.wrecked.is_none() && t.translation.distance(bus) < 60.0).count();
+            near += (close >= 2) as i32;
+            frames += 1;
+        });
+        let warned: Vec<f32> = sim.told.iter().filter(|(_, e)| matches!(e, Event::Warned { .. })).map(|(t, _)| *t).collect();
+        assert!(near as f32 > frames as f32 * 0.6, "close for {near} of {frames}");
+        assert!(warned.len() >= 3, "{warned:?}");
+        let bus = sim.bus();
+        let rammed = warned.iter().filter(|t| sim.told.iter().any(|(at, e)| (0.5..3.2).contains(&(at - **t)) && matches!(e, Event::Crash { a, b, .. } if *a == bus || *b == Some(bus)))).count();
+        assert!(rammed * 2 >= warned.len(), "{rammed} of {} came to anything", warned.len());
+    }
+
+    #[test]
+    fn spikes_are_laid_on_a_road_that_is_used_and_never_for_a_bus_in_a_field() {
+        let mut sim = Sim::new(9).pilot(Way::Road, 20.0);
+        let (at, heading) = road();
+        sim.place(at, heading, 15.0);
+        sim.chase().trouble = 45.0;
+        sim.run(40.0, |world| world.resource_mut::<Chase>().ram_in = 9.0);
+        assert!(sim.count(|e| matches!(e, Event::Laid { .. })) >= 1);
+        let bus = sim.bus();
+        let burst = sim.count(|e| matches!(e, Event::Burst { who, .. } if *who == bus));
+        let missed = sim.chase().pops.len();
+        assert!(burst > 0 || missed > 0, "nothing came of it");
+
+        let mut sim = Sim::new(9).pilot(Way::Fields, 17.0);
+        sim.place(soil(), 0.5, 10.0);
+        sim.chase().trouble = 45.0;
+        sim.run(12.0, |world| {
+            let chase = world.resource_mut::<Chase>();
+            chase.on_road = chase.on_road.min(2.0);
+        });
+        assert_eq!(sim.count(|e| matches!(e, Event::Laid { .. })), 0);
+    }
+
+    #[test]
+    fn a_strip_takes_the_tyres_that_cross_it_and_no_others() {
+        let mut sim = Sim::new(1).pilot(Way::Straight, 12.0);
+        let at = soil();
+        sim.place(at, 0.0, 12.0);
+        let ahead = Vec3::new(at.x - 2.4, land::height(at.x, at.y - 25.0), at.y - 25.0);
+        // Only as far as the bus's middle.
+        sim.app.world.spawn((Transform::from_translation(ahead), Strip { at: ahead, across: Vec3::X, ahead: Vec3::NEG_Z, half: 2.2, age: 0.0, passed: None, hits: 0 }));
+        sim.run(4.0, |world| world.resource_mut::<Chase>().car_in = 9.0);
+        let bus = sim.bus();
+        let wheels = sim.app.world.get::<Vehicle>(bus).unwrap().wheels;
+        assert_eq!([wheels[0].tyres[0], wheels[1].tyres[0], wheels[3].tyres[0]], [0.0, 1.0, 1.0]);
+        assert_eq!(wheels[2].tyres, [0.0, 1.0], "one of the pair");
+    }
+
+    #[test]
+    fn swat_shows_its_line_before_it_fires_and_hits_a_tyre_sooner_or_later() {
+        let mut sim = Sim::new(4).pilot(Way::Fields, 9.0);
+        sim.place(soil(), 0.5, 8.0);
+        sim.chase().trouble = 195.0;
+        let mut line = 0.0f32;
+        let mut shortest = 9.0f32;
+        sim.run(60.0, |world| {
+            let chase = world.resource_mut::<Chase>();
+            (chase.boxed, chase.rolled) = (0.0, 0.0);
+            let guns: Vec<Gun> = world.query::<&Cop>().iter().filter_map(|cop| cop.gun).collect();
+            if let Some(gun) = guns.first() {
+                match gun.does {
+                    Aim::Line => line = gun.clock,
+                    Aim::Fire if gun.rounds == 0 => shortest = shortest.min(line),
+                    _ => {}
+                }
+            }
+        });
+        let fired = sim.count(|e| matches!(e, Event::Round { .. }));
+        let hit = sim.count(|e| matches!(e, Event::Round { hit: true, .. }));
+        assert!(fired >= 14, "{fired}");
+        assert!(hit * 4 > fired && hit < fired, "{hit} of {fired}");
+        assert!(shortest > 0.9, "{shortest}");
+        let bus = sim.bus();
+        let vehicle = sim.app.world.get::<Vehicle>(bus).unwrap();
+        assert!(vehicle.wheels.iter().any(|w| w.tyres[0] < 1.0) || vehicle.engine < 1.0);
+    }
+
+    #[test]
+    fn a_run_begun_again_has_nothing_left_of_the_last() {
+        let mut sim = Sim::new(4).pilot(Way::Road, 20.0);
+        sim.chase().trouble = 200.0;
+        sim.run(25.0, |_| {});
+        chase::begin(&mut sim.app.world, 8, 77, true);
+        let world = &mut sim.app.world;
+        assert_eq!(world.query::<&Vehicle>().iter().count(), 1);
+        assert_eq!(world.query::<&Strip>().iter().count() + world.query::<&Post>().iter().count(), 0);
+        assert_eq!((world.resource::<Chase>().stage, world.resource::<Chase>().best), (1, 77));
+        sim.run(5.0, |_| {});
+        assert!(sim.chase().time > 4.0 && sim.chase().over.is_none());
+    }
+
+    /// Played by itself for a good while: it goes on, or it ends, and nothing piles up.
+    #[test]
+    fn long_chases_hold_together() {
+        std::thread::scope(|scope| {
+            for seed in 1..=4 {
+                scope.spawn(move || {
+                    let mut sim = Sim::new(seed).pilot(if seed % 2 == 0 { Way::Fields } else { Way::Road }, 24.0);
+                    let mut most = 0;
+                    sim.run(300.0, |world| {
+                        most = most.max(world.query::<&Vehicle>().iter().count());
+                        for (t, body) in world.query::<(&Transform, &RigidBody)>().iter() {
+                            assert!(t.translation.is_finite() && body.linear_velocity.length() < 90.0);
+                            assert!((t.translation.y - land::height(t.translation.x, t.translation.z)).abs() < 25.0);
+                        }
+                    });
+                    let bursts = sim.count(|e| matches!(e, Event::Burst { .. }));
+                    let chase = sim.chase().clone();
+                    println!("seed {seed}: {:.0} s, {:.0} m, stage {}, wrecked {}, bursts {bursts}, score {:.0}, {:?}, most vehicles {most}, longest lean {:.1}", chase.time, chase.distance, chase.stage, chase.wrecked, chase.score, chase.over, chase.longest);
+                    assert!(most < 26, "{most} vehicles");
+                });
+            }
+        });
+    }
+}
