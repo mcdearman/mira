@@ -6,7 +6,7 @@ use glam::{Quat, Vec2, Vec3};
 use super::{figure, turn_between, Set, Walker, WalkerControls};
 use crate::{
     actions::Actions,
-    ecs::{Component, Entity, World},
+    ecs::{Component, Entity, Tick, World},
     gamepad::{PadAxis, PadButton},
     input::{ButtonInput, KeyCode, Mouse, MouseButton},
     physics::PhysicsWorld,
@@ -65,8 +65,10 @@ impl Default for PlayerWalker {
 /// The camera that follows, and where it has got to. Beside the player's walker, and not saved.
 #[derive(Default)]
 struct Eye {
-    /// The camera, where it was last put or seen, and for how many frames it has kept still.
+    /// The camera, where it was last put or seen, when that was written, and for how many frames
+    /// nothing has written it since.
     camera: Option<(Entity, Transform)>,
+    written: Option<Tick>,
     still: u32,
     /// Whether it follows, and one that was found to be somebody else's.
     follows: bool,
@@ -127,6 +129,10 @@ fn seen_through(world: &World) -> Option<Entity> {
     cameras.entities().iter().copied().find(|entity| world.get::<Camera>(*entity).is_some_and(|camera| camera.active) && !world.has::<ViewTarget>(*entity))
 }
 
+fn written(world: &World, camera: Entity) -> Option<Tick> {
+    Some(world.storage::<Transform>()?.ticks(camera)?.changed)
+}
+
 /// How the camera turns this frame, by hand: across and up, in radians.
 fn turned(world: &World, player: &PlayerWalker, actions: &Actions, dt: f32) -> Vec2 {
     // At a window the mouse is for pointing until the game takes it, or a button is held. With
@@ -178,10 +184,18 @@ pub(super) fn steer(world: &mut World) {
 pub(super) fn follow(world: &mut World) {
     let dt = world.get_resource::<Time>().map_or(0.0, Time::delta_secs);
     let Some(entity) = players(world).into_iter().find(|entity| world.get::<PlayerWalker>(*entity).is_some_and(|player| player.camera) && figure(world, *entity).is_some()) else { return };
+    let Some(mut eye) = world.get_mut::<Eye>(entity).map(std::mem::take) else { return };
     if dt <= 0.0 {
+        // Moved while the game stands still, by whoever edits it or puts the scene back: that
+        // is no reason not to follow when it goes on.
+        if eye.follows && eye.camera.is_some_and(|(camera, put)| world.get::<Transform>(camera) != Some(&put)) {
+            (eye.follows, eye.camera) = (false, None);
+        }
+        if let Some(kept) = world.get_mut::<Eye>(entity) {
+            *kept = eye;
+        }
         return;
     }
-    let Some(mut eye) = world.get_mut::<Eye>(entity).map(std::mem::take) else { return };
     watch(world, entity, &mut eye, dt);
     if let Some(kept) = world.get_mut::<Eye>(entity) {
         *kept = eye;
@@ -205,8 +219,10 @@ fn watch(world: &mut World, entity: Entity, eye: &mut Eye, dt: f32) {
     let feet = figure.was.feet.lerp(figure.now.feet, part);
     let high = set.body.height;
     if !eye.follows {
-        eye.camera = Some((camera, now));
-        eye.still = if moved { 0 } else { eye.still + 1 };
+        // One that something keeps where it is has its own place too, and is not idle.
+        let kept = eye.written != written(world, camera);
+        (eye.camera, eye.written) = (Some((camera, now)), written(world, camera));
+        eye.still = if moved || kept { 0 } else { eye.still + 1 };
         if eye.still < 3 {
             return;
         }

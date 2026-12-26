@@ -231,6 +231,11 @@ impl Interpolate {
         }
     }
 
+    /// Whether the entity has made no step since this was put on it, or was reset.
+    pub(crate) fn is_new(&self) -> bool {
+        self.steps.is_none()
+    }
+
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
     pub fn reset(&mut self) {
         self.steps = None;

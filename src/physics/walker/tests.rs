@@ -1011,8 +1011,9 @@ fn ahead_is_away_from_the_camera_and_an_idle_one_follows() {
 
 #[test]
 fn a_camera_that_is_somebody_elses_is_left_to_them() {
-    // One the game moves, one that hangs from something, and one a player says not to touch.
-    for case in 0..3 {
+    // One the game moves, one that hangs from something, one a player says not to touch, and one
+    // that is kept where it is by something: on a car that is parked, say.
+    for case in 0..4 {
         let mut app = app();
         with_input(&mut app);
         let person = app.world.spawn((Transform::from_xyz(0.0, 0.89, 0.0), Walker::default(), PlayerWalker { camera: case != 2, ..Default::default() }));
@@ -1024,14 +1025,23 @@ fn a_camera_that_is_somebody_elses_is_left_to_them() {
                 }
             });
         }
+        if case == 3 {
+            let there = *app.world.get::<Transform>(eye).unwrap();
+            app.add_systems(Stage::Update, move |mut eyes: crate::ecs::Query<&mut Transform, crate::ecs::With<Camera>>| {
+                for mut eye in &mut eyes {
+                    *eye = there;
+                }
+            });
+        }
         if case == 1 {
             let mast = app.world.spawn(Transform::from_xyz(1.0, 0.0, 0.0));
             app.world.insert(eye, Parent(mast));
         }
         hold(&mut app, KeyCode::KeyW, true);
-        run(&mut app, 1.0, |_| {});
-        let at = app.world.get::<Transform>(eye).unwrap().translation;
-        assert!(at.y == 5.0 && at.z == 9.0, "case {case}: {at}");
+        run(&mut app, 1.0, |app| {
+            let at = app.world.get::<Transform>(eye).unwrap().translation;
+            assert!(at.y == 5.0 && at.z == 9.0, "case {case}: {at}");
+        });
         assert!(feet(&app, person).z < -0.5);
     }
 }
@@ -1148,4 +1158,40 @@ fn a_jump_from_what_moves_goes_along_with_it() {
     ask(&mut app, person, Vec3::ZERO, 0.0);
     run(&mut app, 1.0, |_| {});
     assert!(state(&app, person).afoot && state(&app, person).speed < 1e-3 && feet(&app, person).y < 0.01, "{:?}", state(&app, person));
+}
+
+/// Holds the clock still, as a paused game does, or lets it go on.
+fn hold_still(app: &mut App, still: bool) {
+    app.world.resource_mut::<Time>().set_fixed_step(Some(if still { Duration::ZERO } else { Duration::from_secs_f32(DT) }));
+}
+
+/// The editor's Stop puts the scene back while the game stands still, and so does stepping back
+/// in time. The camera that followed has been moved by that, and follows when it goes on; and
+/// the person stands where they are put, and not in the middle of a stride.
+#[test]
+fn played_again_from_where_it_began_the_camera_still_follows() {
+    let mut app = app();
+    app.init_resource::<Assets<Mesh>>();
+    with_input(&mut app);
+    let person = app.world.spawn((Transform::from_xyz(0.0, 0.89, 0.0), Walker::default(), PlayerWalker::default()));
+    let eye = camera(&mut app, Vec3::new(0.0, 5.0, 9.0), Vec3::ZERO);
+    hold_still(&mut app, true);
+    run(&mut app, 0.1, |_| {});
+    let scene = app.world.resource_scope(|world, registry: &mut TypeRegistry| Scene::capture(world, registry));
+    for round in 0..3 {
+        hold_still(&mut app, false);
+        hold(&mut app, KeyCode::KeyW, true);
+        run(&mut app, 2.1, |_| {});
+        let far = app.world.get::<Transform>(eye).unwrap().translation.distance(feet(&app, person));
+        assert!(far < 5.0, "the camera is {far} from them, played {round} times before");
+        hold(&mut app, KeyCode::KeyW, false);
+        hold_still(&mut app, true);
+        app.world.resource_scope(|world, registry: &mut TypeRegistry| scene.restore(world, registry));
+        run(&mut app, 0.1, |_| {});
+        assert_eq!(app.world.get::<Transform>(eye).unwrap().translation, Vec3::new(0.0, 5.0, 9.0));
+        for which in [BodyPart::LeftFoot, BodyPart::RightFoot] {
+            let foot = app.world.get::<GlobalTransform>(part(&app, person, which)).unwrap().translation();
+            assert!((foot.y - 0.095).abs() < 0.01 && foot.z.abs() < 0.06, "{which:?} is at {foot}");
+        }
+    }
 }

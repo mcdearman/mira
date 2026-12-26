@@ -857,11 +857,13 @@ fn follow(world: &mut World) {
             true => world.get_resource::<FixedTime>().map_or(1.0, FixedTime::overstep_fraction),
             false => 1.0,
         };
+        // By a scene that was put back, say, while the game stands still.
+        let put_anew = world.get::<Interpolate>(entity).is_some_and(Interpolate::is_new);
         let place = world.get::<Transform>(entity).copied().unwrap_or_default();
         let height = world.get::<CharacterController>(entity).map_or(TALL, |own| own.height);
         if let Some(figure) = figure_mut(world, entity) {
             // Not yet stepped, or the game stands still: they stand where they were put.
-            if figure.stood.is_none() {
+            if figure.stood.is_none() || put_anew {
                 figure.stand_at(place.translation - Vec3::Y * height * 0.5, facing_of(place.rotation));
                 figure.stood = None;
             }
