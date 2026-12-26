@@ -14,11 +14,14 @@
 
 mod collide;
 mod debug;
+mod field;
 pub mod fluid;
 pub mod vehicle;
 pub mod walker;
 mod query;
 mod shape;
+#[cfg(test)]
+mod field_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +30,7 @@ use std::collections::HashMap;
 use glam::{Mat3, Quat, Vec3};
 
 pub use debug::PhysicsDebug;
+pub use field::{Block, Field, BLOCK};
 pub use collide::{closest_on_segment, closest_on_triangle, closest_segments, Manifold, MARGIN};
 pub use query::{CharacterController, RayHit};
 pub use shape::{ray_triangle, Aabb, Iso, Shape, TriMesh};
@@ -186,6 +190,17 @@ pub struct Collider {
 }
 
 impl Component for Collider {}
+
+/// A collider that a feature worked out for its entity from its settings, and will again: solid
+/// as any other that stays where it is, and in no scene that is saved.
+#[derive(Clone, Debug)]
+pub(crate) struct Grown {
+    pub collider: Collider,
+    /// Where it is in the world, whatever its entity is under and however that is turned.
+    pub at: Vec3,
+}
+
+impl Component for Grown {}
 
 impl Collider {
     pub fn new(shape: Shape) -> Self {
@@ -464,7 +479,7 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Collider>()
             .register_type::<Joint>()
             .register_type::<CharacterController>();
-        app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin);
+        app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin);
         app.init_resource::<PhysicsDebug>()
             .register_resource_type::<PhysicsDebug>()
             .init_resource::<PhysicsSettings>()
@@ -503,6 +518,7 @@ struct ContactConstraint {
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn step(
     fixed: Res<FixedTime>,
     settings: Option<Res<PhysicsSettings>>,
@@ -510,13 +526,14 @@ fn step(
     placed: Placed,
     mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider, Option<&Parent>)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
+    grown: Query<(Entity, &Grown)>,
     joints: Query<(Entity, &Joint)>,
 ) {
     let dt = fixed.timestep_secs();
     let settings = PhysicsSettings::of(settings.as_deref());
     let gravity = settings.gravity;
     // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
-    let statics_now = statics.iter().count();
+    let statics_now = statics.iter().count() + grown.iter().count();
     let changed_under = statics_now < world.last_world.0 || gravity != world.last_world.1;
     world.last_world = (statics_now, gravity);
 
@@ -601,13 +618,16 @@ fn step(
         };
         push_records(&mut records, entity, collider, &base, None, Vec3::ZERO, dt);
     }
+    for (entity, Grown { collider, at }) in &grown {
+        push_records(&mut records, entity, collider, &Iso::new(*at, Quat::IDENTITY), None, Vec3::ZERO, dt);
+    }
 
     // ---- Broad phase: sweep and prune along X.
     let mut order: Vec<usize> = (0..records.len()).collect();
     order.sort_by(|&a, &b| records[a].aabb.min.x.total_cmp(&records[b].aabb.min.x));
     let mut pairs = Vec::new();
-    // Half spaces span everything; keep them out of the sweep.
-    let (planes, sweep): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| matches!(records[i].shape, Shape::HalfSpace { .. }));
+    // Half spaces and worked-out ground span everything; keep them out of the sweep.
+    let (planes, sweep): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| records[i].shape.is_endless());
     for (k, &i) in sweep.iter().enumerate() {
         for &j in &sweep[k + 1..] {
             if records[j].aabb.min.x > records[i].aabb.max.x {
@@ -795,17 +815,12 @@ fn step(
     for c in &constraints {
         let mut total = 0.0;
         let mut point = Vec3::ZERO;
-        new_cache.insert(
-            c.key,
-            c.points
-                .iter()
-                .map(|p| {
-                    total += p.normal_impulse;
-                    point += p.world;
-                    CachedPoint { local: p.local, normal: p.normal_impulse, tangent: p.tangent_impulse }
-                })
-                .collect(),
-        );
+        // Two things may touch in more ways than one: on a slope and the level beside it.
+        new_cache.entry(c.key).or_default().extend(c.points.iter().map(|p| {
+            total += p.normal_impulse;
+            point += p.world;
+            CachedPoint { local: p.local, normal: p.normal_impulse, tangent: p.tangent_impulse }
+        }));
         if !c.points.is_empty() {
             world.contacts.push(ContactReport {
                 a: c.entities.0,

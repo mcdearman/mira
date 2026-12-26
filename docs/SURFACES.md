@@ -34,6 +34,7 @@ nothing is stretched, and the grain goes with a thing as it moves.
 With no mesh of its own, a thing is given a block of a metre; but not one that has a
 `mira.Model`, a prefab or children, whose parts have the meshes: put it on
 those. (A model's parts are made anew when a scene is loaded, so a game does that as they come.)
+[Land](LAND.md) is made of them too.
 
 | Setting | What it does | As it comes |
 |---|---|---|

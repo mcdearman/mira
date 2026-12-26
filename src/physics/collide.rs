@@ -4,7 +4,10 @@
 
 use glam::{Mat3, Vec3};
 
-use super::shape::{Aabb, Iso, Shape, TriMesh};
+use super::{
+    field,
+    shape::{Aabb, Iso, Shape, TriMesh},
+};
 
 /// Contacts closer than this, though not yet touching, are kept, so bodies arriving fast stop
 /// at the surface instead of passing into it (speculative contacts).
@@ -48,6 +51,8 @@ pub fn contact(a: &Shape, ia: &Iso, b: &Shape, ib: &Iso, out: &mut Vec<Manifold>
         (Cuboid { half: ha }, Cuboid { half: hb }) => one(box_box(ia, *ha, ib, *hb), out),
         (_, HalfSpace { normal }) => one(against_plane(a, ia, ib.rotation * *normal, ib.position), out),
         (HalfSpace { .. }, _) => contact_flipped(a, ia, b, ib, out),
+        (_, Field(field)) => field::against(a, ia, field, ib.position, out),
+        (Field(_), _) => contact_flipped(a, ia, b, ib, out),
         (_, TriMesh(mesh)) => against_mesh(a, ia, mesh, ib, out),
         (TriMesh(_), _) => contact_flipped(a, ia, b, ib, out),
     }
@@ -309,7 +314,7 @@ fn clip(poly: &[Vec3], n: Vec3, offset: f32) -> Vec<Vec3> {
 }
 
 /// At most four points: the deepest, and those spreading the patch widest.
-fn reduce(points: &mut Vec<(Vec3, f32)>) {
+pub(super) fn reduce(points: &mut Vec<(Vec3, f32)>) {
     if points.len() <= 4 {
         return;
     }

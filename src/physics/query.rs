@@ -37,7 +37,7 @@ pub(super) fn first_met<'a>(colliders: impl IntoIterator<Item = &'a ColliderReco
             continue;
         }
         let limit = best.map_or(max_distance, |b| b.distance);
-        if !matches!(c.shape, Shape::HalfSpace { .. }) && c.aabb.ray(origin, inv, limit).is_none() {
+        if !c.shape.is_endless() && c.aabb.ray(origin, inv, limit).is_none() {
             continue;
         }
         if let Some((t, n)) = c.shape.ray(&c.iso, origin, dir, limit) {
@@ -63,7 +63,7 @@ impl PhysicsWorld {
     /// mask touches, but for those `mine`: what many short rays from about one place may meet.
     pub(super) fn near(&self, bounds: &Aabb, (layers, mask): (u32, u32), mine: impl Fn(Entity) -> bool) -> Vec<&ColliderRecord> {
         let touches = |c: &&ColliderRecord| !c.sensor && c.layers & mask != 0 && layers & c.mask != 0;
-        let within = |c: &&ColliderRecord| matches!(c.shape, Shape::HalfSpace { .. }) || c.aabb.overlaps(bounds);
+        let within = |c: &&ColliderRecord| c.shape.is_endless() || c.aabb.overlaps(bounds);
         self.colliders.iter().filter(touches).filter(within).filter(|c| !mine(c.entity)).collect()
     }
 

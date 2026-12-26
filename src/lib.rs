@@ -13,7 +13,9 @@ pub mod assets;
 pub use mira_ecs as ecs;
 pub mod feature;
 pub mod gamepad;
+pub mod ground;
 pub mod input;
+pub mod land;
 pub mod live;
 pub mod logging;
 pub mod mcp;
@@ -53,7 +55,9 @@ pub mod prelude {
         ecs::prelude::*,
         feature::{Feature, Features},
         gamepad::{Gamepads, PadAxis, PadButton},
+        ground::{GroundKind, Grounds},
         input::{ButtonInput, KeyCode, Mouse, MouseButton},
+        land::{Land, LandShape, LandState, LandViewer},
         live::{Failure, FrameStats, History, Live},
         nav::{NavGrid, Navigator, Walker},
         physics::{

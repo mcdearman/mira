@@ -635,8 +635,10 @@ depends on resolution rather than scene size.
 - [ ] Streaming for non-voxel content in cells; large coordinates without jitter
 - [x] Time of day as a feature: air, a sun that goes round, clouds, stars and a moon, and the light
       that comes of them (`mira.Sky`; see [SKY.md](SKY.md))
+- [x] Land without end, made as one goes and solid everywhere, in six styles or a game's own
+      shape (`mira.Land`; see [LAND.md](LAND.md))
 - [ ] Foliage, water and weather as engine features (lifted from the demos), each in the list of
-      [features](FEATURES.md); and land without end, made as one goes
+      [features](FEATURES.md)
 - [ ] Destruction: meshes that fracture, voxel structures that collapse
 
 **Exit test:** fly 100 km in a straight line with no hitch and no precision artefacts.
