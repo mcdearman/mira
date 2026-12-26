@@ -379,7 +379,8 @@ fn fs_main(in: VertexOutput) -> Seen {
     let lean_rms = sqrt(rough);
     let facing = max(dot(v, n), 0.0);
     n = normalize(n + (v - up * dot(v, up)) * lean_rms * 0.9 * saturate(1.0 - facing / max(3.0 * lean_rms, 0.02)));
-    let n_dot_v = max(dot(n, v), 1e-3);
+    // Never over one: a power of less than nought is not a number.
+    let n_dot_v = clamp(dot(n, v), 1e-3, 1.0);
     let mirror = 0.02 + 0.98 * pow(1.0 - n_dot_v, 5.0 * exp(-2.69 * lean_rms)) / (1.0 + 22.7 * pow(lean_rms, 1.5));
     var r = reflect(-v, n);
     r = normalize(r + up * max(0.015 - dot(r, up), 0.0) * 1.2);

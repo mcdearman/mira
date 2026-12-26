@@ -342,6 +342,20 @@ impl Tour {
                 Tell("back"),
                 Snap("orbit-back"),
             ],
+            // What was got wrong once: far off from a ship left hanging, called from too high up, and
+            // stones and water high over the round of the planet.
+            "mended" => vec![
+                over(0.3, 0.0),
+                Put(v(0.0, crate::case::SILL, -5.0), 0.0),
+                Go(Some(0.0), false, false, 0.0, 6.0),
+                Tell("out of the ship as it hangs"),
+                Go(Some(0.0), true, false, 0.6, 60.0),
+                Tell("a minute off from it"),
+                Call,
+                Wait(1.0),
+                Tell("called too high up"),
+                Snap("mended-off"),
+            ],
             // Down from high up to the ground, by the keys, and off again.
             name if name.starts_with("land-") => vec![
                 over(3.0, 0.0),

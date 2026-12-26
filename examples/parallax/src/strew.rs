@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Small stones in small squares, seen only from near by, and boulders in large ones.
-pub const KINDS: [(f64, f64); 3] = [(19.0, 74.0), (76.0, 310.0), (305.0, 1150.0)];
+pub const KINDS: [(f64, f64); 3] = [(19.0, 74.0), (76.0, 310.0), (305.0, 800.0)];
 /// How many shapes of stone there are, and of ice.
 pub const STONES: usize = 6;
 pub const SHARDS: usize = 5;

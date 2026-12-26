@@ -94,7 +94,7 @@ impl<M> Widget<M> for Page {
             put(cx, figure, style(26.0, 300, 0.5), (x, all.h - 112.0), 0.5, PALE);
         }
         if let Some((x, y, far, shown)) = &words.ship {
-            let (x, y) = ((x * all.w).clamp(46.0, all.w - 46.0).round(), (y * all.h).clamp(40.0, all.h - 96.0).round());
+            let (x, y) = ((x * all.w).min(all.w - 46.0).max(46.0).round(), (y * all.h).min(all.h - 96.0).max(40.0).round());
             self.boxes.push((Rect::new(x - 5.0, y - 5.0, 10.0, 10.0), Color::rgba(0.03, 0.028, 0.025, 0.5 * shown), Some(BRASS.with_alpha(*shown))));
             put(cx, far, style(12.5, 600, 0.2), (x, y + 9.0), 0.5, PALE.with_alpha(0.9 * shown));
         }

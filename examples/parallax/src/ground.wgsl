@@ -13,8 +13,8 @@
 // `translucency` says how far the piece has come in, or below nought gone out.
 //
 // view.game[0]: the middle of the planet, and its radius
-// view.game[1]: x: metres from seam to seam, yz: how the scene is turned from the chart,
-//               w: how high the scene's level is over the round of the planet
+// view.game[1]: x: metres from seam to seam, y: how high the ground under the eye is over
+//               the round of the planet, w: how high the scene's level is over the round of the planet
 const TURN: f32 = 6.2831853;
 
 // Noise that begins again at the seams: `often` is how many cells there are in a metre.
@@ -149,7 +149,8 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let p = vec3<f32>(in.uv.x, high, in.uv.y);
     let dpx = dpdx(p);
     let dpy = dpdy(p);
-    let turned = view.game[1].yz;
+    let way = round_by(view.game[4], up);
+    let turned = turned_there(way);
     let faces = normalize(in.world_normal);
     let n = normalize(vec3<f32>(dot(faces.xz, vec2<f32>(turned.x, -turned.y)), dot(faces, up), dot(faces.xz, turned.yx)));
     let often = in.more.zw;
@@ -303,7 +304,6 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     color *= 0.72 + 0.56 * patches;
 
     // Far round the planet it is drier or colder than where the ship first came down.
-    let way = round_by(view.game[4], up);
     let kind = climate(way);
     let above = from_above();
     if kind.x > 0.003 {

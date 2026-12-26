@@ -13,14 +13,30 @@ fn round_by(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
+// How the scene is turned from the chart that a place is on, by its way from the middle: the first way
+// along that chart, laid flat. The sides are as in `globe.rs`.
+fn turned_there(way: vec3<f32>) -> vec2<f32> {
+    let a = abs(way);
+    var along = vec3<f32>(1.0, 0.0, 0.0);
+    if a.x > a.y && a.x > a.z {
+        along = vec3<f32>(0.0, 0.0, 1.0);
+    } else if a.z > a.y {
+        along = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    let q = view.game[4];
+    let here = round_by(vec4<f32>(-q.xyz, q.w), along - way * dot(along, way));
+    return normalize(vec2<f32>(here.x, -here.z) + vec2<f32>(1e-6, 0.0));
+}
+
 // How high the eye is over the round of the planet.
 fn eye_height() -> f32 {
     return distance(view.camera_position.xyz, view.game[0].xyz) - view.game[0].w;
 }
 
-// How much is worked out here, and how much is as it is on the ground: by how high the eye is.
+// How much is worked out here, and how much is as it is on the ground: by how high the eye is over
+// the ground there.
 fn from_above() -> f32 {
-    return smoothstep(1200.0, 5000.0, eye_height());
+    return smoothstep(1200.0, 5000.0, eye_height() - view.game[1].y);
 }
 
 fn cloudy(p: vec3<f32>) -> f32 {
