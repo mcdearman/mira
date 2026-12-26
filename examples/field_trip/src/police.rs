@@ -189,6 +189,7 @@ pub fn think(
         let flats = vehicle.flats();
         if cop.health <= 0.0 || cop.tipped > 1.6 || flats >= 3 {
             cop.wrecked = Some(0.0);
+            log::debug!("a {:?} is out: health {:.2}, on its side {:.1} s, {flats} flats, while it was to {:?}", cop.kind, cop.health, cop.tipped, cop.job);
             vehicle.engine = 0.0;
             happened.0.push(Event::Wrecked { at: transform.translation });
             if chase.on && !ended && cop.job != Job::Park {
@@ -253,15 +254,14 @@ pub fn think(
             }
             Job::LineUp | Job::Warn => {
                 let wide = 2.3 + vehicle.spec.width * 0.5;
-                goal = place(cop.side * wide, 6.8) + quarry.v * 0.35;
+                goal = place(cop.side * wide, 5.6) + quarry.v * 0.35;
                 let short = (goal - at).dot(quarry.ahead);
                 wants = quarry.speed.max(0.0) + (short * 0.8).clamp(-9.0, 14.0);
                 if cop.job == Job::Warn {
-                    wants += 1.5;
                     if cop.clock > 0.85 {
                         (cop.job, cop.clock) = (Job::Strike, 0.0);
                     }
-                } else if (beside * cop.side - wide).abs() < 2.4 && (behind - 5.6).abs() < 3.8 && (v - quarry.v).length() < 7.0 {
+                } else if (beside * cop.side - wide).abs() < 2.4 && (behind - 6.0).abs() < 2.6 && (v - quarry.v).length() < 4.5 {
                     (cop.job, cop.clock) = (Job::Warn, 0.0);
                     happened.0.push(Event::Warned { at: transform.translation });
                 } else if cop.clock > 9.0 || slow {
@@ -270,9 +270,9 @@ pub fn think(
             }
             Job::Strike => {
                 // Into the back wheel, to swing the back round.
-                goal = place(-cop.side * 0.8, 0.5) + quarry.v * 0.4;
-                wants = quarry.speed + 13.0;
-                if cop.clock > 1.5 || beside * cop.side < 0.6 {
+                goal = place(-cop.side * 3.6, 2.5) + quarry.v * 0.45;
+                wants = quarry.speed + ((behind - 4.8) * 1.6).clamp(-5.0, 5.0);
+                if cop.clock > 2.4 || beside * cop.side < 0.6 {
                     (cop.job, cop.clock) = (Job::BackOff, 0.0);
                 }
             }
@@ -348,7 +348,7 @@ pub fn think(
         let spec = vehicle.spec;
         let quick = speed.abs().max(4.0);
         let full = spec.lock / (1.0 + (quick / 14.0).powi(2));
-        let takes = (spec.axles[1].z - spec.axles[0].z) * 6.2 / (quick * quick) * if spec.mass > 6000.0 { 1.0 } else { 1.7 };
+        let takes = (spec.axles[1].z - spec.axles[0].z) * 6.2 / (quick * quick) * if spec.mass > 6000.0 { 1.0 } else { 1.7 } * if cop.job == Job::Strike { 1.35 } else { 1.0 };
         let most = (takes / full).min(1.0);
         steer = steer.clamp(-most, most);
         let turning = angle.abs().min(1.5);
@@ -820,7 +820,7 @@ mod tests {
         assert!(near as f32 > frames as f32 * 0.6, "close for {near} of {frames}");
         assert!(warned.len() >= 3, "{warned:?}");
         let bus = sim.bus();
-        let rammed = warned.iter().filter(|t| sim.told.iter().any(|(at, e)| (0.5..3.2).contains(&(at - **t)) && matches!(e, Event::Crash { a, b, .. } if *a == bus || *b == Some(bus)))).count();
+        let rammed = warned.iter().filter(|t| sim.told.iter().any(|(at, e)| (0.5..4.2).contains(&(at - **t)) && matches!(e, Event::Crash { a, b, .. } if *a == bus || *b == Some(bus)))).count();
         assert!(rammed * 2 >= warned.len(), "{rammed} of {} came to anything", warned.len());
     }
 

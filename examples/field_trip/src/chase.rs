@@ -328,7 +328,10 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
                 let from = [a, b].iter().filter_map(|e| vehicles.get_mut(*e).filter(|(.., bus)| bus.is_none()).map(|(at, ..)| at.translation)).next().unwrap_or(at);
                 let right = transform.right();
                 let side = if (transform.translation - from).dot(right) > 0.0 { 1.0 } else { -1.0 };
-                let much = (hard / 1.4).clamp(0.6, 1.5);
+                // Fast on a hard road it takes little to put it over, so it is given less there; and
+                // the first to try are not the best at it.
+                let quick = (14.0 / body.linear_velocity.length().max(14.0)).powf(1.3);
+                let much = (hard / 1.4).clamp(0.6, 1.4) * quick * if chase.stage < 3 { 0.8 } else { 1.0 };
                 body.linear_velocity += right * side * SHOVE * much;
                 // The back goes away from the car, and the nose comes round toward it.
                 let back = (at - transform.translation).dot(-transform.forward()).clamp(-1.0, 3.5) / 3.5;
@@ -342,6 +345,9 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
             if let Some(mut cop) = cop {
                 // Trees and barns are harder than cars, and they are careful of one another.
                 cop.health -= ((thrown - 1.5).max(0.0) / if with_bus { 12.0 } else if both { 34.0 } else { 9.0 }).powf(1.25);
+                if thrown > 6.0 {
+                    log::debug!("a {:?} was thrown {thrown:.1} m/s, by the bus: {with_bus}, by another: {both}", cop.kind);
+                }
                 if thrown > if with_bus { 2.2 } else { 4.0 } {
                     cop.dazed = cop.dazed.max(if with_bus { 1.1 } else { 0.4 });
                 }
