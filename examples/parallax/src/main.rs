@@ -71,11 +71,11 @@ fn main() -> anyhow::Result<()> {
     let mut app = App::new();
     app.insert_resource(WindowSettings { title: "Parallax".into(), width: size.0, height: size.1, vsync: plays, ..Default::default() })
         .insert_resource(Environment::clear_sky(Vec3::Y))
-        .insert_resource(ScreenTracing::all())
+        .insert_resource(if game::without("trace") { ScreenTracing::default() } else { ScreenTracing::all() })
         // Its rays know only one of the two spaces.
         .insert_resource(RayTracingSettings { enabled: false, ..Default::default() })
         .insert_resource(Multisampling(false))
-        .insert_resource(ShadowSettings { resolution: 2048, max_distance: 220.0, first_split: 7.0, ..Default::default() })
+        .insert_resource(ShadowSettings { enabled: !game::without("shadows"), resolution: 2048, max_distance: 220.0, first_split: 7.0, ..Default::default() })
         .insert_resource(case::passage())
         .insert_resource(hud::Words { waiting: Some("Making the hills, the ship and the sounds".into()), ..Default::default() })
         .insert_resource(game::Making::begin(choice, number("PARALLAX_DETAIL", 1024), tour))

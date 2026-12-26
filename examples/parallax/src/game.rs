@@ -173,7 +173,9 @@ pub fn make(world: &mut World) {
         }
         std::thread::yield_now();
     };
-    world.insert_resource(light);
+    if !without("room") {
+        world.insert_resource(light);
+    }
     let (palette, here, meadow) = world.resource_scope_all(|commands, meshes, images| {
         case::build(commands, meshes, &stuffs);
         hall.stand(commands, meshes, &stuffs);
@@ -193,7 +195,19 @@ pub fn make(world: &mut World) {
         commands.spawn((Transform::from_xyz(0.0, 1.7, 7.0), Camera { fov_y: 52f32.to_radians(), near: 0.05, ..Default::default() }));
         (palette, here, meadow)
     });
-    grass::grow(world, meadow);
+    grass::grow(world, meadow.filter(|_| !without("grass")));
+    if without("glass") {
+        let gone: Vec<Entity> = world.query::<(Entity, &mira::render::Glass)>().iter().map(|(e, _)| e).collect();
+        gone.into_iter().for_each(|e| { world.despawn(e); });
+    }
+    if without("figure") {
+        let gone: Vec<Entity> = world.query::<(Entity, &traveller::Bodily)>().iter().map(|(e, _)| e).collect();
+        gone.into_iter().for_each(|e| { world.despawn(e); });
+    }
+    if without("hall") {
+        let gone: Vec<Entity> = world.query::<(Entity, &Within, &Mesh3d)>().iter().filter(|(_, w, _)| **w == Within::Room).map(|(e, ..)| e).collect();
+        gone.into_iter().for_each(|e| { world.despawn(e); });
+    }
     world.insert_resource(here.post);
     let audio = world.resource::<Audio>();
     let quiet = |s: &mira::audio::Sound, audio: &Audio| Loop { voice: audio.play_with(s, Playback { looping: true, volume: 0.0, ..Default::default() }), loud: 0.0 };
@@ -271,7 +285,12 @@ fn listen(world: &World, game: &Game) -> Asked {
     asked
 }
 
+pub fn without(what: &str) -> bool {
+    std::env::var("PARALLAX_WITHOUT").is_ok_and(|all| all.split(',').any(|one| one == what))
+}
+
 pub fn play(world: &mut World) {
+    log::info!("a frame");
     let Some(mut game) = world.remove_resource::<Game>() else { return };
     let dt = world.resource::<Time>().delta_secs().min(0.1);
     if game.tour.is_some() {
