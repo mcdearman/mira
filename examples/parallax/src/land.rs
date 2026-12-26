@@ -204,7 +204,7 @@ impl Land {
 
     /// How much the terraces are only a slope, where the land is known too coarsely for steps.
     fn sloped(k: f32, cell: f32) -> f32 {
-        if k > -8.5 { smoothstep(0.35, 0.9, cell) } else { 0.0 }
+        if k > -8.5 { smoothstep(0.9, 1.9, cell) } else { 0.0 }
     }
 
     /// How high a mountain stands at a place, and how much of a rib it is, not a gully.

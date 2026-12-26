@@ -1510,6 +1510,7 @@ mod tests {
             free: &|p, y| (-bump(p, y)).min(-0.42 - p.y),
             clear: &|p| solid(p).min(-0.42 - p.z),
             tread: &|p, y| if p.y < -4.0 { tread(p, y) } else { None },
+            water: &|_| None,
         };
         let (mut high, mut looked, mut waded) = (0.0f32, false, false);
         for seed in 0..12 {

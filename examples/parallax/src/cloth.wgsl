@@ -105,10 +105,19 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     // Mud at the hems and boots, and wear where the cloth stands out.
     let low = smoothstep(0.55, 0.05, in.color.g) * (0.35 + 0.65 * noise3d(in.color.rgb * 14.0));
     color = mix(color, vec3<f32>(0.13, 0.1, 0.07), low * 0.55);
+    // Wet up to where the water came (`view.game[2]` and `[3]`: at eight heights from the soles up,
+    // see wading.rs): the cloth is darker, for light goes on into it from drop to drop, and shines.
+    let height = in.color.g / 0.235 + (noise3d(in.color.rgb * 17.0) - 0.5) * 0.35;
+    let below = clamp(i32(floor(height)), 0, 7);
+    let above = min(below + 1, 7);
+    let soaked = saturate(mix(view.game[2 + below / 4][below % 4], view.game[2 + above / 4][above % 4], saturate(height - f32(below))));
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.4, 0.38), soaked);
     out.albedo = color * in.emissive.rgb;
     out.normal = normalize(bent);
     out.geometric = n;
-    out.roughness = clamp(finish.g + low * 0.2, 0.05, 1.0);
+    out.roughness = clamp(mix(finish.g + low * 0.2, 0.24 + 0.25 * finish.g, soaked * 0.85), 0.05, 1.0);
+    // Wet, it hangs in heavier folds, and the weave is filled.
+    out.normal = normalize(mix(out.normal, n, soaked * 0.45));
     out.metallic = 0.0;
     out.occlusion = min(s.occlusion, 1.0) * finish.r * (1.0 - 0.25 * fold);
     out.emissive = vec3<f32>(0.0);

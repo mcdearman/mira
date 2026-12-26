@@ -27,6 +27,7 @@ pub fn write(path: &Path) -> std::io::Result<()> {
     for (name, stairs, parts) in pieces {
         let up = move |p: Vec2| if stairs { (((p.y - 1.0) / GOING).floor().clamp(-1.0, 9.0) + 1.0) * 0.19 } else { 0.0 };
         let ground = Ground {
+            water: &|_| None,
             floor: &move |p, _| up(p),
             free: &|_, _| 9.0,
             clear: &|_| 9.0,

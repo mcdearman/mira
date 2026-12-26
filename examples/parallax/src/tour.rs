@@ -49,6 +49,8 @@ pub enum Do {
     /// A photograph from beside the traveller, toward something else beside them: both by how far
     /// off, and how high over the ground or the water there.
     Near(&'static str, Vec3, Vec3, f32),
+    /// Lets the pack go out in the air.
+    Drop,
     /// Is put down in the hall, at a place and facing a way in degrees.
     Put(Vec3, f32),
     /// From now on the camera stands off from the traveller by so much, however they turn.
@@ -94,7 +96,7 @@ const SOMEWHERE: Choice = Choice { world: 3, late: false, seed: 2718 };
 
 /// Where to begin for a set of steps.
 pub fn first(name: &str) -> Choice {
-    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-hover") {
+    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_end_matches("-stand").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-plunge").trim_end_matches("-hover").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond") {
         "downs-late" => DOWNS_LATE,
         "kharis" => KHARIS,
         "kharis-late" => KHARIS_LATE,
@@ -234,6 +236,13 @@ impl Tour {
                 Near("pools-low", v(1.4, 0.55, 1.4), v(4.4, 0.0, 6.0), 50.0),
                 Near("pools-edge", v(0.8, 1.3, 1.2), v(1.8, 0.0, 2.9), 50.0),
             ],
+            "kharis-stand" => vec![
+                Stand(2.3, 10.4, 20.0),
+                Go(Some(10.0), false, false, 0.0, 1.0),
+                Wait(1.5),
+                Near("stand", v(1.1, 0.75, -1.2), v(0.0, 0.1, 0.0), 45.0),
+                Near("stand-low", v(-1.2, 0.35, 0.9), v(0.0, 0.12, 0.0), 45.0),
+            ],
             "kharis-lake" => vec![
                 Stand(18.0, 63.0, 10.0),
                 Near("lake", v(-1.5, 1.6, -2.0), v(2.0, 0.6, 14.0), 55.0),
@@ -282,6 +291,13 @@ impl Tour {
             "walk" => vec![Walk(-3.0, 5.0), Beside(v(0.0, 0.0, 4.2)), Go(None, false, false, 0.0, 0.5), Go(Some(90.0), false, false, 0.0, 2.6), Go(None, false, false, 0.0, 1.0), Go(Some(-90.0), false, false, 0.0, 1.6)],
             "run" => vec![Walk(-3.0, 5.0), Beside(v(0.0, 0.0, 4.6)), Go(Some(90.0), true, false, 0.0, 2.2), Go(Some(90.0), true, true, 0.0, 1.2), Go(None, false, false, 0.0, 1.2)],
             "fly" => vec![Walk(-3.0, 5.0), Beside(v(1.6, 0.4, 5.2)), Go(None, false, true, 1.0, 1.6), Go(Some(90.0), true, false, 0.0, 1.8), Go(None, false, false, 0.0, 1.2), Go(None, false, false, -1.0, 2.6)],
+            // Through the pools, and out into the lake.
+            "kharis-wade" => vec![Stand(2.0, 9.7, 20.0), Beside(v(2.4, 0.9, -2.6)), Go(Some(20.0), false, false, 0.0, 2.6), Go(Some(20.0), true, false, 0.0, 1.2), Go(None, false, false, 0.0, 1.0)],
+            "kharis-lake-wade" => vec![Stand(18.0, 71.0, 10.0), Beside(v(-2.8, 1.1, 1.2)), Go(Some(10.0), false, false, 0.0, 3.2), Go(None, false, false, 0.0, 1.0)],
+            "kharis-hover" => vec![Stand(18.0, 76.0, 10.0), Go(None, false, true, 1.0, 0.9), Beside(v(-3.6, 0.7, 1.6)), Go(None, false, false, 0.0, 1.4), Go(Some(100.0), false, false, -0.4, 1.6)],
+            // In from the beach, and swimming; still; and down into the sea from above.
+            "downs-coast-swim" => vec![Stand(-898.7, 6351.0, -8.0), Go(Some(-8.0), false, false, 0.0, 5.0), Beside(v(-3.0, 0.6, 1.8)), Go(Some(-8.0), false, false, 0.0, 4.0), Go(None, false, false, 0.0, 2.4)],
+            "downs-coast-plunge" => vec![Stand(-898.7, 6362.0, -8.0), Go(None, false, true, 1.0, 1.2), Beside(v(-4.2, -0.4, 1.8)), Go(None, false, false, 0.0, 0.2), Do::Drop, Go(None, false, false, 0.0, 3.4)],
             _ => vec![Walk(0.7, 2.4), Wait(1.6), Walk(0.0, 0.4), Walk(0.0, -5.2), Walk(3.6, -7.6), Walk(9.0, -10.6), Walk(10.35, -12.35), Beside(v(-3.4, 0.9, 1.2)), Walk(11.45, -14.1), Walk(12.2, -16.1)],
         };
         Self { acting: true, ..Self::new(Kind::Film(folder), steps) }
@@ -444,7 +460,7 @@ impl Tour {
                     if self.frames == 0 {
                         let p = Vec2::new(x, z);
                         let here = game.here.country.here();
-                        let high = here.height(p).max(here.water(p).unwrap_or(f32::MIN));
+                        let high = here.height(p).max(here.water(p).map_or(f32::MIN, |water| water - crate::motion::FLOATS));
                         game.who = crate::motion::Traveller::new(Vec3::new(x, high, z), way.to_radians());
                         game.orbit = crate::camera::Orbit::new(way.to_radians());
                     }
@@ -458,6 +474,11 @@ impl Tour {
                     if moment > 30 {
                         break;
                     }
+                }
+                Do::Drop => {
+                    game.who.way = crate::motion::Way::Aloft(-9.0);
+                    self.done();
+                    continue;
                 }
                 Do::Beside(by) => {
                     self.beside = Some(by);

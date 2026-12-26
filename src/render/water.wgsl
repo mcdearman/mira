@@ -64,9 +64,9 @@ fn vs_main(vertex: VertexInput, @builtin(instance_index) which: u32) -> VertexOu
     let model = transpose(mat4x4<f32>(body.rows[0], body.rows[1], body.rows[2], vec4<f32>(0.0, 0.0, 0.0, 1.0)));
     var world = (model * vec4<f32>(vertex.position, 1.0)).xyz;
     let up = normalize((model * vec4<f32>(vertex.normal, 0.0)).xyz);
-    // Where it runs up a shore the whole of it stands that much higher, and what is not under it
-    // just now is left out below.
-    world += up * body.more.y;
+    // By a shore that it runs up it is drawn that much higher, and what is not under it just now is
+    // left out below.
+    world += up * body.more.y * shore_there(vertex.color.r);
     var out: VertexOutput;
     out.clip_position = view.view_proj * vec4<f32>(world, 1.0);
     out.world_position = world;
@@ -74,6 +74,11 @@ fn vs_main(vertex: VertexInput, @builtin(instance_index) which: u32) -> VertexOu
     out.far_deep = vec2<f32>(out.clip_position.w, vertex.color.r);
     out.body = which;
     return out;
+}
+
+// How much of a shore there is where the water is so deep: 1 at its edge, and none out from it.
+fn shore_there(deep: f32) -> f32 {
+    return smoothstep(2.2, 0.4, deep);
 }
 
 // From the scene's level to the water's own ways, and back.
@@ -139,13 +144,16 @@ fn stirred(q: vec2<f32>) -> Stirred {
     }
     let e = 1.0 / sea.ripples.w;
     let own = textureSampleLevel(ripples, edged, at, 0.0);
-    let left = textureSampleLevel(ripples, edged, at - vec2<f32>(e, 0.0), 0.0).x;
-    let right = textureSampleLevel(ripples, edged, at + vec2<f32>(e, 0.0), 0.0).x;
-    let top = textureSampleLevel(ripples, edged, at - vec2<f32>(0.0, e), 0.0).x;
-    let foot = textureSampleLevel(ripples, edged, at + vec2<f32>(0.0, e), 0.0).x;
+    let left = textureSampleLevel(ripples, edged, at - vec2<f32>(e, 0.0), 0.0);
+    let right = textureSampleLevel(ripples, edged, at + vec2<f32>(e, 0.0), 0.0);
+    let top = textureSampleLevel(ripples, edged, at - vec2<f32>(0.0, e), 0.0);
+    let foot = textureSampleLevel(ripples, edged, at + vec2<f32>(0.0, e), 0.0);
     let every = e / sea.ripples.z;
     let there = smoothstep(0.5, 0.44, off);
-    return Stirred(vec2<f32>(right - left, foot - top) / (2.0 * every) * there, (left + right + top + foot - 4.0 * own.x) / (every * every) * there, own.z * there);
+    // Beside a wall there is water on one side only, and nothing to be said of how it curves.
+    let whole = smoothstep(0.9, 1.0, min(min(left.w, right.w), min(top.w, foot.w)));
+    let slope = vec2<f32>((right.x - left.x) * min(left.w, right.w), (foot.x - top.x) * min(top.w, foot.w)) / (2.0 * every);
+    return Stirred(slope * there, (left.x + right.x + top.x + foot.x - 4.0 * own.x) / (every * every) * there * whole, own.z * there);
 }
 
 // What a ray from the water meets of what this frame has drawn: rgb, and in w how sure it is.
@@ -209,7 +217,7 @@ fn froth_there(q: vec2<f32>, much: f32, wide: f32) -> f32 {
     // Farther off than it can be made out, only how much of it there is.
     there = mix(there, 0.55, smoothstep(0.03, 0.3, wide));
     let edge = 1.05 - much * 0.95;
-    return smoothstep(edge - 0.12, edge + 0.16, there) * mix(0.55, 1.0, much);
+    return smoothstep(edge - 0.1, edge + 0.3, there) * mix(0.3, 0.9, much);
 }
 
 struct Seen {
@@ -269,13 +277,14 @@ fn fs_main(in: VertexOutput) -> Seen {
     // The shore: where the water is too thin to be any. It runs up and back a little, and the
     // edge is not a line but goes round every small unevenness of the ground.
     var film_from = 0.0;
-    if body.more.y > 0.0 {
+    let shore = shore_there(in.far_deep.y);
+    if body.more.y > 0.0 && shore > 0.0 {
         let laps = textureSampleLevel(waves, tiled, tile_place(q, 3) * 0.8, 3, 2.0).w * 0.8 + sin(time() * 0.9 + (q.x + q.y) * 0.21) * 0.25 * body.more.y;
-        film_from = clamp(body.more.y - laps, 0.0, body.more.y * 2.0);
+        film_from = clamp(body.more.y - laps, 0.0, body.more.y * 2.0) * shore;
     }
     let uneven = (noise3d(vec3<f32>(here_q * 7.0, 1.0)) + 0.5 * noise3d(vec3<f32>(here_q * 19.0, 4.0)) - 0.75) * 0.014 + (noise3d(vec3<f32>(here_q * 1.3, 9.0)) - 0.5) * 0.02;
     let thin = under_own - film_from + uneven * smoothstep(0.1, 0.02, under_own - film_from) - lean.high * 0.2;
-    let soft = clamp(wide * 0.3, 0.003, 0.05);
+    let soft = clamp(min(length(dqx), length(dqy)) * 0.5, 0.003, 0.05);
     let film = smoothstep(0.0, 0.012 + soft, thin);
     if film <= 0.0 {
         discard;
@@ -287,19 +296,26 @@ fn fs_main(in: VertexOutput) -> Seen {
     let aim = p + turned * (min(under_own, 5.0) / steep);
     let aim_clip = view.view_proj * vec4<f32>(aim, 1.0);
     var taken = vec2<f32>(aim_clip.x / aim_clip.w * 0.5 + 0.5, 0.5 - aim_clip.y / aim_clip.w * 0.5) * size;
-    // Less far aside toward the picture's edges, so that it never asks for what is beyond them.
-    let shift = (taken - own) / size.y;
-    taken = own + shift / (1.0 + 2.5 * length(shift)) * size.y;
-    taken = clamp(taken, vec2<f32>(0.5), size - 0.5);
-    var through = min(near / max(textureLoad(behind_depth, vec2<i32>(taken), 0), 1e-7), 1e6);
-    var line = sight + sight_x * (taken.x - own.x) + sight_y * (taken.y - own.y);
-    var bottom = view.camera_position.xyz + line * through;
-    var under = dot(p - bottom, up);
-    // Not what stands before the water, or out of it.
-    if under < 0.004 {
-        taken = own;
-        bottom = view.camera_position.xyz + sight * through_own;
-        under = under_own;
+    // Less far aside toward the picture's edges: it never asks for what is beyond them.
+    var shift = taken - own;
+    let room = max(select(own, size - own, shift > vec2<f32>(0.0)) - 1.0, vec2<f32>(0.5));
+    shift = sign(shift) * room * (1.0 - exp(-abs(shift) / room)) / (1.0 + 1.5 * length(shift) / size.y);
+    var bottom = view.camera_position.xyz + sight * through_own;
+    var under = under_own;
+    taken = own;
+    // Not what stands before the water, or out of it: then from half as far aside, or straight.
+    for (var k = 0; k < 3; k++) {
+        let at = clamp(own + shift, vec2<f32>(0.5), size - 0.5);
+        let through = min(near / max(textureLoad(behind_depth, vec2<i32>(at), 0), 1e-7), 1e6);
+        let there = view.camera_position.xyz + (sight + sight_x * (at.x - own.x) + sight_y * (at.y - own.y)) * through;
+        let deep = dot(p - there, up);
+        if deep > 0.004 {
+            taken = at;
+            bottom = there;
+            under = deep;
+            break;
+        }
+        shift *= 0.4;
     }
     let raw = textureSampleLevel(behind, sky_sampler, own * view.viewport.zw, 0.0).rgb;
     var seen = textureSampleLevel(behind, sky_sampler, taken * view.viewport.zw, 0.0).rgb;
@@ -342,7 +358,7 @@ fn fs_main(in: VertexOutput) -> Seen {
     let crests = lean.high / max(sea.net.w, 0.02);
     much = max(much, smoothstep(1.5, 2.6, crests) * smoothstep(0.12, 0.4, sea.net.w) * 0.55);
     if body.more.y > 0.0 {
-        much = max(much, smoothstep(0.16, 0.0, thin) * 0.55 * smoothstep(0.0, 0.02, thin));
+        much = max(much, smoothstep(0.16, 0.0, thin) * 0.55 * smoothstep(0.0, 0.02, thin) * shore);
     }
     let froth = froth_there(here_q + sea.froth.xy, much * body.more.x, wide) * film;
 
@@ -374,6 +390,7 @@ fn fs_main(in: VertexOutput) -> Seen {
     var color = body_color * (1.0 - mirror) + (mirrored * mirror + glint) * (1.0 - froth * 0.85);
     color = apply_haze(color, p);
     var out: Seen;
-    out.color = vec4<f32>(mix(raw, color, film), 1.0);
+    // The more than 1 tells the blend over time not to keep what was here for long: taa.wgsl.
+    out.color = vec4<f32>(mix(raw, color, film), 1.0 + film * smoothstep(34.0, 6.0, away));
     return out;
 }

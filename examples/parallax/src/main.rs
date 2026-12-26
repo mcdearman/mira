@@ -34,9 +34,11 @@ mod sound;
 mod study;
 mod strew;
 mod stuff;
+mod swim;
 mod textures;
 mod tour;
 mod traveller;
+mod wading;
 mod worlds;
 
 use std::time::Duration;
@@ -67,6 +69,7 @@ fn main() -> anyhow::Result<()> {
         Some("act") => {
             let folder = word(1).unwrap_or("act");
             std::fs::create_dir_all(folder)?;
+            choice = tour::first(word(2).unwrap_or("walk"));
             Some(tour::Tour::acts(folder.into(), word(2).unwrap_or("walk")))
         }
         Some("watch") => {

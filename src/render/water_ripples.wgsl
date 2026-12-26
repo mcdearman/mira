@@ -20,7 +20,7 @@ struct Push {
     place: vec4<f32>,
     // xy: how far it has come in the frame, z: how deep it reaches, w: how hard it presses
     came: vec4<f32>,
-    // x: the hollow it strikes, in metres
+    // x: the hollow it strikes, in metres, y: how far down it goes in the frame
     more: vec4<f32>,
 };
 
@@ -102,11 +102,11 @@ fn move_on(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var speed = own.y + pull * GRAVITY / cell * dt;
     // The shortest die soonest. At the edge of the grid all do, so that none is thrown back.
-    speed += near.speed * 0.006 * min(dt * 60.0, 1.0);
+    speed += near.speed * 0.004 * min(dt * 60.0, 1.0);
     let edge = min(min(f32(c.x), f32(c.y)), f32(i32(step_.cells) - 1 - max(c.x, c.y)));
     let rim = 1.0 - smoothstep(0.0, 28.0, edge);
     let shoal = smoothstep(1.2, 0.0, deep);
-    speed *= exp(-dt * (0.45 + 9.0 * rim * rim + 5.0 * shoal));
+    speed *= exp(-dt * (0.3 + 9.0 * rim * rim + 5.0 * shoal));
     var height = (own.x + speed * dt) * exp(-dt * (0.12 + 6.0 * rim * rim));
 
     // How steep it is, by its neighbours: what is too steep breaks, and leaves froth.
@@ -130,8 +130,10 @@ fn move_on(@builtin(global_invocation_id) id: vec3<u32>) {
         // deeper than the water, and what is far down hardly lifts the top.
         let was = swell_of(length(now + push.came.xy * (step_.time.w - step_.time.z)) / wide);
         let reaches = min(push.came.z, here.x);
-        let lifts = reaches / (1.0 + 2.2 * reaches) * 0.21;
+        let lifts = 0.1 * reaches / (reaches + 0.09);
         height += (body - was) * lifts;
+        // Going down it pushes the water up about it, and coming out it draws it in.
+        height += push.more.y * (step_.time.w - step_.time.z) * r * r * exp(-r * r) * 0.9;
         // The water does not swing freely where a body stands in it.
         speed *= 1.0 - 0.13 * body * smoothstep(0.0, 0.25, reaches);
         speed -= push.came.w * body * dt;

@@ -26,6 +26,7 @@ use crate::{
     stuff::{RawStuffs, Stuffs},
     tour::Tour,
     traveller::{self, Figure},
+    wading::{self, Wading},
     worlds::{Air, Choice, Made, Standing, Underfoot, WORLDS},
 };
 
@@ -82,7 +83,7 @@ pub struct Game {
     pub charting: bool,
     pub here: Standing,
     sounds: Sounds,
-    loops: [Loop; 7],
+    loops: [Loop; 8],
     /// Where the orrery has turned to, and how fast it goes.
     spin: f32,
     rate: f32,
@@ -112,6 +113,7 @@ pub struct Game {
     by_ship: bool,
     /// The ship has been called, and comes.
     coming: Option<Coming>,
+    wading: Wading,
 }
 
 /// The ship on its way to one who has called it.
@@ -122,8 +124,6 @@ struct Coming {
     came: bool,
 }
 
-/// How deep one stands in water that is over one's head.
-const DEEP: f32 = 1.12;
 /// How far from what the scene is measured from one may go before it is measured from somewhere
 /// nearer, and how near the ship before it is measured from there again.
 const LONG: f32 = 4000.0;
@@ -253,7 +253,7 @@ pub fn make(world: &mut World) {
     world.insert_resource(here.post);
     let audio = world.resource::<Audio>();
     let quiet = |s: &mira::audio::Sound, audio: &Audio| Loop { voice: audio.play_with(s, Playback { looping: true, volume: 0.0, ..Default::default() }), loud: 0.0 };
-    let loops = [quiet(&sounds.wind, audio), quiet(&sounds.howl, audio), quiet(&sounds.water, audio), quiet(&sounds.birds, audio), quiet(&sounds.hum, audio), quiet(&sounds.jets, audio), quiet(&sounds.rush, audio)];
+    let loops = [quiet(&sounds.wind, audio), quiet(&sounds.howl, audio), quiet(&sounds.water, audio), quiet(&sounds.birds, audio), quiet(&sounds.hum, audio), quiet(&sounds.jets, audio), quiet(&sounds.rush, audio), quiet(&sounds.gush, audio)];
     let start = Vec3::new(2.9, here.country.here().height(Vec2::new(2.9, 7.4)), 7.4);
     let facing = (0.0f32 - 2.9).atan2(-1.2 - 7.4);
     let ship = here.country.frame;
@@ -291,6 +291,7 @@ pub fn make(world: &mut World) {
         moor: Mat4::IDENTITY,
         by_ship: true,
         coming: None,
+        wading: Wading::default(),
     };
     world.resource_mut::<Words>().waiting = None;
     world.insert_resource(game);
@@ -372,9 +373,7 @@ impl Game {
     /// The highest floor at a place that is no more than a step above a height.
     fn floor(&self, p: Vec2, y: f32) -> f32 {
         let outside = |p: Vec2| {
-            let here = self.here.country.here();
-            // In deep water one is borne up to the chest.
-            let land = here.height(p).max(here.water(p).map_or(f32::MIN, |water| water - DEEP));
+            let land = self.here.country.here().height(p);
             let mut best = if self.by_ship && case::on_plinth(p) { case::SILL } else { land };
             let most = y + motion::STEP;
             if self.by_ship && case::under_top(p) && case::TOP <= most {
@@ -392,6 +391,12 @@ impl Game {
             Space::Room => if p.y > 0.0 && !case::on_plinth(p) { outside(p) } else if p.y > -3.5 { case::SILL } else { hall::floor(p, y) },
             Space::Outside => outside(p),
         }
+    }
+
+    /// How high the water stands at a place out of doors, where there is some over the ground.
+    fn water(&self, p: Vec2) -> Option<f32> {
+        let here = self.here.country.here();
+        here.water(p).filter(|water| *water > here.height(p) + 0.01)
     }
 
     /// One who makes for the desk and would run into the end of a rail beside the causeway is
@@ -505,6 +510,7 @@ impl Game {
     fn measure_from(&mut self, world: &mut World, frame: Frame) {
         let by = self.here.country.reframe(world, frame);
         self.who.shift(by);
+        self.wading.shift(by);
         self.orbit.shift(by);
         self.by_ship = frame == self.ship;
         self.moor = if self.by_ship { Mat4::IDENTITY } else { country::shift(&self.ship, &frame) };
@@ -625,7 +631,7 @@ impl Game {
         let before = self.who.at;
         let mut who = std::mem::replace(&mut self.who, Traveller::new(Vec3::ZERO, 0.0));
         let room = self.space == Space::Room;
-        let place = Ground { floor: &|p, y| self.floor(p, y), free: &|p, y| self.free(p, y), clear: &|p| self.clear(p), tread: &|p, y| if room && p.y < -4.0 { hall::tread(p, y) } else { None } };
+        let place = Ground { floor: &|p, y| self.floor(p, y), free: &|p, y| self.free(p, y), clear: &|p| self.clear(p), tread: &|p, y| if room && p.y < -4.0 { hall::tread(p, y) } else { None }, water: &|p| if room { None } else { self.water(p) } };
         let falls = who.step(dt, wish, &place);
         let lit = who.flying() && !self.burning;
         self.burning = who.flying();
@@ -823,6 +829,12 @@ impl Game {
         self.steps += 1;
         let under = self.underfoot();
         let which = crate::noise::mix(self.steps);
+        if self.space == Space::Outside && self.wading.footfall(world, &fall, self.water(Vec2::new(fall.at.x, fall.at.z)), &self.sounds, which) {
+            if fall.landing {
+                self.orbit.knock(fall.hard * 0.5);
+            }
+            return;
+        }
         if fall.landing {
             world.resource::<Audio>().play_with(&self.sounds.lands, Playback { volume: (fall.hard * 0.55).min(0.9), pitch: 1.1 - 0.12 * fall.hard, ..Default::default() });
             self.orbit.knock(fall.hard);
@@ -854,11 +866,17 @@ impl Game {
         let at = self.who.at;
         let p = Vec2::new(at.x, at.z);
         let floor = self.floor(p, at.y);
-        let high = at.y + 0.5 - floor;
         let room = self.space == Space::Room;
-        let floor = if room { floor } else { self.here.country.here().water(p).map_or(floor, |water| water.max(floor)) };
+        let wet = !room && self.water(p).is_some_and(|water| water > floor);
+        let floor = if wet { self.water(p).unwrap_or(floor) } else { floor };
+        if wet {
+            wading::jets(world, at, floor, burns * smoothstep(5.0, 0.5, at.y + 0.5 - floor), dt);
+        }
+        let high = at.y + 0.5 - floor;
         let (color, much) = match self.underfoot() {
             _ if room => (Vec3::splat(0.5), 0.25),
+            // Off water it is spray: see `wading.rs`.
+            _ if wet => (Vec3::splat(0.8), 0.0),
             Underfoot::Sand => (Vec3::new(0.5, 0.34, 0.2), 1.0),
             Underfoot::Snow => (Vec3::new(0.85, 0.9, 0.95), 1.0),
             Underfoot::Grass => (Vec3::new(0.42, 0.44, 0.3), 0.35),
@@ -949,7 +967,10 @@ impl Game {
         // The jets answer at once, and are pitched by how hard they burn; the air goes by speed.
         let (burns, speed) = (self.who.thrust, Vec3::new(self.who.velocity.x, self.who.climb, self.who.velocity.y).length());
         let blows = if self.who.afoot() { 0.0 } else { (speed / 15.0).powi(2).min(1.2) };
-        for (l, loud, pitch, quick) in [(5, burns.powf(1.2) * 0.85, 0.72 + 0.5 * burns, 14.0), (6, blows * 0.5, 0.7 + 0.35 * blows, 5.0f32)] {
+        // And where the jets strike water it roars.
+        let p = Vec2::new(self.who.at.x, self.who.at.z);
+        let gushes = if self.space == Space::Outside { self.water(p).map_or(0.0, |water| burns * smoothstep(4.5, 0.4, self.who.at.y - water)) } else { 0.0 };
+        for (l, loud, pitch, quick) in [(7, gushes * 0.8, 0.85 + 0.3 * gushes, 6.0), (5, burns.powf(1.2) * 0.85, 0.72 + 0.5 * burns, 14.0), (6, blows * 0.5, 0.7 + 0.35 * blows, 5.0f32)] {
             let l = &mut self.loops[l];
             l.loud += (loud - l.loud) * (1.0 - (-quick * dt).exp());
             audio.set_volume(l.voice, l.loud, 0.0);
@@ -962,6 +983,7 @@ impl Game {
         let pose = self.who.pose(dt);
         let stands = self.who.stands();
         let (eyes, lamp) = (self.who.eyes(&pose), self.who.on(&pose, motion::CHEST, traveller::LANTERN + Vec3::new(0.0, 0.0, -0.05)));
+        self.wading.touch(world, &mut self.who, &pose, &self.here.country.here(), &self.sounds, self.space == Space::Outside, dt);
         *self.palette.lock().unwrap_or_else(|p| p.into_inner()) = pose;
         let passage = self.passage(world);
         let head = self.who.at + Vec3::Y * 1.5;

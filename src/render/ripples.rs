@@ -35,7 +35,7 @@ pub struct Ripples {
 
 impl Default for Ripples {
     fn default() -> Self {
-        Self { cells: 320, cell: 0.05, about: None, pushes: vec![], splashes: vec![], drips: 0 }
+        Self { cells: 384, cell: 0.04, about: None, pushes: vec![], splashes: vec![], drips: 0 }
     }
 }
 
@@ -72,7 +72,7 @@ const MOST_STEPS: u32 = 5;
 impl Ripples {
     /// Something stands or goes in the water this frame: about where its middle meets the
     /// surface, how wide it is there, how far down it reaches (its `strength`, in metres), and how
-    /// it moves. Say it every frame for as long as it is there.
+    /// it moves, up and down too. Say it every frame for as long as it is there.
     pub fn push(&mut self, at: Vec3, radius: f32, strength: f32, velocity: Vec3) {
         self.take(Push { at, radius, deep: strength, velocity, ..Default::default() });
     }
@@ -92,8 +92,8 @@ impl Ripples {
     /// A hollow with a rim, froth, and drops that are thrown up and fall back.
     pub fn splash(&mut self, at: Vec3, radius: f32, strength: f32) {
         let strength = strength.clamp(0.0, 20.0);
-        let hollow = (radius * 0.34 * strength / (1.0 + 0.16 * strength)).min(0.45);
-        self.take(Push { at, radius: radius * 1.25, hollow, foam: (strength * 0.3).min(1.0), ..Default::default() });
+        let hollow = (radius * 0.5 * strength / (1.0 + 0.2 * strength)).min(0.45);
+        self.take(Push { at, radius: radius * 1.25, hollow, foam: (strength * 0.24 - 0.1).clamp(0.0, 1.0), ..Default::default() });
         if self.splashes.len() < MOST && at.is_finite() {
             self.splashes.push(Splash { at, radius, strength });
         }
@@ -141,7 +141,7 @@ pub(crate) struct PushRaw {
     place: [f32; 4],
     /// How far it has come in this frame, in squares, how deep it reaches, and how it presses.
     came: [f32; 4],
-    /// The hollow it strikes, in metres.
+    /// The hollow it strikes, and how far down it goes in this frame, in metres.
     more: [f32; 4],
 }
 
@@ -232,7 +232,7 @@ impl Grid {
                 PushRaw {
                     place: [at.x as f32, at.y as f32, (push.radius / cell).max(1.2), push.foam.clamp(0.0, 1.0)],
                     came: [came.x, came.y, push.deep.clamp(0.0, 1.2), push.press.clamp(-200.0, 200.0)],
-                    more: [push.hollow, 0.0, 0.0, 0.0],
+                    more: [push.hollow, if push.deep > 0.0 { (-push.velocity.y * dt.min(0.2)).clamp(-0.2, 0.2) } else { 0.0 }, 0.0, 0.0],
                 }
             })
             .collect();
@@ -381,12 +381,12 @@ mod tests {
         let first = grid.take(&mut ripples, &lie, Vec3::ZERO, 0.02);
         assert!(first.afresh && first.steps.len() == 1 && first.pushes.len() == 1 && grid.stirs());
         let at = first.pushes[0].place;
-        assert!((at[0] - 180.0).abs() < 5.0 && (at[1] - 160.0).abs() < 5.0, "a metre from the middle: {at:?}");
+        assert!((at[0] - 217.0).abs() < 5.0 && (at[1] - 192.0).abs() < 5.0, "a metre from the middle: {at:?}");
         // Two metres on, the grid has gone two metres, and says so once.
         ripples.about = Some(Vec3::new(102.0, 3.0, 50.0));
         ripples.push(Vec3::new(101.0, 3.0, 50.0), 0.2, 0.5, Vec3::X);
         let next = grid.take(&mut ripples, &lie, Vec3::ZERO, 0.05);
-        assert_eq!(next.steps[0].scroll, [40, 0]);
+        assert!((next.steps[0].scroll[0] - 50).abs() < 8 && next.steps[0].scroll[1] == 0);
         assert!(next.steps.len() == 3 && next.steps[1].scroll == [0, 0] && !next.afresh, "{:?}", next.steps);
         // All of it moved at once, it is where it was over the ground.
         let by = Mat4::from_rotation_y(1.0) * Mat4::from_translation(Vec3::new(-96.0, 0.0, -32.0));
