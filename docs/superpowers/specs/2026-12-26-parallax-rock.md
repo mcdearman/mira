@@ -61,8 +61,8 @@ than any want of detail, is why it did not look like rock.
 ## What still gives it away
 
 - The land is one sheet, so nothing overhangs, and there are no caves or arches.
-- Seen from near, a wall is made of pieces about a metre wide. Joints edge on to the eye can
-  look pleated.
+- Seen from near, a wall is made of pieces about half a metre wide. Joints edge on to the eye
+  can look pleated, and the smallest breaks are drawn on, not cut in.
 - Loose stones up to a boot's size are drawn on, not there: they do not stand up from the
   ground when seen from low down.
 - All the red rock is one rock. A real canyon shows several, one over another.

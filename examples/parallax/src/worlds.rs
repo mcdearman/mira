@@ -399,7 +399,21 @@ impl Rows {
     /// where its texture is.
     fn cut(&self, look: impl Fn(Vec3, Vec3) -> (Vec3, Vec2) + Sync) -> Vec<Mesh> {
         let normals = self.normals();
-        let looks: Vec<Vec<(Vec3, Vec2)>> = on_every_core(self.at.len(), |j| (0..self.spokes).map(|i| look(self.at[j][i], normals[j][i])).collect());
+        let looks: Vec<Vec<(Vec3, Vec2)>> = on_every_core(self.at.len(), |j| {
+            (0..self.spokes)
+                .map(|i| {
+                    let (p, n) = (self.at[j][i], normals[j][i]);
+                    let (mut color, more) = look(p, n);
+                    // A cleft sees less of the sky than the face it is in.
+                    let hollow = |by: usize| {
+                        let (a, b) = (self.at[j][(i + by) % self.spokes], self.at[j][(i + self.spokes - by) % self.spokes]);
+                        ((a + b) * 0.5 - p).dot(n) / a.distance(b).max(0.01)
+                    };
+                    color.z *= 1.0 - ((hollow(1) + hollow(3) + hollow(7)) * 0.75).clamp(0.0, 0.7);
+                    (color, more)
+                })
+                .collect()
+        });
         let wide = self.spokes / PIECES;
         let bands = (self.at.len() - 1).div_ceil(BAND);
         on_every_core(PIECES * bands, |k| {

@@ -65,7 +65,7 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
 - **People.** The traveller is covered from head to foot, since a face made this way would
   not pass. The cloth is a skin with a weave on it: it swings, but it does not fold.
 - **Rock.** The land is one sheet: nothing overhangs, and within a few metres of a cliff its
-  pieces, about a metre wide, show. Small stones are drawn on the ground, not standing on it.
+  pieces, about half a metre wide, show. Small stones are drawn on the ground, not standing on it.
 - **Light outside** comes from the sky and the sun, with a bounce only from what is on the
   screen. Light does not find its way under things as it does in the hall.
 - **Glass** bends and reflects the sky, but one pane does not show in another.

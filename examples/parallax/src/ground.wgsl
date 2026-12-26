@@ -228,6 +228,8 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             let grain = textureSampleGrad(height_texture, material_sampler, q * k, qx * k, qy * k).a - 0.62;
             rock.color *= 1.0 + grain * 1.6 * smoothstep(14.0, 5.0, away) * (1.0 - heaped);
         }
+        // And dust and damp keep to its clefts.
+        rock.color *= mix(1.0, mix(0.5, 1.0, smoothstep(0.1, 0.6, in.color.b)), sheer);
         // Whichever stands higher shows, near where they meet.
         let mixed = smoothstep(-0.2, 0.2, (ground - 0.5) * 2.7 + rock.height - height);
         // Sand, snow or moss on its ledges, and in its gullies when they are not too steep.
