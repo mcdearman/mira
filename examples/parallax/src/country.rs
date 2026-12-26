@@ -20,7 +20,7 @@ use crate::{
     grass::Meadow,
     land::Land,
     noise::on_every_core,
-    pieces::{choose, period, Key, Piece, Relief, Shape},
+    pieces::{beyond, choose, period, Key, Piece, Relief, Shape},
     strew::{self, Lies, KINDS},
     worlds::{Block, Scenery},
 };
@@ -316,9 +316,12 @@ impl Country {
         for piece in pieces {
             country.hold(piece, meshes);
         }
-        let (draw, _) = country.choose(frame.to_planet(Vec3::Y * 2.0), Key::smallest(&land));
+        let eye = frame.to_planet(Vec3::Y * 2.0);
+        let (draw, _) = country.choose(eye, Key::smallest(&land));
         for key in draw {
-            country.show(key, 1.0, commands);
+            if !beyond(&land, eye, &country.held[&key].shape) {
+                country.show(key, 1.0, commands);
+            }
         }
         for (kind, key, lies) in stones {
             country.lay(kind, key, lies, commands);
@@ -430,7 +433,6 @@ impl Country {
         let every = (speed * 0.35).max(1.0);
         let smallest = Key::smallest(&self.land) - (every.log2() - 2.5).clamp(0.0, 5.0) as u8;
         let (draw, mut ask) = self.choose(at, smallest);
-        let wanted: HashSet<Key> = draw.iter().copied().collect();
         for key in &draw {
             let mut up = Some(*key);
             // What it was cut from is wanted as long as it is.
@@ -442,7 +444,9 @@ impl Country {
                 up = (key.level > 0).then(|| Key { level: key.level - 1, x: key.x / 2, y: key.y / 2, ..key });
             }
         }
-        let new: Vec<Key> = draw.into_iter().filter(|key| self.held[key].drawn.is_none()).collect();
+        // What is round the other side is kept, and not drawn.
+        let wanted: HashSet<Key> = draw.into_iter().filter(|key| !beyond(&self.land, at, &self.held[key].shape)).collect();
+        let new: Vec<Key> = wanted.iter().copied().filter(|key| self.held[key].drawn.is_none()).collect();
         world.with_commands(|commands| new.into_iter().for_each(|key| self.show(key, 0.0, commands)));
         self.pass(world, &wanted, dt);
 

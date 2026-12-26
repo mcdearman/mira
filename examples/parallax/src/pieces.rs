@@ -386,8 +386,8 @@ impl Piece {
 const NEAR: f64 = 0.9;
 /// And how near where its shape asks for it, and how much of that shape may be missed, as a
 /// part of the distance: about one point of a picture 1080 high.
-const NEAR_ROUGH: f64 = 2.6;
-const MISSED: f64 = 0.0011;
+const NEAR_ROUGH: f64 = 2.0;
+const MISSED: f64 = 0.002;
 
 /// Which pieces to draw, seen from a place on or over the planet, given which are made; and
 /// which to make next, each with how much it is wanted: the least number first. What is drawn
@@ -403,6 +403,17 @@ pub fn choose(land: &Land, eye: DVec3, smallest: u8, made: &dyn Fn(Key) -> Optio
         }
     }
     (draw, ask)
+}
+
+/// Whether all of a piece is beyond the planet's edge, seen from a place on or over it.
+pub fn beyond(land: &Land, eye: DVec3, shape: &Shape) -> bool {
+    // Nothing on any of the worlds stands higher, and little of them lies lower.
+    const TALL: f64 = 9000.0;
+    const LOW: f64 = 500.0;
+    let level = land.globe.radius - LOW;
+    let edge = |from: f64| (level / from.max(level)).acos();
+    let far = eye.angle_between(shape.middle) - shape.reach / land.globe.radius * 1.1;
+    far > edge(eye.length()) + edge(land.globe.radius + TALL)
 }
 
 fn cut(land: &Land, eye: DVec3, smallest: u8, made: &dyn Fn(Key) -> Option<Shape>, key: Key, draw: &mut Vec<Key>, ask: &mut Vec<(f32, Key)>) {
@@ -475,6 +486,31 @@ mod tests {
                 rounds += 1;
                 assert!(rounds < 2000);
             }
+        }
+    }
+
+    #[test]
+    fn nothing_that_can_be_seen_is_beyond_the_edge() {
+        let mut dice = crate::noise::Dice::new(8);
+        for world in 0..4 {
+            let land = land(world);
+            let round = land.globe.radius;
+            let mut left_out = 0;
+            for _ in 0..4000 {
+                let eye = eye(&land, Spot::new(0, DVec2::ZERO), [2.0, 3000.0, 2.0e5, 1.2e6][dice.next() as usize % 4]);
+                let way = DVec3::new(dice.between(-1.0, 1.0) as f64, dice.between(-1.0, 1.0) as f64, dice.between(-1.0, 1.0) as f64).normalize();
+                let spot = land.globe.spot(way);
+                let shape = guess(&land, Key::of(&land, spot, dice.next() as u8 % 9));
+                let top = way * (round + land.height(spot, 500.0) as f64);
+                // Whether the line from the eye to the top there goes clear of the planet.
+                let along = (top - eye).normalize();
+                let nearest = (-eye.dot(along)).clamp(0.0, top.distance(eye));
+                let seen = (eye + along * nearest).length() > round - 100.0;
+                let hidden = beyond(&land, eye, &shape);
+                assert!(!(seen && hidden), "world {world}: {spot:?}");
+                left_out += hidden as u32;
+            }
+            assert!(left_out > 800, "world {world}: {left_out} of 4000 left out");
         }
     }
 

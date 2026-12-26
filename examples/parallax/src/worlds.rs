@@ -403,7 +403,7 @@ fn shapes(land: &Land, detail: u32) -> (Vec<Shape>, Vec<[Image; 3]>) {
     let mut out: Vec<Shape> = (0..strew::STONES as u32)
         .map(|kind| {
             let shape = |splits| stone(splits, blocky, c.ground() + kind * 17);
-            Shape { lods: vec![(shape(5), 9.0), (shape(4), 30.0), (shape(3), 110.0), (shape(2), 1500.0)], picture: 0, material: common }
+            Shape { lods: vec![(shape(5), 9.0), (shape(4), 30.0), (shape(3), 90.0), (shape(2), 280.0), (shape(1), 1500.0)], picture: 0, material: common }
         })
         .collect();
 
