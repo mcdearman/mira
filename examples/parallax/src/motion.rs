@@ -359,6 +359,11 @@ impl Traveller {
         if dt <= 0.0 {
             return vec![];
         }
+        // In short steps where frames are long, so that a jump is as high however few there are.
+        let parts = (dt * 45.0).ceil().max(1.0) as usize;
+        if parts > 1 {
+            return (0..parts).flat_map(|i| self.step(dt / parts as f32, Wish { leap: wish.leap && i == 0, ..wish }, ground)).collect();
+        }
         self.clock += dt;
         let was = self.velocity;
         let mut falls = match self.way {
@@ -1463,6 +1468,17 @@ mod tests {
         let land = falls.iter().find(|f| f.landing).expect("it never came down");
         assert!(t.afoot() && land.hard < 0.9, "it came down at {}", land.hard);
         assert!(t.thrust < 0.01);
+    }
+
+    /// And as well where frames are few.
+    #[test]
+    fn the_pack_lights_at_ten_frames_a_second() {
+        let mut t = Traveller::new(Vec3::ZERO, 0.0);
+        for i in 0..30 {
+            t.step(0.1, Wish { leap: i == 2, rise: if i >= 2 { 1.0 } else { 0.0 }, ..Default::default() }, &LEVEL);
+            t.pose(0.1);
+        }
+        assert!(t.flying() && t.at.y > 5.0, "{}", t.tell());
     }
 
     /// Walking off an edge one falls, and lands on what is below.

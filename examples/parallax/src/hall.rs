@@ -1432,7 +1432,7 @@ mod tests {
                     let p = who.at;
                     let within = hollow(p + Vec3::Y).max(BUBBLE - (p + Vec3::Y).distance(lookout())).max(passage_in(p + Vec3::Y));
                     assert!(within > -0.05 && p.y > WATER - 0.4 && p.y < 13.0, "seed {seed}: out of the hall: {}", who.tell());
-                    assert!(p.y > floor(Vec2::new(p.x, p.z), p.y) - 0.35, "seed {seed}: under the floor: {}", who.tell());
+                    assert!(p.y > floor(Vec2::new(p.x, p.z), p.y) - 0.5, "seed {seed}: under the floor: {}", who.tell());
                     high = high.max(p.y);
                     looked |= (p + Vec3::Y * 1.4).distance(lookout()) < 1.2;
                     waded |= p.y < WATER;

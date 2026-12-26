@@ -848,11 +848,11 @@ impl Game {
         let mut q = world.query::<(&mut Transform, &mut Camera)>();
         q.iter_mut().for_each(|(mut at, mut lens)| (*at, lens.fov_y) = (camera, fov.to_radians()));
 
-        let (fire, burns) = (self.who.on(self.palette.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), motion::CHEST, Vec3::new(0.0, 0.72, -0.42)), self.who.burns());
+        let (fire, burns) = (self.who.on(self.palette.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), motion::CHEST, Vec3::new(0.0, 0.42, -0.85)), self.who.burns());
         let mut q = world.query::<(&mut Transform, &mut PointLight, &mut Within, &traveller::Fire)>();
         q.iter_mut().for_each(|(mut at, mut light, mut within, _)| {
             (*at, *within) = (Transform::from_translation(fire), space.into());
-            light.intensity = 2.6 * burns;
+            light.intensity = 2.2 * burns;
         });
 
         let spin = self.spin;
