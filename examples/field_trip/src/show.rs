@@ -477,6 +477,7 @@ fn happen(world: &mut World) {
             Event::Stage => sound(world, Shot::Radio, eye, 0.7),
             Event::Laid => sound(world, Shot::Radio, eye, 0.6),
             Event::Over => sound(world, Shot::BellEnd, eye, 0.8),
+            Event::Stood | Event::Took { .. } | Event::Held { .. } | Event::Thrown { .. } => {}
         }
     }
 }

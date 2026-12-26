@@ -15,6 +15,7 @@ use crate::{
     hud::Ending,
     land::{self, Kind},
     police::{self, Cop, Post, Strip},
+    powers::{self, Power, Powers, Prize},
     specs::BUS,
     vehicle::{self, lean, Vehicle},
     world::props::{Props, Standing},
@@ -43,6 +44,13 @@ pub enum Event {
     /// Spikes, on a road ahead.
     Laid,
     Over,
+    /// A prize stands somewhere ahead; the bus has one.
+    Stood,
+    Took { kind: Power, at: Vec3 },
+    /// Banded tyres went over spikes.
+    Held { at: Vec3 },
+    /// The blade threw something of the police's aside.
+    Thrown { at: Vec3, way: Vec3 },
 }
 
 /// What has happened and has not been shown yet. A resource.
@@ -88,6 +96,11 @@ pub struct Chase {
     pub ram_in: f32,
     pub strip_in: f32,
     pub car_in: f32,
+    /// What it has from the prizes, how many it has had, the last to stand, and when there is another.
+    pub powers: Powers,
+    pub taken: u32,
+    pub last: Option<Power>,
+    pub prize_in: f32,
     /// Numbers given out to police cars.
     pub given: u32,
     seed: u32,
@@ -119,6 +132,10 @@ impl Chase {
             ram_in: 24.0,
             strip_in: 8.0,
             car_in: 1.0,
+            powers: Powers::default(),
+            taken: 0,
+            last: None,
+            prize_in: 12.0,
             given: 0,
             seed: seed | 1,
             was: None,
@@ -161,11 +178,11 @@ impl Chase {
 /// Adds the chase to the fixed steps, round the engine's physics. `PhysicsPlugin` goes between.
 pub fn before(app: &mut App) {
     app.init_resource::<Happened>().init_resource::<Bumps>().init_resource::<police::Solids>();
-    app.add_systems(Stage::FixedUpdate, (police::think, police::shoot, break_through, vehicle::drive, loose));
+    app.add_systems(Stage::FixedUpdate, (police::think, police::shoot, break_through, powers::spend, vehicle::drive, loose, police::leap));
 }
 
 pub fn after(app: &mut App) {
-    app.add_systems(Stage::FixedUpdate, (bump, police::spikes, keep_score, police::dispatch));
+    app.add_systems(Stage::FixedUpdate, (bump, police::spikes, keep_score, police::dispatch, powers::stand));
 }
 
 /// Something thrown or knocked down, which lies on the ground as a rod: how long to either
@@ -219,7 +236,7 @@ fn loose(fixed: Res<FixedTime>, mut things: Query<(&Transform, &mut RigidBody, O
 
 /// What the bus and the armoured trucks go through rather than round: boards and fences
 /// always, and poles and trees when they are quick enough.
-fn break_through(mut props: Option<ResMut<Props>>, mut happened: ResMut<Happened>, standing: Query<(Entity, &Standing, &Transform), Without<Vehicle>>, mut vehicles: Query<(&Transform, &mut RigidBody, &mut Vehicle)>) {
+fn break_through(mut props: Option<ResMut<Props>>, mut happened: ResMut<Happened>, standing: Query<(Entity, &Standing, &Transform), Without<Vehicle>>, mut vehicles: Query<(&Transform, &mut RigidBody, &mut Vehicle, Option<&Bus>)>, chase: Res<Chase>) {
     let Some(props) = &mut props else { return };
     for (entity, thing, at) in &standing {
         let prop = thing.prop;
@@ -230,7 +247,7 @@ fn break_through(mut props: Option<ResMut<Props>>, mut happened: ResMut<Happened
             Kind::Tree(_) => (0.3 * prop.scale, 13.0, 5.5),
             _ => continue,
         };
-        for (transform, mut body, mut vehicle) in vehicles.iter_mut() {
+        for (transform, mut body, mut vehicle, bus) in vehicles.iter_mut() {
             if transform.translation.distance_squared(at.translation) > 90.0 {
                 continue;
             }
@@ -252,9 +269,11 @@ fn break_through(mut props: Option<ResMut<Props>>, mut happened: ResMut<Happened
             if !props.knock_down(entity) {
                 break;
             }
-            let slowed = v.normalize_or_zero() * costs * spec.mass;
+            // The blade takes most of it.
+            let bladed = bus.is_some() && chase.powers.blade > 0.0;
+            let slowed = v.normalize_or_zero() * costs * spec.mass * if bladed { 0.25 } else { 1.0 };
             body.apply_impulse(-slowed);
-            if matches!(prop.kind, Kind::Tree(_)) {
+            if !bladed && matches!(prop.kind, Kind::Tree(_)) {
                 vehicle.engine = (vehicle.engine - 0.07).max(0.0);
             }
             happened.0.push(Event::Snap { kind: prop.kind, at: at.translation, turn: prop.turn, scale: prop.scale, with: v });
@@ -287,8 +306,9 @@ const SWING: f32 = 1.05;
 
 /// Makes blows of the engine's contacts, and has them do harm.
 #[allow(clippy::type_complexity)]
-fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps>, mut happened: ResMut<Happened>, mut chase: ResMut<Chase>, mut vehicles: Query<(&Transform, &mut Vehicle, Option<&mut Cop>, Option<&Bus>)>, mut bus: Query<(&Transform, &mut RigidBody), With<Bus>>) {
+fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps>, mut happened: ResMut<Happened>, mut chase: ResMut<Chase>, mut vehicles: Query<(&Transform, &mut Vehicle, Option<&mut Cop>, Option<&Bus>)>, mut bodies: Query<(&Transform, &mut RigidBody, Option<&Bus>), With<Vehicle>>) {
     let dt = fixed.timestep_secs();
+    let chase = &mut *chase;
     for contact in &world.contacts {
         if contact.impulse <= 0.0 || (!vehicles.contains(contact.a) && !vehicles.contains(contact.b)) {
             continue;
@@ -301,12 +321,15 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
         for who in [key.0, key.1] {
             let other = if who == key.0 { key.1 } else { key.0 };
             if let Some((_, _, Some(mut cop), _)) = vehicles.get_mut(who) {
-                if cop.job == police::Job::Strike && !cop.struck && bus.contains(other) {
+                if cop.job == police::Job::Strike && !cop.struck && bodies.get_mut(other).is_some_and(|(.., bus)| bus.is_some()) {
                     cop.struck = true;
                     (bump.sum, bump.age, bump.told) = (Vec3::ZERO, 0.0, false);
                 }
             }
         }
+        // Whoever has just been thrown by the blade does the bus no harm on the way.
+        let bladed = chase.powers.blade > 0.0 && blade(key, contact.point, push, chase, &mut happened, &mut vehicles, &mut bodies);
+        bump.told |= bladed;
         if !bump.told {
             bump.sum += push;
             bump.at = contact.point;
@@ -336,7 +359,7 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
         // the bus than its weight and speed would on paper: enough that it has to be caught.
         let meant = [a, b].iter().any(|e| vehicles.get_mut(*e).is_some_and(|(_, _, cop, _)| cop.is_some_and(|cop| cop.job == police::Job::Strike)));
         if with_bus && meant {
-            for (transform, mut body) in &mut bus {
+            for (transform, mut body, _) in bodies.iter_mut().filter(|(.., bus)| bus.is_some()) {
                 let from = [a, b].iter().filter_map(|e| vehicles.get_mut(*e).filter(|(.., bus)| bus.is_none()).map(|(at, ..)| at.translation)).next().unwrap_or(at);
                 let right = transform.right();
                 let side = if (transform.translation - from).dot(right) > 0.0 { 1.0 } else { -1.0 };
@@ -375,6 +398,47 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
             }
         }
     }
+}
+
+/// How fast the blade throws a car aside at least, and up, in metres a second.
+const THROW: f32 = 8.0;
+const LIFT: f32 = 3.4;
+
+/// Has the blade deal with what the bus touches: whatever of the police's its front half meets
+/// is thrown out of the way, and the bus goes on as it was. Says whether it was the blade's.
+#[allow(clippy::type_complexity)]
+fn blade(key: (Entity, Entity), point: Vec3, push: Vec3, chase: &mut Chase, happened: &mut Happened, vehicles: &mut Query<(&Transform, &mut Vehicle, Option<&mut Cop>, Option<&Bus>)>, bodies: &mut Query<(&Transform, &mut RigidBody, Option<&Bus>), With<Vehicle>>) -> bool {
+    let mut is_bus = |e: Entity| bodies.get_mut(e).is_some_and(|(.., bus)| bus.is_some());
+    let (bus, other, on_bus) = if is_bus(key.0) { (key.0, key.1, push) } else if is_bus(key.1) { (key.1, key.0, -push) } else { return false };
+    let Some((transform, mut body, _)) = bodies.get_mut(bus) else { return false };
+    let Some((at, vehicle, Some(mut cop), _)) = vehicles.get_mut(other) else { return false };
+    let transform = *transform;
+    let place = transform.rotation.inverse() * (point - transform.translation);
+    let fresh = cop.dazed < 1.2;
+    if fresh && place.z > 0.4 {
+        return false;
+    }
+    let given_back = on_bus / body.mass * 0.85;
+    body.linear_velocity -= given_back;
+    let v = body.linear_velocity;
+    if !fresh {
+        return true;
+    }
+    let (ahead, right) = (transform.forward(), transform.right());
+    let side = if (at.translation - transform.translation).dot(right) < 0.0 { -1.0 } else { 1.0 };
+    let light = if vehicle.spec.mass > 6000.0 { 0.62 } else { 1.0 };
+    let way = (right * side + ahead * 0.35).normalize();
+    if let Some((_, mut thrown, _)) = bodies.get_mut(other) {
+        let quick = THROW + v.length() * 0.25;
+        thrown.linear_velocity = v * 0.8 + (way * quick + Vec3::Y * LIFT) * light;
+        // Over sideways, away from the bus, and round.
+        thrown.angular_velocity = (ahead * side * 3.1 + Vec3::Y * side * 1.6) * light;
+    }
+    cop.dazed = 2.2;
+    cop.health -= 0.7;
+    chase.reward("RAMMED", 200.0);
+    happened.0.push(Event::Thrown { at: point, way });
+    true
 }
 
 /// The clock, the score, the stages, and the three ways it ends.
@@ -480,7 +544,8 @@ pub fn begin(world: &mut World, seed: u32, best: u32, on: bool) {
     let posts: Vec<Entity> = world.query_filtered::<Entity, With<Post>>().iter().collect();
     let strips: Vec<Entity> = world.query_filtered::<Entity, With<Strip>>().iter().collect();
     let things: Vec<Entity> = world.query_filtered::<Entity, With<Loose>>().iter().collect();
-    for entity in old.into_iter().chain(posts).chain(strips).chain(things) {
+    let prizes: Vec<Entity> = world.query_filtered::<Entity, With<Prize>>().iter().collect();
+    for entity in old.into_iter().chain(posts).chain(strips).chain(things).chain(prizes) {
         mira::transform::despawn_recursive(world, entity);
     }
     world.insert_resource(Chase { on, ..Chase::new(seed, best) });

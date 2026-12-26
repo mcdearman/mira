@@ -59,6 +59,8 @@ pub struct Cop {
     backing: f32,
     tipped: f32,
     pub gun: Option<Gun>,
+    /// It keeps a prize, and stays by it until that is gone.
+    pub guard: bool,
 }
 
 /// Whoever stands in an armoured truck's roof.
@@ -93,6 +95,18 @@ pub struct Strip {
     /// Seconds since the bus went by: then it is pulled in.
     pub passed: Option<f32>,
     pub hits: u32,
+    /// It is round a prize, and stays until that is gone.
+    pub guard: bool,
+}
+
+/// In a strip's hits: the bus went over it on banded tyres.
+const HELD: u32 = 1 << 8;
+
+impl Strip {
+    /// One across a road or anything else, for whoever comes along `ahead`.
+    pub fn new(at: Vec3, across: Vec3, ahead: Vec3) -> Self {
+        Self { at, across, ahead, half: 3.7, age: 0.0, passed: None, hits: 0, guard: false }
+    }
 }
 
 /// What else a spike team puts out: whoever pulls the strip, and flares.
@@ -107,7 +121,7 @@ pub enum Post {
 pub struct Solids(HashMap<(i32, i32), Vec<(Vec2, f32)>>);
 
 impl Solids {
-    fn about(&mut self, at: Vec2) -> impl Iterator<Item = (Vec2, f32)> + '_ {
+    pub fn about(&mut self, at: Vec2) -> impl Iterator<Item = (Vec2, f32)> + '_ {
         let (i, j) = land::section(at);
         if self.0.len() > 60 {
             self.0.clear();
@@ -188,7 +202,7 @@ pub fn think(
         cop.tipped = if leaning > 1.0 { cop.tipped + dt } else { 0.0 };
         if let Some(since) = &mut cop.wrecked {
             *since += dt;
-            vehicle.input = Input { throttle: 0.0, steer: vehicle.input.steer, handbrake: true };
+            vehicle.input = Input { throttle: 0.0, steer: vehicle.input.steer, handbrake: true, boost: false };
             continue;
         }
         let flats = vehicle.flats();
@@ -387,7 +401,7 @@ pub fn think(
             throttle = throttle.min(0.2);
             steer *= 0.4;
         }
-        vehicle.input = Input { throttle, steer, handbrake: wants < 0.5 && speed.abs() < 0.8 };
+        vehicle.input = Input { throttle, steer, handbrake: wants < 0.5 && speed.abs() < 0.8, boost: false };
     }
 }
 
@@ -428,7 +442,8 @@ pub fn dispatch(
     for (entity, place, cop) in &mut cops {
         let far = place.translation.distance(at);
         let gone = match (cop.wrecked, cop.job) {
-            (Some(since), _) => far > 230.0 || since > 45.0 && far > 90.0,
+            (Some(since), _) => far > if cop.guard { 440.0 } else { 230.0 } || since > 45.0 && far > 90.0,
+            _ if cop.guard => far > 440.0,
             (None, Job::Park) => far > 170.0 && cop.age > 14.0,
             _ => far > 420.0 && cop.age > 6.0,
         };
@@ -452,7 +467,7 @@ pub fn dispatch(
         }
     }
     for (entity, strip) in &strips {
-        if strip.passed.is_some_and(|since| since > 1.1) || strip.age > 40.0 || strip.at.distance(at) > 420.0 {
+        if strip.passed.is_some_and(|since| since > 1.1) || !strip.guard && strip.age > 40.0 || strip.at.distance(at) > 450.0 {
             commands.add(move |world: &mut World| {
                 mira::transform::despawn_recursive(world, entity);
             });
@@ -529,7 +544,7 @@ pub fn dispatch(
 
     // ---- Spikes: only on a road, and only one that is being driven along.
     chase.strip_in -= dt;
-    if chase.stage >= 2 && chase.strip_in <= 0.0 && chase.on_road > 3.0 && strips.iter().next().is_none() && v.length() > 9.0 {
+    if chase.stage >= 2 && chase.strip_in <= 0.0 && chase.on_road > 3.0 && strips.iter().all(|(_, strip)| strip.guard && strip.at.distance(at) > 330.0) && v.length() > 9.0 {
         chase.strip_in = 1.0;
         if let Some(line) = land::nearest_road(flat(at)).map(|near| near.line) {
             let way = if line.toward(line.along(flat(at))).dot(v) > 0.0 { 1.0 } else { -1.0 };
@@ -546,7 +561,13 @@ pub fn dispatch(
 
 pub fn cop(id: u32, kind: hud::Kind, job: Job, place: usize) -> Cop {
     let gun = (kind == hud::Kind::Armour).then_some(Gun { way: Vec3::NEG_Z, does: Aim::Rest, clock: 0.0, after: None, rounds: 0 });
-    Cop { id, kind, job, clock: 0.0, side: 1.0, place, health: if kind == hud::Kind::Armour { 2.2 } else { 1.0 }, wrecked: None, dazed: 0.0, struck: false, age: 0.0, stuck: 0.0, backing: 0.0, tipped: 0.0, gun }
+    Cop { id, kind, job, clock: 0.0, side: 1.0, place, health: if kind == hud::Kind::Armour { 2.2 } else { 1.0 }, wrecked: None, dazed: 0.0, struck: false, age: 0.0, stuck: 0.0, backing: 0.0, tipped: 0.0, gun, guard: false }
+}
+
+/// Whether another road comes within `near` of a place on this one.
+pub fn crossing(place: Vec2, line: Line, near: f32) -> bool {
+    let (i, j) = land::section(place);
+    [land::north(i), land::north(i + 1), land::east(j), land::east(j + 1)].iter().any(|other| *other != line && other.off(place).abs() < near)
 }
 
 /// Lays a strip across a road, with a car, someone to pull it and flares to say so. There is
@@ -558,8 +579,7 @@ fn lay(commands: &mut Commands, chase: &mut Chase, line: Line, along: f32, way: 
     if !spot.road.is_some_and(|near| near.line == line && near.off.abs() < 1.0) {
         return false;
     }
-    let (i, j) = land::section(place);
-    if [land::north(i), land::north(i + 1), land::east(j), land::east(j + 1)].iter().any(|other| *other != line && other.off(place).abs() < 22.0) {
+    if crossing(place, line, 22.0) {
         return false;
     }
     let ahead = line.toward(along) * way;
@@ -567,10 +587,9 @@ fn lay(commands: &mut Commands, chase: &mut Chase, line: Line, along: f32, way: 
     let covered = if chase.random() < 0.5 { -1.0 } else { 1.0 };
     let on = |p: Vec2| Vec3::new(p.x, land::height(p.x, p.y), p.y);
     let turn = Quat::from_rotation_y(-(ahead.x.atan2(-ahead.y)));
-    let half = 3.7;
     let middle = place + across * covered * 2.1;
     let deep = |v: Vec2| Vec3::new(v.x, 0.0, v.y);
-    commands.spawn((Transform::from_translation(on(middle) + Vec3::Y * 0.02).with_rotation(turn), Strip { at: on(middle), across: deep(across), ahead: deep(ahead), half, age: 0.0, passed: None, hits: 0 }));
+    commands.spawn((Transform::from_translation(on(middle) + Vec3::Y * 0.02).with_rotation(turn), Strip::new(on(middle), deep(across), deep(ahead))));
     let officer = place + across * covered * 7.2 - ahead * 0.5;
     commands.spawn((Transform::from_translation(on(officer)).with_rotation(turn * Quat::from_rotation_y(std::f32::consts::PI)), Post::Officer));
     for n in 0..4 {
@@ -608,6 +627,16 @@ pub fn spikes(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
                 if !wheel.touching || aside.abs() > strip.half + 0.1 || on.abs() > 0.18 + step.abs() {
                     continue;
                 }
+                if bus.is_some() && (strip.hits & HELD != 0 || chase.powers.tyres > 0) {
+                    // One set of bands for the whole strip, and not a tyre.
+                    if strip.hits & HELD == 0 {
+                        strip.hits |= HELD;
+                        chase.powers.tyres -= 1;
+                        chase.reward("TYRES HELD", 150.0);
+                        happened.0.push(Event::Held { at: wheel.at });
+                    }
+                    continue;
+                }
                 // The bus's own are told from everyone else's.
                 let hit = 1 << (n + if bus.is_some() { 0 } else { 4 });
                 let tyre = if twin && wheel.tyres[0] <= 0.0 { 1 } else { 0 };
@@ -621,11 +650,37 @@ pub fn spikes(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
                     }
                 }
             }
-            if clear && strip.passed.is_none() && (vehicle.wheels[0].at - strip.at).length() < 40.0 {
+            if clear && !strip.guard && strip.passed.is_none() && (vehicle.wheels[0].at - strip.at).length() < 40.0 {
                 strip.passed = Some(0.0);
-                if strip.hits & 15 == 0 && chase.on && chase.over.is_none() {
+                if strip.hits & (15 | HELD) == 0 && chase.on && chase.over.is_none() {
                     chase.reward("MISSED THE SPIKES", 250.0);
                 }
+            }
+        }
+    }
+}
+
+/// Whoever stands on the ground gets out of the way in good time.
+pub fn leap(fixed: Res<FixedTime>, vehicles: Query<(&Transform, &RigidBody), (With<Vehicle>, Without<Post>)>, mut posts: Query<(&mut Transform, &Post), Without<Vehicle>>) {
+    let dt = fixed.timestep_secs();
+    for (mut at, post) in &mut posts {
+        if !matches!(post, Post::Officer) {
+            continue;
+        }
+        let here = flat(at.translation);
+        for (from, body) in &vehicles {
+            let v = flat(body.linear_velocity);
+            let to = here - flat(from.translation);
+            let soon = to.dot(v) / v.length_squared().max(1.0);
+            if v.length() < 3.0 || to.length() > 45.0 || !(-0.4..1.5).contains(&soon) {
+                continue;
+            }
+            // How far to the side of where it is going: out to where even a long bus has room.
+            let side = Vec2::new(-v.y, v.x).normalize_or(Vec2::X);
+            let off = to.dot(side);
+            if off.abs() < 5.0 {
+                let to = here + side * if off < 0.0 { -1.0 } else { 1.0 } * 7.5 * dt;
+                at.translation = Vec3::new(to.x, land::height(to.x, to.y), to.y);
             }
         }
     }
@@ -731,7 +786,7 @@ fn wound((who, bus): (Entity, &mut Vehicle), chase: &mut Chase, happened: &mut H
             let wheel = &mut bus.wheels[n];
             let tyre = if twin && wheel.tyres[0] <= 0.0 { 1 } else { 0 };
             if wheel.tyres[tyre] > 0.0 {
-                wheel.tyres[tyre] -= 0.3;
+                wheel.tyres[tyre] -= if chase.powers.tyres > 0 { 0.1 } else { 0.3 };
                 if wheel.tyres[tyre] <= 0.0 {
                     wheel.tyres[tyre] = 0.0;
                     happened.0.push(Event::Burst { who, at: end });
@@ -746,7 +801,7 @@ fn wound((who, bus): (Entity, &mut Vehicle), chase: &mut Chase, happened: &mut H
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{
         chase::{self, Event},
@@ -757,13 +812,13 @@ mod tests {
     use mira::{physics::PhysicsPlugin, time::TimePlugin, transform::TransformPlugin};
 
     /// A whole chase with no window, all that happens in it kept.
-    struct Sim {
-        app: App,
-        told: Vec<(f32, Event)>,
+    pub struct Sim {
+        pub app: App,
+        pub told: Vec<(f32, Event)>,
     }
 
     impl Sim {
-        fn new(seed: u32) -> Self {
+        pub fn new(seed: u32) -> Self {
             let mut app = App::new();
             app.add_plugins(TimePlugin).add_plugins(TransformPlugin).insert_resource(FixedTime::from_hz(vehicle::STEPS));
             app.add_plugins(chase::before).add_plugins(PhysicsPlugin).add_plugins(chase::after);
@@ -773,26 +828,26 @@ mod tests {
             Self { app, told: Vec::new() }
         }
 
-        fn pilot(mut self, way: Way, pace: f32) -> Self {
+        pub fn pilot(mut self, way: Way, pace: f32) -> Self {
             self.app.insert_resource(Pilot { way, pace });
             self
         }
 
-        fn place(&mut self, at: Vec2, heading: f32, speed: f32) {
+        pub fn place(&mut self, at: Vec2, heading: f32, speed: f32) {
             let bus = self.bus();
             let (t, body, collider, vehicle, _) = vehicle::bundle(&BUS, at, heading, speed);
             self.app.world.insert(bus, (t, body, collider, vehicle));
         }
 
-        fn chase(&mut self) -> &mut Chase {
+        pub fn chase(&mut self) -> &mut Chase {
             self.app.world.resource_mut::<Chase>()
         }
 
-        fn bus(&mut self) -> Entity {
+        pub fn bus(&mut self) -> Entity {
             self.app.world.query_filtered::<Entity, With<Bus>>().iter().next().unwrap()
         }
 
-        fn run(&mut self, seconds: f32, mut each: impl FnMut(&mut World)) {
+        pub fn run(&mut self, seconds: f32, mut each: impl FnMut(&mut World)) {
             let told = &mut self.told;
             run(&mut self.app, seconds, |world, _| {
                 each(world);
@@ -801,7 +856,7 @@ mod tests {
             });
         }
 
-        fn count(&self, which: impl Fn(&Event) -> bool) -> usize {
+        pub fn count(&self, which: impl Fn(&Event) -> bool) -> usize {
             self.told.iter().filter(|(_, event)| which(event)).count()
         }
     }
@@ -868,7 +923,7 @@ mod tests {
         sim.place(at, 0.0, 12.0);
         let ahead = Vec3::new(at.x - 2.4, land::height(at.x, at.y - 25.0), at.y - 25.0);
         // Only as far as the bus's middle.
-        sim.app.world.spawn((Transform::from_translation(ahead), Strip { at: ahead, across: Vec3::X, ahead: Vec3::NEG_Z, half: 2.2, age: 0.0, passed: None, hits: 0 }));
+        sim.app.world.spawn((Transform::from_translation(ahead), Strip { half: 2.2, ..Strip::new(ahead, Vec3::X, Vec3::NEG_Z) }));
         sim.run(4.0, |world| world.resource_mut::<Chase>().car_in = 9.0);
         let bus = sim.bus();
         let wheels = sim.app.world.get::<Vehicle>(bus).unwrap().wheels;
