@@ -4101,6 +4101,49 @@ fn the_driving_sample_is_driven_from_its_script() {
     assert!(behind.z > 2.0 && behind.length() < 25.0, "{behind}");
 }
 
+/// The land sample: hills as its script has them, a car driven over them a long way, and a camera
+/// that comes along and stays above the ground.
+#[test]
+fn the_land_sample_is_driven_over_without_end() {
+    use crate::{
+        assets::Assets,
+        ground,
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        land::Land,
+        physics::{vehicle::Vehicle, PhysicsPlugin},
+        render::{Camera, Image, Mesh},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("land");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/land/Land.idl");
+    std::fs::copy(script, workspace.dir.join("Land.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    (0..60).for_each(|_| app.update());
+    let land = app.world.query::<&Land>().iter().next().cloned().expect("the land");
+    assert_eq!(land, Land { seed: 3, ..Land::new("hills") }, "as its settings say, and the rest as they come");
+    let car = app.world.query::<(crate::ecs::Entity, &Vehicle)>().iter().map(|(entity, _)| entity).next().expect("the car");
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    for _ in 0..60 * 20 {
+        app.update();
+        let at = app.world.get::<Transform>(car).unwrap().translation;
+        let eye = app.world.query::<(&Transform, &Camera)>().iter().map(|(at, _)| at.translation).next().expect("the camera");
+        for (at, least) in [(at, 0.1), (eye, 0.9)] {
+            let ground = ground::at(&app.world, glam::Vec2::new(at.x, at.z)).unwrap().height;
+            assert!(at.y > ground + least, "{at} is over ground at {ground}");
+        }
+        assert!(eye.distance(at) < 40.0, "the camera comes along: {eye} {at}");
+    }
+    assert!(app.world.get::<Transform>(car).unwrap().translation.length() > 150.0);
+}
+
 /// The surfaces sample: every kind it names is one there is, and each piece is made of its own.
 #[test]
 fn the_surfaces_sample_has_a_piece_of_everything() {

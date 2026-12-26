@@ -1,0 +1,104 @@
+-- Land: hills without end, and a car to go over them in. The smallest game with land in it, to
+-- copy and make your own (docs/LAND.md).
+--
+-- > cargo run --bin mira-play -- examples/land
+--
+-- Drive with W A S D or the arrow keys, with Space for the handbrake, or with a controller.
+-- There is no edge to come to.
+
+use Mira as M
+use Mira (Stage, System, Term, Vec3)
+use Mira.RayHit.*
+use Mira.Vec3.*
+use Std.Collections.List as L
+use Std.Num.Float as F
+
+-- What the land is like. A setting left out is as it comes: try "mountains", "mesas", "dunes",
+-- "plains" or "islands" for its style, or another number for its seed.
+settings : String = "{\"style\": \"hills\", \"seed\": 3}"
+
+-- How far behind the car the camera is, how high, and how quickly it catches up.
+back : Float = 9.0
+
+high : Float = 3.2
+
+quick : Float = 4.0
+
+-- How near to the ground the camera may come.
+clear : Float = 1.2
+
+-- What the systems are kept, by place.
+transformAt : Int = 0
+
+eyeAt : Int = 1
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        controls = M.lookupComponent p "mira.VehicleControls"
+        eye = M.registerComponent p "land.Eye" 4 4
+        _ = M.keep p #[M.componentId transform, M.componentId eye]
+        car = #[Term.Reads transform, Term.Having controls, Term.Lacking eye]
+        camera = #[Term.Writes transform, Term.Having eye]
+        added =
+          #[
+            M.addSystem p "setup" Stage.Startup "land_setup" Nil,
+            M.addSystemWith p "follow" Stage.Update "land_follow" #[car, camera]
+          ]
+    in if L.all (\status -> status == 0) added then 0 else 0 - 1)
+
+-- Land is level round where it is put down, so the car stands there as it would on a road.
+@export
+land_setup : (s : Int) -> (user : Int) -> () ! Process
+land_setup s user =
+  let sys = M.system s user
+      land = M.place sys "Land" origin
+      _ = M.setComponentValue sys land "mira.Land" settings
+      _ = M.place sys "Car" origin
+  in lookOn sys
+
+origin : Vec3
+origin = Vec3 0.0 0.0 0.0
+
+-- The camera, and the light to see by.
+lookOn : System -> () ! Process
+lookOn sys =
+  let transform = M.keptComponent sys transformAt
+      eye = M.spawn sys
+      _ = M.insertAt sys eye transform (Vec3 0.0 high back)
+      _ = M.insertFloat32 sys eye (M.keptComponent sys eyeAt) 0.0
+      _ = M.setCamera sys eye
+      sun = M.spawn sys
+      down = M.lookingAt (Vec3 7.0 5.0 4.0) origin
+      _ = M.insertTransform sys sun transform origin down (Vec3 1.0 1.0 1.0)
+      _ = M.setLight sys sun 3.4
+  in M.setAmbient sys (M.rgb 0.6 0.75 1.0) 0.5
+
+-- The camera keeps behind the car, over the ground, and looks a little over its roof.
+@export
+land_follow : (s : Int) -> (user : Int) -> () ! Process
+land_follow s user =
+  let sys = M.system s user
+      part = F.min 1.0 (quick * M.deltaSeconds sys)
+  in M.forEachIn1 sys 0 (\_ car ->
+    let at = M.translation car
+        behind = flat (M.rotating (M.rotation car) (Vec3 0.0 0.0 1.0))
+        wanted = M.plus at (M.plus (M.scaled back behind) (Vec3 0.0 high 0.0))
+    in M.forEachIn1 sys 1 (\_ eye ->
+      let from = M.translation eye
+          now = over sys (M.plus from (M.scaled part (M.minus wanted from)))
+          _ = M.setTranslation eye now
+      in M.setRotation eye (M.lookingAt now (M.plus at (Vec3 0.0 1.2 0.0)))))
+
+-- A place, or the lowest one over it that is clear of the ground.
+over : System -> Vec3 -> Vec3 ! Process
+over sys (Vec3 x y z) =
+  case M.raycast sys (Vec3 x (y + 60.0) z) (Vec3 0.0 (0.0 - 1.0) 0.0) 200.0 of
+    Just (RayHit _ (Vec3 _ ground _) _ _) -> Vec3 x (F.max y (ground + clear)) z
+    Nothing -> Vec3 x y z
+
+-- A direction laid flat.
+flat : Vec3 -> Vec3
+flat (Vec3 x _ z) = M.unit (Vec3 x 0.0 z)
