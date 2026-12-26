@@ -547,16 +547,20 @@ mod tests {
                 let chunks = world.resource::<Chunks>();
                 chunks.kept.iter().any(|(piece, kept)| piece.level > 0 && !kept.entities.is_empty() && piece.away(Vec2::new(at.x, at.z)) == 0.0)
             };
+            let places: Vec<Vec2> = (0..40).map(|n| Vec2::new(at.x, at.z) + Vec2::new(land::chance(n, frame, 5) - 0.5, land::chance(n, frame, 6) - 0.5) * 3000.0).collect();
+            let bare = |world: &World| {
+                let chunks = world.resource::<Chunks>();
+                places.iter().any(|place| !chunks.kept.iter().any(|(piece, kept)| !kept.entities.is_empty() && piece.away(*place) == 0.0))
+            };
             let mut waited = 0;
-            while cfg!(debug_assertions) && coarse(&world) && waited < 2000 {
+            while cfg!(debug_assertions) && (coarse(&world) || bare(&world)) && waited < 2000 {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 follow(&mut world);
                 waited += 2;
             }
             let chunks = world.resource::<Chunks>();
             let drawn: Vec<Piece> = chunks.kept.iter().filter(|(_, kept)| !kept.entities.is_empty()).map(|(piece, _)| *piece).collect();
-            for n in 0..40 {
-                let place = Vec2::new(at.x, at.z) + Vec2::new(land::chance(n, frame, 5) - 0.5, land::chance(n, frame, 6) - 0.5) * 3000.0;
+            for &place in &places {
                 let over = drawn.iter().filter(|piece| piece.away(place) == 0.0).count();
                 assert_eq!(over, 1, "{over} pieces over {place} on frame {frame}");
             }
