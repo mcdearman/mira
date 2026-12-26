@@ -98,7 +98,9 @@ A scene is saved with these names, and makes them again when it is loaded.
 
 - The pictures are made on background threads, once for all that share them. Until they are
   there the thing is of one colour, close to theirs, and nothing waits.
-- MAKING
+- Making one of 1024 texels took from 0.2 to 1.2 seconds on four cores of a busy server, a
+  quarter of that at 512. Where the card takes compressed pictures they are compressed after, and
+  that is kept on disk for the next time.
 - On the card a surface of 1024 texels takes 16 MB as plain pixels and 4 MB where the card takes
   compressed ones; `detail` of 512 is a quarter of that. `AssetServer::unload_unused` lets go of
   those nothing is made of any more.
