@@ -43,6 +43,8 @@ pub enum Do {
     /// Goes a way over the ground, in degrees from +z toward +x or nowhere, for so many seconds;
     /// running or not, jumping at the start or not, and rising or sinking on the pack.
     Go(Option<f32>, bool, bool, f32, f32),
+    /// Is put down in the hall, at a place and facing a way in degrees.
+    Put(Vec3, f32),
     /// From now on the camera stands off from the traveller by so much, however they turn.
     Beside(Vec3),
     /// Measures frames for some seconds.
@@ -260,6 +262,11 @@ impl Tour {
                 Scale(0.5),
                 Measure("the hall", 4.0),
                 Scale(1.0),
+                Put(v(9.9, 4.75, -29.4), 135.0),
+                Wait(0.6),
+                Measure("the lookout", 5.0),
+                Put(v(0.0, 0.17, -5.2), 180.0),
+                Wait(0.3),
                 Walk(0.0, -12.9),
                 Travel(KHARIS),
                 Walk(0.0, -5.0),
@@ -357,6 +364,14 @@ impl Tour {
                     }
                     (asked.run, asked.rise) = (run, rise);
                     asked.leap = leap && self.t <= dt * 1.5;
+                }
+                Do::Put(at, way) => {
+                    game.who = crate::motion::Traveller::new(at, way.to_radians());
+                    game.space = Space::Room;
+                    game.orbit = crate::camera::Orbit::new(way.to_radians());
+                    game.orbit.space = Space::Room;
+                    self.done();
+                    continue;
                 }
                 Do::Beside(by) => {
                     self.beside = Some(by);

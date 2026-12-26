@@ -111,6 +111,8 @@ struct Pace {
     tried: Option<(f32, f32)>,
     /// Seconds yet to leave the scale alone.
     wait: f32,
+    /// The scale one has asked for, whatever it costs.
+    held: Option<f32>,
 }
 
 /// The mist of light outside the door, and the light it sheds.
@@ -300,6 +302,15 @@ pub fn play(world: &mut World) {
         let asked = listen(world, &game);
         if world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::F3) {
             game.figures = !game.figures;
+        }
+        if world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::F4) {
+            // As it sees fit, then always sharp, then always quick.
+            game.pace.held = match game.pace.held {
+                None => Some(1.0),
+                Some(s) if s > 0.75 => Some(0.5),
+                Some(_) => None,
+            };
+            game.figures = true;
         }
         game.tick(world, dt, asked);
         game.show(world, dt, None);
@@ -841,7 +852,7 @@ impl Game {
         let mut q = world.query::<(&mut Transform, &mut PointLight, &mut Within, &traveller::Fire)>();
         q.iter_mut().for_each(|(mut at, mut light, mut within, _)| {
             (*at, *within) = (Transform::from_translation(fire), space.into());
-            light.intensity = 7.0 * burns;
+            light.intensity = 2.6 * burns;
         });
 
         let spin = self.spin;
@@ -917,7 +928,9 @@ impl Game {
         self.pace.shown = each;
         (self.pace.frames, self.pace.time) = (0, 0.0);
         let post = world.resource_mut::<PostProcess>();
-        if self.pace.since > 1.4 {
+        if let Some(held) = self.pace.held {
+            post.render_scale = held;
+        } else if self.pace.since > 1.4 {
             let was = post.render_scale;
             // Drawing less that made no frame shorter is taken back: the screen itself is slow,
             // or something else is, and it is left alone for a while.
@@ -937,7 +950,7 @@ impl Game {
         }
         let scale = post.render_scale;
         let words = world.resource_mut::<Words>();
-        words.figures = self.figures.then(|| format!("{:.0} frames a second, {:.1} ms, drawn at {:.0}%", 1.0 / each, each * 1000.0, scale * 100.0));
+        words.figures = self.figures.then(|| format!("{:.0} frames a second, {:.1} ms, drawn at {:.0}%{}", 1.0 / each, each * 1000.0, scale * 100.0, match self.pace.held { None => ", as it sees fit", Some(s) if s > 0.75 => ", always sharp", Some(_) => ", always quick" }));
     }
 }
 

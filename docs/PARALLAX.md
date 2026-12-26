@@ -10,22 +10,29 @@ cargo run --release -p parallax
 
 On a Mac that needs Rust and Xcode's command line tools, and nothing else: there are no files
 to fetch. The `Parallax` workflow also keeps a built app for Apple silicon with each run
-(`parallax-macos-apple-silicon`). It is not notarised, so the first time macOS will
-not open it: press Done, then Open Anyway under System Settings, Privacy & Security.
+(`parallax-macos-apple-silicon`), and one for 64-bit Windows (`parallax-windows-x86_64`), which
+needs nothing installed beside it. Neither is signed by a known maker. The first time, macOS will
+not open it: press Done, then Open Anyway under System Settings, Privacy & Security. Windows
+says it protected the PC: press More info, then Run anyway.
 
 | Key | |
 |---|---|
 | W A S D | walk |
 | Shift | run |
+| Space | jump; held in the air, light the pack |
+| Space, C | in flight: up, and down to land |
 | Mouse | look |
 | E | at the desk: choose where to go; again: go |
 | A D, W S | at the desk: which world, and when |
 | Q | leave the desk |
 | V | through the traveller's own eyes, and back |
 | F2, F3 | a picture of the screen; the frame rate |
+| F4 | how it is drawn: as it sees fit, always sharp, always quick |
 | Esc | let go of the mouse; again: quit |
 
-The door opens as you come near.
+The door opens as you come near. In the hall a stair climbs from the deck, on the right as you
+come in, to the balcony; further round is a lookout, where the world you stand on turns below.
+On the pack you can go anywhere within a hundred metres of the ship, seventy up, and in the hall.
 
 | World | Early | Late |
 |---|---|---|
@@ -52,11 +59,15 @@ There is not one picture, model or recording in `examples/parallax`.
   graphics card.
 - **Skies** (`sky.rs`): light scattered in air and dust, clouds lit by their sun, stars, a
   ringed neighbour. The land and the glass are lit by the same picture.
-- **The traveller** (`traveller.rs`): one skin drawn over a solid, with 20 bones. Nothing is
-  played back: feet are put down where the ground is and stay there, and the hips, back, arms
-  and coat follow from them.
+- **The traveller** (`traveller.rs`): one skin drawn over a solid, with 28 bones, the pack's
+  among them.
+- **How they move** (`gait.rs`, `motion.rs`): nothing is played back. A leg in the air goes by
+  curves of how people's hips, knees and ankles bend at a walk, at a run and on a stair; a foot
+  that is down stays where it is and rolls from heel to toe; the body leans as its push and its
+  weight need, and arms, coat and head follow on springs. See
+  [how people move, and how this does](superpowers/specs/2026-12-26-parallax-movement.md).
 - **Sound** (`sound.rs`): the ship under way is bowed glass, note entering above note in one
-  long swell; footsteps go by what is underfoot.
+  long swell; footsteps go by what is underfoot, and the jets by how hard they burn.
 
 The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md](ROOMS.md).
 
@@ -64,6 +75,8 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
 
 - **People.** The traveller is covered from head to foot, since a face made this way would
   not pass. The cloth is a skin with a weave on it: it swings, but it does not fold.
+- **Movement** knows walking, running, stairs, jumping, falling and flying. It does not know
+  stumbling, climbing, or putting a hand out to a wall.
 - **Rock.** The land is one sheet: nothing overhangs, and within a few metres of a cliff its
   pieces, about half a metre wide, show. Small stones are drawn on the ground, not standing on it.
 - **Light outside** comes from the sky and the sun, with a bounce only from what is on the
@@ -85,7 +98,10 @@ the frames before it; F3 shows how much.
 ## For pictures and films
 
 `parallax tour <folder> <part>` takes pictures of a part (`case`, `mask`, `door`, `hall`, `voyage`,
-`traveller`, `downs`, `downs-late`, `kharis`, `kharis-late`, `ansa`, `ansa-late`,
+`stair`, `flight`, `traveller`, `downs`, `downs-late`, `kharis`, `kharis-late`, `ansa`, `ansa-late`,
 `uncharted`), and `parallax film <folder>` saves each frame of a walk into the ship.
+`parallax act <folder> <part>` films the traveller from the side (`walk`, `run`, `fly`, `stairs`),
+`parallax watch <folder> <part>` films a part of the hall with the camera still and then moving,
+to look for what flickers, and `parallax gait <file>` writes down every joint, frame by frame.
 `parallax at kharis late` begins there. `PARALLAX_WIDTH`, `PARALLAX_HEIGHT` and
 `PARALLAX_DETAIL` (the textures' size, 1024 unless told) set the size.
