@@ -56,3 +56,36 @@ pub fn write(path: &Path) -> std::io::Result<()> {
     }
     std::fs::write(path, out)
 }
+
+/// Looks for shores: places on a world where the ground goes under the water, the nearest first.
+/// `parallax shores <world>`.
+pub fn shores(choice: crate::worlds::Choice, least: f32) {
+    use crate::{globe::Spot, land::{Land, HOME}};
+    use mira::glam::DVec2;
+    let land = Land::new(choice);
+    let over = |at: DVec2| {
+        let stand = land.stand(land.globe.settled(Spot { at, ..HOME }), 0.0);
+        stand.water.map_or(-99.0, |water| water - stand.high)
+    };
+    let mut found = 0;
+    for ring in 1..4000 {
+        let r = if ring < 400 { ring as f64 * 2.0 } else { 800.0 * 1.012f64.powi(ring - 400) };
+        if r > 3.0e6 || found > 24 {
+            break;
+        }
+        for k in 0..24 {
+            let way = DVec2::from_angle(k as f64 * std::f64::consts::TAU / 24.0 + ring as f64 * 0.37);
+            let deep = over(way * r);
+            if deep > least && (0..8).all(|i| over(way * (r + i as f64)) > least * 0.4) {
+                // Back to where it begins.
+                let mut at = way * r;
+                while over(at) > 0.0 && at.length() > 1.0 {
+                    at -= way * 0.5;
+                }
+                println!("{r:.0} m off: the shore at ({:.1}, {:.1}), {:.2} m deep 10 m out and {:.2} at 30, {:.1} high 20 m in", at.x, at.y, over(at + way * 10.0), over(at + way * 30.0), -over(at - way * 20.0));
+                found += 1;
+                break;
+            }
+        }
+    }
+}

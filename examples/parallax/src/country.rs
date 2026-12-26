@@ -12,7 +12,7 @@ use std::{
 use mira::{
     glam::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4},
     prelude::*,
-    render::{Lods, Mesh, Surface, SurfaceValues},
+    render::{Lods, Mesh, Surface, SurfaceValues, Water},
 };
 
 use crate::{
@@ -271,9 +271,8 @@ impl Here {
 #[derive(Clone)]
 pub struct Paint {
     pub ground: Material,
-    pub water: Material,
-    /// The colours of the water, shallow and deep, and how deep that is.
-    pub waters: (Vec3, Vec3, f32),
+    /// What the water is like: each piece of it has a mesh of its own.
+    pub water: fn(Handle<Mesh>) -> Water,
     /// For each shape of thing that lies about, its levels of detail.
     pub shapes: Vec<Lods>,
 }
@@ -337,7 +336,7 @@ impl Country {
         let at = self.set(self.held[&key].shape.middle);
         let held = self.held.get_mut(&key).unwrap();
         let ground = commands.spawn((at, Mesh3d(held.mesh), Material { translucency: comes(t, false), ..self.paint.ground }, Surface::new("parallax::ground"), Scenery)).id();
-        let water = held.water.map(|water| commands.spawn((at, Mesh3d(water), self.paint.water, Surface::new("parallax::water"), Scenery, NotShadowCaster)).id());
+        let water = held.water.map(|water| commands.spawn((at, (self.paint.water)(water), Scenery)).id());
         held.drawn = Some(Drawn { ground, water, t, leaves: false });
     }
 
@@ -641,7 +640,7 @@ impl Country {
         // How the scene's axes are turned from the chart's, about the way up.
         let turn = near.x.normalize();
         let high = self.frame.at.length() - self.land.globe.radius;
-        SurfaceValues([middle.as_vec3().extend(self.land.globe.radius as f32), Vec4::new(period(&self.land) as f32, turn.x as f32, turn.y as f32, high as f32), self.paint.waters.0.extend(self.paint.waters.2), self.paint.waters.1.extend(0.0)])
+        SurfaceValues([middle.as_vec3().extend(self.land.globe.radius as f32), Vec4::new(period(&self.land) as f32, turn.x as f32, turn.y as f32, high as f32), Vec4::ZERO, Vec4::ZERO])
     }
 
     /// Every mesh it holds, to be let go with the world it is of.

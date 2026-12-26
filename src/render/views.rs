@@ -54,6 +54,7 @@ struct ViewState {
     offscreen: Option<Offscreen>,
     bloom: Option<(u32, u32, Vec<wgpu::TextureView>)>,
     behind_glass: Option<((u32, u32), wgpu::Texture)>,
+    beneath_water: super::water::Copies,
 }
 
 impl ViewState {
@@ -66,6 +67,7 @@ impl ViewState {
             offscreen: None,
             bloom: None,
             behind_glass: None,
+            beneath_water: None,
         }
     }
 
@@ -81,6 +83,9 @@ impl ViewState {
         world.resource_mut::<PostRenderer>().swap_bloom(&mut self.bloom);
         if let Some(glass) = world.get_resource_mut::<GlassRenderer>() {
             std::mem::swap(&mut glass.copy, &mut self.behind_glass);
+        }
+        if let Some(water) = world.get_resource_mut::<super::water::WaterRenderer>() {
+            std::mem::swap(&mut water.copies, &mut self.beneath_water);
         }
         let theirs = world.remove_resource::<Offscreen>();
         if let Some(mine) = self.offscreen.take() {

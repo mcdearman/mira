@@ -24,6 +24,9 @@ pub(super) fn extract_shift(mut frame: ResMut<RenderFrame>, mut taa: ResMut<Taa>
     frame.game = values.map_or_else(Default::default, |values| values.0);
     let by = shifted.and_then(|mut shifted| shifted.0.take());
     frame.shifted = by.is_some();
+    if by.is_some() {
+        frame.shift = by;
+    }
     if let Some(by) = by {
         let back = by.inverse();
         frame.unjittered_view_proj *= back;

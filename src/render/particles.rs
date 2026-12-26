@@ -46,6 +46,9 @@ pub struct Particle {
     pub rise: f32,
     /// How quickly it loses its own velocity.
     pub drag: f32,
+    /// How it is pulled down, in metres a second every second: 9.81 for drops and sparks, which
+    /// fall, and nought for what hangs in the air.
+    pub fall: f32,
     pub rotation: f32,
     pub spin: f32,
     /// Which of the puff shapes it is drawn with.
@@ -69,6 +72,7 @@ impl Default for Particle {
             opacity: 0.9,
             rise: 0.2,
             drag: 1.2,
+            fall: 0.0,
             rotation: 0.0,
             spin: 0.0,
             layer: 0,
@@ -140,6 +144,7 @@ impl Particles {
                 return false;
             }
             p.velocity *= (-p.drag * dt).exp();
+            p.velocity.y -= p.fall * dt;
             // Smoke picks up the breeze as it slows.
             let carried = 1.0 - (-p.age * 0.6).exp();
             p.position += (p.velocity + wind * carried + Vec3::Y * p.rise) * dt;
@@ -237,6 +242,7 @@ impl Particle {
             opacity: within(self.opacity, 0.0, 1.0),
             rise: within(self.rise, -MOST_SPEED, MOST_SPEED),
             drag: within(self.drag, 0.0, MOST_SIZE),
+            fall: within(self.fall, -MOST_SIZE, MOST_SIZE),
             rotation: within(self.rotation, -1e4, 1e4),
             spin: within(self.spin, -MOST_SIZE, MOST_SIZE),
             ..self
@@ -443,6 +449,7 @@ mod reason_tests {
             opacity: f32::INFINITY,
             rise: f32::NEG_INFINITY,
             drag: f32::NEG_INFINITY,
+            fall: f32::NAN,
             rotation: f32::INFINITY,
             spin: f32::NAN,
             layer: 9_999,

@@ -75,6 +75,10 @@ fn main() -> anyhow::Result<()> {
             Some(tour::Tour::watch(folder.into(), word(2).unwrap_or("hall")))
         }
         Some("gait") => return Ok(study::write(word(1).unwrap_or("gait.txt").as_ref())?),
+        Some("shores") => {
+            study::shores(tour::first(word(1).unwrap_or("kharis")), word(2).and_then(|w| w.parse().ok()).unwrap_or(1.0));
+            return Ok(());
+        }
         Some("bench") => Some(tour::Tour::bench()),
         Some("at") => {
             // Any world, by its name or by a number for one on no chart.

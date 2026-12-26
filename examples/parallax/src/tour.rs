@@ -43,6 +43,12 @@ pub enum Do {
     /// Goes a way over the ground, in degrees from +z toward +x or nowhere, for so many seconds;
     /// running or not, jumping at the start or not, and rising or sinking on the pack.
     Go(Option<f32>, bool, bool, f32, f32),
+    /// Is stood out of doors at a place, by metres from where the ship first came down, however far
+    /// off, facing a way in degrees; it is done when the country there has been made.
+    Stand(f32, f32, f32),
+    /// A photograph from beside the traveller, toward something else beside them: both by how far
+    /// off, and how high over the ground or the water there.
+    Near(&'static str, Vec3, Vec3, f32),
     /// Is put down in the hall, at a place and facing a way in degrees.
     Put(Vec3, f32),
     /// From now on the camera stands off from the traveller by so much, however they turn.
@@ -88,7 +94,7 @@ const SOMEWHERE: Choice = Choice { world: 3, late: false, seed: 2718 };
 
 /// Where to begin for a set of steps.
 pub fn first(name: &str) -> Choice {
-    match name.trim_start_matches("rock-").trim_start_matches("window-") {
+    match name.trim_start_matches("rock-").trim_start_matches("window-").trim_end_matches("-pools").trim_end_matches("-lake").trim_end_matches("-coast").trim_end_matches("-pond").trim_end_matches("-wade").trim_end_matches("-swim").trim_end_matches("-hover") {
         "downs-late" => DOWNS_LATE,
         "kharis" => KHARIS,
         "kharis-late" => KHARIS_LATE,
@@ -220,6 +226,30 @@ impl Tour {
                 Photo("coat-front", v(2.1, 1.3, 6.8), v(1.9, 1.05, 5.4), Outside, 44.0),
                 Run(-7.0, 5.0),
                 Photo("coat-run", v(-5.6, 0.8, 3.7), v(-7.0, 1.0, 5.0), Outside, 50.0),
+            ],
+            // Water: pools and a lake on Kharis, a coast on the Downs, a cold pond on Ansa.
+            "kharis-pools" => vec![
+                Stand(1.2, 8.2, 20.0),
+                Near("pools", v(-1.6, 1.6, -1.5), v(3.0, 0.0, 6.5), 55.0),
+                Near("pools-low", v(1.4, 0.55, 1.4), v(4.4, 0.0, 6.0), 50.0),
+                Near("pools-edge", v(0.8, 1.3, 1.2), v(1.8, 0.0, 2.9), 50.0),
+            ],
+            "kharis-lake" => vec![
+                Stand(18.0, 63.0, 10.0),
+                Near("lake", v(-1.5, 1.6, -2.0), v(2.0, 0.6, 14.0), 55.0),
+                Near("lake-down", v(0.6, 1.6, 6.0), v(1.8, 0.0, 8.0), 55.0),
+                Near("lake-shore", v(-1.0, 1.4, 2.4), v(-3.0, 0.0, 6.5), 50.0),
+            ],
+            "downs-coast" => vec![
+                Stand(-898.7, 6333.0, -8.0),
+                Near("coast", v(4.0, 2.2, -9.0), v(-6.0, 1.0, 25.0), 55.0),
+                Near("coast-along", v(2.0, 1.6, -1.0), v(-14.0, 0.0, 7.0), 55.0),
+                Near("coast-out", v(0.0, 1.7, 3.0), v(4.0, 0.6, 30.0), 60.0),
+            ],
+            "ansa-late-pond" => vec![
+                Stand(6612.5, -9567.8, 145.0),
+                Near("pond", v(-2.0, 1.7, 2.6), v(3.0, 0.0, -7.0), 55.0),
+                Near("pond-near", v(1.0, 1.4, -1.0), v(2.2, 0.0, -3.4), 50.0),
             ],
             "flight" => vec![
                 Walk(1.9, 5.4),
@@ -410,6 +440,25 @@ impl Tour {
                     self.done();
                     continue;
                 }
+                Do::Stand(x, z, way) => {
+                    if self.frames == 0 {
+                        let p = Vec2::new(x, z);
+                        let here = game.here.country.here();
+                        let high = here.height(p).max(here.water(p).unwrap_or(f32::MIN));
+                        game.who = crate::motion::Traveller::new(Vec3::new(x, high, z), way.to_radians());
+                        game.orbit = crate::camera::Orbit::new(way.to_radians());
+                    }
+                    self.frames += 1;
+                    // Other threads make it: they are given their time.
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    if self.frames > 60 && game.here.country.wanted == 0 {
+                        self.done();
+                        continue;
+                    }
+                    if moment > 30 {
+                        break;
+                    }
+                }
                 Do::Beside(by) => {
                     self.beside = Some(by);
                     self.done();
@@ -452,7 +501,7 @@ impl Tour {
                         break;
                     }
                 }
-                Do::Photo(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..) => {
+                Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..) => {
                     if moment > 0 {
                         break;
                     }
@@ -467,7 +516,7 @@ impl Tour {
                     self.done();
                 }
             }
-            if !matches!(step, Do::Photo(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..)) {
+            if !matches!(step, Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Snap(_) | Do::Pan(..)) {
                 game.tick(world, dt, asked);
                 game.who.pose(dt);
             }
@@ -475,10 +524,19 @@ impl Tour {
         let _ = asked;
         // What is asked of the drawing itself.
         match self.steps.front().cloned() {
-            Some(step @ (Do::Photo(..) | Do::Rock(..) | Do::Snap(_))) => {
+            Some(step @ (Do::Photo(..) | Do::Near(..) | Do::Rock(..) | Do::Snap(_))) => {
                 let name = match step {
                     Do::Photo(name, at, to, space, wide) => {
                         photo = Some((Transform::from_translation(at).looking_at(to, Vec3::Y), space, wide));
+                        name
+                    }
+                    Do::Near(name, from, to, wide) => {
+                        let here = game.here.country.here();
+                        let place = |by: Vec3| {
+                            let p = Vec2::new(game.who.at.x + by.x, game.who.at.z + by.z);
+                            Vec3::new(p.x, here.height(p).max(here.water(p).unwrap_or(f32::MIN)) + by.y, p.y)
+                        };
+                        photo = Some((Transform::from_translation(place(from)).looking_at(place(to), Vec3::Y), Space::Outside, wide));
                         name
                     }
                     Do::Rock(name, away, wide) => {

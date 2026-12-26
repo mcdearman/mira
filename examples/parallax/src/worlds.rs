@@ -4,7 +4,7 @@
 use mira::{
     glam::{Vec2, Vec3},
     prelude::*,
-    render::{LodLevel, Lods, Mesh},
+    render::{LodLevel, Lods, Mesh, Water, Waves},
 };
 
 use crate::{
@@ -122,9 +122,8 @@ pub struct Made {
     stock: Stock,
     ground_images: [Image; 4],
     ground_material: Material,
-    water: Material,
-    /// The colours of its water, where it is shallow and where it is deep, and how deep that is.
-    waters: (Vec3, Vec3, f32),
+    water: fn(Handle<Mesh>) -> Water,
+    waves: Waves,
     rock_images: Vec<[Image; 3]>,
     shapes: Vec<Shape>,
     pub meadow: Option<Meadow>,
@@ -268,6 +267,20 @@ fn ground_maps(choice: Choice, size: u32) -> (Maps, Maps, Vec3, f32) {
     }
 }
 
+/// What a world's water is like, on whatever mesh, and what the wind does to it.
+fn waters_of(choice: Choice) -> (fn(Handle<Mesh>) -> Water, Waves) {
+    let wind = Vec2::new(0.86, 0.5);
+    match (choice.world, choice.late) {
+        // Out over the open Atlantic, with a swell from far off.
+        (0, _) => (|mesh| Water::sea(mesh), Waves { wind: 6.5, toward: wind, swell: 0.8, swell_length: 46.0, gusts: 0.55 }),
+        // Springs full of lime, milky where they are deep, in pools the wind hardly gets down to.
+        (1, _) => (|mesh| Water { waves: 0.8, ..Water::clear(mesh).colored(Color::rgb(0.42, 0.88, 0.87), Color::rgb(0.03, 0.2, 0.22), 0.24) }, Waves { wind: 2.2, toward: wind, gusts: 0.75, ..Default::default() }),
+        // Melted snow over black rock.
+        (2, _) => (|mesh| Water::clear(mesh), Waves { wind: 2.6, toward: -wind, gusts: 0.7, ..Default::default() }),
+        _ => (|mesh| Water::lake(mesh), Waves { wind: 3.5, toward: wind, ..Default::default() }),
+    }
+}
+
 impl Made {
     /// Makes a world. It takes every core for a few seconds.
     pub fn new(choice: Choice, detail: u32) -> Self {
@@ -295,12 +308,10 @@ impl Made {
             ..Default::default()
         };
         let ground_images = [level.color(), normal, finish, rock.color()];
-        let pools = choice.world == 1;
-        let waters = if pools { (v(0.2, 0.42, 0.36), v(0.03, 0.235, 0.235), 0.24) } else { (v(0.035, 0.05, 0.045), v(0.008, 0.03, 0.034), 0.8) };
-        let water = Material { roughness: 0.035, waves: if pools { 0.07 } else { 0.2 }, flow: Vec2::new(0.05, 0.03), ..Default::default() };
+        let (water, waves) = waters_of(choice);
         let meadow = (choice.world == 0 && !choice.late).then(|| Meadow::about(&land, &frame, Vec2::ZERO, Vec2::ZERO));
         let (shapes, rock_images) = shapes(&land, detail);
-        Self { choice, look, environment, stock, ground_images, ground_material, water, waters, rock_images, shapes, meadow }
+        Self { choice, look, environment, stock, ground_images, ground_material, water, waves, rock_images, shapes, meadow }
     }
 
     /// Puts it in the world. What was there before must have been cleared.
@@ -329,12 +340,13 @@ impl Made {
                 Lods(levels.collect())
             })
             .collect();
-        let country = Country::new(self.stock, Paint { ground, water: self.water, waters: self.waters, shapes }, self.meadow.is_some(), meshes, commands);
+        let country = Country::new(self.stock, Paint { ground, water: self.water, shapes }, self.meadow.is_some(), meshes, commands);
         let (at, light) = self.environment.sun_light();
         commands.spawn((at, light, Scenery));
         commands.insert_resource(self.environment);
         commands.insert_resource(self.look.fog);
         commands.insert_resource(self.look.shafts);
+        commands.insert_resource(self.waves);
         commands.insert_resource(country.values());
         (Standing { choice: self.choice, country, air: self.look.air, voice: self.look.voice, underfoot: self.look.underfoot, post: self.look.post, borrowed }, self.meadow)
     }
@@ -479,7 +491,7 @@ impl Borrowed {
 }
 
 /// The land's own shaders.
-pub const SHADERS: [(&str, &str); 3] = [("parallax::ground", include_str!("ground.wgsl")), ("parallax::water", include_str!("water.wgsl")), ("parallax::rock", include_str!("rock.wgsl"))];
+pub const SHADERS: [(&str, &str); 2] = [("parallax::ground", include_str!("ground.wgsl")), ("parallax::rock", include_str!("rock.wgsl"))];
 
 /// Something that stands on the land and is in the way, as an upright round.
 #[derive(Clone, Copy, Debug)]
