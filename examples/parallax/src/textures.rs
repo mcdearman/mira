@@ -188,18 +188,18 @@ pub fn bronze(size: u32) -> Maps {
         let blot = fractal2(p * 5.0, 5, 5, 0.55, 22);
         let pits = cells2(p * 60.0, 60, 23);
         let pit = (1.0 - smoothstep(0.05, 0.22, pits.0)) * smoothstep(0.15, 0.5, fractal2(p * 7.0, 7, 3, 0.5, 24));
-        let green = smoothstep(0.18, 0.42, blot + pit * 0.43 + fractal2(p * 26.0, 26, 3, 0.5, 25) * 0.38);
+        let green = smoothstep(0.27, 0.56, blot + pit * 0.43 + fractal2(p * 26.0, 26, 3, 0.5, 25) * 0.38);
         let scratch = scratches(p * 6.0, Vec2::new(0.8, 0.6), 26.0, 26).max(scratches(p * 6.0, Vec2::new(-0.28, 0.96), 30.0, 27));
         let rubbed = rgb(0.8, 0.62, 0.4);
         let brown = rgb(0.36, 0.25, 0.155);
         let worn = smoothstep(-0.35, 0.3, blot + brushed * 0.25);
         let mut color = rubbed.lerp(brown, worn * 0.75).lerp(rubbed * 1.05, scratch * 0.7);
-        color = color.lerp(rgb(0.054, 0.21, 0.165) * (1.0 + brushed * 0.5), green * 0.95);
+        color = color.lerp(rgb(0.054, 0.21, 0.165) * (1.0 + brushed * 0.5), green * 0.72);
         Texel {
             color,
             height: (0.6 + brushed * 0.018 - pit * 0.4 - scratch * 0.2 + green * 0.12).clamp(0.0, 1.0),
             rough: (0.24 + worn * 0.16 + green * 0.45 + brushed * 0.05 - scratch * 0.05).clamp(0.12, 0.95),
-            metal: 1.0 - green * 0.98,
+            metal: 1.0 - green * 0.85,
         }
     })
 }
@@ -238,7 +238,7 @@ pub fn walnut(size: u32) -> Maps {
         let (q, ring) = wear::figure(p);
         let grain = fractal2(Vec2::new(p.x * 6.0, q * 156.0), 6, 3, 0.6, 42);
         let pore = smoothstep(0.21, 0.51, fractal2(Vec2::new(p.x * 14.0, q * 224.0), 14, 2, 0.5, 43));
-        let color = rgb(0.155, 0.084, 0.046).lerp(rgb(0.066, 0.035, 0.021), ring * 0.64 + grain * 0.4 + 0.08).lerp(rgb(0.02, 0.01, 0.006), pore * 0.7);
+        let color = rgb(0.155, 0.084, 0.046).lerp(rgb(0.066, 0.035, 0.021), ring * 0.42 + grain * 0.4 + 0.12).lerp(rgb(0.02, 0.01, 0.006), pore * 0.7);
         Texel { color: color.max(Vec3::splat(0.004)), height: (0.7 + grain * 0.12 - ring * 0.064 - pore * 0.5).clamp(0.0, 1.0), rough: (0.3 + grain * 0.08 + pore * 0.3).clamp(0.15, 0.9), metal: 0.0 }
     })
 }

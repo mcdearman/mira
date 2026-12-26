@@ -11,9 +11,10 @@ pub(super) fn waist(p: Vec3) -> f32 {
     if !(1.04..1.32).contains(&p.y) {
         return 0.0;
     }
-    // Fabric blouses above the belt. The button placket holds the centre flat.
+    // Fabric blouses above the belt. The button placket holds the centre flat, and the pack's
+    // straps hold what is under them.
     let x = p.x.abs();
-    let tension = ((x - 0.045) * 12.0).clamp(0.0, 1.0) * ((0.235 - x) * 22.0).clamp(0.0, 1.0);
+    let tension = ((x - 0.125) * 16.0).clamp(0.0, 1.0) * ((0.235 - x) * 22.0).clamp(0.0, 1.0);
     let y = p.y - 1.104 - 0.19 * x - 0.12 * p.z - 0.05 * p.x;
     tension * (0.011 * roll(y, 0.036) + 0.007 * roll(y - 0.047 - 0.17 * x, 0.028))
 }
