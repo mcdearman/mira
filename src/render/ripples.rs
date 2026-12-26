@@ -196,7 +196,7 @@ impl Grid {
     /// Takes in what has touched the water this frame, and says what there is to do.
     pub fn take(&mut self, ripples: &mut Ripples, lie: &Lie, camera: Vec3, dt: f32) -> Moves {
         let mut moves = Moves::default();
-        let pushes: Vec<Push> = ripples.pushes.drain(..).collect();
+        let pushes: Vec<Push> = std::mem::take(&mut ripples.pushes);
         self.awake = if pushes.is_empty() { (self.awake - dt).max(0.0) } else { CALMS };
         let (cells, cell) = (ripples.cells.clamp(32, 1024) / 8 * 8, if ripples.cell.is_finite() { ripples.cell.clamp(0.005, 2.0) } else { 0.05 });
         if (cells, cell) != (self.cells, self.cell) {

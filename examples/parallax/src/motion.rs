@@ -1806,7 +1806,7 @@ mod tests {
         for i in 0..(34.0 / DT) as usize {
             t.step(DT, ahead(false), &SHORE);
             let pose = t.pose(DT);
-            check(&[pose.clone()], &[t.at], t.facing);
+            check(std::slice::from_ref(&pose), &[t.at], t.facing);
             swam |= t.swimming();
             deepest = deepest.max(-t.at.y);
             if t.swimming() && i as f32 * DT > 28.0 {

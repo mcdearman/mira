@@ -62,6 +62,10 @@ There is not one picture, model or recording in `examples/parallax`.
   ringed neighbour. The land and the glass are lit by the same picture.
 - **The traveller** (`traveller.rs`): one skin drawn over a solid, with 28 bones, the pack's
   among them.
+- **Water** (`worlds.rs`, `wading.rs`, `swim.rs`): the engine's own ([WATER.md](WATER.md)), with a
+  colour and a wind for each world. It slows a wader by how deep they stand, and carries them
+  where they cannot stand; feet, arms and the pack's jets stir it, and clothes stay dark for a
+  minute or two after.
 - **How they move** (`gait.rs`, `motion.rs`): nothing is played back. A leg in the air goes by
   curves of how people's hips, knees and ankles bend at a walk, at a run and on a stair; a foot
   that is down stays where it is and rolls from heel to toe; the body leans as its push and its
@@ -83,7 +87,8 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
 - **Light outside** comes from the sky and the sun, with a bounce only from what is on the
   screen. Light does not find its way under things as it does in the hall.
 - **Glass** bends and reflects the sky, but one pane does not show in another.
-- **Water** is a still sheet with ripples, not a liquid.
+- **Water** ([WATER.md](WATER.md)) is level in its shape: it leans, ripples and splashes, but no surf rolls
+  over on a shore, and there is no view from under it.
 - **Fine things in motion** (grass, wires, rails) lean on blending over time, and blur or
   shimmer a little as the camera swings, more so where the picture is drawn small.
 

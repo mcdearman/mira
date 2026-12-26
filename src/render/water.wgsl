@@ -303,13 +303,15 @@ fn fs_main(in: VertexOutput) -> Seen {
     var bottom = view.camera_position.xyz + sight * through_own;
     var under = under_own;
     taken = own;
-    // Not what stands before the water, or out of it: then from half as far aside, or straight.
+    // Not what stands before the water, or out of it, or is nearer than where the light came in:
+    // then from less far aside, or straight.
+    let enters = far * 0.998;
     for (var k = 0; k < 3; k++) {
         let at = clamp(own + shift, vec2<f32>(0.5), size - 0.5);
         let through = min(near / max(textureLoad(behind_depth, vec2<i32>(at), 0), 1e-7), 1e6);
         let there = view.camera_position.xyz + (sight + sight_x * (at.x - own.x) + sight_y * (at.y - own.y)) * through;
         let deep = dot(p - there, up);
-        if deep > 0.004 {
+        if deep > 0.004 && through > enters {
             taken = at;
             bottom = there;
             under = deep;

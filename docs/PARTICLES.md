@@ -2,10 +2,11 @@
 
 Smoke, dust, spray, sparks and flashes are particles: soft puffs that face the camera.
 
-A particle is born with a velocity, slows by its `drag`, rises or sinks by its `rise`, is
-carried by the wind as it slows, spreads from its `size` to `spread` times that, and thins
-away over its `life`. Smoke is lit by the sun and the sky, shadowed and hazed as the scene
-is. A particle with `flash` set is light of its own instead, added to the picture: a muzzle
+A particle is born with a velocity, slows by its `drag`, rises or sinks by its `rise`,
+falls faster and faster by its `fall` (9.81 for drops and sparks), is carried by the wind
+as it slows, spreads from its `size` to `spread` times that, and thins away over its
+`life`. Smoke is lit by the sun and the sky, shadowed and hazed as the scene is. A
+particle with `flash` set is light of its own instead, added to the picture: a muzzle
 flash, a spark.
 
 ## Letting them out
