@@ -44,6 +44,8 @@ pub mod slots {
     pub const DEPTH: Slot = "depth";
     /// How far each thing that moved has come across the picture since the last frame.
     pub const MOTION: Slot = "motion";
+    /// How far off this frame's surfaces are, kept for the next to be traced against.
+    pub const LAST_DEPTH: Slot = "last depth";
     /// The scene's colour as the last passes take it: `HDR`, or that blended over time.
     pub const SCENE: Slot = "scene";
     /// The picture that is shown: the window's frame, or the texture a host shows.
@@ -568,7 +570,7 @@ mod tests {
         let mut graph = super::super::frame_graph();
         assert_eq!(
             names(&mut graph),
-            ["skinning", "ray tracing", "culling", "shadows", "main", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
+            ["skinning", "ray tracing", "culling", "shadows", "main", "glass", "keep depth", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
         );
         // A pass a plugin adds, saying only what it reads and writes, falls between the
         // scene being drawn and the picture being finished.

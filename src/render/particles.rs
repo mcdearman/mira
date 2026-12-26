@@ -52,6 +52,8 @@ pub struct Particle {
     pub layer: u32,
     /// Light of its own, added to the picture, where smoke is lit and covers what is behind.
     pub flash: bool,
+    /// Whether it is in the room of a [`Passage`](super::Passage).
+    pub in_room: bool,
 }
 
 impl Default for Particle {
@@ -71,6 +73,7 @@ impl Default for Particle {
             spin: 0.0,
             layer: 0,
             flash: false,
+            in_room: false,
         }
     }
 }
@@ -257,7 +260,7 @@ impl Instance {
         Self {
             position: [p.position.x, p.position.y, p.position.z, radius],
             color: [p.color.x, p.color.y, p.color.z, opacity],
-            params: [p.rotation, p.layer as f32, if p.flash { 1.0 } else { 0.0 }, 0.6],
+            params: [p.rotation, p.layer as f32, if p.flash { 1.0 } else { 0.0 } + if p.in_room { 2.0 } else { 0.0 }, 0.6],
         }
     }
 }
@@ -436,6 +439,7 @@ mod reason_tests {
             spin: f32::NAN,
             layer: 9_999,
             flash: true,
+            in_room: false,
         };
         let tamed = wild.within_reason();
         let instance = Instance::of(&tamed);

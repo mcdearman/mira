@@ -38,6 +38,7 @@ impl Kinds for Smoke {
             spin: (c - 0.5) * 2.0,
             layer: (a * 4.0) as u32 % 4,
             flash: false,
+            in_room: false,
         });
     }
 

@@ -45,7 +45,7 @@ impl ProbeGrid {
         }
     }
 
-    fn dims(&self) -> [u32; 3] {
+    pub(crate) fn dims(&self) -> [u32; 3] {
         let n = ((self.max - self.min) / self.spacing).ceil();
         // Spacing of nothing (or not a number) makes no more probes than are allowed.
         let most = (MAX_PROBES_PER_AXIS - 1) as f32;

@@ -1,0 +1,146 @@
+name: Parallax
+
+# Builds the demo game (examples/parallax) for macOS on Apple silicon and keeps it as an app
+# to download and run; then has it play itself there for frame rates and a few pictures. The
+# runner's graphics are a virtual machine's share of an M1: a Mac of one's own is quicker.
+# See docs/PARALLAX.md.
+on:
+  pull_request:
+    paths:
+    - 'examples/parallax/**'
+    - '.github/workflows/parallax.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: parallax-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: parallax
+    - name: Xcode
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
+    - name: Build
+      run: cargo build --release -p parallax
+    - name: Package
+      run: |
+        app="dist/Parallax.app"
+        mkdir -p "$app/Contents/MacOS"
+        cp target/release/parallax "$app/Contents/MacOS/parallax"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>Parallax</string>
+          <key>CFBundleIdentifier</key><string>dev.mira.Parallax</string>
+          <key>CFBundleExecutable</key><string>parallax</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        PLIST
+        # Signed for this machine only (ad hoc): Apple silicon runs nothing unsigned.
+        codesign --force --deep --sign - "$app"
+        (cd dist && ditto -c -k --keepParent Parallax.app parallax-macos-apple-silicon.zip)
+    - uses: actions/upload-artifact@v4
+      with:
+        name: parallax-macos-apple-silicon
+        path: dist/parallax-macos-apple-silicon.zip
+    - name: Opened as it is downloaded
+      timeout-minutes: 5
+      run: |
+        mkdir unpacked && ditto -x -k dist/parallax-macos-apple-silicon.zip unpacked
+        codesign --verify --deep --strict --verbose=2 unpacked/Parallax.app
+        open -n unpacked/Parallax.app
+        sleep 75
+        pgrep -lf Parallax.app/Contents/MacOS/parallax
+        screencapture -x opened.png || true
+        pkill -f Parallax.app/Contents/MacOS/parallax
+        ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i parallax && exit 1 || true
+    - name: Played for its frame rate
+      timeout-minutes: 8
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: info
+      run: |
+        sysctl -n machdep.cpu.brand_string
+        target/release/parallax bench
+    - name: Played for its pictures
+      timeout-minutes: 8
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: warn
+        PARALLAX_WIDTH: 1280
+        PARALLAX_HEIGHT: 720
+      run: for part in door stair kharis; do target/release/parallax tour pictures $part; done
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: parallax-macos-pictures
+        path: |
+          pictures/*.png
+          opened.png
+        if-no-files-found: ignore
+
+  # The same for 64-bit Windows: one program that needs nothing installed beside it. The runner
+  # has no graphics card, so Windows' own software renderer draws the pictures, slowly.
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: parallax
+    - name: Build
+      run: cargo build --release -p parallax
+    - name: Package
+      shell: bash
+      run: |
+        mkdir -p dist/Parallax && cp target/release/parallax.exe dist/Parallax/Parallax.exe
+        (cd dist && 7z a -tzip parallax-windows-x86_64.zip Parallax > /dev/null)
+    - uses: actions/upload-artifact@v4
+      with:
+        name: parallax-windows-x86_64
+        path: dist/parallax-windows-x86_64.zip
+    - name: Opened as it is downloaded
+      timeout-minutes: 15
+      shell: bash
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: info
+        PARALLAX_WIDTH: 640
+        PARALLAX_HEIGHT: 360
+        PARALLAX_DETAIL: 256
+        PARALLAX_SETTLE: 6
+      run: |
+        7z x -ounpacked dist/parallax-windows-x86_64.zip > /dev/null
+        objdump -p unpacked/Parallax/Parallax.exe 2>/dev/null | grep "DLL Name" || true
+        unpacked/Parallax/Parallax.exe tour pictures case 2>&1 | tail -40
+        ls -l pictures
+        test -s pictures/case.png
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: parallax-windows-pictures
+        path: pictures/*.png
+        if-no-files-found: ignore

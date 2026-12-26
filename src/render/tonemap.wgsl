@@ -84,8 +84,18 @@ fn soft_load(p: vec2<i32>) -> vec3<f32> {
     return squash(textureLoad(hdr_texture, clamp(p, vec2<i32>(0), last), 0).rgb);
 }
 
-fn hash(p: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+// A number from 0 to 1 for a point of the picture and a moment, with no pattern in it: whole
+// numbers stirred (a PCG), where a sine of the place shows as a weave.
+fn hash(at: vec2<f32>, moment: u32) -> f32 {
+    var v = vec3<u32>(vec2<u32>(at), moment) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> vec3<u32>(16u);
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return f32(v.x >> 8u) / 16777215.0;
 }
 
 @fragment
@@ -116,8 +126,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var out = agx(color);
     // Half a step of noise hides 8-bit banding in the sky; film grain, if any, goes on top,
     // strongest in the mid-tones as on film.
-    let noise = hash(in.clip_position.xy) - 0.5;
-    let grain = hash(in.clip_position.xy + fract(post.extra.z * 7.13) * 1000.0) - 0.5;
+    let noise = hash(in.clip_position.xy, 0u) - 0.5;
+    let grain = hash(in.clip_position.xy, 1u + u32(post.extra.z * 24.0) % 4096u) - 0.5;
     let mid = 1.0 - abs(dot(pow(out, vec3<f32>(1.0 / 2.2)), vec3<f32>(0.2126, 0.7152, 0.0722)) * 2.0 - 1.0);
     out = max(out + noise / 255.0 + grain * post.extra.y * mid * 0.1, vec3<f32>(0.0));
     return vec4<f32>(out, 1.0);

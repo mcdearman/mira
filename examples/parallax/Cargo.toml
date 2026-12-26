@@ -1,0 +1,15 @@
+# A glass case on a hillside, and the ship inside it: see docs/PARALLAX.md.
+[package]
+name = "parallax"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mira = { path = "../.." }
+mira_ui = { path = "../../crates/mira_ui" }
+armature = { git = "https://github.com/mcdearman/armature", rev = "f11a2322c8bdaea1809ee4f82250800963706045" }
+wgpu = "30.0.1"
+bytemuck = { version = "1.13", features = ["derive"] }
+anyhow = "1"
+env_logger = "0.11"
+log = "0.4"

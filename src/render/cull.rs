@@ -32,6 +32,7 @@ pub(crate) const DRAW: u64 = 20;
 struct ViewsRaw {
     camera: [f32; 4],
     counts: [u32; 4],
+    rooms: [u32; 4],
     planes: [[f32; 4]; VIEWS * 5],
 }
 
@@ -152,6 +153,7 @@ impl Culler {
             camera: from.camera.extend(from.shadow_reach).to_array(),
             // Which of the views there are this frame, a bit for each.
             counts: [LIGHTS as u32, self.room as u32, scene.numbers() as u32, views.iter().fold(0, |mask, (view, _)| mask | 1 << view)],
+            rooms: [from.rooms << LIGHTS, from.spaces, 0, 0],
             planes: [[0.0; 4]; VIEWS * 5],
         };
         for (view, matrix) in views {

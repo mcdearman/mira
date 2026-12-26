@@ -79,6 +79,13 @@ pub(crate) struct LocalLight {
     /// been given it: see [`shadowed`].
     pub casts: bool,
     pub shadow: Option<u32>,
+    /// Whether it is in the room of a passage.
+    pub in_room: bool,
+}
+
+/// Which shadow maps are of lights in the room of a passage, a bit for each map.
+pub(crate) fn rooms(lights: &[LocalLight]) -> u32 {
+    lights.iter().filter(|light| light.in_room).filter_map(|light| Some((light.shadow?, if light.cos_outer < -1.0 { 0b11_1111 } else { 1 }))).fold(0, |maps, (first, its)| maps | its << first)
 }
 
 impl LocalLight {
@@ -92,6 +99,7 @@ impl LocalLight {
             cos_outer: -3.0,
             casts: light.shadows,
             shadow: None,
+            in_room: false,
         }
     }
 
@@ -107,6 +115,7 @@ impl LocalLight {
             cos_outer: outer.cos(),
             casts: light.shadows,
             shadow: None,
+            in_room: false,
         }
     }
 }
@@ -122,7 +131,7 @@ pub(crate) struct LightRaw {
     /// xyz: the way it faces, w: the cosine of the cone's inner angle
     direction: [f32; 4],
     /// x: which shadow map is its own, or the first of its six, or less than nought where it
-    /// has none; y: 1 for a point light, which has six
+    /// has none; y: 1 for a point light, which has six; z: 1 in the room of a passage
     shadow: [f32; 4],
 }
 
@@ -248,7 +257,7 @@ impl LightGrid {
                 position: light.position.extend(light.range).to_array(),
                 light: light.light.extend(light.cos_outer).to_array(),
                 direction: light.direction.extend(light.cos_inner).to_array(),
-                shadow: [light.shadow.map_or(-1.0, |map| map as f32), if light.cos_outer < -1.0 { 1.0 } else { 0.0 }, 0.0, 0.0],
+                shadow: [light.shadow.map_or(-1.0, |map| map as f32), if light.cos_outer < -1.0 { 1.0 } else { 0.0 }, light.in_room as u32 as f32, 0.0],
             });
             let slices = slice(depth - reach)..=slice(depth + reach);
             // Across and down: the box about the sphere, as the picture shows it. A sphere the

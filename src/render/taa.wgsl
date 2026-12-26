@@ -6,7 +6,8 @@ struct Taa {
     // x: 1 if the history is valid, y: weight of this frame, zw: 1 / the size of the picture
     // made, which the history is and which this frame's scene may be smaller than
     params: vec4<f32>,
-    // x: 1 if things that moved wrote how far into `moved` this frame
+    // x: 1 if things that moved wrote how far into `moved` this frame, yz: how far this
+    // frame's scene was nudged, right and down, in points of its own
     motion: vec4<f32>,
 };
 
@@ -89,13 +90,16 @@ fn clip_to_box(color: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    // This frame's scene may be drawn smaller than the picture made here: `p` is the point of
-    // it this pixel falls in. Each frame's points fall elsewhere among the picture's pixels,
-    // by the frame's jitter, so over frames the history gathers more than any one frame has.
+    // This frame's scene may be drawn smaller than the picture made here, and was nudged by the
+    // frame's jitter: what is at a place is found that much further on. `p` is the point of it
+    // nearest this pixel, and over frames the points fall all over the pixel.
     let size = vec2<i32>(textureDimensions(current));
     let uv = position.xy * taa.params.zw;
-    let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1);
-    let enlarged = f32(size.x) * taa.params.z < 0.999;
+    let nudge = taa.motion.yz;
+    let place = uv * vec2<f32>(size);
+    let p = clamp(vec2<i32>(floor(place + nudge)), vec2<i32>(0), size - 1);
+    // Pixels of the picture to a point of the scene.
+    let larger = 1.0 / (vec2<f32>(size) * taa.params.zw);
 
     // The colours around this pixel, and the nearest surface among them: re-projecting by the
     // nearest keeps the edges of things in front sharp as the camera moves.
@@ -104,6 +108,8 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     var lo = vec3<f32>(1e9);
     var hi = vec3<f32>(-1e9);
     var center = vec3<f32>(0.0);
+    var weighed = 0.0;
+    var closest = 0.0;
     var nearest = 0.0;
     var nearest_at = p;
     for (var dy = -1; dy <= 1; dy++) {
@@ -114,9 +120,12 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             square += c * c;
             lo = min(lo, c);
             hi = max(hi, c);
-            if dx == 0 && dy == 0 {
-                center = c;
-            }
+            // Each counts by how near it truly is to the pixel, in the picture's pixels.
+            let away = (vec2<f32>(q) + 0.5 - nudge - place) * larger;
+            let counts = exp(-2.3 * dot(away, away));
+            center += c * counts;
+            weighed += counts;
+            closest = max(closest, counts);
             // Reversed depth: nearer is greater.
             let d = textureLoad(depth, q, 0);
             if d > nearest {
@@ -125,11 +134,8 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
     }
-    if enlarged {
-        // Between this frame's points, what they come to there.
-        center = to_ycocg(squash(textureSampleLevel(current, linear_sampler, uv, 0.0).rgb));
-    }
-    let at = (vec2<f32>(nearest_at) + 0.5) / vec2<f32>(size);
+    center /= max(weighed, 1e-5);
+    let at = (vec2<f32>(nearest_at) + 0.5 - nudge) / vec2<f32>(size);
     let ndc = vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, nearest, 1.0);
     let previous = taa.reproject * ndc;
     var motion = vec2<f32>(previous.x / previous.w * 0.5 + 0.5, 0.5 - previous.y / previous.w * 0.5) - at;
@@ -150,16 +156,22 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(unsquash(from_ycocg(center)), 1.0);
     }
 
-    // Keep the history within the spread of this frame's neighbours (variance clipping).
+    // Keep the history within the spread of this frame's neighbours (variance clipping): held
+    // loosely while the picture stands still, so that a line thinner than a point, which one
+    // frame hits and the next misses, is not thrown away each time it is missed.
+    let speed = length(motion / taa.params.zw);
+    let still = 1.0 - smoothstep(0.02, 1.5, speed);
+    let loose = mix(1.25, 2.6, still);
     mean /= 9.0;
     let sigma = sqrt(max(square / 9.0 - mean * mean, vec3<f32>(0.0)));
-    let box_lo = max(lo, mean - sigma * 1.25);
-    let box_hi = min(hi, mean + sigma * 1.25);
+    let room = (hi - lo) * 0.35 * still;
+    let box_lo = max(lo - room, mean - sigma * loose);
+    let box_hi = min(hi + room, mean + sigma * loose);
     let old = clip_to_box(to_ycocg(squash(sample_history(history_uv))), box_lo, box_hi);
 
-    // Take more of this frame when the camera moves fast, where the history is least reliable.
-    let speed = length(motion / taa.params.zw);
-    let weight = mix(taa.params.y, 0.35, saturate(speed / 30.0));
+    // Take more of this frame when the camera moves fast, where the history is least reliable,
+    // and less of it where none of its points fell near this pixel.
+    let weight = mix(taa.params.y, 0.3, saturate(speed / 30.0)) * mix(0.3, 1.0, closest);
     let blended = mix(old, center, weight);
     return vec4<f32>(unsquash(from_ycocg(blended)), 1.0);
 }

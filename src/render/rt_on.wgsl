@@ -188,7 +188,7 @@ fn shade_hit(hit: RayIntersection, origin: vec3<f32>, dir: vec3<f32>, lod: f32, 
 }
 
 // What a mirror ray sees: rgb, and in w whether it hit anything (else the caller uses the sky).
-fn traced_reflection(p: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+fn traced_reflection(p: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
     let hit = nearest(p, dir, 0.02, 1500.0, 0u);
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
         return vec4<f32>(0.0);
@@ -197,53 +197,6 @@ fn traced_reflection(p: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
     let lod = clamp(log2(hit.t + 1.0) * 1.2, 0.0, 11.0);
     let color = shade_hit(hit, p, dir, lod, view.probe_dims.w > 0.5);
     return vec4<f32>(apply_haze(color, p + dir * hit.t), 1.0);
-}
-
-// ---- Light probes (see probes.rs) ------------------------------------------------------------
-
-// Per probe: the mean light arriving (w: 1 if the probe is in the open, 0 inside a wall), and
-// how it leans along x, y and z.
-@group(0) @binding(12) var probe_mean: texture_3d<f32>;
-@group(0) @binding(13) var probe_x: texture_3d<f32>;
-@group(0) @binding(14) var probe_y: texture_3d<f32>;
-@group(0) @binding(15) var probe_z: texture_3d<f32>;
-
-// The light arriving at a surface from everything around it, divided by π (so albedo times it
-// is the light the surface gives back), blended from the eight probes around it.
-fn probe_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let spacing = view.probe_origin.w;
-    let dims = vec3<i32>(view.probe_dims.xyz);
-    // Nudged off the surface, toward the probes in front of it.
-    let g = (p + n * 0.3 * spacing - view.probe_origin.xyz) / spacing;
-    if any(g < vec3<f32>(-0.5)) || any(g > vec3<f32>(dims) - 0.5) {
-        return sky_irradiance(n) * 0.6;
-    }
-    let base = vec3<i32>(floor(g));
-    let f = g - floor(g);
-    var sum = vec3<f32>(0.0);
-    var weight = 0.0;
-    for (var i = 0; i < 8; i++) {
-        let o = vec3<i32>(i & 1, (i >> 1) & 1, (i >> 2) & 1);
-        let cell = clamp(base + o, vec3<i32>(0), dims - 1);
-        let t = select(1.0 - f, f, o == vec3<i32>(1));
-        var w = max(t.x * t.y * t.z, 1e-4);
-        // Probes behind the surface see the wrong side of it.
-        let to = view.probe_origin.xyz + vec3<f32>(cell) * spacing - p;
-        let facing = (dot(to / max(length(to), 1e-4), n) + 1.0) * 0.5;
-        w *= facing * facing + 0.02;
-        let mean = textureLoad(probe_mean, cell, 0);
-        w *= mean.w;
-        // Irradiance / π of radiance mean + lean·ω is mean + ⅔ lean·n.
-        let lean = textureLoad(probe_x, cell, 0).rgb * n.x
-            + textureLoad(probe_y, cell, 0).rgb * n.y
-            + textureLoad(probe_z, cell, 0).rgb * n.z;
-        sum += max(mean.rgb + lean * (2.0 / 3.0), vec3<f32>(0.0)) * w;
-        weight += w;
-    }
-    if weight < 1e-5 {
-        return sky_irradiance(n) * 0.4;
-    }
-    return sum / weight;
 }
 
 fn traced_irradiance(p: vec3<f32>, n: vec3<f32>, cheap: bool) -> vec3<f32> {

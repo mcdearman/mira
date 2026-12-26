@@ -11,6 +11,7 @@ use glam::Mat4;
 use super::{
     gpu::{Gpu, DEPTH_COMPARE, DEPTH_FORMAT, MOTION_CLEAR, MOTION_FORMAT},
     mesh::Vertex,
+    passage::Within,
     renderer::MeshRenderer,
     RenderFrame,
 };
@@ -21,6 +22,7 @@ pub(crate) struct Moved {
     pub mesh: u32,
     pub model: Mat4,
     pub was: Mat4,
+    pub within: Within,
 }
 
 /// Whether a thing has moved enough to be worth the drawing.
@@ -34,6 +36,7 @@ pub(crate) fn has_moved(model: &Mat4, was: &Mat4) -> bool {
 struct Instance {
     model: [[f32; 4]; 4],
     was: [[f32; 4]; 4],
+    within: f32,
 }
 
 /// Must match `Motion` in `motion.wgsl`.
@@ -43,6 +46,8 @@ struct MotionUniform {
     view_proj: [[f32; 4]; 4],
     now: [[f32; 4]; 4],
     before: [[f32; 4]; 4],
+    eye: [f32; 4],
+    passage: [[f32; 4]; super::passage::UNIFORM],
 }
 
 pub(crate) struct MotionRenderer {
@@ -56,12 +61,12 @@ pub(crate) struct MotionRenderer {
 impl MotionRenderer {
     pub(crate) fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
-        let shader = crate::shader!("motion.wgsl").module(device);
+        let shader = gpu.shader(crate::shader!("motion.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("motion layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -89,6 +94,7 @@ impl MotionRenderer {
                         attributes: &wgpu::vertex_attr_array![
                             3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
                             7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4,
+                            12 => Float32,
                         ],
                     }),
                 ],
@@ -155,7 +161,7 @@ impl MotionRenderer {
         let instances: Vec<Instance> = frame
             .moved
             .iter()
-            .map(|moved| Instance { model: moved.model.to_cols_array_2d(), was: moved.was.to_cols_array_2d() })
+            .map(|moved| Instance { model: moved.model.to_cols_array_2d(), was: moved.was.to_cols_array_2d(), within: moved.within.number() })
             .collect();
         gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
         gpu.queue.write_buffer(
@@ -165,6 +171,8 @@ impl MotionRenderer {
                 view_proj: frame.view_proj.to_cols_array_2d(),
                 now: frame.unjittered_view_proj.to_cols_array_2d(),
                 before: frame.previous_view_proj.to_cols_array_2d(),
+                eye: frame.camera_position.extend(1.0).to_array(),
+                passage: frame.passage.map_or([[0.0; 4]; super::passage::UNIFORM], |passage| passage.uniform()),
             }),
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

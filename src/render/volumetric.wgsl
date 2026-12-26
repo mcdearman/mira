@@ -58,7 +58,25 @@ fn fs_shafts(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let far = view.inverse_view_proj * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
     let end = far.xyz / far.w;
     let dir = normalize(end - camera);
-    let distance = min(select(length(end - camera), 1e9, depth <= 0.0), shafts.params.z);
+    var distance = min(select(length(end - camera), 1e9, depth <= 0.0), shafts.params.z);
+    // Beside a passage, only the part of the ray that is outside: none of it, or up to the
+    // doorway, or from it.
+    var start_at = 0.0;
+    if passage_there() {
+        let reach = camera + dir * distance;
+        let through = passage_crosses(view.passage, view.camera_position.xyz, reach);
+        if view.passage.outward.w > 0.5 {
+            let glass = window_exit(view.passage, view.camera_position.xyz, reach).x;
+            if !through && glass < 0.0 {
+                return vec4<f32>(0.0);
+            }
+            start_at = max(passage_before(view.passage, camera) / select(-1e-5, -dot(dir, view.passage.outward.xyz), dot(dir, view.passage.outward.xyz) > 1e-5), 0.0);
+            start_at = select(start_at, glass * distance, glass >= 0.0);
+            distance = max(distance - start_at, 0.0);
+        } else if through && passage_before(view.passage, camera) > 0.0 && !passage_behind_leaf(view.passage, camera, reach) {
+            distance = min(distance, passage_before(view.passage, camera) / max(-dot(dir, view.passage.outward.xyz), 1e-5));
+        }
+    }
 
     let steps = 40u;
     let dt = distance / f32(steps);
@@ -68,7 +86,7 @@ fn fs_shafts(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     var transmittance = 1.0;
     var scattered = 0.0;
     for (var i = 0u; i < steps; i++) {
-        let x = camera + dir * ((f32(i) + offset) * dt);
+        let x = camera + dir * (start_at + (f32(i) + offset) * dt);
         let density = shafts.params.x * exp(-max(x.y - shafts.more.x, 0.0) * shafts.params.w);
         scattered += transmittance * density * air_lit(x) * dt;
         transmittance *= exp(-density * dt);

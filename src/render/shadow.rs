@@ -25,6 +25,10 @@ pub struct ShadowSettings {
     pub first_split: f32,
     /// How far toward the sun beyond each cascade's sphere casters are still caught.
     pub caster_reach: f32,
+    /// The far half of the cascades are drawn again once in this many frames, as long as what
+    /// they took in still covers what is seen; 1 draws them every frame. What moves far off
+    /// then moves its shadow in steps, and a shadow texel there is a little larger.
+    pub far_frames: u32,
 }
 
 impl Default for ShadowSettings {
@@ -35,6 +39,7 @@ impl Default for ShadowSettings {
             max_distance: 300.0,
             first_split: 10.0,
             caster_reach: 400.0,
+            far_frames: 1,
         }
     }
 }
@@ -45,7 +50,18 @@ pub struct CascadeData {
     pub matrices: [Mat4; CASCADES],
     pub splits: [f32; 4],
     pub texel_sizes: [f32; 4],
+    /// Which of the maps are to be drawn this frame: the others hold what they did.
+    pub drawn: [bool; CASCADES],
+    /// The middle and radius of what each has to take in, the reach of its map from its own
+    /// middle, and what the light and the settings were.
+    middles: [Vec3; CASCADES],
+    radii: [f32; CASCADES],
+    reaches: [f32; CASCADES],
+    made_for: (Vec3, [f32; 5]),
 }
+
+/// How much further than it must a cascade that is kept reaches.
+const SLACK: f32 = 1.16;
 
 impl CascadeData {
     /// `camera` is the camera's world transform; `spread` is the tangent of half the vertical
@@ -90,6 +106,12 @@ impl CascadeData {
             let radius = (radius * 16.0).ceil() / 16.0;
             let center = position + forward * center_depth;
 
+            data.middles[i] = center;
+            data.radii[i] = radius;
+            let radius = if settings.far_frames > 1 && i * 2 >= CASCADES { radius * SLACK } else { radius };
+            data.reaches[i] = radius;
+            data.drawn[i] = true;
+
             let texel = radius * 2.0 / resolution;
             let mut c = light_view.transform_point3(center);
             c.x = (c.x / texel).floor() * texel;
@@ -108,7 +130,27 @@ impl CascadeData {
             data.texel_sizes[i] = texel;
             slice_near = slice_far;
         }
+        data.made_for = (to_sun, [resolution, max_distance, first_split, settings.caster_reach, settings.far_frames as f32]);
         data
+    }
+
+    /// Goes on with the far maps of the frame before where they still take in all they have to,
+    /// one of them being drawn again now and then for what moves in it.
+    pub(crate) fn keep(&mut self, before: &Self, settings: &ShadowSettings, frame: u32) {
+        if settings.far_frames < 2 || before.made_for != self.made_for {
+            return;
+        }
+        for i in CASCADES / 2..CASCADES {
+            let due = frame.wrapping_add(i as u32 * (settings.far_frames / 2)).is_multiple_of(settings.far_frames);
+            if due || before.middles[i].distance(self.middles[i]) + self.radii[i] > before.reaches[i] {
+                continue;
+            }
+            self.drawn[i] = false;
+            self.matrices[i] = before.matrices[i];
+            self.middles[i] = before.middles[i];
+            self.reaches[i] = before.reaches[i];
+            self.texel_sizes[i] = before.texel_sizes[i];
+        }
     }
 }
 
@@ -302,6 +344,46 @@ mod tests {
             "{ndc}"
         );
     }
+
+    #[test]
+    fn far_maps_are_kept_only_while_they_cover_what_is_seen() {
+        let settings = ShadowSettings { far_frames: 4, ..Default::default() };
+        let sun = Vec3::new(-0.5, 0.7, 0.4);
+        let at = |camera: Mat4| CascadeData::compute(&settings, camera, (0.5, 0.0), 1.6, 0.1, sun);
+        let before = at(Mat4::IDENTITY);
+        assert_eq!(before.drawn, [true; CASCADES]);
+        // Held still, each far map is drawn once in four frames, and not both in the same one.
+        let mut still = before;
+        let mut times = [0; CASCADES];
+        for frame in 0..8 {
+            let mut next = at(Mat4::IDENTITY);
+            next.keep(&still, &settings, frame);
+            assert!(next.drawn[2..].iter().filter(|d| **d).count() < 2, "frame {frame}");
+            next.drawn.iter().zip(&mut times).for_each(|(d, t)| *t += *d as i32);
+            still = next;
+        }
+        assert_eq!(times, [8, 8, 2, 2]);
+        // A step on, what the camera sees at the far end is still in the map that was kept.
+        let camera = Mat4::from_translation(Vec3::new(1.5, 0.0, -2.0));
+        let mut on = at(camera);
+        on.keep(&before, &settings, 1);
+        assert!(!on.drawn[2] && !on.drawn[3]);
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            for i in 2..CASCADES {
+                let depth = on.splits[i];
+                let lit = on.matrices[i].project_point3(camera.transform_point3(Vec3::new(x * 0.8 * depth, y * 0.5 * depth, -depth)));
+                assert!(lit.x.abs() <= 1.0 && lit.y.abs() <= 1.0, "{lit}");
+            }
+        }
+        // Turned about, or under another sun, they are drawn at once.
+        let mut turned = at(Mat4::from_rotation_y(2.0));
+        turned.keep(&before, &settings, 1);
+        assert_eq!(turned.drawn, [true; CASCADES]);
+        let mut later = CascadeData::compute(&settings, Mat4::IDENTITY, (0.5, 0.0), 1.6, 0.1, Vec3::Y);
+        later.keep(&before, &settings, 1);
+        assert_eq!(later.drawn, [true; CASCADES]);
+    }
+
     #[test]
     fn an_orthographic_view_is_covered_too() {
         use crate::render::Camera;

@@ -12,21 +12,22 @@ use glam::{Mat4, Vec2};
 
 use super::gpu::{Gpu, HDR_FORMAT};
 
-/// Sub-pixel offsets, a Halton (2, 3) sequence, in pixels from the pixel centre.
-const JITTER: [[f32; 2]; 8] = [
-    [0.0, -0.166_666_7],
-    [-0.25, 0.166_666_7],
-    [0.25, -0.388_888_9],
-    [-0.375, -0.055_555_6],
-    [0.125, 0.277_777_8],
-    [-0.125, -0.277_777_8],
-    [0.375, 0.055_555_6],
-    [-0.437_5, 0.388_888_9],
-];
+/// How many nudges there are before they come round again: enough that a scene drawn at half
+/// the picture's size has a point fall in each of the picture's pixels a few times.
+const NUDGES: u32 = 32;
 
-/// The camera nudge for a frame, in pixels.
+/// The camera nudge for a frame, in pixels from the pixel's centre: a Halton (2, 3) sequence.
 pub(crate) fn jitter(frame: u32) -> Vec2 {
-    Vec2::from(JITTER[frame as usize % JITTER.len()])
+    let halton = |base: u32| {
+        let (mut at, mut part, mut sum) = (frame % NUDGES + 1, 1.0, 0.0);
+        while at > 0 {
+            part /= base as f32;
+            sum += part * (at % base) as f32;
+            at /= base;
+        }
+        sum - 0.5
+    };
+    Vec2::new(halton(2), halton(3))
 }
 
 /// Must match `Taa` in `taa.wgsl`.
@@ -37,7 +38,7 @@ struct TaaUniform {
     reproject: [[f32; 4]; 4],
     /// x: 1 if there is a history, y: how much of this frame to blend in, zw: 1 / size.
     params: [f32; 4],
-    /// x: 1 if the motion target was drawn into this frame.
+    /// x: 1 if the motion target was drawn into this frame, yz: the jitter.
     motion: [f32; 4],
 }
 
@@ -156,8 +157,8 @@ impl Taa {
     }
 
     /// Blends this frame into the history and returns the result, which post-processing reads.
-    /// `view_proj` is this frame's camera without the jitter.
-    pub(crate) fn resolve<'a>(&'a mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view_proj: Mat4, of: Drawn<'_>) -> &'a wgpu::TextureView {
+    /// `view_proj` is this frame's camera without the jitter, and `nudge` the jitter.
+    pub(crate) fn resolve<'a>(&'a mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, (view_proj, nudge): (Mat4, Vec2), of: Drawn<'_>) -> &'a wgpu::TextureView {
         let Drawn { hdr, depth, motion, moving } = of;
         let (w, h) = (gpu.config.width, gpu.config.height);
         if !matches!(&self.history, Some((hw, hh, _)) if *hw == w && *hh == h) {
@@ -186,7 +187,7 @@ impl Taa {
         let uniform = TaaUniform {
             reproject: reproject.to_cols_array_2d(),
             params: [if self.valid { 1.0 } else { 0.0 }, 0.1, 1.0 / w as f32, 1.0 / h as f32],
-            motion: [if moving { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            motion: [if moving { 1.0 } else { 0.0 }, nudge.x, nudge.y, 0.0],
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.previous_view_proj = view_proj;
@@ -247,6 +248,11 @@ impl Taa {
         self.current = 1 - self.current;
         self.valid = true;
         write
+    }
+
+    /// What the last frame was blended into, for the next to be traced against.
+    pub(crate) fn last(&self) -> Option<&wgpu::TextureView> {
+        self.history.as_ref().filter(|_| self.valid).map(|(_, _, views)| &views[self.current])
     }
 
     /// Forgets the history, as after a cut to a new view.

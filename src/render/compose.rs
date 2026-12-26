@@ -81,6 +81,7 @@ impl ShaderLibrary {
         let mut library = Self::default();
         library
             .add(PBR, crate::shader!("lighting.wgsl"))
+            .add("mira::passage", crate::shader!("passage.wgsl"))
             .add("mira::pbr::core", crate::shader!("pbr.wgsl"))
             .add("mira::pbr::traced", crate::shader!("rt_on.wgsl"))
             .add("mira::pbr::untraced", crate::shader!("rt_off.wgsl"));
@@ -276,6 +277,28 @@ mod tests {
         let probes = library.compose(crate::shader!("probes.wgsl").embedded, &[RAY_TRACING]).unwrap();
         if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&probes) {
             panic!("probes.wgsl:\n{}", wrong.emit_to_string(&probes));
+        }
+    }
+
+    /// The example games' own pipelines call into the lighting, and are otherwise only read when
+    /// each game is started: what they call must still be there, asked for the same way.
+    #[test]
+    fn the_example_games_shaders_still_fit_the_lighting() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let library = ShaderLibrary::engine();
+        let shaders = [
+            ("napoleonic/world", include_str!("../../examples/napoleonic/world.wgsl")),
+            ("napoleonic/grass", include_str!("../../examples/napoleonic/grass.wgsl")),
+            ("parallax/grass", include_str!("../../examples/parallax/src/grass.wgsl")),
+        ];
+        for (name, shader) in shaders {
+            for defines in [&[][..], &[RAY_TRACING][..]] {
+                let whole = format!("{}\n{shader}", library.compose("#import mira::pbr", defines).unwrap());
+                let module = wgpu::naga::front::wgsl::parse_str(&whole).unwrap_or_else(|wrong| panic!("{name} with {defines:?}:\n{}", wrong.emit_to_string(&whole)));
+                if let Err(wrong) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
+                    panic!("{name} with {defines:?}:\n{}", wrong.emit_to_string(&whole));
+                }
+            }
         }
     }
 

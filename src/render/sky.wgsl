@@ -26,11 +26,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let beyond = view.inverse_view_proj * vec4<f32>(in.ndc, 0.5, 1.0);
     let dir = normalize(beyond.xyz / beyond.w - near.xyz / near.w);
     var color = sample_sky(dir, 0.0);
-    // The sun was cut out of the sky picture to light the scene; paint its disk back.
-    let sun_cos = dot(dir, view.sun_direction.xyz);
-    let disk = smoothstep(0.999985, 0.999992, sun_cos);
-    // Illuminance spread over the solid angle of the disk (0.27° radius).
-    color += view.sun_color.rgb * disk / 6.8e-5;
+    // The sun is not in the sky picture, which lights the scene; paint its disk here, its
+    // light spread over the disk's solid angle.
+    let radius = view.sh[0].w;
+    let away = length(dir - view.sun_direction.xyz);
+    if away < radius * 1.3 {
+        let disk = 1.0 - smoothstep(0.85, 1.18, away / radius);
+        let clear = textureSampleLevel(sky_texture, sky_sampler, sky_uv(dir), 0.0).a;
+        // A sun large enough to look at is dimmer to the eye than its light on the ground would
+        // have it, more so toward its edge, and its face boils.
+        let large = smoothstep(0.01, 0.04, radius);
+        let across = saturate(away / radius);
+        let face = mix(1.0, mix(0.11, 0.02, pow(1.0 - sqrt(1.0 - across * across), 0.8)) * (0.6 + 0.5 * noise3d(dir * 42.0) + 0.3 * noise3d(dir * 130.0) + 0.16 * noise3d(dir * 380.0)), large);
+        color += view.sun_color.rgb * disk * face * clear / (PI * radius * radius);
+    }
     // The haze thickens toward the horizon, as it does over the land.
     let below = saturate(-dir.y * 8.0);
     color = mix(color, sample_sky(normalize(vec3<f32>(dir.x, 0.03, dir.z)), view.fog.w - 4.0), below);

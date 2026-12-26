@@ -138,7 +138,12 @@ fn main_pipeline(
 
 /// The main pass's pipelines for one shader, by `BatchKey::variant`.
 fn main_pipelines(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule) -> [wgpu::RenderPipeline; 8] {
-    std::array::from_fn(|variant| main_pipeline(device, layout, shader, variant & 1 != 0, variant & 2 != 0, variant & 4 != 0, false))
+    std::array::from_fn(|variant| variant_pipeline(device, layout, shader, variant))
+}
+
+/// The one of them for `BatchKey::variant`.
+fn variant_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, variant: usize) -> wgpu::RenderPipeline {
+    main_pipeline(device, layout, shader, variant & 1 != 0, variant & 2 != 0, variant & 4 != 0, false)
 }
 
 /// The numbers of the instances a view sees, as the card holds them.
@@ -152,11 +157,48 @@ struct SeenOnCard {
 }
 
 /// A surface shader an entity named, and the pipelines that draw with it.
+#[derive(Default)]
 struct SurfacePipelines {
-    /// None until they are made, and where the shader could not be built: such a surface is
+    /// None until it is made, and where the shader could not be built: such a surface is
     /// drawn the standard way.
-    pipelines: Option<[wgpu::RenderPipeline; 8]>,
+    module: Option<wgpu::ShaderModule>,
+    /// By `BatchKey::variant`, made when something in the scene is first drawn so.
+    pipelines: [Option<wgpu::RenderPipeline>; 8],
     tried: bool,
+}
+
+/// Works something out for each of these, as many at once as there are cores.
+fn side_by_side<T: Sync, R: Send>(all: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(all.len());
+    if cores < 2 {
+        return all.iter().map(work).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::with_capacity(all.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..cores {
+            scope.spawn(|| {
+                while let Some((at, one)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|at| Some((at, all.get(at)?))) {
+                    let made = work(one);
+                    done.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((at, made));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, made)| made).collect()
+}
+
+/// Makes something on the card, with its mistakes collected, where wgpu would otherwise stop
+/// the program at the first. They are collected for the thread that makes it alone.
+fn without_errors<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let made = make();
+    match pollster::block_on(scope.pop()) {
+        Some(error) => Err(error.to_string()),
+        None => Ok(made),
+    }
 }
 
 /// Draws every `Mesh3d` with one instanced draw call per mesh and material.
@@ -551,36 +593,55 @@ impl MeshRenderer {
         at as u16 + 1
     }
 
-    /// Makes the pipelines of surface shaders that have been named and not yet built. The
-    /// mesh shader is put together with the surface's module taken in, and `SURFACE` defined
-    /// so that it is asked. A shader that is not there, or will not compile, is said once
-    /// and its surfaces are drawn the standard way.
+    /// Makes the pipelines that surface shaders are drawn with, as things that want them come
+    /// into the scene. The mesh shader is put together with the surface's module taken in, and
+    /// `SURFACE` defined so that it is asked. A shader that is not there, or will not compile,
+    /// is said once and its surfaces are drawn the standard way.
+    ///
+    /// Each takes the card's own compiler a while, so only those wanted are made, and as many
+    /// at once as there are cores.
     fn build_surfaces(&mut self, gpu: &Gpu) {
         let names = self.surface_names.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        while self.surfaces.len() < names.len() {
-            self.surfaces.push(SurfacePipelines { pipelines: None, tried: false });
-        }
-        for (surface, name) in self.surfaces.iter_mut().zip(&names).filter(|(surface, _)| !surface.tried) {
-            surface.tried = true;
+        self.surfaces.resize_with(names.len().max(self.surfaces.len()), Default::default);
+        let new: Vec<usize> = (0..names.len()).filter(|&at| !self.surfaces[at].tried).collect();
+        let modules = side_by_side(&new, |&at| {
+            let name = &names[at];
             let source = format!("{}\n#import {name}\n", crate::shader!("mesh.wgsl").source());
-            let whole = match gpu.compose_with(&source, &["SURFACE"]) {
-                Ok(whole) => whole,
-                Err(mistake) => {
-                    log::error!("the surface shader `{name}` is drawn the standard way: {mistake}");
-                    continue;
-                }
-            };
-            // Collected, where wgpu would otherwise stop the program at the first.
-            let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(name),
-                source: wgpu::ShaderSource::Wgsl(whole.into()),
-            });
-            let pipelines = main_pipelines(&gpu.device, &self.layout, &module);
-            match pollster::block_on(scope.pop()) {
-                Some(error) => log::error!("the surface shader `{name}` is drawn the standard way:\n{error}"),
-                None => surface.pipelines = Some(pipelines),
+            let whole = gpu.compose_with(&source, &["SURFACE"]).map_err(|mistake| mistake.to_string())?;
+            without_errors(&gpu.device, || {
+                gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(whole.into()) })
+            })
+        });
+        for (at, module) in new.into_iter().zip(modules) {
+            self.surfaces[at].tried = true;
+            match module {
+                Ok(module) => self.surfaces[at].module = Some(module),
+                Err(mistake) => log::error!("the surface shader `{}` is drawn the standard way: {mistake}", names[at]),
             }
+        }
+        // What is in the scene and has no pipeline yet.
+        let mut wanted: Vec<(usize, usize)> = self
+            .scene
+            .batches()
+            .filter_map(|(key, ..)| Some(((key.surface as usize).checked_sub(1)?, key.variant as usize)))
+            .filter(|&(at, variant)| self.surfaces.get(at).is_some_and(|surface| surface.module.is_some() && surface.pipelines[variant].is_none()))
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let (count, since) = (wanted.len(), std::time::Instant::now());
+        let made = side_by_side(&wanted, |&(at, variant)| {
+            let module = self.surfaces[at].module.as_ref().expect("asked for only where there is one");
+            without_errors(&gpu.device, || variant_pipeline(&gpu.device, &self.layout, module, variant))
+        });
+        for ((at, variant), pipeline) in wanted.into_iter().zip(made) {
+            match pipeline {
+                Ok(pipeline) => self.surfaces[at].pipelines[variant] = Some(pipeline),
+                Err(mistake) if self.surfaces[at].module.take().is_some() => log::error!("the surface shader `{}` is drawn the standard way:\n{mistake}", names[at]),
+                Err(_) => {}
+            }
+        }
+        if count > 0 {
+            log::info!("{count} surface pipelines made in {:.1?}", since.elapsed());
         }
     }
 
@@ -588,6 +649,18 @@ impl MeshRenderer {
     /// for each of its levels of detail.
     pub fn instance_count(&self) -> usize {
         self.scene.len()
+    }
+
+    /// Makes a mesh's bounding sphere large enough to hold another, and a little more, so that
+    /// one that grows a hair each frame is not measured again each time.
+    pub(crate) fn hold(&mut self, mesh: u32, middle: Vec3, radius: f32) {
+        let Some(on_card) = self.meshes.get_mut(&mesh) else { return };
+        let away = middle.distance(on_card.center);
+        if away + radius <= on_card.radius {
+            return;
+        }
+        on_card.radius = (away + radius) * 1.15;
+        self.scene.remeshed(mesh);
     }
 
     /// The bounding sphere of an uploaded mesh, in mesh space.
@@ -680,7 +753,7 @@ impl MeshRenderer {
             (Some(wire), true) => self.draw_with(pass, 0, &self.batches, |_| wire),
             _ => self.draw_with(pass, 0, &self.batches, |key| {
                 let own = key.surface.checked_sub(1).and_then(|at| self.surfaces.get(at as usize));
-                &own.and_then(|surface| surface.pipelines.as_ref()).unwrap_or(&self.pipelines)[key.variant as usize]
+                own.and_then(|surface| surface.pipelines[key.variant as usize].as_ref()).unwrap_or(&self.pipelines[key.variant as usize])
             }),
         }
     }

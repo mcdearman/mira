@@ -50,12 +50,17 @@ Adding a pass with the name of one that is there replaces it, so a plugin can pu
 | `culling` | | `seen` |
 | `shadows` | `skinned`, `seen` | `shadow maps` |
 | `main` | `skinned`, `seen`, `shadow maps`, `traced scene` | `hdr msaa`, `hdr`, `depth` |
+| `glass` | `hdr`, `depth` | `hdr` |
+| `keep depth` | `depth` | `last depth` |
 | `light shafts` | `hdr`, `depth`, `shadow maps` | `hdr` |
 | `motion` | `depth` | `motion` |
 | `blend over time` | `hdr`, `depth`, `motion` | `scene` |
 | `post` | `scene` | `frame` |
 | `debug lines` | `depth`, `frame` | `frame` |
 | `overlays` | `frame` | `frame` |
+
+`glass` does nothing unless something is made of [`Glass`](ROOMS.md#glass), nor `keep depth`
+unless the screen is traced; both read what the last frame kept.
 
 The names are in `mira::render::slots`. The main pass still draws what plugins push onto
 `DrawFunctions`, `TransparentDrawFunctions` and `ShadowDrawFunctions`: those add draws to a
