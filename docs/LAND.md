@@ -53,7 +53,9 @@ five that are only land's: `meadow`, `scree`, `red_scree`, `red_sand` and `dune_
 
 Change a setting and the land is made again beside what is there, which goes on being stood on and
 seen until all of the new is ready. Then the one takes the place of the other, in what is seen and
-what is solid at once. What it lands on top of climbs out.
+what is solid at once. What it lands on top of climbs out. A shape or a surface of the game's own that
+is added late, or put in the place of another of its name, is taken up in the same way. With no camera
+to see it, the new is there at once.
 
 A scene keeps the settings and nothing else, and the land is made again when it is loaded.
 
@@ -63,6 +65,12 @@ Everything that collides: bodies, [vehicles](VEHICLES.md), characters, rays. It 
 triangles that are drawn near by. Nothing has to be there first, so what is put down or moved a long
 way off is on solid ground at once. Below the ground is solid too, so nothing falls through, however
 fast it comes.
+
+A car, a person or anything else that stands on the ground, put down by the editor's Place, by a script
+or by an agent where a hill is higher, is put on top of the hill.
+
+A ray is followed over 8192 squares of it, 16 km as it comes, and then meets nothing. The first long
+one over ground where nothing has been has all the heights under it to work out: see what it costs.
 
 A vehicle feels what the ground is: grass, sand, rock and snow each hold as they do. A
 `mira.Footing` on the land's entity makes it all of one kind.
@@ -109,6 +117,8 @@ to 0 to have the middle as the function has it.
 One that says what the ground is too, or heeds the settings, is a `LandShape`:
 
 ```rust
+use mira::{land::{Cover, LandShape, Lie, Usual}, noise::fractal2};
+
 struct County { roads: Roads }
 
 impl LandShape for County {
