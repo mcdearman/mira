@@ -191,6 +191,16 @@ The battle is plain data stepped twenty times a second (`battle.rs`); the men ar
 from the Rocketbox figure by `tools/romans.py` and drawn from sprite sheets
 (`Material::texture_region`, [docs/FLAT.md](docs/FLAT.md#sprite-sheets)).
 
+```
+cargo run --release -p field_trip
+```
+
+**Field Trip.** A stolen school bus with a very large flag, across endless fields and along the
+roads between them, and the whole county's police behind it. The bus is heavy, slow to turn and
+glad to fall over; the police ram it, lay spikes on the roads, and in the end send for SWAT.
+Every wheel is simulated, and every picture, model and sound is made in the code. Keys, and how
+it works: [docs/FIELD_TRIP.md](docs/FIELD_TRIP.md).
+
 ## Plugins and hot reload
 
 Gameplay can live in native plugins: shared libraries in any language that can export C

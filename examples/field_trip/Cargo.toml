@@ -1,0 +1,13 @@
+# A school bus, a flag, and every police car in the county: see docs/FIELD_TRIP.md.
+[package]
+name = "field_trip"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mira = { path = "../.." }
+wgpu = "30.0.1"
+bytemuck = { version = "1.13", features = ["derive"] }
+anyhow = "1"
+env_logger = "0.11"
+log = "0.4"
