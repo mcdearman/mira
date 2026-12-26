@@ -10,8 +10,8 @@ cargo run --release -p parallax
 
 On a Mac that needs Rust and Xcode's command line tools, and nothing else: there are no files
 to fetch. The `Parallax` workflow also keeps a built app for Apple silicon with each run
-(`parallax-macos-apple-silicon`). It is not notarised, so the first time open it with a
-right-click and Open.
+(`parallax-macos-apple-silicon`). It is not notarised, so the first time macOS will
+not open it: press Done, then Open Anyway under System Settings, Privacy & Security.
 
 | Key | |
 |---|---|

@@ -62,6 +62,17 @@ jobs:
       with:
         name: parallax-macos-apple-silicon
         path: dist/parallax-macos-apple-silicon.zip
+    - name: Opened as it is downloaded
+      timeout-minutes: 5
+      run: |
+        mkdir unpacked && ditto -x -k dist/parallax-macos-apple-silicon.zip unpacked
+        codesign --verify --deep --strict --verbose=2 unpacked/Parallax.app
+        open -n unpacked/Parallax.app
+        sleep 75
+        pgrep -lf Parallax.app/Contents/MacOS/parallax
+        screencapture -x opened.png || true
+        pkill -f Parallax.app/Contents/MacOS/parallax
+        ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i parallax && exit 1 || true
     - name: Played for its frame rate
       timeout-minutes: 8
       env:
@@ -82,5 +93,7 @@ jobs:
       if: always()
       with:
         name: parallax-macos-pictures
-        path: pictures/*.png
+        path: |
+          pictures/*.png
+          opened.png
         if-no-files-found: ignore

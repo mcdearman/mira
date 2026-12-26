@@ -715,13 +715,16 @@ impl Made {
         let environment = look.sky.paint(detail * 4);
         let relief = Relief::new(|p| land.height(p));
         let sun = look.sky.sun;
-        let dress = |at: Vec3, _: Vec3| {
+        let dress = |at: Vec3, n: Vec3| {
             let p = Vec2::new(at.x, at.z);
             let c = land.cover(p, at.y);
             // Close by, the hollows of the ground itself.
             let around = if p.length() < 60.0 { [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].iter().map(|d| land.height(p + *d * 1.6)).sum::<f32>() / 4.0 } else { at.y };
             let open = relief.open(at) * (1.0 - ((around - at.y) * 1.1).clamp(0.0, 0.55));
-            (Vec3::new(c.x, c.y, open), Vec2::new(relief.sunlit(at, sun), c.z))
+            // The next buttress is too near and too narrow for the relief to know of.
+            let level = Vec2::new(sun.x, sun.z);
+            let shut = n.y < 0.75 && [4.0, 9.0, 19.0, 37.0].iter().any(|d| land.height(p + level.normalize_or_zero() * *d) > at.y + sun.y / level.length().max(1e-3) * d + 0.8);
+            (Vec3::new(c.x, c.y, open), Vec2::new(if shut { 0.0 } else { relief.sunlit(at, sun) }, c.z))
         };
         let inner = (0..RINGS).find(|j| ring_radius(*j) > OUT).unwrap_or(RINGS);
         let mut ground = Rows::circles(inner, SPOKES, |p| land.height(p)).cut(dress);

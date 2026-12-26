@@ -253,7 +253,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     bend *= 1.0 - pooled;
 
     // Beyond the shadow maps, what stands between here and the sun was worked out beforehand.
-    color *= mix(1.0, mix(0.2, 1.0, in.uv.x), smoothstep(140.0, 215.0, away));
+    out.sun_occlusion = s.sun_occlusion * mix(1.0, in.uv.x, smoothstep(140.0, 210.0, away));
     out.albedo = color;
     out.normal = normalize(n + bend * mix(1.0, 0.75, smoothstep(40.0, 400.0, away)));
     out.geometric = n;
