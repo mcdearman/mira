@@ -49,7 +49,7 @@ pub use gltf_scene::{GltfPart, GltfScene, Imported};
 pub use gpu::{
     samples,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
-    HDR_FORMAT, Multisampling, MSAA_SAMPLES,
+    HDR_FORMAT, MOTION_FORMAT, Multisampling, MSAA_SAMPLES,
 };
 pub use compose::{ComposeError, ShaderLibrary};
 use card_clock::CardClock;
@@ -618,6 +618,23 @@ pub struct TransparentDrawFunctions(pub Vec<DrawFn>);
 /// `shadow_depth_state()`.
 #[derive(Default)]
 pub struct ShadowDrawFunctions(pub Vec<DrawFn>);
+
+/// Draws how far across the picture things have moved since the last frame that are not meshes
+/// with a `Transform`: see [`MotionDraw`]. Used by the blend over time.
+#[derive(Default)]
+pub struct MotionDrawFunctions(pub Vec<MotionDraw>);
+
+/// What a plugin's own pipeline has that moves by itself, as blades of grass do. Its pipeline
+/// draws again what it drew in the main pass, against the depth that left (compare with
+/// [`DEPTH_COMPARE`], write none), into a target of [`MOTION_FORMAT`]: where each point is now
+/// less where it was a frame ago, both without the jitter, across the picture from 0 to 1 and
+/// down. Its fragments that are not drawn leave the target as it is. It binds all it needs.
+#[derive(Clone, Copy)]
+pub struct MotionDraw {
+    /// Whether there is any this frame: with none of it anywhere the pass is not run.
+    pub wanted: fn(&World) -> bool,
+    pub draw: DrawFn,
+}
 
 struct SkyRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -1463,7 +1480,10 @@ fn draw_motion(world: &mut World, cx: &mut PassContext) {
     }
     let (target, depth) = (cx.view(slots::MOTION).clone(), cx.view(slots::DEPTH).clone());
     let moving = world.resource_scope(|world, motion: &mut motion::MotionRenderer| {
-        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), world.resource::<RenderFrame>())
+        let frame = world.resource::<RenderFrame>();
+        let others: Vec<DrawFn> = world.get_resource::<MotionDrawFunctions>().map_or(Vec::new(), |all| all.0.iter().filter(|other| (other.wanted)(world)).map(|other| other.draw).collect());
+        let draw = |pass: &mut wgpu::RenderPass<'_>| others.iter().for_each(|draw| draw(world, pass));
+        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), frame, if others.is_empty() { None } else { Some(&draw) })
     });
     if moving {
         cx.note(MOVING);
