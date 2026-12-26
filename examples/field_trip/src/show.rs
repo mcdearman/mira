@@ -269,7 +269,7 @@ fn wear(world: &mut World, parent: Entity, at: Transform, pieces: &Made, what: W
 }
 
 /// The prizes turning in their light, and what the bus wears.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn powered(
     time: Res<Time>,
     chase: Res<Chase>,

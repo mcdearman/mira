@@ -101,6 +101,8 @@ pub struct Strip {
 
 /// In a strip's hits: the bus went over it on banded tyres.
 const HELD: u32 = 1 << 8;
+/// And one that was round a prize, which nobody is paid for missing.
+pub const KEPT: u32 = 1 << 9;
 
 impl Strip {
     /// One across a road or anything else, for whoever comes along `ahead`.
@@ -460,7 +462,7 @@ pub fn dispatch(
         }
     }
     for (entity, place) in &posts {
-        if place.translation.distance(at) > 330.0 {
+        if place.translation.distance(at) > 450.0 {
             commands.add(move |world: &mut World| {
                 mira::transform::despawn_recursive(world, entity);
             });
@@ -544,12 +546,15 @@ pub fn dispatch(
 
     // ---- Spikes: only on a road, and only one that is being driven along.
     chase.strip_in -= dt;
-    if chase.stage >= 2 && chase.strip_in <= 0.0 && chase.on_road > 3.0 && strips.iter().all(|(_, strip)| strip.guard && strip.at.distance(at) > 330.0) && v.length() > 9.0 {
+    if chase.stage >= 2 && chase.strip_in <= 0.0 && chase.on_road > 3.0 && strips.iter().all(|(_, strip)| strip.hits & KEPT != 0) && v.length() > 9.0 {
         chase.strip_in = 1.0;
         if let Some(line) = land::nearest_road(flat(at)).map(|near| near.line) {
             let way = if line.toward(line.along(flat(at))).dot(v) > 0.0 { 1.0 } else { -1.0 };
             let along = line.along(flat(at)) + way * (v.length() * 6.0 + 55.0).clamp(120.0, 250.0);
-            if lay(&mut commands, chase, line, along, way) {
+            let place = line.at(along);
+            // Not on top of what is kept there already.
+            let room = strips.iter().all(|(_, strip)| flat(strip.at).distance(place) > 70.0);
+            if room && lay(&mut commands, chase, line, along, way) {
                 chase.strip_in = if chase.stage >= 3 { 9.0 } else { 17.0 };
                 happened.0.push(Event::Laid);
                 let line = chase.pick(&["SPIKES ARE DOWN AHEAD OF IT.", "STRIP'S OUT. STAND CLEAR.", "WE'RE SET UP ON THE ROAD."]);
@@ -627,7 +632,7 @@ pub fn spikes(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
                 if !wheel.touching || aside.abs() > strip.half + 0.1 || on.abs() > 0.18 + step.abs() {
                     continue;
                 }
-                if bus.is_some() && (strip.hits & HELD != 0 || chase.powers.tyres > 0) {
+                if bus.is_some() && (strip.hits & HELD != 0 || chase.powers.tyres > 0 && chase.on && chase.over.is_none()) {
                     // One set of bands for the whole strip, and not a tyre.
                     if strip.hits & HELD == 0 {
                         strip.hits |= HELD;
@@ -650,7 +655,15 @@ pub fn spikes(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
                     }
                 }
             }
-            if clear && !strip.guard && strip.passed.is_none() && (vehicle.wheels[0].at - strip.at).length() < 40.0 {
+            if bus.is_some() && strip.hits & KEPT != 0 {
+                // It lies there for as long as it may be come back to, and is as sharp each time.
+                let past = vehicle.wheels.map(|wheel| (wheel.at - strip.at).dot(strip.ahead));
+                if past.iter().all(|on| *on > 2.0) || past.iter().all(|on| *on < -2.0) {
+                    strip.hits &= !(15 | HELD);
+                }
+                continue;
+            }
+            if clear && strip.passed.is_none() && (vehicle.wheels[0].at - strip.at).length() < 40.0 {
                 strip.passed = Some(0.0);
                 if strip.hits & (15 | HELD) == 0 && chase.on && chase.over.is_none() {
                     chase.reward("MISSED THE SPIKES", 250.0);
@@ -661,6 +674,7 @@ pub fn spikes(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
 }
 
 /// Whoever stands on the ground gets out of the way in good time.
+#[allow(clippy::type_complexity)]
 pub fn leap(fixed: Res<FixedTime>, vehicles: Query<(&Transform, &RigidBody), (With<Vehicle>, Without<Post>)>, mut posts: Query<(&mut Transform, &Post), Without<Vehicle>>) {
     let dt = fixed.timestep_secs();
     for (mut at, post) in &mut posts {
@@ -835,8 +849,8 @@ pub mod tests {
 
         pub fn place(&mut self, at: Vec2, heading: f32, speed: f32) {
             let bus = self.bus();
-            let (t, body, collider, vehicle, _) = vehicle::bundle(&BUS, at, heading, speed);
-            self.app.world.insert(bus, (t, body, collider, vehicle));
+            let whole = vehicle::bundle(&BUS, at, heading, speed);
+            self.app.world.insert(bus, whole);
         }
 
         pub fn chase(&mut self) -> &mut Chase {

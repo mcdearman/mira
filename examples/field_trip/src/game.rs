@@ -22,7 +22,7 @@ use crate::{
     hud::{Readout, Screen},
     land::{self, Ground},
     pilot::{Pilot, Way},
-    police::{Aim, Cop, Job, Strip},
+    police::{Aim, Cop, Job, Strip, KEPT},
     powers::Prize,
     show::{self, Models},
     sound::{Heard, Shot, Shots, Siren, SirenKind},
@@ -399,7 +399,7 @@ pub fn report(world: &mut World) {
         spikes.push(place);
         let toward = (strip.at - at.translation).dot(v);
         // Those round a prize are looked for when it is near.
-        if toward > 0.0 && (!strip.guard || place.length() < 90.0) {
+        if toward > 0.0 && place.length() < if strip.hits & KEPT != 0 { 90.0 } else { 260.0 } {
             let far = place.length();
             spikes_ahead = Some(spikes_ahead.map_or(far, |near| near.min(far)));
         }

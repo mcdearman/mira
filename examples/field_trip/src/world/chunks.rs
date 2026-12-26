@@ -534,7 +534,7 @@ mod tests {
             if !started {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            let at = from + Vec3::new(0.6, 0.0, 0.8) * if started { frame as f32 * 35.0 / 60.0 } else { 0.0 };
+            let at = from + Vec3::new(0.6, 0.0, 0.8) * if started { frame as f32 * 42.0 / 60.0 } else { 0.0 };
             world.insert_resource(Focus { at, eye: at + Vec3::Y * 5.0 });
             follow(&mut world);
             if !started {

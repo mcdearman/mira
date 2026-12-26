@@ -151,12 +151,13 @@ pub const PUSH: f32 = 7.0;
 const FASTEST: f32 = 42.0;
 
 /// Spends what is being used. Before the wheels.
-pub fn spend(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut bus: Query<(&RigidBody, &mut Vehicle), With<Bus>>) {
+pub fn spend(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut bus: Query<(&Transform, &RigidBody, &mut Vehicle), With<Bus>>) {
     let dt = fixed.timestep_secs();
     let on = chase.on && chase.over.is_none();
     let powers = &mut chase.powers;
-    for (body, mut vehicle) in &mut bus {
-        powers.burning = on && vehicle.input.boost && powers.nitro > 0.0;
+    for (transform, body, mut vehicle) in &mut bus {
+        // Not on its side, where it would slide for ever and never be done.
+        powers.burning = on && lean(transform.rotation).abs() < 1.0 && vehicle.input.boost && powers.nitro > 0.0;
         vehicle.jet = 0.0;
         if powers.burning {
             powers.nitro = (powers.nitro - dt).max(0.0);
@@ -175,7 +176,7 @@ fn open(solids: &mut Solids, at: Vec2, on_road: bool) -> bool {
     let clear = solids.about(at).all(|(place, radius)| place.distance(at) > radius + if on_road { 7.0 } else { 19.0 });
     clear
         && (0..12).all(|k| {
-            let out = at + Vec2::from_angle(k as f32 * 0.5236) * if on_road { 5.0 } else { 15.0 };
+            let out = at + Vec2::from_angle(k as f32 * std::f32::consts::FRAC_PI_6) * if on_road { 5.0 } else { 15.0 };
             let spot = land::spot(out.x, out.y);
             (land::height(out.x, out.y) - middle).abs() < 2.4 && spot.ground != Ground::Corn && (on_road || spot.road.is_none_or(|near| near.off.abs() > near.line.half() + 7.0))
         })
@@ -339,7 +340,7 @@ pub fn put(world: &mut World, kind: Power, level: u8, place: Vec2, toward: Vec2,
                 let (inward, along) = (-out, Vec2::new(out.y, -out.x));
                 let turn = Quat::from_rotation_y(-heading(inward));
                 let deep = |v: Vec2| Vec3::new(v.x, 0.0, v.y);
-                let strip = Strip { guard: true, ..Strip::new(on_land(middle), deep(along), deep(inward)) };
+                let strip = Strip { guard: true, hits: police::KEPT, ..Strip::new(on_land(middle), deep(along), deep(inward)) };
                 world.spawn((Transform::from_translation(on_land(middle) + Vec3::Y * 0.02).with_rotation(turn), strip));
                 let officer = middle - out * 2.5 + along * 2.2;
                 world.spawn((Transform::from_translation(on_land(officer)).with_rotation(turn * Quat::from_rotation_y(std::f32::consts::PI)), Post::Officer));
@@ -491,7 +492,7 @@ mod tests {
         for n in 1..=3 {
             let z = at.y - 14.0 * n as f32;
             let place = Vec3::new(at.x, land::height(at.x, z), z);
-            sim.app.world.spawn((Transform::from_translation(place), Strip { guard: true, ..Strip::new(place, Vec3::X, Vec3::NEG_Z) }));
+            sim.app.world.spawn((Transform::from_translation(place), Strip { guard: true, hits: police::KEPT, ..Strip::new(place, Vec3::X, Vec3::NEG_Z) }));
         }
         let bus = sim.bus();
         sim.run(3.0, alone);
@@ -531,6 +532,63 @@ mod tests {
     }
 
     #[test]
+    fn a_ring_pays_for_the_prize_and_not_for_its_spikes_and_they_stay_sharp() {
+        let mut sim = Sim::new(4).pilot(Way::Straight, 12.0);
+        let at = soil();
+        sim.place(at, 0.0, 12.0);
+        put(&mut sim.app.world, Power::Nitro, 4, at + Vec2::new(0.0, -26.0), Vec2::from_angle(1.57).rotate(Vec2::Y), 1.0);
+        let strips = |sim: &mut Sim| sim.app.world.query::<&Strip>().iter().count();
+        assert_eq!(strips(&mut sim), 3);
+        let mut paid = Vec::new();
+        sim.run(4.0, |world| {
+            alone(world);
+            paid.extend(world.resource::<Chase>().pops.iter().filter(|pop| pop.0.starts_with("MISSED")).cloned());
+        });
+        assert_eq!(sim.chase().taken, 1);
+        assert!(paid.is_empty() && strips(&mut sim) == 3, "{paid:?}");
+        // Over one of them, and over it again.
+        let bus = sim.bus();
+        let strip = sim.app.world.query::<&Strip>().iter().next().unwrap().clone();
+        for flats in [4, 6] {
+            let from = flat(strip.at - strip.ahead * 14.0);
+            let whole = sim.app.world.get::<Vehicle>(bus).unwrap().wheels.map(|wheel| wheel.tyres);
+            let way = flat(strip.ahead);
+            sim.place(from, way.x.atan2(-way.y), 12.0);
+            for (wheel, tyres) in sim.app.world.get_mut::<Vehicle>(bus).unwrap().wheels.iter_mut().zip(whole) {
+                wheel.tyres = tyres;
+            }
+            sim.run(2.5, alone);
+            assert_eq!(sim.app.world.get::<Vehicle>(bus).unwrap().flats(), flats);
+        }
+    }
+
+    #[test]
+    fn nothing_works_on_its_side_or_when_it_is_over() {
+        let mut sim = Sim::new(1);
+        sim.place(soil(), 0.0, 10.0);
+        let bus = sim.bus();
+        {
+            let at = sim.app.world.get_mut::<Transform>(bus).unwrap();
+            at.translation.y += 1.0;
+            at.rotation *= Quat::from_rotation_z(1.55);
+        }
+        for kind in Power::ALL {
+            powers(&mut sim).give(kind, 4);
+        }
+        sim.run(12.0, |world| {
+            alone(world);
+            for mut vehicle in world.query_filtered::<&mut Vehicle, With<Bus>>().iter_mut() {
+                vehicle.input.boost = true;
+            }
+        });
+        assert_eq!(sim.chase().over, Some(hud::Ending::Rolled));
+        let (left, score) = (powers(&mut sim).nitro, sim.chase().score);
+        assert!(left > 6.0, "{left}");
+        sim.run(3.0, |_| {});
+        assert_eq!(sim.chase().score, score);
+    }
+
+    #[test]
     fn a_run_begun_again_has_no_prize_and_no_powers() {
         let mut sim = Sim::new(2).pilot(Way::Fields, 17.0);
         sim.run(30.0, |_| {});
@@ -560,8 +618,8 @@ mod tests {
     #[test]
     fn prizes_are_to_be_had_and_do_not_save_everyone() {
         let long = if cfg!(debug_assertions) { 100.0 } else { 420.0 };
-        let had: Vec<(f32, u32)> = std::thread::scope(|scope| {
-            let all: Vec<_> = [1, 3, 7, 19]
+        let had: Vec<(bool, u32)> = std::thread::scope(|scope| {
+            let all: Vec<_> = [1, 3, 7, 9, 19, 23]
                 .into_iter()
                 .map(|seed| {
                     scope.spawn(move || {
@@ -569,13 +627,13 @@ mod tests {
                         sim.run(long, |_| {});
                         let (stood, chase) = (sim.count(|e| matches!(e, Event::Stood)), sim.chase().clone());
                         println!("{seed}: {:.0} s, stage {}, {} of {stood} had, wrecked {}, {:?}, {:?}", chase.time, chase.stage, chase.taken, chase.wrecked, chase.over, chase.powers);
-                        (chase.time, chase.taken)
+                        (chase.over.is_some(), chase.taken)
                     })
                 })
                 .collect();
             all.into_iter().map(|run| run.join().unwrap()).collect()
         });
         assert!(had.iter().map(|run| run.1).sum::<u32>() >= 2, "{had:?}");
-        assert!(had.iter().any(|run| run.0 < 400.0), "nobody was caught: {had:?}");
+        assert!(cfg!(debug_assertions) || had.iter().filter(|run| run.0).count() * 2 > had.len(), "hardly anybody was caught: {had:?}");
     }
 }

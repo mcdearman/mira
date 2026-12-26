@@ -65,14 +65,15 @@ guarded goes by the stage of the chase, and by how many you have had:
 
 So go round and lose time to whoever is behind, go slowly, or go straight in and pay in tyres,
 unless you have the last thing that would help. The better the guard, the more it is worth.
-Once theirs is gone, the guards join the chase.
+From the second on, the guards join the chase once theirs is gone.
 
 ## Roads and fields
 
-Fields are slow and soft, and nobody lays spikes there but round what they are guarding. Roads are quick, and grip well
-enough to put you on your side. A burst tyre drags the bus toward it; the back has two to a
-side, so it can lose one and carry on. Nobody is in the bus but you, and the drivers of
-wrecked cars are all fine, if cross. The county, its police and their markings are made up.
+Fields are slow and soft, and nobody lays spikes there but round what they are guarding. Roads
+are quick, and grip well enough to put you on your side. A burst tyre drags the bus toward it;
+the back has two to a side, so it can lose one and carry on. Nobody is in the bus but you, and
+the drivers of wrecked cars are all fine, if cross. The county, its police and their markings
+are made up.
 
 ## All of it is made by the code
 
@@ -88,8 +89,8 @@ There is not one picture, model or recording in `examples/field_trip`.
 - **The police** (`police.rs`, `chase.rs`): each car picks a place about the bus, looks where
   it will be, steers round trees and one another, and takes its turn to ram.
 - **What they guard** (`powers.rs`): the rings, the lanes through them, and what each thing
-  does to the bus. A test drives whole chases that go for every one, and no test driver has
-  got away for good.
+  does to the bus. A test drives whole chases that go for every one, and most must still be
+  caught.
 - **Models** (`models/`), **sounds** (`sound/`), **letters and dials** (`overlay.rs`,
   `hud.rs`): all drawn, turned and tuned in code.
 

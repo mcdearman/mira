@@ -328,7 +328,7 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
             }
         }
         // Whoever has just been thrown by the blade does the bus no harm on the way.
-        let bladed = chase.powers.blade > 0.0 && blade(key, contact.point, push, chase, &mut happened, &mut vehicles, &mut bodies);
+        let bladed = chase.on && chase.over.is_none() && chase.powers.blade > 0.0 && blade(key, contact.point, push, chase, &mut happened, &mut vehicles, &mut bodies);
         bump.told |= bladed;
         if !bump.told {
             bump.sum += push;
@@ -436,7 +436,9 @@ fn blade(key: (Entity, Entity), point: Vec3, push: Vec3, chase: &mut Chase, happ
     }
     cop.dazed = 2.2;
     cop.health -= 0.7;
-    chase.reward("RAMMED", 200.0);
+    if cop.wrecked.is_none() {
+        chase.reward("RAMMED", 200.0);
+    }
     happened.0.push(Event::Thrown { at: point, way });
     true
 }

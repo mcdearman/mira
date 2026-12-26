@@ -29,7 +29,7 @@ Level is the greater of the chase's stage and one more for every two prizes take
 3. A car across the straight way too, two strips; the lane is 72 degrees round and 2.9 m either side.
 4. An armoured truck there instead, with its gun, three strips; the lane is square to the way in and 2.6 m either side.
 
-Guards join the chase once theirs is taken, unless there are enough already.
+From level 2, guards join the chase once theirs is taken, unless there are enough already.
 
 ## Review focus
 
