@@ -21,7 +21,7 @@ pub const CONTROLS: &[(&str, &[&str], &[&str])] = &[
     ("BRAKE, REVERSE", &["S", "↓"], &["LT"]),
     ("STEER", &["A", "D", "←", "→"], &["STICK"]),
     ("HANDBRAKE", &["SPACE"], &["A"]),
-    ("NITRO, ONCE YOU HAVE IT", &["SHIFT"], &["B"]),
+    ("NITRO", &["SHIFT"], &["B"]),
     ("HORN", &["H"], &["X"]),
     ("LOOK BEHIND", &["B"], &["RB"]),
     ("CAMERA", &["C"], &["Y"]),
@@ -742,12 +742,7 @@ fn having(readout: &Readout, canvas: &mut Canvas, foot: Vec2) {
             canvas.outline(at, Vec2::new(232.0, 42.0), 9.0, 2.6, ink);
         }
         sign_of(canvas, kind, at + Vec2::new(24.0, 21.0), 25.0, ink);
-        let name = match kind {
-            Power::Nitro => "NITRO",
-            Power::Tyres => "TYRES",
-            Power::Blade => "RAM",
-        };
-        let long = canvas.text(at + Vec2::new(48.0, 7.0), name, &Style::broad(14.0, CREAM).weight(2.5));
+        let long = canvas.text(at + Vec2::new(48.0, 7.0), kind.name(), &Style::broad(14.0, CREAM).weight(2.5));
         let bar = at + Vec2::new(48.0, 28.0);
         if kind == Power::Tyres {
             for i in 0..readout.bands[1].clamp(1, 9) {

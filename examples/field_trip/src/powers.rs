@@ -34,8 +34,8 @@ impl Power {
     pub fn name(self) -> &'static str {
         match self {
             Self::Nitro => "NITRO",
-            Self::Tyres => "SPIKE-PROOF TYRES",
-            Self::Blade => "RAM BLADE",
+            Self::Tyres => "TYRES",
+            Self::Blade => "RAM",
         }
     }
 
