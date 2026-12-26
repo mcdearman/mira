@@ -98,6 +98,10 @@ struct Pace {
     time: f32,
     shown: f32,
     since: f32,
+    /// How long a frame was before the scene was last drawn smaller, and at what scale.
+    tried: Option<(f32, f32)>,
+    /// Seconds yet to leave the scale alone.
+    wait: f32,
 }
 
 /// The mist of light outside the door, and the light it sheds.
@@ -335,7 +339,9 @@ impl Game {
             // Not up what is too steep, nor out of the country that was made to be walked.
             let e = 0.35;
             let slope = Vec2::new(land.height(p + Vec2::X * e) - land.height(p - Vec2::X * e), land.height(p + Vec2::Y * e) - land.height(p - Vec2::Y * e)).length() / (2.0 * e);
-            free.min((2.2 - slope) * 0.3).min(105.0 - p.length())
+            // Wading, and no deeper.
+            let deep = land.water(p).map_or(0.0, |water| water - land.height(p));
+            free.min((2.2 - slope) * 0.3).min(105.0 - p.length()).min(0.55 - deep)
         }
     }
 
@@ -470,7 +476,7 @@ impl Game {
                 }
             }
             if asked.act {
-                if self.choice == self.here.choice {
+                if self.choice.same(self.here.choice) {
                     return;
                 }
                 click(self, world, 0.6);
@@ -772,6 +778,7 @@ impl Game {
         self.pace.frames += 1;
         self.pace.time += dt;
         self.pace.since += dt;
+        self.pace.wait -= dt;
         if self.pace.time < 0.5 {
             return;
         }
@@ -781,7 +788,14 @@ impl Game {
         let post = world.resource_mut::<PostProcess>();
         if self.pace.since > 1.4 {
             let was = post.render_scale;
-            if each > 1.0 / 50.0 {
+            // Drawing less that made no frame shorter is taken back: the screen itself is slow,
+            // or something else is, and it is left alone for a while.
+            if let Some((before, scale)) = self.pace.tried.take().filter(|(before, _)| each > before * 0.97) {
+                log::debug!("drawing at {was:.2} was no quicker than at {scale:.2}: {each:.4} s, {before:.4} s before");
+                post.render_scale = scale;
+                self.pace.wait = 8.0;
+            } else if each > 1.0 / 50.0 && self.pace.wait <= 0.0 && was > 0.5 {
+                self.pace.tried = Some((each, was));
                 post.render_scale = (was - 0.08).max(0.5);
             } else if each < 1.0 / 58.5 && was < 1.0 {
                 post.render_scale = (was + 0.04).min(1.0);

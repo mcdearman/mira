@@ -495,7 +495,8 @@ fn shade(surface: Surface, world_position: vec3<f32>) -> vec3<f32> {
 
     // The shadow maps carry what ray queries can't (cut-out foliage); rays carry the rest.
     var shadow = sun_visibility(world_position, n) * s.sun_occlusion;
-    if shadow > 0.0 && n_dot_l > 0.0 {
+    // Light through a leaf or under skin comes from behind, so those ask whichever way they face.
+    if shadow > 0.0 && (n_dot_l > 0.0 || s.translucency > 0.0 || s.subsurface > 0.0) {
         shadow *= traced_sun(world_position, n, s.cheap);
     }
     let f = fresnel(f0, saturate(dot(h, v)));

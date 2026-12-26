@@ -88,7 +88,7 @@ impl Tour {
         Self { steps: steps.into(), kind, t: 0.0, frames: 0, shot: 0, started: None, since: std::time::Instant::now(), settle: std::env::var("PARALLAX_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(26) }
     }
 
-    /// The pictures of one part of the tour; `all` for the whole.
+    /// The pictures of one part of the tour.
     pub fn pictures(folder: PathBuf, part: &str) -> Self {
         use Do::*;
         use Space::*;

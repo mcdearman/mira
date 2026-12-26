@@ -28,6 +28,11 @@ pub struct Choice {
 pub const WORLDS: usize = 4;
 
 impl Choice {
+    /// Whether one would step out at the same place and time. A seed is only for the uncharted.
+    pub fn same(&self, other: Self) -> bool {
+        *self == Self { seed: if self.world == 3 { other.seed } else { self.seed }, ..other }
+    }
+
     pub fn place(&self) -> String {
         match self.world {
             0 => "The Downs, Earth".into(),
@@ -790,6 +795,14 @@ mod tests {
     }
 
     /// Whatever the seed, the ship stands on level dry ground, and one can walk out of it.
+    #[test]
+    fn a_charted_place_is_the_same_whatever_the_seed() {
+        let here = Choice { world: 1, late: false, seed: 7 };
+        assert!(here.same(Choice { seed: 8, ..here }) && !here.same(Choice { late: true, ..here }));
+        let far = Choice { world: 3, ..here };
+        assert!(far.same(far) && !far.same(Choice { seed: 8, ..far }));
+    }
+
     #[test]
     fn the_ship_stands_level_and_dry() {
         let uncharted = (0..200).flat_map(|seed| [false, true].map(|late| Choice { world: 3, late, seed }));

@@ -57,9 +57,10 @@ impl Orbit {
     pub fn place(&mut self, dt: f32, head: Vec3, eyes: Vec3, space: Space, passage: &Passage, ground: &dyn Fn(Vec2) -> f32) -> Transform {
         let way = self.way();
         if self.first {
-            self.space = space;
             self.focus = None;
             let at = eyes + Vec3::new(way.x, 0.0, way.z).normalize_or_zero() * 0.13;
+            // The eyes go before the feet: at the threshold they are through it first.
+            self.space = passage.follow(space, head, at);
             return self.shaken(at, way);
         }
         // The point it turns about follows the head, a little behind.
@@ -71,14 +72,15 @@ impl Orbit {
         let aim = focus + side * 0.42 + Vec3::Y * 0.12;
         let want = if space == Space::Room { 2.9 } else { 3.5 };
         let mut at = focus;
-        let mut here = space;
+        // It trails behind the head, so for a moment it is still on the other side of the door.
+        let mut here = passage.follow(space, head, focus);
         let mut reach = 0.0;
         let step = 0.05;
         // Out to the shoulder first, then back along the boom.
         let mut path: Vec<(Vec3, f32)> = (1..=8).map(|i| (focus.lerp(aim, i as f32 / 8.0), 0.0)).collect();
         let steps = (want / step) as usize;
         path.extend((1..=steps).map(|i| (aim - way * step * i as f32, step * i as f32)));
-        let mut places = vec![(focus, space, 0.0)];
+        let mut places = vec![(focus, here, 0.0)];
         for (next, long) in path {
             let mut then = here;
             if passage.crosses(at, next) {
@@ -114,5 +116,35 @@ impl Orbit {
 
     fn shaken(&self, at: Vec3, way: Vec3) -> Transform {
         Transform::from_translation(at).looking_at(at + way, Vec3::Y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever walks through the door is followed by a camera that is, at every frame, in the
+    /// space it says it is: behind the plane in the room and before it outside.
+    #[test]
+    fn the_camera_knows_which_side_of_the_door_it_is_on() {
+        for (first, dt) in [(false, 1.0 / 60.0), (false, 1.0 / 25.0), (true, 1.0 / 60.0)] {
+            for way in [-1.0f32, 1.0] {
+                let mut orbit = Orbit::new(if way < 0.0 { std::f32::consts::PI } else { 0.0 });
+                orbit.first = first;
+                let passage = Passage { leaf: 1.75, ..case::passage() };
+                let mut at = Vec3::new(0.05, case::SILL, -way * 2.4);
+                let mut space = if way < 0.0 { Space::Outside } else { Space::Room };
+                for frame in 0..(5.0 / dt) as usize {
+                    let next = at + Vec3::Z * way * 1.6 * dt;
+                    space = passage.follow(space, at + Vec3::Y, next + Vec3::Y);
+                    at = next;
+                    let camera = orbit.place(dt, at + Vec3::Y * 1.5, at + Vec3::new(0.0, 1.66, 0.09 * way), space, &passage, &|_| 0.0);
+                    let before = passage.before(camera.translation);
+                    let right = if orbit.space == Space::Room { before <= 1e-3 } else { before >= -1e-3 };
+                    assert!(right, "frame {frame} going {way}, first {first}: {:?} at {}", orbit.space, camera.translation);
+                }
+                assert_eq!(orbit.space, if way < 0.0 { Space::Room } else { Space::Outside });
+            }
+        }
     }
 }

@@ -946,7 +946,7 @@ pub fn bump(p: Vec2) -> f32 {
 pub fn clear(p: Vec3) -> f32 {
     let up = p.y - SILL;
     // The way in, from the door's plane to past the hull.
-    let way = (1.24 - p.x.abs()).min(up - 0.03).min(2.46 - up).min(p.z + 3.9);
+    let way = (1.24 - p.x.abs()).min(up - 0.03).min(2.46 - up).min(p.z + 3.9).min(0.3 - p.z);
     let q = Vec2::new(p.x - MIDDLE.x, p.z - MIDDLE.z);
     let r = q.length();
     // The hull, less its ribs.

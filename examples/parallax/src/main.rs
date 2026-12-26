@@ -51,7 +51,10 @@ fn main() -> anyhow::Result<()> {
             // Any world, by its name or by a number for one on no chart.
             choice = match word(1).unwrap_or("downs") {
                 name if name.parse::<u32>().is_ok() => worlds::Choice { world: 3, late: word(2) == Some("late"), seed: name.parse()? },
-                name => tour::first(name),
+                name => {
+                    let named = tour::first(name);
+                    worlds::Choice { late: named.late || word(2) == Some("late"), ..named }
+                }
             };
             None
         }

@@ -35,7 +35,9 @@ space. Set `RayTracingSettings { enabled: false, .. }` with it.
 `Glass` in place of a mesh and a material makes a clear pane: it bends what is seen through it
 by its `thickness`, is tinted by its depth, reflects the sky at a slant, and shows `dust` where
 the sun catches it. Panes are drawn over the finished scene, farthest first, and are not in the
-depth buffer: haze and light shafts go by what is behind them.
+depth buffer: haze and light shafts go by what is behind them. They need
+`Multisampling(false)`: with it on, which is how a game begins, glass is not drawn, and the log
+says so.
 
 ## Light in a room
 

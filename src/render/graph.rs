@@ -570,7 +570,7 @@ mod tests {
         let mut graph = super::super::frame_graph();
         assert_eq!(
             names(&mut graph),
-            ["skinning", "ray tracing", "culling", "shadows", "main", "keep depth", "glass", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
+            ["skinning", "ray tracing", "culling", "shadows", "main", "glass", "keep depth", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
         );
         // A pass a plugin adds, saying only what it reads and writes, falls between the
         // scene being drawn and the picture being finished.

@@ -770,6 +770,9 @@ fn prepare_beside(gpu: Res<Gpu>, mut frame: ResMut<RenderFrame>, mut view: ResMu
         view.room_generation = room.generation;
         view.room = Some(room.uniform());
         view.stale = true;
+    } else if room.is_none() && view.room.is_some() {
+        // Taken away: nothing is lit from it any more.
+        (view.room, view.room_generation, view.stale) = (None, 0, true);
     }
     let last = tracer.last().zip(taa.last()).filter(|_| frame.traces_screen);
     frame.traces_now = last.is_some();
@@ -1254,8 +1257,9 @@ fn frame_graph() -> RenderGraph {
         .add(Pass::new("culling", cull_scene).writes(&[SEEN]))
         .add(Pass::new("shadows", draw_shadows).reads(&[SKINNED, SEEN]).writes(&[SHADOW_MAPS]))
         .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
+        // Glass reflects what the last frame kept, so this frame's distances are kept after it.
+        .add(Pass::new("glass", glass::draw_glass).reads(&[HDR, DEPTH]).writes(&[HDR]))
         .add(Pass::new("keep depth", screen_trace::keep_depth).reads(&[DEPTH]).writes(&[LAST_DEPTH]))
-        .add(Pass::new("glass", glass::draw_glass).reads(&[HDR, DEPTH, LAST_DEPTH]).writes(&[HDR]))
         .add(Pass::new("light shafts", draw_shafts).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))
         .add(Pass::new("motion", draw_motion).reads(&[DEPTH]).writes(&[MOTION]))
         .add(Pass::new("blend over time", blend_over_time).reads(&[HDR, DEPTH, MOTION]).writes(&[SCENE]))
