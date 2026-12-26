@@ -134,6 +134,7 @@ pub(crate) fn place_as(world: &mut World, entity: Entity, name: &str, ground: Tr
         // What stands on the ground stands on what ground there is, and not in it: whoever puts it
         // down may not know of a hill.
         let own = ground.translation;
+        crate::land::catch_up(world);
         let hill = world.get_resource::<Grounds>().filter(|_| feature.lift > 0.0).and_then(|grounds| grounds.at(Vec2::new(own.x, own.z)));
         // Over a hand's breadth from it, it is on something else, or is to fall.
         let on = hill.filter(|hill| own.y < hill.height + 0.1);

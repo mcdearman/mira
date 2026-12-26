@@ -150,7 +150,7 @@ fn whatever_its_settings_none_of_it_is_higher_than_it_says() {
                     let says = country.shape.highest(&country.lie);
                     let mut dice = Dice::new(1);
                     let top = (0..4000).map(|_| country.height(Vec2::new(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0)) * 6000.0)).fold(f32::MIN, f32::max);
-                    if !(top <= says) {
+                    if top > says {
                         wrong.push(format!("{style} high {high} broad {broad} rough {rough}: {top} and says {says}"));
                     }
                 }
@@ -887,6 +887,20 @@ fn what_is_put_down_on_land_stands_on_it_and_not_in_a_hill() {
         }
     }
     assert!(hills > 6 && far < 2.6, "{hills} on hills, {far} m over them at the most");
+}
+
+#[test]
+fn what_is_put_down_in_the_moment_land_was_set_stands_on_it_as_it_was_set() {
+    // As a script does when it begins: the land, its settings, and what is on it.
+    let mut app = app();
+    camera(&mut app, Vec3::Y * 5.0);
+    let land = crate::feature::place(&mut app.world, "Land", Vec3::ZERO).unwrap();
+    *app.world.get_mut::<Land>(land).unwrap() = Land { seed: 9, far: 200.0, ..Land::new("mesas") };
+    app.world.get_mut::<Transform>(land).unwrap().translation.y = 30.0;
+    let person = crate::feature::place(&mut app.world, "Person", Vec3::new(800.0, 0.0, 300.0)).unwrap();
+    let feet = app.world.get::<Transform>(person).unwrap().translation.y - 0.9;
+    app.update();
+    assert!((feet - high(&app, 800.0, 300.0)).abs() < 0.05, "put at {feet} where the ground is at {}", high(&app, 800.0, 300.0));
 }
 
 #[test]

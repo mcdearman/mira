@@ -370,8 +370,19 @@ fn follow(world: &mut World) {
     }
 }
 
+/// Has every land heed what was written to it since the last frame, for whoever is about to ask
+/// where the ground is: a script puts land down, sets it and puts a car on it, all in one go.
+pub(crate) fn catch_up(world: &mut World) {
+    let lands: Vec<Entity> = world.storage::<Land>().map_or(Vec::new(), |all| all.entities().to_vec());
+    for entity in lands {
+        let Some(mut works) = world.remove::<Works>(entity) else { continue };
+        works.catch_up(world, entity);
+        world.insert(entity, works);
+    }
+}
+
 impl Works {
-    fn follow(&mut self, world: &mut World, entity: Entity, lookers: &[(Entity, Vec3)], since: f32) {
+    fn catch_up(&mut self, world: &mut World, entity: Entity) {
         let Some(land) = world.get::<Land>(entity).map(Land::sound) else { return };
         let at = place_of(world, entity);
         if at != self.at {
@@ -379,7 +390,10 @@ impl Works {
             stand(world, entity, &self.layer, at);
         }
         self.heed(world, entity, land);
+    }
 
+    fn follow(&mut self, world: &mut World, entity: Entity, lookers: &[(Entity, Vec3)], since: f32) {
+        self.catch_up(world, entity);
         let eyes = self.eyes(lookers, since);
         let draws = world.contains_resource::<Assets<Mesh>>();
         if draws {
