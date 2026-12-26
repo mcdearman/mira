@@ -73,4 +73,15 @@ field_trip bench [scene]            # frame rates, with no wait for the screen
 `WIDE` and `TALL` set the size of the window. When a frame takes too long, the scene is drawn
 smaller and made up from the frames before it; F3 shows how much.
 
-FRAMES
+GitHub's Macs are a virtual machine's share of an M1. On one, in a window of 1024 x 642 pixels
+and with the scene drawn at its full size:
+
+| Scene | Frames a second | |
+|---|---|---|
+| field | 85 | six vehicles |
+| road | 74 | three |
+| air | 73 | from the helicopter, seven |
+| flip | 69 | five |
+| ram | 67 | six |
+| swat | 62 | seven, and guns |
+| spikes | 62 | eight |
