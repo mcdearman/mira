@@ -20,6 +20,7 @@ use crate::{
     game::Game,
     land,
     pilot::{Pilot, Way},
+    powers::{self, Power},
     show, vehicle,
     specs::BUS,
 };
@@ -39,16 +40,23 @@ struct Scene {
     /// Seconds in: when its pictures are taken; and for a film, from the first to the last.
     at: &'static [f32],
     seed: u32,
+    /// What the bus has to begin with, and what stands how far ahead of it, how well guarded.
+    has: Option<Power>,
+    ahead: Option<(Power, u8, f32)>,
 }
 
 const SCENES: &[Scene] = &[
-    Scene { name: "field", way: Way::Fields, pace: 24.0, road: false, trouble: 60.0, helicopter: false, beside: None, at: &[7.0, 11.0], seed: 11 },
-    Scene { name: "air", way: Way::Fields, pace: 18.0, road: false, trouble: 170.0, helicopter: true, beside: None, at: &[22.0, 27.0, 32.0], seed: 12 },
-    Scene { name: "road", way: Way::Road, pace: 24.0, road: true, trouble: 5.0, helicopter: false, beside: None, at: &[5.0, 9.0], seed: 3 },
-    Scene { name: "spikes", way: Way::Road, pace: 21.0, road: true, trouble: 112.0, helicopter: false, beside: None, at: &[10.5, 14.6, 15.4, 16.2, 17.5], seed: 9 },
-    Scene { name: "ram", way: Way::Fields, pace: 17.0, road: false, trouble: 45.0, helicopter: false, beside: None, at: &[12.4, 13.0, 13.4, 14.0, 15.0], seed: 5 },
-    Scene { name: "flip", way: Way::Over(1.0), pace: 27.0, road: true, trouble: 45.0, helicopter: false, beside: None, at: &[1.6, 2.4, 3.2, 5.0], seed: 5 },
-    Scene { name: "swat", way: Way::Fields, pace: 17.0, road: false, trouble: 255.0, helicopter: false, beside: None, at: &[14.0, 18.0, 22.0], seed: 14 },
+    Scene { name: "field", way: Way::Fields, pace: 24.0, road: false, trouble: 60.0, helicopter: false, beside: None, at: &[7.0, 11.0], seed: 11, has: None, ahead: None },
+    Scene { name: "air", way: Way::Fields, pace: 18.0, road: false, trouble: 170.0, helicopter: true, beside: None, at: &[22.0, 27.0, 32.0], seed: 12, has: None, ahead: None },
+    Scene { name: "road", way: Way::Road, pace: 24.0, road: true, trouble: 5.0, helicopter: false, beside: None, at: &[5.0, 9.0], seed: 3, has: None, ahead: None },
+    Scene { name: "spikes", way: Way::Road, pace: 21.0, road: true, trouble: 112.0, helicopter: false, beside: None, at: &[10.5, 14.6, 15.4, 16.2, 17.5], seed: 9, has: None, ahead: None },
+    Scene { name: "ram", way: Way::Fields, pace: 17.0, road: false, trouble: 45.0, helicopter: false, beside: None, at: &[12.4, 13.0, 13.4, 14.0, 15.0], seed: 5, has: None, ahead: None },
+    Scene { name: "flip", way: Way::Over(1.0), pace: 27.0, road: true, trouble: 45.0, helicopter: false, beside: None, at: &[1.6, 2.4, 3.2, 5.0], seed: 5, has: None, ahead: None },
+    Scene { name: "swat", way: Way::Fields, pace: 17.0, road: false, trouble: 255.0, helicopter: false, beside: None, at: &[14.0, 18.0, 22.0], seed: 14, has: None, ahead: None },
+    Scene { name: "nitro", way: Way::Prizes, pace: 16.0, road: false, trouble: 20.0, helicopter: false, beside: None, at: &[2.6, 5.0, 6.2, 8.0, 10.0], seed: 11, has: None, ahead: Some((Power::Nitro, 1, 85.0)) },
+    Scene { name: "tyres", way: Way::Straight, pace: 17.0, road: false, trouble: 60.0, helicopter: false, beside: None, at: &[2.6, 3.9, 4.6, 5.6], seed: 13, has: Some(Power::Tyres), ahead: Some((Power::Tyres, 2, 72.0)) },
+    Scene { name: "blade", way: Way::Straight, pace: 19.0, road: false, trouble: 60.0, helicopter: false, beside: None, at: &[2.6, 3.7, 3.9, 4.2, 4.8], seed: 13, has: Some(Power::Blade), ahead: Some((Power::Blade, 3, 72.0)) },
+    Scene { name: "guarded", way: Way::Prizes, pace: 16.0, road: false, trouble: 200.0, helicopter: true, beside: None, at: &[5.0, 9.0, 13.0], seed: 17, has: None, ahead: Some((Power::Nitro, 4, 150.0)) },
 ];
 
 enum Kind {
@@ -102,6 +110,13 @@ fn set_up(world: &mut World, scene: &Scene) {
     chase.trouble = scene.trouble;
     // There is something to see soon.
     chase.ram_in = 9.0;
+    if let Some(kind) = scene.has {
+        chase.powers.give(kind, 2);
+    }
+    if let Some((kind, level, far)) = scene.ahead {
+        let way = Vec2::new(heading.sin(), -heading.cos());
+        powers::put(world, kind, level, at + way * far, -way, 1.0);
+    }
     world.insert_resource(Pilot { way: scene.way, pace: scene.pace });
     let rig = world.resource_mut::<Rig>();
     rig.reset();

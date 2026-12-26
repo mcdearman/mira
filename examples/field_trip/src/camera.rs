@@ -6,7 +6,7 @@ use mira::{
     prelude::*,
 };
 
-use crate::{chase::Bus, land, show, vehicle};
+use crate::{chase::{Bus, Chase}, land, show, vehicle};
 
 /// The camera, and what it remembers. A resource.
 #[derive(Clone, Copy, Debug)]
@@ -27,11 +27,13 @@ pub struct Rig {
     /// Which way it looks and how far below level, for the readout.
     pub heading: f32,
     pub down: f32,
+    /// How hard the nitro is felt, up to one.
+    rush: f32,
 }
 
 impl Default for Rig {
     fn default() -> Self {
-        Self { helicopter: false, back: false, round: false, yaw: 0.0, far: 13.0, air: Vec3::ZERO, air_v: Vec3::ZERO, turn: 2.4, aim: Vec3::ZERO, began: false, heading: 0.0, down: 0.0 }
+        Self { helicopter: false, back: false, round: false, yaw: 0.0, far: 13.0, air: Vec3::ZERO, air_v: Vec3::ZERO, turn: 2.4, aim: Vec3::ZERO, began: false, heading: 0.0, down: 0.0, rush: 0.0 }
     }
 }
 
@@ -61,6 +63,7 @@ pub fn follow(world: &mut World) {
     let (dt, now) = (time.delta_secs(), time.elapsed_secs());
     let shake = world.resource::<show::Shake>().0;
     let Some((bus, v)) = world.query_filtered::<(&Transform, &RigidBody), With<Bus>>().iter().next().map(|(t, b)| (*t, b.linear_velocity)) else { return };
+    let burning = world.resource::<Chase>().powers.burning;
     let mut rig = *world.resource::<Rig>();
     let level = Vec3::new(v.x, 0.0, v.z);
     let facing = vehicle::heading(bus.rotation);
@@ -76,6 +79,8 @@ pub fn follow(world: &mut World) {
     }
     let ease = |rate: f32| 1.0 - (-dt * rate).exp();
     rig.turn += dt * 0.045;
+    rig.rush += (if burning { 1.0 } else { 0.0 } - rig.rush) * ease(if burning { 6.0 } else { 2.2 });
+    let shake = shake.max(rig.rush * 0.3);
 
     // ---- The helicopter flies whether it is looked from or not.
     let post = bus.translation + level * 1.0 + Vec3::new(rig.turn.sin(), 0.0, rig.turn.cos()) * OUT;
@@ -107,7 +112,8 @@ pub fn follow(world: &mut World) {
         let to = middle + way * 7.0 + Vec3::Y * 0.7;
         eye = at;
         look = Transform::from_translation(at).looking_at(to, Vec3::Y).rotation;
-        wide = (56.0 + (speed * 0.35).min(11.0)).to_radians();
+        // The nitro leaves the eye a little behind, and opens the picture out.
+        wide = (56.0 + (speed * 0.35).min(11.0) + 11.0 * rig.rush).to_radians();
     }
     let look = look * show::wobble(shake * if rig.helicopter { 0.25 } else { 1.0 }, now);
     let along = look * Vec3::NEG_Z;

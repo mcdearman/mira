@@ -9,6 +9,7 @@ mod armour;
 mod bus;
 mod common;
 mod farm;
+pub mod gear;
 mod letters;
 mod patrol;
 mod people;
@@ -259,6 +260,35 @@ mod tests {
             assert!((8.0..=13.2).contains(&near.1.y), "{kind} is {} high", near.1.y);
             assert!((near.1 - far.1).abs().max_element() < 1.3, "{kind} {near:?} {far:?}");
             assert!((near.0 - far.0).abs().max_element() < 1.3, "{kind} {near:?} {far:?}");
+        }
+    }
+
+    /// Mean colour of a tree's leaves in a third of its height, by how large each triangle is.
+    fn leaf_colour(tree: &Pieces, third: usize) -> Vec3 {
+        let (lo, hi) = bounds(&tree[1..]);
+        let (mut sum, mut all) = (Vec3::ZERO, 0.0);
+        let mesh = &tree[1].0;
+        for t in mesh.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize]);
+            let [p, q, r] = [a, b, c].map(|v| Vec3::from(v.position));
+            let up = ((p.y + q.y + r.y) / 3.0 - lo.y) / (hi.y - lo.y);
+            if ((up * 3.0) as usize).min(2) == third {
+                let size = (q - p).cross(r - p).length();
+                sum += (Vec3::from(a.color) + Vec3::from(b.color) + Vec3::from(c.color)) / 3.0 * size;
+                all += size;
+            }
+        }
+        sum / all
+    }
+
+    #[test]
+    fn a_far_tree_is_the_colour_of_the_near_one() {
+        for kind in 0..3 {
+            let (near, far) = (tree(kind, false), tree(kind, true));
+            for third in 0..3 {
+                let (n, f) = (leaf_colour(&near, third), leaf_colour(&far, third));
+                assert!((f / n - Vec3::ONE).abs().max_element() < 0.2, "tree {kind}, third {third} up: near {n:.3}, far {f:.3}");
+            }
         }
     }
 
