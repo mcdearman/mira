@@ -285,7 +285,7 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
     let v = normalize(view.camera_position.xyz - in.world_position);
     let fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(n, v)), 5.0);
     let r = reflect(-v, n);
-    let traced = traced_reflection(in.world_position + vec3<f32>(0.0, 0.05, 0.0), r);
+    let traced = traced_reflection(in.world_position + vec3<f32>(0.0, 0.05, 0.0), r, 0.0);
     let reflected = mix(sample_sky(r, 0.5), traced.rgb, traced.w);
     // Silty water scatters a little of the daylight back.
     let body = vec3<f32>(0.035, 0.045, 0.035) * sky_irradiance(vec3<f32>(0.0, 1.0, 0.0));

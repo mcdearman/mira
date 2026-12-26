@@ -69,6 +69,7 @@ struct ViewUniform {
     sun_color: [f32; 4],
     ambient: [f32; 4],
     fog: [f32; 4],
+    // The first's w is how large the sun looks.
     sh: [[f32; 4]; 9],
     cascades: [[[f32; 4]; 4]; 4],
     cascade_splits: [f32; 4],
@@ -80,6 +81,50 @@ struct ViewUniform {
     temporal: [f32; 4],
     traced: [f32; 4],
     light_shadows: [[[f32; 4]; 4]; super::lights::SHADOWED],
+    passage: [[f32; 4]; super::passage::UNIFORM],
+    room: [f32; 4],
+    room_size: [f32; 4],
+    previous: [[f32; 4]; 4],
+    screen: [f32; 4],
+}
+
+/// Textures the lighting reads that some games have and others don't, each a single empty
+/// texel where there is none.
+#[derive(Clone)]
+pub(crate) struct Beside {
+    /// The light probes of a room (see `room_light.rs`), where no rays are traced.
+    pub probes: [wgpu::TextureView; 4],
+    pub room_picture: wgpu::TextureView,
+    /// The last frame's distances and colours (see `screen_trace.rs`).
+    pub last_depth: wgpu::TextureView,
+    pub last_color: wgpu::TextureView,
+}
+
+impl Beside {
+    fn nothing(device: &wgpu::Device) -> Self {
+        let empty = |dimension, format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("nothing"),
+                    size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let picture = empty(wgpu::TextureDimension::D2, wgpu::TextureFormat::Rgba16Float);
+        let probe = empty(wgpu::TextureDimension::D3, wgpu::TextureFormat::Rgba16Float);
+        Self {
+            probes: [0; 4].map(|_| probe.clone()),
+            room_picture: picture.clone(),
+            last_depth: empty(wgpu::TextureDimension::D2, wgpu::TextureFormat::R32Float),
+            last_color: picture,
+        }
+    }
 }
 
 /// Camera, sun, sky and shadow data shared by every pipeline in the main pass. Always bound at
@@ -93,6 +138,15 @@ pub struct ViewBinding {
     sky_sampler: wgpu::Sampler,
     pub layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
+    /// The same without the last frame's picture, for the pass that writes the next one.
+    pub(crate) plain: wgpu::BindGroup,
+    pub(crate) beside: Beside,
+    nothing: Beside,
+    /// Which [`RoomLight`](super::RoomLight) is on the card.
+    pub(crate) room_generation: u64,
+    pub(crate) room: Option<[[f32; 4]; 4]>,
+    /// Whether something in `beside` has changed since the groups were bound.
+    pub(crate) stale: bool,
 }
 
 impl ViewBinding {
@@ -148,11 +202,6 @@ impl ViewBinding {
                 ty,
                 count,
             };
-            let probe_texture = || wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D3,
-                multisampled: false,
-            };
             let read_only = || wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
@@ -174,14 +223,19 @@ impl ViewBinding {
                     std::num::NonZeroU32::new(TEXTURE_SLOTS),
                 ),
                 fragment(11, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), None),
-                fragment(12, probe_texture(), None),
-                fragment(13, probe_texture(), None),
-                fragment(14, probe_texture(), None),
-                fragment(15, probe_texture(), None),
                 // What moves, in a structure of its own beside the one of what stands still.
                 fragment(18, wgpu::BindingType::AccelerationStructure { vertex_return: false }, None),
             ]);
         }
+        // The light probes, the last frame's distances and colours, and the picture of a room.
+        let picture = |binding, view_dimension, filterable| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension, multisampled: false },
+            count: None,
+        };
+        entries.extend((12..16).map(|probes| picture(probes, wgpu::TextureViewDimension::D3, true)));
+        entries.extend([picture(20, wgpu::TextureViewDimension::D2, false), picture(21, wgpu::TextureViewDimension::D2, true), picture(22, wgpu::TextureViewDimension::D2, true)]);
         // The lights with a place, read where surfaces are shaded.
         for binding in [16, 17] {
             entries.push(wgpu::BindGroupLayoutEntry {
@@ -216,8 +270,15 @@ impl ViewBinding {
             ..Default::default()
         });
         let lights = LightBuffers::new(device);
-        let bind_group = Self::bind(device, &layout, &buffer, &lights, shadows, sky, &sky_sampler, scene);
+        let nothing = Beside::nothing(device);
+        let bind_group = Self::bind(device, &layout, &buffer, &lights, shadows, sky, &sky_sampler, scene, &nothing);
         Self {
+            plain: bind_group.clone(),
+            beside: nothing.clone(),
+            nothing,
+            room_generation: 0,
+            room: None,
+            stale: false,
             rt_generation: scene.map_or(0, |rt| rt.generation),
             buffer,
             lights,
@@ -237,6 +298,7 @@ impl ViewBinding {
         sky: &GpuEnvironment,
         sky_sampler: &wgpu::Sampler,
         scene: Option<&RayTracing>,
+        beside: &Beside,
     ) -> wgpu::BindGroup {
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -310,13 +372,9 @@ impl ViewBinding {
                     resource: wgpu::BindingResource::Sampler(&rt.sampler),
                 },
             ]);
-            for (i, probes) in rt.probes.views().iter().enumerate() {
-                entries.push(wgpu::BindGroupEntry {
-                    binding: 12 + i as u32,
-                    resource: wgpu::BindingResource::TextureView(probes),
-                });
-            }
         }
+        let pictures = scene.map_or(&beside.probes, |rt| rt.probes.views()).iter().chain([&beside.last_depth, &beside.last_color, &beside.room_picture]);
+        entries.extend((12..16).chain(20..23).zip(pictures).map(|(binding, view)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("view bind group"),
             layout,
@@ -326,7 +384,17 @@ impl ViewBinding {
 
     /// Points the bind group at a new sky texture.
     pub(crate) fn rebind(&mut self, gpu: &Gpu, shadows: &ShadowMaps, sky: &GpuEnvironment, scene: Option<&RayTracing>) {
-        self.bind_group = Self::bind(&gpu.device, &self.layout, &self.buffer, &self.lights, shadows, sky, &self.sky_sampler, scene);
+        let bind = |beside: &Beside| Self::bind(&gpu.device, &self.layout, &self.buffer, &self.lights, shadows, sky, &self.sky_sampler, scene, beside);
+        self.plain = bind(&Beside { last_depth: self.nothing.last_depth.clone(), last_color: self.nothing.last_color.clone(), ..self.beside.clone() });
+        self.bind_group = bind(&self.beside);
+    }
+
+    /// Puts the last frame's distances and colours where the lighting looks for them, or
+    /// takes them away.
+    pub(crate) fn look_back(&mut self, last: Option<(wgpu::TextureView, wgpu::TextureView)>) {
+        let (depth, color) = last.unwrap_or_else(|| (self.nothing.last_depth.clone(), self.nothing.last_color.clone()));
+        self.stale |= self.beside.last_depth != depth || self.beside.last_color != color;
+        (self.beside.last_depth, self.beside.last_color) = (depth, color);
     }
 
     /// Sends a frame's lights, sorted into the view's cells. Answers whether there is a new
@@ -345,12 +413,13 @@ impl ViewBinding {
         gpu.queue.write_buffer(&self.buffer, at, bytemuck::bytes_of(&said));
     }
 
-    pub(crate) fn write(&self, gpu: &Gpu, frame: &RenderFrame, mode: ViewMode, sky_mips: u32, shadows: &ShadowMaps, probes: [[f32; 4]; 2]) {
+    pub(crate) fn write(&self, gpu: &Gpu, frame: &RenderFrame, mode: ViewMode, sky_mips: u32, shadows: &ShadowMaps, probes: [[f32; 4]; 4]) {
         let v4 = |v: glam::Vec3, w: f32| [v.x, v.y, v.z, w];
         let mut sh = [[0.0; 4]; 9];
         for (dst, src) in sh.iter_mut().zip(frame.sh) {
             *dst = v4(src, 0.0);
         }
+        sh[0][3] = frame.sun_radius;
         let cascades = &frame.cascades;
         // The size the scene is drawn at: what a fragment's place in the picture is counted in.
         let (w, h) = (frame.scene_size.0.max(1) as f32, frame.scene_size.1.max(1) as f32);
@@ -390,6 +459,11 @@ impl ViewBinding {
             // Said once the traced scene is up to date: see `say_traced`.
             traced: [0.0; 4],
             light_shadows: std::array::from_fn(|map| frame.light_shadows.get(map).copied().unwrap_or_default().to_cols_array_2d()),
+            passage: frame.passage.map_or([[0.0; 4]; super::passage::UNIFORM], |passage| passage.uniform()),
+            room: probes[2],
+            room_size: probes[3],
+            previous: frame.previous_view_proj.to_cols_array_2d(),
+            screen: if frame.traces_now { frame.screen } else { [0.0; 4] },
         };
         gpu.queue
             .write_buffer(&self.buffer, 0, bytemuck::bytes_of(&view));

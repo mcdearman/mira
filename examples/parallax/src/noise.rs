@@ -1,0 +1,263 @@
+//! Noise: what everything here is made from. The plane kinds repeat, so that what is made
+//! of them tiles.
+
+use mira::glam::{IVec2, IVec3, Vec2, Vec3};
+
+/// Mixes the bits of a number until nothing of it can be told.
+pub fn mix(mut h: u32) -> u32 {
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^ (h >> 16)
+}
+
+pub fn hash2(p: IVec2, seed: u32) -> u32 {
+    mix((p.x as u32).wrapping_mul(0x9e37_79b1) ^ mix((p.y as u32).wrapping_mul(0x85eb_ca77) ^ seed))
+}
+
+pub fn hash3(p: IVec3, seed: u32) -> u32 {
+    mix((p.z as u32).wrapping_mul(0xc2b2_ae3d) ^ hash2(IVec2::new(p.x, p.y), seed))
+}
+
+/// A number from nought up to one, from a hash.
+pub fn unit(h: u32) -> f32 {
+    (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Numbers one after another, the same ones for the same seed.
+#[derive(Clone)]
+pub struct Dice(u32);
+
+impl Dice {
+    pub fn new(seed: u32) -> Self {
+        Self(mix(seed ^ 0x5bd1_e995))
+    }
+
+    pub fn next(&mut self) -> u32 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9);
+        mix(self.0)
+    }
+
+    pub fn unit(&mut self) -> f32 {
+        unit(self.next())
+    }
+
+    pub fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.unit()
+    }
+}
+
+pub fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn slope2(h: u32, d: Vec2) -> f32 {
+    // Eight ways round.
+    let (x, y) = (d.x, d.y);
+    match h & 7 {
+        0 => x + y,
+        1 => x - y,
+        2 => -x + y,
+        3 => -x - y,
+        4 => x * 1.414,
+        5 => -x * 1.414,
+        6 => y * 1.414,
+        _ => -y * 1.414,
+    }
+}
+
+/// Gradient noise on the plane, about -1 to 1. It repeats every `period` units (0 for never).
+pub fn gradient2(p: Vec2, period: i32, seed: u32) -> f32 {
+    let base = p.floor();
+    let f = p - base;
+    let i = base.as_ivec2();
+    let wrap = |c: IVec2| if period > 0 { IVec2::new(c.x.rem_euclid(period), c.y.rem_euclid(period)) } else { c };
+    let at = |x: i32, y: i32| slope2(hash2(wrap(i + IVec2::new(x, y)), seed), f - Vec2::new(x as f32, y as f32));
+    let (u, v) = (fade(f.x), fade(f.y));
+    lerp(lerp(at(0, 0), at(1, 0), u), lerp(at(0, 1), at(1, 1), u), v)
+}
+
+/// Octaves of it, each twice as fine and `gain` as strong, about -1 to 1.
+pub fn fractal2(p: Vec2, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 {
+    let (mut sum, mut strength, mut all, mut p, mut period) = (0.0, 1.0, 0.0, p, period);
+    for octave in 0..octaves {
+        sum += gradient2(p, period, seed.wrapping_add(octave * 101)) * strength;
+        all += strength;
+        strength *= gain;
+        p *= 2.0;
+        period *= 2;
+    }
+    sum / all
+}
+
+/// Sharp ridges where the noise passes nought, 0 to 1.
+pub fn ridged2(p: Vec2, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 {
+    let (mut sum, mut strength, mut all, mut p, mut period, mut above) = (0.0, 1.0, 0.0, p, period, 1.0);
+    for octave in 0..octaves {
+        let ridge = 1.0 - gradient2(p, period, seed.wrapping_add(octave * 173)).abs();
+        let ridge = ridge * ridge * above;
+        sum += ridge * strength;
+        all += strength;
+        // Finer ridges only on the higher parts of the wider ones, as weather leaves them.
+        above = (ridge * 1.6).clamp(0.0, 1.0);
+        strength *= gain;
+        p *= 2.0;
+        period *= 2;
+    }
+    sum / all
+}
+
+/// Cells round scattered points: how far the nearest point is, how far the next, and a
+/// number of the nearest's own.
+pub fn cells2(p: Vec2, period: i32, seed: u32) -> (f32, f32, u32) {
+    let i = p.floor().as_ivec2();
+    let (mut first, mut second, mut whose) = (f32::MAX, f32::MAX, 0);
+    for y in -1..=1 {
+        for x in -1..=1 {
+            let cell = i + IVec2::new(x, y);
+            let wrapped = if period > 0 { IVec2::new(cell.x.rem_euclid(period), cell.y.rem_euclid(period)) } else { cell };
+            let h = hash2(wrapped, seed);
+            let point = cell.as_vec2() + Vec2::new(unit(h), unit(mix(h ^ 0x55aa)));
+            let away = point.distance(p);
+            if away < first {
+                (second, first, whose) = (first, away, h);
+            } else if away < second {
+                second = away;
+            }
+        }
+    }
+    (first, second, whose)
+}
+
+/// The scattered point nearest a place on the plane, how much further the next one is, and a
+/// number of its own. Never repeats.
+pub fn nearest2(p: Vec2, seed: u32) -> (Vec2, f32, u32) {
+    let i = p.floor().as_ivec2();
+    let (mut first, mut second, mut site, mut whose) = (f32::MAX, f32::MAX, p, 0);
+    for y in -1..=1 {
+        for x in -1..=1 {
+            let cell = i + IVec2::new(x, y);
+            let h = hash2(cell, seed);
+            let point = cell.as_vec2() + Vec2::new(0.1 + 0.8 * unit(h), 0.1 + 0.8 * unit(mix(h ^ 0x55aa)));
+            let away = point.distance(p);
+            if away < first {
+                (second, first, site, whose) = (first, away, point, h);
+            } else if away < second {
+                second = away;
+            }
+        }
+    }
+    (site, second - first, whose)
+}
+
+/// Gullies cut down a slope: waves that run along `fall`, which is across the way the ground
+/// falls and as long as it is steep, each cell of them with its own phase. How high, -1 to 1,
+/// and how that changes over the plane. Where the ground is level there are none.
+pub fn gullies(p: Vec2, across: Vec2, seed: u32) -> (f32, Vec2) {
+    let i = p.floor().as_ivec2();
+    let f = p - p.floor();
+    let (mut high, mut lean, mut all) = (0.0, Vec2::ZERO, 0.0);
+    for y in -1..=2 {
+        for x in -1..=2 {
+            let o = IVec2::new(x, y);
+            let h = hash2(i + o, seed);
+            let to = f - o.as_vec2() + (Vec2::new(unit(h), unit(mix(h ^ 0x1357))) - 0.5) * 0.9;
+            let weight = (-2.0 * to.length_squared()).exp();
+            let (sin, cos) = (to.dot(across) * std::f32::consts::TAU).sin_cos();
+            high += cos * weight;
+            lean -= across * sin * weight;
+            all += weight;
+        }
+    }
+    (high / all, lean / all)
+}
+
+/// Gradient noise in space, about -1 to 1.
+pub fn gradient3(p: Vec3, seed: u32) -> f32 {
+    let base = p.floor();
+    let f = p - base;
+    let i = base.as_ivec3();
+    let at = |x: i32, y: i32, z: i32| {
+        let h = hash3(i + IVec3::new(x, y, z), seed);
+        let d = f - Vec3::new(x as f32, y as f32, z as f32);
+        // Perlin's twelve, to the edges of a cube.
+        let (u, v) = match h & 15 {
+            0..=3 | 12 | 13 => (d.x, d.y),
+            4..=7 => (d.x, d.z),
+            _ => (d.y, d.z),
+        };
+        (if h & 1 == 0 { u } else { -u }) + if h & 2 == 0 { v } else { -v }
+    };
+    let (u, v, w) = (fade(f.x), fade(f.y), fade(f.z));
+    let level = |z: i32| lerp(lerp(at(0, 0, z), at(1, 0, z), u), lerp(at(0, 1, z), at(1, 1, z), u), v);
+    lerp(level(0), level(1), w)
+}
+
+pub fn fractal3(p: Vec3, octaves: u32, gain: f32, seed: u32) -> f32 {
+    let (mut sum, mut strength, mut all, mut p) = (0.0, 1.0, 0.0, p);
+    for octave in 0..octaves {
+        sum += gradient3(p, seed.wrapping_add(octave * 101)) * strength;
+        all += strength;
+        strength *= gain;
+        p *= 2.03;
+    }
+    sum / all
+}
+
+/// Works something out for each number up to `count`, on every core, in order.
+pub fn on_every_core<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let piece = count.div_ceil(threads * 8).max(1);
+    let mut done: Vec<(usize, Vec<T>)> = std::thread::scope(|scope| {
+        let hands: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let at = next.fetch_add(piece, std::sync::atomic::Ordering::Relaxed);
+                        if at >= count {
+                            return mine;
+                        }
+                        mine.push((at, (at..(at + piece).min(count)).map(&work).collect()));
+                    }
+                })
+            })
+            .collect();
+        hands.into_iter().flat_map(|hand| hand.join().expect("a worker thread stopped")).collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().flat_map(|(_, part)| part).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plane_noise_repeats_and_keeps_within_bounds() {
+        for i in 0..500 {
+            let p = Vec2::new(i as f32 * 0.137, i as f32 * 0.311);
+            let n = fractal2(p, 8, 5, 0.5, 7);
+            assert!(n.abs() <= 1.5);
+            assert!((n - fractal2(p + Vec2::new(8.0, -16.0), 8, 5, 0.5, 7)).abs() < 1e-3);
+            let (a, b) = (cells2(p, 8, 3), cells2(p + Vec2::new(8.0, 8.0), 8, 3));
+            assert!((a.0 - b.0).abs() < 1e-3 && a.0 <= a.1);
+        }
+    }
+
+    #[test]
+    fn work_shared_out_comes_back_in_order() {
+        assert_eq!(on_every_core(1000, |i| i * 2), (0..1000).map(|i| i * 2).collect::<Vec<_>>());
+    }
+}

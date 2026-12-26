@@ -10,6 +10,7 @@ pub mod frame_diff;
 pub mod gait;
 pub mod reach;
 pub mod retarget;
+mod glass;
 mod gltf_scene;
 mod gpu;
 pub mod graph;
@@ -20,10 +21,13 @@ mod mesh;
 mod motion;
 pub mod motion_recording;
 mod particles;
+pub mod passage;
 mod post;
 mod probes;
 mod raytrace;
 mod renderer;
+mod room_light;
+mod screen_trace;
 mod screenshot;
 mod shaders;
 mod shadow;
@@ -38,6 +42,7 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 
 pub use debug_lines::DebugLines;
 pub use environment::{direction_to_uv, uv_to_direction, Environment};
+pub use glass::Glass;
 pub use gltf_scene::{GltfPart, GltfScene, Imported};
 pub use gpu::{
     samples,
@@ -51,7 +56,10 @@ pub use image::{Image, Processed};
 pub use lights::{PointLight, SpotLight};
 pub use mesh::{Mesh, Mesh3d, Vertex};
 pub use particles::{Particle, ParticleEmitter, Particles, MAX_PARTICLES};
+pub use passage::{Passage, Porthole, Space, Within};
 pub use post::PostProcess;
+pub use room_light::{BakeLamp, RoomBake, RoomLight};
+pub use screen_trace::ScreenTracing;
 pub use shaders::{Install, Rebuild, Shader, ShaderReload};
 pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
 pub use anim_graph::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition, BlendPoint};
@@ -542,8 +550,12 @@ pub struct RenderFrame {
     pub sky_rotation: f32,
     pub sky_intensity: f32,
     pub sh: [Vec3; 9],
+    /// How large the sun's disk looks: its radius in radians.
+    pub sun_radius: f32,
     pub fog: Fog,
     pub cascades: CascadeData,
+    /// Whether the cascades' maps hold what the last frame drew into them.
+    pub(crate) maps_hold: bool,
     /// The lamps, fires and torches there are, wherever they are.
     pub(crate) lights: Vec<lights::LocalLight>,
     /// What the shadow map of each light that casts shadows is drawn with.
@@ -556,6 +568,14 @@ pub struct RenderFrame {
     /// Skinned meshes to pose this frame.
     pub(crate) skinned: Vec<skin::SkinJob>,
     pub has_camera: bool,
+    /// The doorway into a room bigger than what it stands in, where there is one.
+    pub passage: Option<Passage>,
+    /// How much to trace against the last frame's picture, and whether this frame may.
+    pub(crate) screen: [f32; 4],
+    pub(crate) traces_screen: bool,
+    pub(crate) traces_now: bool,
+    /// Panes of glass, the furthest first.
+    pub(crate) panes: Vec<glass::Pane>,
     /// The camera this frame is seen through, when it is not the active one: a view with a
     /// target of its own (see `views`).
     pub(crate) through: Option<crate::ecs::Entity>,
@@ -646,6 +666,8 @@ fn init_gpu(world: &mut World) {
     world.resource_mut::<ShaderReload>().0.push(rebuild_pipelines);
     world.insert_resource(PostRenderer::new(&gpu));
     world.insert_resource(taa::Taa::new(&gpu));
+    world.insert_resource(screen_trace::ScreenTracer::new(&gpu, &view));
+    world.insert_resource(glass::GlassRenderer::new(&gpu, &view));
     world.insert_resource(skin::Skinner::new(&gpu));
     world.insert_resource(volumetric::Shafts::new(&gpu, &view.layout));
     world.insert_resource(sky);
@@ -666,6 +688,8 @@ fn rebuild_pipelines(world: &World) -> Option<shaders::Install> {
     let sky = sky_pipeline(gpu, view);
     let post = PostRenderer::new(gpu);
     let taa = taa::Taa::new(gpu);
+    let panes = glass::GlassRenderer::new(gpu, view);
+    let tracer = screen_trace::ScreenTracer::new(gpu, view);
     let skinner = skin::Skinner::new(gpu);
     let shafts = volumetric::Shafts::new(gpu, &view.layout);
     Some(Box::new(move |world: &mut World| {
@@ -675,6 +699,8 @@ fn rebuild_pipelines(world: &World) -> Option<shaders::Install> {
         // These keep nothing that can't be made again; the frame history just starts over.
         world.insert_resource(post);
         world.insert_resource(taa);
+        world.insert_resource(tracer);
+        world.insert_resource(panes);
         world.insert_resource(shafts);
     }))
 }
@@ -720,6 +746,41 @@ fn resize(mut gpu: ResMut<Gpu>, mut events: EventReader<WindowResized>) {
     }
 }
 
+/// The doorway into another space, and whether the frame is traced against the last one.
+fn extract_beside(
+    mut frame: ResMut<RenderFrame>,
+    gpu: Res<Gpu>,
+    post: Res<PostProcess>,
+    passage: Option<Res<Passage>>,
+    tracing: Option<Res<ScreenTracing>>,
+    cameras: Query<(&Camera, Option<&ViewTarget>)>,
+) {
+    frame.passage = passage.as_deref().copied();
+    let tracing = tracing.as_deref().copied().unwrap_or_default();
+    frame.screen = tracing.uniform();
+    // Only the window's own view keeps its last frame, and only a perspective camera's.
+    let seen_through = cameras.iter().find(|(camera, target)| camera.active && target.is_none());
+    let perspective = seen_through.is_some_and(|(camera, _)| camera.orthographic_height.is_none());
+    frame.traces_screen = tracing.is_on() && post.taa && !gpu.ray_tracing && frame.through.is_none() && perspective;
+}
+
+/// Puts on the card what the lighting reads beside the scene: the room's own light when it
+/// is another one, and the last frame, where this one is traced against it.
+fn prepare_beside(gpu: Res<Gpu>, mut frame: ResMut<RenderFrame>, mut view: ResMut<ViewBinding>, room: Option<Res<RoomLight>>, tracer: Res<screen_trace::ScreenTracer>, taa: Res<taa::Taa>) {
+    if let Some(room) = room.as_deref().filter(|room| room.generation != view.room_generation) {
+        (view.beside.probes, view.beside.room_picture) = room.upload(&gpu);
+        view.room_generation = room.generation;
+        view.room = Some(room.uniform());
+        view.stale = true;
+    } else if room.is_none() && view.room.is_some() {
+        // Taken away: nothing is lit from it any more.
+        (view.room, view.room_generation, view.stale) = (None, 0, true);
+    }
+    let last = tracer.last().zip(taa.last()).filter(|_| frame.traces_screen);
+    frame.traces_now = last.is_some();
+    view.look_back(last.map(|(depth, color)| (depth.clone(), color.clone())));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn extract(
     mut frame: ResMut<RenderFrame>,
@@ -732,8 +793,8 @@ fn extract(
     post: Res<PostProcess>,
     cameras: Query<(&Camera, &GlobalTransform, Option<&ViewTarget>)>,
     lights: Query<(&DirectionalLight, &GlobalTransform)>,
-    lamps: Query<(&PointLight, &GlobalTransform)>,
-    spots: Query<(&SpotLight, &GlobalTransform)>,
+    lamps: Query<(&PointLight, &GlobalTransform, Option<&Within>)>,
+    spots: Query<(&SpotLight, &GlobalTransform, Option<&Within>)>,
 ) {
     let frame = &mut *frame;
     frame.time = time.elapsed_secs();
@@ -741,6 +802,7 @@ fn extract(
     frame.fog = *fog;
     frame.ambient_color = ambient.color.to_vec3() * ambient.intensity;
     frame.sh = environment.sh;
+    frame.sun_radius = environment.sun_radius.max(1e-4);
     frame.sky_rotation = environment.rotation;
     frame.sky_intensity = environment.intensity;
 
@@ -779,6 +841,7 @@ fn extract(
         frame.view_proj = Mat4::from_translation(Vec3::new(shift.x, -shift.y, 0.0)) * projection * view;
         frame.camera_position = transform.translation();
         frame.camera_forward = transform.forward();
+        let before = frame.cascades;
         frame.cascades = CascadeData::compute(
             &shadow_settings,
             transform.0,
@@ -787,11 +850,20 @@ fn extract(
             camera.near,
             frame.sun_direction,
         );
+        // Only maps that were drawn hold anything, and another view draws them for itself.
+        if std::mem::take(&mut frame.maps_hold) && frame.shadows && frame.through.is_none() {
+            let index = frame.frame_index;
+            frame.cascades.keep(&before, &shadow_settings, index);
+        }
     }
 
     frame.lights.clear();
-    frame.lights.extend(lamps.iter().map(|(lamp, at)| lights::LocalLight::point(at.translation(), lamp)));
-    frame.lights.extend(spots.iter().map(|(spot, at)| lights::LocalLight::spot(at.translation(), at.forward(), spot)));
+    frame.lights.extend(lamps.iter().map(|(lamp, at, within)| lights::LocalLight { in_room: within == Some(&Within::Room), ..lights::LocalLight::point(at.translation(), lamp) }));
+    frame.lights.extend(spots.iter().map(|(spot, at, within)| lights::LocalLight { in_room: within == Some(&Within::Room), ..lights::LocalLight::spot(at.translation(), at.forward(), spot) }));
+    // A room behind a shut door lights nothing that is seen, and its maps need not be drawn.
+    if frame.passage.is_some_and(|passage| passage.hidden()) {
+        frame.lights.retain(|light| !light.in_room);
+    }
     frame.moved.clear();
     // Casters beyond this can't shadow anything the cascades cover.
     frame.shadow_reach = shadow_settings.max_distance * 1.2 + 40.0;
@@ -805,6 +877,7 @@ type Drawable = (
     Option<&'static Material>,
     Option<&'static NotShadowCaster>,
     Option<&'static Surface>,
+    Option<&'static Within>,
 );
 
 /// Entities from which something that bears on what they draw has been taken away, or which
@@ -832,13 +905,14 @@ fn sync_instances(
     levelled: Query<crate::ecs::Entity, crate::ecs::Changed<Lods>>,
     surfaced: Query<crate::ecs::Entity, crate::ecs::Changed<Surface>>,
     unshadowed: Query<crate::ecs::Entity, crate::ecs::Added<NotShadowCaster>>,
+    placed: Query<crate::ecs::Entity, crate::ecs::Changed<Within>>,
     drawables: Query<Drawable>,
 ) {
     renderer.scene.begin(time.frame_count());
     // In order, and each once: an entity's parts lie near its neighbours' in the card's
     // copy, which is then written through from end to end.
     let mut touched: Vec<crate::ecs::Entity> = std::mem::take(&mut undrawn.0);
-    touched.extend(painted.iter().chain(meshed.iter()).chain(levelled.iter()).chain(surfaced.iter()).chain(unshadowed.iter()));
+    touched.extend(painted.iter().chain(meshed.iter()).chain(levelled.iter()).chain(surfaced.iter()).chain(unshadowed.iter()).chain(placed.iter()));
     touched.sort_unstable();
     // Most of what changes in a frame has only moved, and of that only where it is is
     // brought up to date. What has changed otherwise, or draws nothing yet, is gone through
@@ -854,7 +928,7 @@ fn sync_instances(
     let mut parts: Vec<instances::Part> = Vec::new();
     for entity in touched {
         // Gone, or with nothing left to draw it by.
-        let Some((mesh, lods, transform, material, no_shadow, surface)) = drawables.get(entity) else {
+        let Some((mesh, lods, transform, material, no_shadow, surface, within)) = drawables.get(entity) else {
             renderer.scene.forget(entity);
             continue;
         };
@@ -865,6 +939,7 @@ fn sync_instances(
             material,
             seen,
             casts_shadow: no_shadow.is_none() && !material.decal,
+            within: within.copied().unwrap_or_default(),
         };
         parts.clear();
         match (lods, mesh) {
@@ -902,6 +977,9 @@ fn prepare(    gpu: Res<Gpu>,
         sky.gpu_environment = GpuEnvironment::new(&gpu.device, &gpu.queue, &environment);
         view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
     }
+    if std::mem::take(&mut view.stale) {
+        view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
+    }
     // The lights with a place, sorted into the cells of this view.
     let lookout = lights::Lookout { view_proj: frame.view_proj, camera: frame.camera_position, forward: frame.camera_forward };
     // Those that cast shadows are given their maps first, so that each is told which is its
@@ -912,7 +990,14 @@ fn prepare(    gpu: Res<Gpu>,
     if view.write_lights(&gpu, &lights::LightGrid::build(&frame.lights, &lookout)) {
         view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
     }
-    let probes = rt.as_deref().map_or([[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 0.0]], |rt| rt.probes.uniform());
+    let probes = match (rt.as_deref(), view.room) {
+        (Some(rt), _) => {
+            let [first, counts] = rt.probes.uniform();
+            [first, counts, [0.0; 4], [1.0; 4]]
+        }
+        (None, Some(room)) => room,
+        (None, None) => [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 0.0], [0.0; 4], [1.0; 4]],
+    };
     view.write(&gpu, &frame, *mode, sky.gpu_environment.mip_count, &shadows, probes);
     renderer.wireframe = *mode == ViewMode::Wireframe;
     shadows.write(&gpu, &frame.cascades);
@@ -925,7 +1010,10 @@ fn prepare(    gpu: Res<Gpu>,
         shadow_reach: frame.shadow_reach,
         blended: frame.temporal,
         lights: frame.light_shadows.clone(),
+        rooms: lights::rooms(&frame.lights),
+        spaces: frame.passage.map_or(3, |passage| passage.seen(&instances::unit_planes(frame.view_proj))),
     };
+    skinner.bound(&mut renderer, &meshes, &frame.skinned);
     renderer.prepare_draws(&gpu, &mut frame, &from);
     skinner.prepare(&gpu, &renderer, &meshes, &frame.skinned);
 
@@ -1031,23 +1119,26 @@ fn draw_sky(world: &World, pass: &mut wgpu::RenderPass<'_>) {
 
 /// Records the shadow cascades, the main HDR pass and post-processing, then presents.
 fn render(world: &mut World) {
-    let frame = world.resource::<RenderFrame>();
-    if !frame.has_camera {
-        return;
-    }
+    let has_camera = world.resource::<RenderFrame>().has_camera;
     // The order the frame's passes run in, and the targets the graph makes for them.
     let (passes, mut views) = world.resource_scope(|world, graph: &mut RenderGraph| {
         let gpu = world.resource::<Gpu>();
         let scene = world.resource::<RenderFrame>().scene_size;
         (graph.ordered(), graph.views(&gpu.device, (gpu.config.width, gpu.config.height), scene))
     });
-    let passes = match passes {
+    let mut passes = match passes {
         Ok(passes) => passes,
         Err(circle) => {
             log::error!("{circle}; nothing is drawn until one of them is taken out");
             return;
         }
     };
+    // With no camera there is no scene to draw, but a game still loading has something to say,
+    // and what was written to the card this frame must be sent: unsent it is kept, frame upon
+    // frame. Showing the frame also keeps the game to the pace of the display.
+    if !has_camera {
+        passes.retain(|(name, _)| *name == "overlays");
+    }
     let gpu = world.resource::<Gpu>();
     // Without a frame to draw in (the window hidden, or the screen locked), draw off screen
     // instead, so the world still renders and screenshots can still be taken.
@@ -1105,6 +1196,19 @@ fn render(world: &mut World) {
     let mut clock = clock.unwrap_or_else(|| CardClock::new(gpu));
     let on_card = clock.answer();
     clock.begin(&mut context.encoder);
+    if !has_camera {
+        let view = context.view(slots::FRAME).clone();
+        context.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("no camera"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+    }
     let mut took = Vec::with_capacity(passes.len());
     for (name, pass) in passes {
         let began = std::time::Instant::now();
@@ -1121,7 +1225,8 @@ fn render(world: &mut World) {
 
     // The frame is done, with what is drawn over it; a screenshot is of the two together.
     let gpu = world.resource::<Gpu>();
-    let path = world.resource::<Screenshot>().path.clone();
+    // One asked for while a game is loading waits for the scene.
+    let path = world.resource::<Screenshot>().path.clone().filter(|_| has_camera);
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1131,7 +1236,16 @@ fn render(world: &mut World) {
         .as_ref()
         .and_then(|_| screenshot::copy_to_buffer(gpu, &mut encoder, &frame_texture));
     clock.read_back(&mut encoder);
-    gpu.queue.submit([encoder.finish()]);
+    let sent = gpu.queue.submit([encoder.finish()]);
+    // A window that takes the frames keeps the game from running ahead of the card. One that
+    // is hidden or covered doesn't, so there the frame before must be done first. A host
+    // paces its own frames.
+    if output.is_none() && gpu.surface.is_some() {
+        let before = world.resource::<Sent>().0.replace(Some(sent));
+        if let Some(before) = before {
+            let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None });
+        }
+    }
     clock.sent();
     if let (Some(path), Some(readback)) = (&path, readback) {
         match screenshot::save(gpu, readback, path) {
@@ -1157,7 +1271,7 @@ fn scene_targets(graph: &mut RenderGraph) {
     let samples = gpu::samples();
     graph
         .target(DEPTH, TargetDesc::new(DEPTH_FORMAT).samples(samples).of_scene())
-        .target(HDR, TargetDesc::new(HDR_FORMAT).of_scene())
+        .target(HDR, TargetDesc::new(HDR_FORMAT).usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC).of_scene())
         .target(MOTION, TargetDesc::new(gpu::MOTION_FORMAT).samples(samples).of_scene());
     if samples > 1 {
         graph.target(HDR_MSAA, TargetDesc::new(HDR_FORMAT).samples(samples).usage(wgpu::TextureUsages::RENDER_ATTACHMENT).of_scene());
@@ -1178,6 +1292,9 @@ fn frame_graph() -> RenderGraph {
         .add(Pass::new("culling", cull_scene).writes(&[SEEN]))
         .add(Pass::new("shadows", draw_shadows).reads(&[SKINNED, SEEN]).writes(&[SHADOW_MAPS]))
         .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
+        // Glass reflects what the last frame kept, so this frame's distances are kept after it.
+        .add(Pass::new("glass", glass::draw_glass).reads(&[HDR, DEPTH]).writes(&[HDR]))
+        .add(Pass::new("keep depth", screen_trace::keep_depth).reads(&[DEPTH]).writes(&[LAST_DEPTH]))
         .add(Pass::new("light shafts", draw_shafts).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))
         .add(Pass::new("motion", draw_motion).reads(&[DEPTH]).writes(&[MOTION]))
         .add(Pass::new("blend over time", blend_over_time).reads(&[HDR, DEPTH, MOTION]).writes(&[SCENE]))
@@ -1222,7 +1339,7 @@ fn draw_shadows(world: &mut World, cx: &mut PassContext) {
     // The sun's cascades where it casts shadows, and then a map for each light with a place
     // that does. A light's map is spoken of as a cascade after the sun's.
     let cascades = if frame.shadows { shadows.layer_views.len() } else { 0 };
-    let maps = shadows.layer_views.iter().take(cascades).enumerate();
+    let maps = shadows.layer_views.iter().take(cascades).enumerate().filter(|(cascade, _)| frame.cascades.drawn[*cascade]);
     let lights = shadows.light_views.iter().take(frame.light_shadows.len()).enumerate().map(|(light, layer)| (shadow::CASCADES + light, layer));
     for (cascade, layer) in maps.chain(lights) {
         let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1247,6 +1364,9 @@ fn draw_shadows(world: &mut World, cx: &mut PassContext) {
             draw(world, &mut pass);
         }
     }
+    // A frame that is never drawn leaves this unset, and the next draws every map.
+    let frame = world.resource_mut::<RenderFrame>();
+    frame.maps_hold = frame.shadows && frame.through.is_none();
 }
 
 /// The scene itself: everything opaque, the sky, then what is blended over them.
@@ -1326,12 +1446,13 @@ const MOVING: &str = "moving";
 fn blend_over_time(world: &mut World, cx: &mut PassContext) {
     let blended = world.resource::<PostProcess>().taa;
     let unjittered = world.resource::<RenderFrame>().unjittered_view_proj;
+    let nudge = world.resource::<RenderFrame>().jitter;
     let (hdr, depth) = (cx.view(slots::HDR).clone(), cx.view(slots::DEPTH).clone());
     let (motion, moving) = (cx.view(slots::MOTION).clone(), cx.noted(MOVING));
     let scene = world.resource_scope(|world, taa: &mut taa::Taa| {
         let gpu = world.resource::<Gpu>();
         if blended {
-            taa.resolve(gpu, &mut cx.encoder, unjittered, taa::Drawn { hdr: &hdr, depth: &depth, motion: &motion, moving }).clone()
+            taa.resolve(gpu, &mut cx.encoder, (unjittered, nudge), taa::Drawn { hdr: &hdr, depth: &depth, motion: &motion, moving }).clone()
         } else {
             taa.reset();
             hdr.clone()
@@ -1368,6 +1489,10 @@ fn draw_overlays(world: &mut World, cx: &mut PassContext) {
 
 /// Where frames are drawn while the window can't give us one, or there is no window.
 struct Offscreen(wgpu::Texture);
+
+/// The last frame sent to the card with no window to show it.
+#[derive(Default)]
+struct Sent(std::cell::RefCell<Option<wgpu::SubmissionIndex>>);
 
 /// A device opened by a program that hosts the game inside its own interface, and the size
 /// and format of the frames it wants. See [`App::host`].
@@ -1448,6 +1573,10 @@ impl Plugin for RenderPlugin {
             .register_type::<Surface>()
             .register_type::<Lods>()
             .register_type::<NotShadowCaster>()
+            .register_type::<Within>()
+            .register_type::<Glass>()
+            .register_resource_type::<Passage>()
+            .register_resource_type::<ScreenTracing>()
             .register_resource_type::<AmbientLight>()
             .register_resource_type::<Fog>()
             .register_resource_type::<PostProcess>()
@@ -1482,8 +1611,8 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::Last, particles::simulate)
             .add_systems(Stage::Last, follow_sun)
             .add_systems(Stage::Last, motion_recording::record_motion)
-            .add_systems(Stage::Extract, (sync_instances, extract, extract_skins))
-            .add_systems(Stage::Prepare, (prepare, particles::prepare))
+            .add_systems(Stage::Extract, (sync_instances, extract_beside, extract, extract_skins, glass::extract_glass))
+            .add_systems(Stage::Prepare, (prepare_beside, prepare, particles::prepare))
             .add_systems(Stage::Render, render);
         app.world.insert_resource(frame_graph());
         // What an entity draws is kept on the card, so the card is told when it stops.
@@ -1494,10 +1623,12 @@ impl Plugin for RenderPlugin {
         app.world.on_remove::<Material>(undrawn);
         app.world.on_remove::<Surface>(undrawn);
         app.world.on_remove::<NotShadowCaster>(undrawn);
+        app.world.on_remove::<Within>(undrawn);
         // A marker with no bytes, so plugins may put it on what they draw: words and panels
         // hung before the camera, say, which should not shadow the world below.
         app.world.export_component::<NotShadowCaster>("mira.NotShadowCaster");
         app.world.init_resource::<Overlays>();
+        app.world.init_resource::<Sent>();
         app.world.init_resource::<views::ExtraViews>();
         app.world.init_resource::<DebugLines>();
         app.world.init_resource::<DrawFunctions>();
@@ -1574,5 +1705,33 @@ mod camera_tests {
                 assert!(projection.is_finite() && projection.determinant() != 0.0, "{aspect}: {projection:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Drawn(u32);
+
+    /// A game with no camera yet, one still making its world, say, shows what is drawn over the
+    /// frame, and sends the card what it writes there. Left unsent it piles up for as long as
+    /// there is no camera. Needs a graphics card, so a machine without one has nothing to say.
+    #[test]
+    fn a_game_with_no_camera_still_shows_what_is_drawn_over_it() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
+        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let mut app = App::new();
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        app.world.init_resource::<Drawn>();
+        app.update();
+        app.world.resource_mut::<Overlays>().0.push(|world, _| world.resource_mut::<Drawn>().0 += 1);
+        app.update();
+        app.update();
+        assert_eq!(app.world.resource::<Drawn>().0, 2);
+        assert!(frame_texture(&app.world).is_some());
     }
 }

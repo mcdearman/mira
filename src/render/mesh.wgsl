@@ -36,6 +36,8 @@ struct Look {
     more: vec4<f32>,
     // The part of the textures shown, for a sprite sheet: offset in xy, size in zw.
     region: vec4<f32>,
+    // x: which space it is in, beside a passage: 0 the outside, 1 the room, 2 both
+    space: vec4<f32>,
 };
 
 @group(2) @binding(0) var<storage, read> places: array<Place>;
@@ -52,6 +54,7 @@ struct VertexOutput {
     @location(5) @interpolate(flat) emissive: vec4<f32>,
     @location(6) @interpolate(flat) extra: vec4<f32>,
     @location(7) @interpolate(flat) more: vec4<f32>,
+    @location(8) @interpolate(flat) within: f32,
 };
 
 @vertex
@@ -77,6 +80,7 @@ fn vs_main(vertex: VertexInput, @builtin(instance_index) at: u32) -> VertexOutpu
     out.emissive = instance.emissive;
     out.extra = instance.extra;
     out.more = instance.more;
+    out.within = instance.space.x;
     return out;
 }
 
@@ -197,6 +201,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     // Derivatives first, while control flow is uniform.
     let ddx_uv = dpdx(in.uv);
     let ddy_uv = dpdy(in.uv);
+    if passage_hides(in.within, in.world_position) {
+        discard;
+    }
     let relief = parallax(in.uv, n, in.world_position, in.extra.x, ddx_uv, ddy_uv);
     let uv = relief.uv;
     let self_shadow = relief_shadow(relief, n, ddx_uv, ddy_uv);
@@ -211,6 +218,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     let tangent_normal = unpack_normal(textureSampleGrad(normal_texture, material_sampler, uv, ddx_uv, ddy_uv).xyz, in.params.z);
     n = perturb_normal(n, in.world_position, in.uv, tangent_normal);
     let mr = textureSampleGrad(metallic_roughness_texture, material_sampler, uv, ddx_uv, ddy_uv);
+    // How much the surface turns within one point of the picture: a thin rod turns right round
+    // in it, and what it mirrors is spread as wide (Tokuyoshi and Kaplanyan's filter). Without
+    // it a lamp's glint is in one frame's sample and out of the next's.
+    let turn_x = dpdx(n);
+    let turn_y = dpdy(n);
+    var turns = min(0.5 * (dot(turn_x, turn_x) + dot(turn_y, turn_y)), 0.18);
 
     let geometric = select(-1.0, 1.0, front) * normalize(in.world_normal);
     let decal = in.extra.w > 0.5;
@@ -242,6 +255,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
         albedo *= mix(1.0, 0.5, damp) * mix(1.0, 0.7, water);
         roughness = mix(roughness, roughness * 0.35, damp);
         roughness = mix(roughness, 0.015, water);
+        // The water lies flat over whatever turns beneath it.
+        turns *= 1.0 - water;
         // Still water, but not dead: a breeze stirs faint ripples across it.
         n = normalize(mix(n, water_normal(p, geometric, 0.35, vec2<f32>(0.25, -0.1)), water));
     }
@@ -251,7 +266,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     }
 
     var s = default_surface(albedo, n);
-    s.roughness = roughness;
+    s.roughness = sqrt(sqrt(saturate(roughness * roughness * roughness * roughness + turns)));
     s.metallic = saturate(in.params.y * mr.b);
     // The joints and hollows of the relief are shut in: they see little sky.
     let cavity = select(1.0, 1.0 - relief.depth * 0.7, relief.found);

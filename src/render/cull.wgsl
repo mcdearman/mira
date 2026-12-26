@@ -14,7 +14,8 @@ struct Sight {
     // The distances from the camera the instance is drawn over.
     seen: vec2<f32>,
     batch: u32,
-    // Bit 0: there is such an instance. Bit 1: it casts a shadow.
+    // Bit 0: there is such an instance. Bit 1: it casts a shadow. Bits 2 and 3: it casts it
+    // outside, and in the room (see passage.rs).
     flags: u32,
 };
 
@@ -35,6 +36,9 @@ struct Views {
     // the sun's cascades), y: how many batches a view has draws for, z: how many instances
     // to go through, w: which of the views there are this frame, a bit for each
     counts: vec4<u32>,
+    // x: which of the views are of lights in the room, a bit for each, y: which spaces the
+    // frame's own shows any of: 1 the outside, 2 the room
+    rooms: vec4<u32>,
     // Five planes a view: four sides and the far end, pointing inward.
     planes: array<vec4<f32>, 105>,
 };
@@ -88,7 +92,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     );
     let radius = sight.radius * scale;
 
-    if !sized || inside(0u, center, radius) {
+    if ((sight.flags >> 2u) & views.rooms.y) != 0u && (!sized || inside(0u, center, radius)) {
         list(0u, sight.batch, number);
     }
     if (sight.flags & 2u) == 0u {
@@ -99,6 +103,9 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let near = !sized || distance(center, views.camera.xyz) - radius <= views.camera.w;
     for (var view = 1u; view < 21u; view++) {
         if (views.counts.w & (1u << view)) == 0u || (view < views.counts.x && !near) {
+            continue;
+        }
+        if (sight.flags & select(4u, 8u, (views.rooms.x & (1u << view)) != 0u)) == 0u {
             continue;
         }
         if !sized || inside(view, center, radius) {
