@@ -286,7 +286,7 @@ const NEAR: f32 = 0.6;
 const FAR: f32 = 5200.0;
 const OUT: f32 = 46.0;
 const OUT_SPOKES: usize = SPOKES * 3;
-const OUT_RINGS: usize = 380;
+const OUT_RINGS: usize = 500;
 /// Pieces it is cut into, so that what is behind the eye is not drawn.
 const PIECES: usize = 16;
 const MIDDLE: Vec2 = Vec2::new(0.0, -1.2);
@@ -329,7 +329,8 @@ impl Rows {
             let rises: Vec<f32> = highs.windows(2).enumerate().map(|(k, h)| ((h[1] - h[0]).abs() / far(k as f32)).min(0.4)).collect();
             // The level parts keep a share of the rings, however many hills there are.
             let each = 1.3 / rises.iter().sum::<f32>().max(1.3);
-            rises.iter().map(|r| 1.0 / LOOKS as f32 + r * each).collect()
+            // And what one can walk up to has twice as many as what is far away.
+            rises.iter().enumerate().map(|(k, r)| (1.0 / LOOKS as f32 + r * each) * lerp(1.0, 2.6, smoothstep(420.0, 130.0, far(k as f32)))).collect()
         });
         // Shared with the spokes on both sides, a long way round, or a ring that is drawn in on one
         // would be torn from where it lies on the next.

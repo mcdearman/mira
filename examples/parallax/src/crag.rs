@@ -41,11 +41,11 @@ fn wall(p: Vec2, inside: f32, into: Vec2, high: f32, seed: u32) -> Crag {
         let to = Vec2::new(turn.x, -turn.y).rotate((site - q) * size);
         (into.dot(to) + (unit(own) - 0.5) * spread, gap * size.min_element())
     };
-    let (great, _) = block(Vec2::new(58.0, 41.0), 22.0, 61);
-    let (small, gap) = block(Vec2::new(15.0, 11.0), 6.5, 62);
+    let (great, _) = block(Vec2::new(58.0, 41.0), 14.0, 61);
+    let (small, gap) = block(Vec2::new(17.0, 12.0), 5.0, 62);
     let (chip, crack) = block(Vec2::new(4.6, 3.7), 1.7, 63);
     let slot = 1.0 - smoothstep(0.0, 1.6, gap);
-    let wall = inside + great.clamp(-26.0, 26.0) * 0.55 + small.clamp(-9.0, 9.0) * 0.8 + chip.clamp(-3.0, 3.0) * 0.7 - slot * 3.4 - (1.0 - smoothstep(0.0, 0.5, crack)) * 0.7;
+    let wall = inside + great.clamp(-26.0, 26.0) * 0.55 + small.clamp(-9.0, 9.0) * 0.8 + chip.clamp(-3.0, 3.0) * 0.55 - slot * 2.0 - (1.0 - smoothstep(0.0, 0.5, crack)) * 0.7;
     // The apron follows the wall only roughly: it is made of what fell from all of it.
     let slope = inside + 7.0 * fractal2(p / 41.0, 0, 3, 0.5, seed + 66);
     let apron = ((slope + long) / long).clamp(0.0, 1.12);
