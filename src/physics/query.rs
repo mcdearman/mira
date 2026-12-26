@@ -350,6 +350,30 @@ pub(super) fn move_characters(
                 (settled, ground) = (on, Some(Vec3::Y));
             }
         }
+        // Which way the ground faces straight under its middle, if there is any there: one that is
+        // against an edge beside its middle has none, and goes off it.
+        let under = |at: Vec3| world.raycast(at, Vec3::NEG_Y, c.height * 0.5 + c.step_height, Some(entity)).map(|hit| hit.normal).filter(|up| up.y > 0.5);
+        if let Some(up) = ground.filter(|_| c.grounded && horizontal == Vec3::ZERO && back != Vec3::ZERO && back.length() < 5e-3) {
+            // One who stands on a slope was pushed out of it the way it faces, a hair down the hill
+            // in every step: they stay over where they stand.
+            if under(settled).is_some_and(|below| below.dot(up) > 0.999) {
+                settled = Vec3::new(across.x, settled.y + back.dot(up) / up.y, across.z);
+            }
+        } else if let Some(below) = under(settled).filter(|_| c.grounded && ground.is_none()) {
+            // Down a hill the ground goes away from under it quicker than it falls. It keeps to the
+            // ground as far down as that falls away by its slope, where it was or where it is now,
+            // in the way it went, and a hair more, for one that the two sides of a hollow pushed
+            // up: any further is a drop, and it falls.
+            let falls = |up: Vec3| (1.0 - up.y * up.y).max(0.0).sqrt() / up.y;
+            let most = horizontal.length() * under(iso.position).map_or(0.0, falls).max(falls(below)) + 0.01;
+            let (lower, found) = world.slide_among(&shape, Iso::new(settled, Quat::IDENTITY), Vec3::NEG_Y * most, Some(entity), |_| false, &solid);
+            if let Some(up) = found {
+                // It was pushed out the way that ground faces, and so aside: straight down it is here.
+                let aside = Vec3::new(lower.x - settled.x, 0.0, lower.z - settled.z);
+                settled.y = settled.y.min(lower.y + aside.dot(up) / up.y);
+                ground = found;
+            }
+        }
         let grounded = ground.is_some() && c.vertical_velocity <= 0.0;
         // Only snap down onto ground within a step; otherwise fall freely from where we were.
         let dropped = across.y - settled.y;
