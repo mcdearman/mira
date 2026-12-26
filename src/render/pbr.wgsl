@@ -55,7 +55,7 @@ struct View {
     // x: occlusion, y: contact shadows, z: reflections, w: light bounced
     screen: vec4<f32>,
     // Numbers of the game's own (see shift.rs)
-    game: array<vec4<f32>, 4>,
+    game: array<vec4<f32>, 8>,
 };
 
 // A storage buffer rather than a uniform: the same group may hold a texture binding array.

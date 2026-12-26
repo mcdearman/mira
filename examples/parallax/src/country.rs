@@ -604,6 +604,21 @@ impl Country {
         by
     }
 
+    /// How far the frame has gone along since the world was first stood in: see [`Meadow`].
+    pub fn gone(&self) -> Vec2 {
+        self.crew.shared.plan.read().unwrap().gone
+    }
+
+    /// Grass has been grown for where the scene is measured from now.
+    pub fn has_grown(&mut self, gone: Vec2) {
+        self.crew.shared.plan.write().unwrap().gone = gone;
+        self.grown = self.grassy.then_some((0, 0, self.frames));
+    }
+
+    pub fn grassy(&self) -> bool {
+        self.grassy
+    }
+
     /// Puts everything where the frame says it is.
     fn replace(&mut self, world: &mut World) {
         let mut set: Vec<(Entity, Transform)> = Vec::new();

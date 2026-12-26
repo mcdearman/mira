@@ -300,6 +300,23 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let patches = grain(p, vec3<f32>(0.021, 0.0, 0.021)) * 0.6 + grain(p + vec3<f32>(0.0, 9.0, 0.0), vec3<f32>(0.11, 1.0e-6, 0.11)) * 0.4;
     color *= 0.72 + 0.56 * patches;
 
+    // Far round the planet it is drier or colder than where the ship first came down.
+    let way = round_by(view.game[4], up);
+    let kind = climate(way);
+    let above = from_above();
+    if kind.x > 0.003 {
+        let shift = saturate(kind.x * 1.5 + (patches - 0.5) * 1.2);
+        let pale = dot(color, vec3<f32>(0.4, 0.5, 0.1));
+        color = mix(color, vec3<f32>(0.62, 0.4, 0.2) * (0.35 + pale * 2.6), shift * (1.0 - in.color.r * 0.6) * kind.x);
+    }
+    if kind.y > 0.003 {
+        // Snow, off whatever is too steep for it.
+        let lies = saturate(kind.y * 1.6 + (patches - 0.5) * 1.4) * smoothstep(0.55, 0.78, n.y + (height - 0.5) * 0.12);
+        color = mix(color, vec3<f32>(0.8, 0.84, 0.88), lies);
+        rough = mix(rough, 0.8, lies);
+        bend *= 1.0 - lies * 0.6;
+    }
+
     // Wet ground is darker and shines; in its hollows water stands.
     let damp = saturate(wet * 1.3 - height * 0.35);
     color *= mix(1.0, 0.45, damp);
@@ -321,5 +338,41 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     out.occlusion = min(out.occlusion, 1.0);
     out.subsurface = 0.0;
     out.emissive = vec3<f32>(0.0);
+    if above > 0.0 {
+        // From high up all of it is worked out here: the light, the seas, the weather, the air.
+        let sun = view.sun_direction.xyz;
+        let sea = view.game[5].x - high;
+        let toward = (at - view.camera_position.xyz) / max(away, 1.0);
+        var ground_color = color;
+        var shines = 0.0;
+        var faced = mix(faces, up, smoothstep(2.0e5, 1.5e6, away) * 0.5);
+        if sea > 0.0 {
+            let shallow = exp(-sea * 0.035);
+            ground_color = mix(vec3<f32>(0.006, 0.022, 0.05), vec3<f32>(0.03, 0.12, 0.13), shallow);
+            let frozen = kind.y * smoothstep(0.25, 0.6, kind.y + patches * 0.4);
+            ground_color = mix(ground_color, vec3<f32>(0.7, 0.76, 0.8), frozen);
+            shines = 1.0 - frozen;
+            faced = up;
+        }
+        let day = dot(up, sun);
+        let beam = sun_through(day, high);
+        let shadowed = mix(1.0, sunlit, smoothstep(0.02, 0.1, day));
+        let bright = max(dot(faced, sun), 0.0) * shadowed;
+        let skylight = view.game[6].rgb * view.game[7].rgb * 0.55 * smoothstep(-0.12, 0.25, day);
+        var light = ground_color * (beam * bright + skylight) / PI;
+        // The sun on the sea.
+        let mirrored = reflect(toward, up);
+        let glint = saturate(dot(mirrored, sun));
+        let fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(up, -toward)), 5.0);
+        light += beam * shines * (pow(glint, 160.0) * 1.6 + pow(glint, 18.0) * 0.05) * (0.1 + fresnel);
+        light *= 1.0 - 0.55 * weather(normalize(way + round_by(view.game[4], sun) * 0.0008)) * smoothstep(9000.0, 45000.0, eye_height());
+        let air = air_along(view.camera_position.xyz, toward, away);
+        light = light * air.clear + air.light;
+        light = clouds_before(light, view.camera_position.xyz, toward, away);
+        out.albedo *= 1.0 - above;
+        out.occlusion *= 1.0 - above;
+        out.roughness = mix(out.roughness, 1.0, above);
+        out.emissive = light * above;
+    }
     return out;
 }

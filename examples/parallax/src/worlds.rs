@@ -493,7 +493,7 @@ impl Borrowed {
 }
 
 /// The land's own shaders.
-pub const SHADERS: [(&str, &str); 2] = [("parallax::ground", include_str!("ground.wgsl")), ("parallax::rock", include_str!("rock.wgsl"))];
+pub const SHADERS: [(&str, &str); 3] = [("parallax::heavens", concat!(include_str!("air.wgsl"), include_str!("heavens.wgsl"))), ("parallax::ground", concat!(include_str!("air.wgsl"), include_str!("ground.wgsl"))), ("parallax::rock", include_str!("rock.wgsl"))];
 
 /// Something that stands on the land and is in the way, as an upright round.
 #[derive(Clone, Copy, Debug)]

@@ -86,7 +86,7 @@ struct ViewUniform {
     room_size: [f32; 4],
     previous: [[f32; 4]; 4],
     screen: [f32; 4],
-    game: [[f32; 4]; 4],
+    game: [[f32; 4]; 8],
 }
 
 /// Textures the lighting reads that some games have and others don't, each a single empty

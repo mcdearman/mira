@@ -11,14 +11,14 @@ use mira::{
 };
 
 use crate::{
-    door::{Comer, Door},
     camera::Orbit,
     case, country,
+    door::{Comer, Door},
     globe::{Frame, Spot},
     grass,
     hall::{self, Hall},
     hud::Words,
-    land::Pad,
+    land::{Land, Pad},
     mask::Mask,
     motion::{self, Ground, Traveller, Wish},
     noise::{lerp, smoothstep},
@@ -122,8 +122,10 @@ pub struct Game {
 /// The ship on its way to one who has called it.
 struct Coming {
     t: f32,
-    spot: Spot,
-    high: f32,
+    /// How it will stand, the ground pressed level for it, and the grass about it once that has been grown.
+    frame: Frame,
+    land: Land,
+    meadow: Option<std::sync::mpsc::Receiver<grass::Meadow>>,
     came: bool,
 }
 
@@ -535,6 +537,7 @@ impl Game {
     /// Measures the scene from somewhere else. Nothing is seen of it.
     fn measure_from(&mut self, world: &mut World, frame: Frame) {
         let by = self.here.country.reframe(world, frame);
+        grass::carry(world, by, self.here.country.gone());
         self.who.shift(by);
         self.wading.shift(by);
         self.orbit.shift(by);
@@ -599,36 +602,46 @@ impl Game {
             match strew::level_ground(&country.land, spot, 8.0, ahead) {
                 Some((spot, high)) => {
                     world.resource::<Audio>().play_with(&self.sounds.comes, Playback { volume: 0.8, ..Default::default() });
-                    self.coming = Some(Coming { t: 0.0, spot, high, came: false });
+                    let (land, globe) = (country.land, country.land.globe);
+                    let level = Frame::standing(&globe, spot, high as f64, 0.0);
+                    let to = level.to_scene(country.frame.to_planet(self.who.at));
+                    // The door is before the middle of the case, and faces whoever called.
+                    let heading = to.x.atan2(to.z);
+                    let frame = Frame::standing(&globe, spot, high as f64, heading);
+                    let land = land.with_pad(Some(Pad { spot, high, heading: heading as f32 }));
+                    let meadow = country.grassy().then(|| {
+                        let (send, coming) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || send.send(grass::Meadow::about(&land, &frame, Vec2::ZERO, Vec2::ZERO)));
+                        coming
+                    });
+                    self.coming = Some(Coming { t: 0.0, frame, land, meadow, came: false });
                 }
                 None => self.says = ("There is nowhere level for the ship to stand here", 4.0),
             }
         }
         let Some(coming) = &mut self.coming else { return };
         coming.t += dt;
-        let (t, spot, high) = (coming.t, coming.spot, coming.high);
+        let t = coming.t;
         if t > sound::COMES - 0.15 && !coming.came {
             coming.came = true;
-            self.set_down(world, spot, high);
+            let (frame, land, meadow) = (coming.frame, coming.land, coming.meadow.take());
+            self.set_down(world, frame, land, meadow.and_then(|meadow| meadow.try_recv().ok()));
         }
         if t > sound::COMES + 1.6 {
             self.coming = None;
         }
     }
 
-    /// Stands the ship at a spot, with its door to whoever called it.
-    fn set_down(&mut self, world: &mut World, spot: Spot, high: f32) {
-        let globe = self.here.country.land.globe;
-        let level = Frame::standing(&globe, spot, high as f64, 0.0);
-        let to = level.to_scene(self.here.country.frame.to_planet(self.who.at));
-        // The door is before the middle of the case.
-        let heading = to.x.atan2(to.z);
-        let frame = Frame::standing(&globe, spot, high as f64, heading);
-        let land = self.here.country.land.with_pad(Some(Pad { spot, high, heading: heading as f32 }));
+    /// Stands the ship somewhere, on land pressed level for it, with the grass that was grown for that.
+    fn set_down(&mut self, world: &mut World, frame: Frame, land: Land, meadow: Option<grass::Meadow>) {
         self.here.country.press(world, land);
         self.ship = frame;
         self.door = Door::default();
         self.measure_from(world, frame);
+        if let Some(meadow) = meadow {
+            self.here.country.has_grown(Vec2::ZERO);
+            grass::grow(world, Some(meadow));
+        }
         self.orbit.shake = 0.35;
         // What it blows off the ground.
         let particles = world.resource_mut::<Particles>();

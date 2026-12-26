@@ -14,11 +14,13 @@ use super::{
     glass::GlassRenderer,
     gpu::Gpu,
     post::PostRenderer,
+    renderer::MeshRenderer,
     taa::Taa,
-    Camera, Offscreen, RenderFrame,
+    Camera, Image, Offscreen, Passage, RenderFrame, Space,
 };
 use crate::{
     app::{App, Stage},
+    assets::Handle,
     ecs::{Component, Entity, World},
 };
 
@@ -39,6 +41,18 @@ pub struct ViewTarget {
 
 impl Component for ViewTarget {}
 
+/// On a camera with a [`ViewTarget`]: what it draws is what this image shows, wherever a material
+/// has it: a screen in the scene, or a mirror. The image itself can be a single texel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownOn(pub Handle<Image>);
+impl Component for ShownOn {}
+
+/// On a camera with a [`ViewTarget`], in a scene with a [`Passage`]: which of its two spaces the
+/// camera is in, where that is not where the frame's own eye is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EyeIn(pub Space);
+impl Component for EyeIn {}
+
 impl ViewTarget {
     pub fn new(width: u32, height: u32) -> Self {
         Self { width, height }
@@ -55,6 +69,8 @@ struct ViewState {
     bloom: Option<(u32, u32, Vec<wgpu::TextureView>)>,
     behind_glass: Option<((u32, u32), wgpu::Texture)>,
     beneath_water: super::water::Copies,
+    /// The image that shows it, and whether that is still to be told.
+    shown_on: Option<Handle<Image>>,
 }
 
 impl ViewState {
@@ -68,6 +84,7 @@ impl ViewState {
             bloom: None,
             behind_glass: None,
             beneath_water: None,
+            shown_on: None,
         }
     }
 
@@ -227,11 +244,23 @@ pub(crate) fn draw(app: &mut App) {
             _ => ViewState::new(world.resource::<Gpu>(), size),
         };
         view.frame.through = Some(camera);
+        // It may be in the other of two spaces.
+        let eye = world.get::<EyeIn>(camera).map(|eye| eye.0);
+        let was = world.get_resource_mut::<Passage>().zip(eye).map(|(passage, eye)| std::mem::replace(&mut passage.eye, eye));
         view.swap(world);
         for stage in [Stage::Extract, Stage::Prepare, Stage::Render] {
             app.run_stage(stage);
         }
         view.swap(&mut app.world);
+        if let Some(was) = was {
+            app.world.resource_mut::<Passage>().eye = was;
+        }
+        let image = app.world.get::<ShownOn>(camera).map(|on| on.0);
+        if let (Some(image), Some(picture), true) = (image, &view.offscreen, view.shown_on != image) {
+            let picture = picture.0.create_view(&wgpu::TextureViewDescriptor::default());
+            app.world.resource_mut::<MeshRenderer>().show(image.id(), picture);
+            view.shown_on = Some(image);
+        }
         // The shadow maps are shared, and now hold what this view saw: the frame draws its own
         // afresh.
         app.world.resource_mut::<RenderFrame>().maps_hold = false;

@@ -88,7 +88,7 @@ pub use texture::TextureArray;
 pub use view::{ViewBinding, ViewMode};
 pub(crate) use views::draw as draw_extra_views;
 pub(crate) use views::take_shots as take_view_shots;
-pub use views::{view_texture, ViewTarget};
+pub use views::{view_texture, EyeIn, ShownOn, ViewTarget};
 use probes::ProbeBaker;
 
 use crate::{
@@ -596,7 +596,7 @@ pub struct RenderFrame {
     /// for its shaders (see `shift`).
     pub(crate) shifted: bool,
     pub(crate) shift: Option<Mat4>,
-    pub(crate) game: [glam::Vec4; 4],
+    pub(crate) game: [glam::Vec4; 8],
     /// The meshes in view that are not where they were (see `motion`).
     pub(crate) moved: Vec<motion::Moved>,
 }

@@ -14,9 +14,9 @@ use super::{taa::Taa, RenderFrame};
 pub struct Shifted(pub Option<Mat4>);
 
 /// A resource: numbers of the game's own for its surface shaders to read, as `view.game[0]` to
-/// `view.game[3]`. All nought unless set.
+/// `view.game[7]`. All nought unless set.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SurfaceValues(pub [Vec4; 4]);
+pub struct SurfaceValues(pub [Vec4; 8]);
 
 /// Before the camera of the frame is taken in: what is kept of the last frame is put where
 /// the last frame's things are now.
