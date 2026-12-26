@@ -65,6 +65,7 @@ Every one has a default. [`Vehicle`](../src/physics/vehicle/mod.rs) says what ea
 | To have it | Change |
 |---|---|
 | Quicker, or faster | `power`, `pull` (how hard it sets off), `top_speed` |
+| Roll on, or slow by itself | `engine_brake`: how hard its engine holds it back once the throttle is let go |
 | Turn tighter, or sooner | `lock`, `steering` |
 | Hold the road, or slide | `grip`; which axles are `drives`; `mira.Footing` on the ground |
 | Tip over | `steadiness` down (0 leaves it to the driver), `weight_height` up |
@@ -83,6 +84,23 @@ surface is like is `mira.Footing` on the thing that is driven on; without one it
 where it is grass, sand, rock or snow, unless it has a `mira.Footing` of its own.
 
 Voxel ground has no colliders of its own, so vehicles do not stand on it yet.
+
+## Ground of your own reckoning
+
+A game whose ground is no collider, or whose tyres are each their own, can find for itself what
+each wheel stands on and have the rest worked out as it is here. `Vehicle::forces` takes a `Stand`
+for each wheel that touches (how far it is pressed up from hanging free, which way the ground
+faces, and its footing), the controls and a `VehicleState` to keep, and gives the force on the body
+in that step and how it turns it. The entity has a body and a collider and no `mira.Vehicle`, or it
+would be driven twice.
+
+```rust
+let foot = place.rotation * (settings.hub(n) - Vec3::Y * (settings.wheel_radius + settings.hang()));
+```
+
+is where a wheel's lowest point hangs, from the middle of the weight.
+[`examples/field_trip`](../examples/field_trip/src/vehicle.rs) does this: its fields are bumpier
+than they are drawn, and its tyres burst one at a time.
 
 ## A model of your own
 
