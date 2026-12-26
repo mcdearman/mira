@@ -106,43 +106,63 @@ fn contact_occlusion(p: vec3<f32>, n: vec3<f32>, pixel: vec2<f32>) -> f32 {
     return mix(1.0, open / 3.0, view.screen.x * (1.0 - smoothstep(45.0, 70.0, away)));
 }
 
-// What a mirror ray meets of what the last frame showed: rgb, and in w how sure it is.
-fn traced_reflection(p: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+// What a mirror ray meets of what the last frame showed: rgb, and in w how sure it is. Fewer
+// steps, each longer than the last, do for a surface rough enough to blur what it shows.
+fn traced_reflection(p: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
     if view.screen.z <= 0.0 {
         return vec4<f32>(0.0);
     }
+    // Along the ray, as the last frame's camera had it: both change evenly with `t`.
+    let from_ = view.previous * vec4<f32>(p, 1.0);
+    let each = view.previous * vec4<f32>(dir, 0.0);
+    let size = vec2<f32>(textureDimensions(last_depth));
+    let blurred = roughness > 0.28;
+    let steps = select(15, 9, blurred);
+    let longer = select(1.5, 1.95, blurred);
+    let halvings = select(5, 3, blurred);
     var before = 0.0;
-    var t = 0.05 + 0.12 * screen_dice.x;
-    for (var i = 0; i < 26; i++) {
-        let seen = last_seen(p + dir * t);
-        if seen.w <= 0.0 {
+    var t = 0.05 + 0.16 * screen_dice.x;
+    for (var i = 0; i < steps; i++) {
+        let clip = from_ + each * t;
+        if clip.w < 0.05 {
             return vec4<f32>(0.0);
         }
-        let behind = seen.z - seen.w;
-        if behind > 0.0 {
+        let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+        if any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) {
+            return vec4<f32>(0.0);
+        }
+        if clip.w > textureLoad(last_depth, vec2<i32>(uv * size), 0).r {
             // Between this step and the last: halve the way to where it was met.
             var low = before;
             var high = t;
-            for (var j = 0; j < 5; j++) {
+            var met = vec4<f32>(uv, clip.w, 0.0);
+            for (var j = 0; j < halvings; j++) {
                 let middle = (low + high) * 0.5;
-                let there = last_seen(p + dir * middle);
+                let there = last_seen_at(from_ + each * middle, size);
                 if there.z > there.w {
                     high = middle;
+                    met = there;
                 } else {
                     low = middle;
                 }
             }
-            let met = last_seen(p + dir * high);
+            if met.w == 0.0 {
+                met = last_seen_at(from_ + each * high, size);
+            }
             // Passing behind something is not meeting it.
-            if met.w > 0.0 && met.z - met.w < 0.08 + (t - before) * 0.35 {
+            if met.w > 0.0 && met.z - met.w < 0.08 + (t - before) * 0.25 {
                 let edge = min(met.xy, 1.0 - met.xy);
                 let sure = smoothstep(0.0, 0.08, min(edge.x, edge.y)) * (1.0 - smoothstep(60.0, 120.0, high));
                 return vec4<f32>(min(textureSampleLevel(last_color, sky_sampler, met.xy, 0.0).rgb, vec3<f32>(60.0)), sure);
             }
         }
         before = t;
-        t *= 1.28;
-        t += 0.03;
+        t = t * longer + 0.03;
     }
     return vec4<f32>(0.0);
+}
+
+fn last_seen_at(clip: vec4<f32>, size: vec2<f32>) -> vec4<f32> {
+    let uv = clamp(vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5), vec2<f32>(0.0), vec2<f32>(0.9999));
+    return vec4<f32>(uv, clip.w, textureLoad(last_depth, vec2<i32>(uv * size), 0).r);
 }

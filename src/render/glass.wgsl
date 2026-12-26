@@ -111,7 +111,7 @@ fn fs_main(in: VertexOutput) -> Seen {
         let ground = (view.sun_color.rgb * saturate(view.sun_direction.y) / PI + sky_irradiance(vec3<f32>(0.0, 1.0, 0.0))) * vec3<f32>(0.2, 0.19, 0.17);
         mirrored = mix(ground, sample_sky(vec3<f32>(r.x, abs(r.y), r.z), pane.look.w * 6.0), smoothstep(-0.03, 0.03, r.y));
     }
-    let found = traced_reflection(p + n * 0.02, r);
+    let found = traced_reflection(p + n * 0.02, r, 0.0);
     mirrored = mix(mirrored, found.rgb, found.w * view.screen.z);
     var sun = 0.0;
     let l = view.sun_direction.xyz;

@@ -431,6 +431,17 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse_c
         if n_dot_l <= 0.0 || cone <= 0.0 {
             continue;
         }
+        // Weaker with the square of the distance, and brought to nothing at its reach.
+        let edge = saturate(1.0 - distance_squared * distance_squared / (reach * reach * reach * reach));
+        let falloff = edge * edge / max(distance_squared, 0.01);
+        let h = normalize(l + v);
+        let f = fresnel(f0, saturate(dot(h, v)));
+        let specular = d_ggx(saturate(dot(n, h)), a) * v_smith(n_dot_v, n_dot_l, a) * f;
+        let given = (diffuse_color / PI * (1.0 - f) + specular) * n_dot_l * light.light.rgb * falloff * cone;
+        // Whether it is shut out takes longest to find, and is worth it only for what shows.
+        if max(given.x, max(given.y, given.z)) * view.camera_forward.w < 0.0006 {
+            continue;
+        }
         if passage_there() && !lamp_reaches(world_position, light.position.xyz, light.shadow.z) {
             continue;
         }
@@ -455,13 +466,7 @@ fn local_lights(world_position: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse_c
                 continue;
             }
         }
-        // Weaker with the square of the distance, and brought to nothing at its reach.
-        let edge = saturate(1.0 - distance_squared * distance_squared / (reach * reach * reach * reach));
-        let falloff = edge * edge / max(distance_squared, 0.01);
-        let h = normalize(l + v);
-        let f = fresnel(f0, saturate(dot(h, v)));
-        let specular = d_ggx(saturate(dot(n, h)), a) * v_smith(n_dot_v, n_dot_l, a) * f;
-        sum += (diffuse_color / PI * (1.0 - f) + specular) * n_dot_l * light.light.rgb * falloff * cone * reaching;
+        sum += given * reaching;
     }
     return sum;
 }
@@ -494,10 +499,13 @@ fn shade(surface: Surface, world_position: vec3<f32>) -> vec3<f32> {
     let diffuse_color = s.albedo * (1.0 - s.metallic);
 
     // The shadow maps carry what ray queries can't (cut-out foliage); rays carry the rest.
-    var shadow = sun_visibility(world_position, n) * s.sun_occlusion;
+    var shadow = 0.0;
     // Light through a leaf or under skin comes from behind, so those ask whichever way they face.
-    if shadow > 0.0 && (n_dot_l > 0.0 || s.translucency > 0.0 || s.subsurface > 0.0) {
-        shadow *= traced_sun(world_position, n, s.cheap);
+    if n_dot_l > 0.0 || s.translucency > 0.0 || s.subsurface > 0.0 {
+        shadow = sun_visibility(world_position, n) * s.sun_occlusion;
+        if shadow > 0.0 {
+            shadow *= traced_sun(world_position, n, s.cheap);
+        }
     }
     let f = fresnel(f0, saturate(dot(h, v)));
     var specular = d_ggx(saturate(dot(n, h)), a) * v_smith(n_dot_v, n_dot_l, a) * f;
@@ -550,12 +558,16 @@ fn shade(surface: Surface, world_position: vec3<f32>) -> vec3<f32> {
         mirrored = mix(irradiance, sample_sky(r, lod), saturate(open_sky)) * horizon;
     }
     if RAY_TRACING && s.roughness < 0.35 {
-        let traced = traced_reflection(world_position + n * 0.03, r);
+        let traced = traced_reflection(world_position + n * 0.03, r, s.roughness);
         mirrored = mix(mirrored, select(sample_sky(r, lod) * horizon, traced.rgb, traced.w > 0.5), 1.0 - s.roughness / 0.35);
-    } else if !RAY_TRACING && view.screen.z > 0.0 && s.roughness < 0.6 && !s.cheap {
-        // The last frame's picture, where the ray meets something that was in it.
-        let traced = traced_reflection(world_position + n * 0.02, r);
-        mirrored = mix(mirrored, traced.rgb, traced.w * view.screen.z * (1.0 - smoothstep(0.35, 0.6, s.roughness)));
+    } else if !RAY_TRACING && view.screen.z > 0.0 && !s.cheap {
+        // The last frame's picture, where the ray meets something that was in it: worth looking
+        // for only where enough of what comes back would be seen.
+        let worth = (1.0 - smoothstep(0.32, 0.55, s.roughness)) * smoothstep(0.012, 0.035, max(brdf.x, max(brdf.y, brdf.z)));
+        if worth > 0.02 {
+            let traced = traced_reflection(world_position + n * 0.02, r, s.roughness);
+            mirrored = mix(mirrored, traced.rgb, traced.w * view.screen.z * worth);
+        }
     }
     // Reflections off a bump that point back into the surface beneath it see only the stone
     // around, not the sky (horizon occlusion); and a crevice hides its reflections as it hides

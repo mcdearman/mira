@@ -188,7 +188,7 @@ fn shade_hit(hit: RayIntersection, origin: vec3<f32>, dir: vec3<f32>, lod: f32, 
 }
 
 // What a mirror ray sees: rgb, and in w whether it hit anything (else the caller uses the sky).
-fn traced_reflection(p: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+fn traced_reflection(p: vec3<f32>, dir: vec3<f32>, roughness: f32) -> vec4<f32> {
     let hit = nearest(p, dir, 0.02, 1500.0, 0u);
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
         return vec4<f32>(0.0);
