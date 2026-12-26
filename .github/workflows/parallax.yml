@@ -63,29 +63,59 @@ jobs:
         name: parallax-macos-apple-silicon
         path: dist/parallax-macos-apple-silicon.zip
     - run: cargo build --release --example paris
-    - name: Look
-      env:
-        MIRA_AUDIO: 0
-        RUST_LOG: info
-        PARALLAX_WIDTH: 640
-        PARALLAX_HEIGHT: 360
-        PARALLAX_DETAIL: 128
-        PARALLAX_SETTLE: 12
-        MIRA_SCREENSHOT: shot.png
-        MIRA_SCREENSHOT_DELAY: 6
-      timeout-minutes: 12
-      run: |
-        sudo mdutil -a -i off || true
-        for off in paris grass,glass,figure,hall,room,trace,shadows trace shadows grass,glass figure,hall none; do
-          echo "=== without $off"
-          export PARALLAX_WITHOUT=$off
-          go="target/release/parallax tour pictures case"
-          if [ $off = paris ]; then go=target/release/examples/paris; fi
-          $go > run.log 2>&1 & pid=$!
-          for i in $(seq 1 10); do sleep 5; kill -0 $pid 2>/dev/null || break; ps -o stat,time,%cpu,rss -p $pid | tail -1; done
-          kill -9 $pid 2>/dev/null || true
-          sleep 1
-          cut -c1-300 run.log | grep -v "a frame" | head -30
-          grep "a frame" run.log | awk '{print $1}' | tr '\n' ' ' | cut -c1-1500
-          echo
-        done
+    - run: |
+        cat > look.sh <<'EOF'
+        off=$1; mkdir -p looks; out=looks/$2.txt
+        export PARALLAX_WITHOUT=$off
+        go="target/release/parallax tour looks/$2 case"
+        if [ $off = paris ]; then go=target/release/examples/paris; fi
+        $go > run.log 2>&1 & pid=$!
+        for i in 1 2 3 4 5 6; do sleep 4; kill -0 $pid 2>/dev/null || break; ps -o stat,time,%cpu,rss -p $pid | tail -1 >> $out; tail -1 run.log | cut -c1-200 >> $out; done
+        cut -c1-300 run.log >> $out
+        footprint -p $pid 2>&1 | head -40 >> $out &
+        sleep 5
+        (sleep 15; cut -c1-300 run.log > looks/$2.late.txt; kill -9 $pid) > /dev/null 2>&1 &
+        cp shot.png looks/ 2>/dev/null || true
+        EOF
+    - run: bash look.sh paris 0
+      timeout-minutes: 2
+      env: { MIRA_AUDIO: 0, RUST_LOG: info, PARALLAX_WIDTH: 640, PARALLAX_HEIGHT: 360, PARALLAX_DETAIL: 128, PARALLAX_SETTLE: 4, MIRA_SCREENSHOT: shot.png, MIRA_SCREENSHOT_DELAY: 6 }
+    - uses: actions/upload-artifact@v4
+      timeout-minutes: 2
+      with: { name: look0, path: looks }
+    - run: sleep 12
+    - run: bash look.sh grass,glass,figure,hall,room,trace,shadows 1
+      timeout-minutes: 2
+      env: { MIRA_AUDIO: 0, RUST_LOG: info, PARALLAX_WIDTH: 640, PARALLAX_HEIGHT: 360, PARALLAX_DETAIL: 128, PARALLAX_SETTLE: 4, MIRA_SCREENSHOT: shot.png, MIRA_SCREENSHOT_DELAY: 6 }
+    - uses: actions/upload-artifact@v4
+      timeout-minutes: 2
+      with: { name: look1, path: looks }
+    - run: sleep 12
+    - run: bash look.sh glass,figure,hall,room,trace,shadows 2
+      timeout-minutes: 2
+      env: { MIRA_AUDIO: 0, RUST_LOG: info, PARALLAX_WIDTH: 640, PARALLAX_HEIGHT: 360, PARALLAX_DETAIL: 128, PARALLAX_SETTLE: 4, MIRA_SCREENSHOT: shot.png, MIRA_SCREENSHOT_DELAY: 6 }
+    - uses: actions/upload-artifact@v4
+      timeout-minutes: 2
+      with: { name: look2, path: looks }
+    - run: sleep 12
+    - run: bash look.sh grass,glass,figure,hall 3
+      timeout-minutes: 2
+      env: { MIRA_AUDIO: 0, RUST_LOG: info, PARALLAX_WIDTH: 640, PARALLAX_HEIGHT: 360, PARALLAX_DETAIL: 128, PARALLAX_SETTLE: 4, MIRA_SCREENSHOT: shot.png, MIRA_SCREENSHOT_DELAY: 6 }
+    - uses: actions/upload-artifact@v4
+      timeout-minutes: 2
+      with: { name: look3, path: looks }
+    - run: sleep 12
+    - run: bash look.sh grass,glass 4
+      timeout-minutes: 2
+      env: { MIRA_AUDIO: 0, RUST_LOG: info, PARALLAX_WIDTH: 640, PARALLAX_HEIGHT: 360, PARALLAX_DETAIL: 128, PARALLAX_SETTLE: 4, MIRA_SCREENSHOT: shot.png, MIRA_SCREENSHOT_DELAY: 6 }
+    - uses: actions/upload-artifact@v4
+      timeout-minutes: 2
+      with: { name: look4, path: looks }
+    - run: sleep 12
+    - run: bash look.sh none 5
+      timeout-minutes: 2
+      env: { MIRA_AUDIO: 0, RUST_LOG: info, PARALLAX_WIDTH: 640, PARALLAX_HEIGHT: 360, PARALLAX_DETAIL: 128, PARALLAX_SETTLE: 4, MIRA_SCREENSHOT: shot.png, MIRA_SCREENSHOT_DELAY: 6 }
+    - uses: actions/upload-artifact@v4
+      timeout-minutes: 2
+      with: { name: look5, path: looks }
+    - run: sleep 12
