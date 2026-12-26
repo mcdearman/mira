@@ -287,8 +287,10 @@ const FAR: f32 = 5200.0;
 const OUT: f32 = 46.0;
 const OUT_SPOKES: usize = SPOKES * 3;
 const OUT_RINGS: usize = 500;
-/// Pieces it is cut into, so that what is behind the eye is not drawn.
+/// Pieces it is cut into, round and outward, so that what is behind the eye is not drawn, nor
+/// what is far off into the shadow maps of what is near.
 const PIECES: usize = 16;
+const BAND: usize = 64;
 const MIDDLE: Vec2 = Vec2::new(0.0, -1.2);
 
 fn ring_radius(j: usize) -> f32 {
@@ -366,9 +368,8 @@ impl Rows {
                 .map(|i| {
                     let round = self.at[j][(i + 1) % self.spokes] - self.at[j][(i + self.spokes - 1) % self.spokes];
                     let out = self.at[(j + 1).min(last)][i] - self.at[j.saturating_sub(1)][i];
-                    let n = round.cross(out);
-                    let n = if n.y < 0.0 { -n } else { n };
-                    n.normalize_or(Vec3::Y)
+                    // Under an overhang it faces down.
+                    round.cross(out).normalize_or(Vec3::Y)
                 })
                 .collect()
         })
@@ -400,9 +401,12 @@ impl Rows {
         let normals = self.normals();
         let looks: Vec<Vec<(Vec3, Vec2)>> = on_every_core(self.at.len(), |j| (0..self.spokes).map(|i| look(self.at[j][i], normals[j][i])).collect());
         let wide = self.spokes / PIECES;
-        on_every_core(PIECES, |piece| {
+        let bands = (self.at.len() - 1).div_ceil(BAND);
+        on_every_core(PIECES * bands, |k| {
+            let (piece, first) = (k % PIECES, k / PIECES * BAND);
+            let last = (first + BAND).min(self.at.len() - 1);
             let mut mesh = Mesh::default();
-            for j in 0..self.at.len() {
+            for j in first..=last {
                 for i in 0..=wide {
                     let i = (piece * wide + i) % self.spokes;
                     let (color, more) = looks[j][i];
@@ -411,7 +415,7 @@ impl Rows {
                 }
             }
             let across = wide as u32 + 1;
-            for j in 0..self.at.len() as u32 - 1 {
+            for j in 0..(last - first) as u32 {
                 for i in 0..wide as u32 {
                     let v = j * across + i;
                     // Cut the shorter way, so that no fold is bridged.

@@ -220,8 +220,6 @@ impl Tour {
                 Measure("Downs without reflections", 3.0),
                 Try("screen tracing"),
                 Measure("Downs without screen tracing", 3.0),
-                Try("mask"),
-                Measure("Downs without mask", 3.0),
                 Try("grass"),
                 Measure("Downs without grass", 3.0),
                 Try("shadows"),

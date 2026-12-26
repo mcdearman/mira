@@ -229,7 +229,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             rock.color *= 1.0 + grain * 1.6 * smoothstep(14.0, 5.0, away) * (1.0 - heaped);
         }
         // Whichever stands higher shows, near where they meet.
-        let mixed = smoothstep(-0.12, 0.12, (ground - 0.5) * 2.7 + rock.height - height);
+        let mixed = smoothstep(-0.2, 0.2, (ground - 0.5) * 2.7 + rock.height - height);
         // Sand, snow or moss on its ledges, and in its gullies when they are not too steep.
         let lies = n.y + (rock.height - 0.5) * 0.3 + (noise3d(p * 0.055) - 0.5) * 0.24 + (noise3d(p * 0.31) - 0.5) * 0.12;
         let ledge = smoothstep(mix(0.7, 0.66, bedded), mix(0.78, 0.92, bedded), lies) * in.extra.y;

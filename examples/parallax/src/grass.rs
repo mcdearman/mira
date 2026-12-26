@@ -11,9 +11,9 @@ use wgpu::util::DeviceExt;
 use crate::noise::on_every_core;
 
 const PATCH: f32 = 4.0;
-const BLADES: u32 = 9000;
+const BLADES: u32 = 6000;
 /// Patches nearer than this have every blade; beyond it there are fewer, and wider.
-const FULL: f32 = 9.0;
+const FULL: f32 = 8.0;
 const REACH: f32 = 72.0;
 const MOST: usize = 1024;
 /// The maps' side, in samples, and metres between them.
@@ -232,7 +232,7 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>,
                 continue;
             }
             let part = (FULL / away.max(FULL)).powf(1.6).max(0.045);
-            patches.push((away, [corner.x, corner.y, part, (1.0 / part.powf(0.62)).min(5.0)]));
+            patches.push((away, [corner.x, corner.y, part, 1.22 * (1.0 / part.powf(0.62)).min(5.0)]));
         }
     }
     patches.sort_by(|a, b| a.0.total_cmp(&b.0));
