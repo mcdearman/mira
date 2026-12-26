@@ -156,7 +156,7 @@ mira_plugin_abi_version u = fromInt 1
 
 -- The last place in the engine's table of functions that these bindings call.
 lastSlot : Int
-lastSlot = 88
+lastSlot = 89
 
 -- Sets a plugin up: `body` registers its components and systems, and answers
 -- 0, or anything else to refuse to load.
@@ -1733,3 +1733,29 @@ navPath sys from to =
 
 pointsOf : Ptr -> Int -> Int -> List Vec3 ! Process
 pointsOf out i count = if i < count then vectorAt out (3 * i) :: pointsOf out (i + 1) count else Nil
+
+-- --- features: what the engine and the game offer that works as it comes ----------
+
+-- Puts down one of the game's features, by its name ("Car"), standing on the
+-- ground at a point; `noEntity` if the game has none of that name.
+@pub
+place : System -> String -> Vec3 -> Entity ! Process
+place sys name ground = placeTurned sys name ground unturned
+
+-- The same, turned.
+@pub
+placeTurned : System -> String -> Vec3 -> Quat -> Entity ! Process
+placeTurned sys name ground turned =
+  Entity.Entity (Ffi.withText name (\t n -> withTransform ground turned (Vec3.Vec3 1.0 1.0 1.0) (\x -> call sys 89 (Arg.Ptr t :: Arg.Int n :: Arg.Ptr x :: Nil))))
+
+-- Drives a vehicle, until it is told otherwise: the throttle (1 is all it has,
+-- below nought slows it and then backs it up), the wheel (-1 full left to 1
+-- full right), the brake and the handbrake (0 to 1). One that has a
+-- `mira.PlayerDriver` listens to the player instead.
+@pub
+drive : System -> Entity -> Float -> Float -> Float -> Float -> () ! Process
+drive sys vehicle throttle steer brake handbrake =
+  let engine = "\"throttle\": ${throttle}, \"steer\": ${steer}"
+      brakes = "\"brake\": ${brake}, \"handbrake\": ${handbrake}"
+      _ = setComponentValue sys vehicle "mira.VehicleControls" ("{" ++ engine ++ ", " ++ brakes ++ "}")
+  in ()

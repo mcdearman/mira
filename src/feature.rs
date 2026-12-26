@@ -91,6 +91,17 @@ impl App {
 
 /// Puts a feature in the scene, standing on the ground at a place, and gives its entity.
 pub fn place(world: &mut World, name: &str, ground: Vec3) -> Result<Entity, String> {
+    let entity = world.spawn(());
+    let placed = place_as(world, entity, name, Transform::from_translation(ground));
+    if placed.is_err() {
+        world.despawn(entity);
+    }
+    placed.map(|()| entity)
+}
+
+/// The same as an entity there is already, turned as `ground` is. Where it can't be done, the
+/// entity may have been given some of it, and is the caller's to take away.
+pub(crate) fn place_as(world: &mut World, entity: Entity, name: &str, ground: Transform) -> Result<(), String> {
     let features = world.get_resource::<Features>().ok_or("this game has no features to put down")?;
     let feature = features.get(name).cloned().ok_or_else(|| {
         let names: Vec<&str> = features.iter().map(|feature| feature.name.as_str()).collect();
@@ -104,15 +115,15 @@ pub fn place(world: &mut World, name: &str, ground: Vec3) -> Result<Entity, Stri
         }
         let first = feature.once.iter().filter(|(component, _)| registry.get(component).is_some_and(|kind| (kind.entities)(world).is_empty()));
         let parts: Vec<_> = feature.components.iter().chain(first).collect();
-        let entity = world.spawn((Transform::from_translation(ground + Vec3::Y * feature.lift), Name::new(feature.name.clone())));
+        let stands = Transform { translation: ground.translation + Vec3::Y * feature.lift, ..ground };
+        world.insert(entity, (stands, Name::new(feature.name.clone())));
         for (component, value) in parts {
             let put = registry.get(component).map(|kind| (kind.insert)(world, entity, value));
             if let Some(Err(why)) = put {
-                world.despawn(entity);
                 return Err(format!("`{component}`: {why}"));
             }
         }
-        Ok(entity)
+        Ok(())
     })
 }
 
