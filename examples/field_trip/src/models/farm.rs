@@ -101,10 +101,16 @@ pub fn tree(kind: u8, far: bool) -> Pieces {
             }
             Vec3::Y * y + way * reach * (0.8 + 0.2 * chance(k % sides, r, 7 + kind as u32))
         };
-        s.sheet(sides + 1, rows + 1, at, |k, r| {
-            let p = at(k, r).lerp(at(k + 1, r + 1), 0.5);
-            Some(Skin(1, shade(p, (p - middle).normalize(), chance(k, r, 3))))
-        });
+        // Lit bough by bough, as the near one is: by which way it lies from the whole tree's middle
+        // a tall one would be dark to the waist and bright above it.
+        let way = |p: Vec3| {
+            let nearest = lobes.iter().min_by(|a, b| ((p - a.at) / a.half).length().total_cmp(&((p - b.at) / b.half).length()));
+            nearest.map_or(Vec3::Y, |l| ((p - l.at) / l.half).normalize_or(Vec3::Y))
+        };
+        // And towards the top a little darker than its leaves, for the near one's shade shows
+        // between them there.
+        let shade = |p: Vec3, vary: f32| shade(p, way(p), vary) * (1.02 - 0.2 * ((p.y - low) / (top - low)));
+        s.sheet(sides + 1, rows + 1, at, |k, r| Some(Skin(1, shade(at(k, r).lerp(at(k + 1, r + 1), 0.5), chance(k, r, 3)))));
         cores = s.count(1);
         // And a few great ragged sprays, to break its edge.
         let tall = top - low;
@@ -117,7 +123,7 @@ pub fn tree(kind: u8, far: bool) -> Pieces {
                 if t.abs() > 1.0 { 0.0 } else { l.at.dot(Vec3::new(way.x, 0.0, way.z).normalize_or_zero()) + l.half.x * (1.0 - t * t).sqrt() }
             }).fold(0.0, f32::max);
             let at = Vec3::new(middle.x, y, middle.z) + Vec3::new(way.x, 0.0, way.z).normalize_or_zero() * out * 0.72;
-            blades(&mut s, at, 1.35 + 0.5 * chance(i, 5, 6), way, shade(at, way, 0.5), 9000 + i);
+            blades(&mut s, at, 1.35 + 0.5 * chance(i, 5, 6), way, shade(at, 0.5), 9000 + i);
         }
     } else {
         s.tube(bark, &[Vec3::Y * -0.4, Vec3::Y * 0.25, Vec3::new(0.05, fork * 0.6, 0.0), Vec3::new(0.0, fork + 0.6, 0.05)], &[0.42, 0.27, 0.21, 0.17], 8);

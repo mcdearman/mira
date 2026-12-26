@@ -14,16 +14,18 @@ pub(super) fn branch(s: &mut Shape, from: Vec3, tip: Vec3, i: usize, kind: u8) {
     s.tube(bark, &[elbow, tip + off], &[0.051, 0.009], 3);
 }
 
-/// Ridge folded up from the two adjoining sheets, with a dark side and a bright lip.
+/// Ridge folded up from the two adjoining sheets, with a darker side and a lighter lip. Not far
+/// from the sheets' own grey, and wide for a seam: from across a field it is thinner than a
+/// pixel, and one that stood out would sparkle there.
 pub(super) fn seam(s: &mut Shape, a: Vec3, b: Vec3, side: f32) {
     let normal = (b - a).cross(Vec3::Z).normalize() * side;
-    let rise = normal * 0.044;
+    let rise = normal * 0.05;
     for sign in [-1.0, 1.0] {
-        let d = Vec3::Z * (sign * 0.026);
+        let d = Vec3::Z * (sign * 0.042);
         let mut points = [a + d, b + d, b + rise, a + rise];
         if sign * side > 0.0 {
             points.reverse();
         }
-        s.quad(Skin(2, hex(if sign > 0.0 { 0x606568 } else { 0xc1c2bd })), points);
+        s.quad(Skin(2, hex(if sign > 0.0 { 0x7d8385 } else { 0x969c9e })), points);
     }
 }

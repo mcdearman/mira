@@ -313,8 +313,8 @@ pub fn wheel_pieces(shape: &Shape) -> Pieces {
     meshes.into_iter().zip(looks).collect()
 }
 
-/// Dust thrown rearward from the tyre contact patches. Keep it on the paint and
-/// rubber, clear of the lamps and windows. Coordinates are still in body space.
+/// [`assemble`], with more of the same dust where each wheel throws it: up and back from the
+/// tyre, on the paint and trim, and like the rest of it no higher than `dust`.
 pub fn road_dust(shape: &Shape, gloss: f32, dust: f32, spec: &crate::specs::Spec) -> Pieces {
     let mut pieces = assemble(shape, gloss, dust);
     for (mesh, _) in &mut pieces[..2] {
@@ -330,8 +330,8 @@ pub fn road_dust(shape: &Shape, gloss: f32, dust: f32, spec: &crate::specs::Spec
                 deposit = deposit.max(spray * band);
             }
             let flecks = 0.78 + 0.22 * (p.z * 17.0 - p.y * 11.0 + p.x).sin();
-            let stain = side * deposit * flecks * 0.52;
-            v.color = Vec3::from(v.color).lerp(hex(0x916d48), stain).into();
+            let stain = side * deposit * flecks * 0.34 * ((dust - p.y) / dust * 2.5).clamp(0.0, 1.0);
+            v.color = Vec3::from(v.color).lerp(hex(DUST), stain).into();
         }
     }
     pieces

@@ -308,7 +308,7 @@ fn face(s: &mut Shape, l: &Lines) {
     panel(s, gap, 0.72, 6.95, 7.2, 0.004);
     s.slab(steel(), on(0.0, 6.35, 0.008), Vec3::new(0.54, 0.014, 0.012), 0.006);
     panel(s, shadow(), 0.52, 3.6, 6.2, 0.006);
-    grille::fins(s, |x, t, d| on(x * 0.52, 3.65 + 2.5 * t, 0.007 + d), 9);
+    grille::fins(s, |x, t, d| on(x * 0.52, 3.6 + 2.6 * t, 0.007 + d), 7, 4);
     for i in 0..4 {
         let v = 4.0 + i as f32 * 0.6;
         s.slab(Skin(TRIM, hex(0x3b3e42)), on(0.0, v, 0.012), Vec3::new(0.5, 0.012, 0.012), 0.006);
