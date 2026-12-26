@@ -10,6 +10,8 @@
 //! pulls sideways at the ground, the weight is above it, and past a certain pull the inner wheels
 //! come up. [`Vehicle::steadiness`] is a hand on the roof against it.
 
+mod look;
+mod shape;
 #[cfg(test)]
 mod tests;
 
@@ -17,9 +19,13 @@ use glam::{Quat, Vec2, Vec3};
 
 use super::{BodyKind, Collider, Iso, PhysicsSettings, PhysicsWorld, RigidBody, Shape};
 use crate::{
-    app::{App, Plugin},
-    ecs::{Component, Entity, World},
+    actions::Actions,
+    app::{App, Plugin, Stage},
+    ecs::{Component, Entity, IntoSystems, Query, Res, World},
+    gamepad::{PadAxis, PadButton},
+    input::KeyCode,
     reflect::Reflect,
+    render::Color,
     time::FixedTime,
     transform::{Interpolate, Parent, Transform},
 };
@@ -100,6 +106,11 @@ pub struct Vehicle {
     pub grip: f32,
     /// How much a hand on the roof keeps it upright: 0 not at all, 1 it hardly ever falls over.
     pub steadiness: f32,
+    /// Whether it is drawn as a plain one of its size while it has no model of its own: no mesh
+    /// or model on it, and none on anything just below it.
+    pub plain: bool,
+    /// What colour that is.
+    pub paint: Color,
 }
 
 impl Component for Vehicle {}
@@ -133,6 +144,8 @@ impl Vehicle {
             anti_roll: 0.5,
             grip: 1.05,
             steadiness: 0.5,
+            plain: true,
+            paint: Color::rgb(0.5, 0.045, 0.03),
         }
     }
 
@@ -158,6 +171,8 @@ impl Vehicle {
             anti_roll: 0.45,
             grip: 0.98,
             steadiness: 0.35,
+            plain: true,
+            paint: Color::rgb(0.72, 0.73, 0.72),
         }
     }
 
@@ -183,6 +198,8 @@ impl Vehicle {
             anti_roll: 0.35,
             grip: 0.92,
             steadiness: 0.0,
+            plain: true,
+            paint: Color::rgb(0.85, 0.42, 0.02),
         }
     }
 }
@@ -291,6 +308,66 @@ impl Footing {
     }
 }
 
+/// Makes its entity, just below a vehicle, one of its wheels: it is put where the wheel is, and
+/// steers and rolls with it. The entity's own size is kept. A wheel is modelled with its axle
+/// along X.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(name = "mira.VehicleWheel", default)]
+pub struct VehicleWheel {
+    /// Which: each axle in the order they are given, its left wheel and then its right.
+    pub wheel: u32,
+}
+
+impl Component for VehicleWheel {}
+
+/// Gives the player the wheel of the vehicle it is on, by named actions ([`Actions`]): two axes
+/// and a button. A name nothing is bound to as the vehicle arrives is given the usual keys and
+/// the usual parts of a controller; one a game has bound is left as it is.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.PlayerDriver", default)]
+pub struct PlayerDriver {
+    /// W and S, up and down, the triggers.
+    pub drive: String,
+    /// A and D, left and right, the left stick.
+    pub steer: String,
+    /// Space, or the controller's lower button.
+    pub handbrake: String,
+}
+
+impl Component for PlayerDriver {}
+
+impl Default for PlayerDriver {
+    fn default() -> Self {
+        Self { drive: "drive".into(), steer: "steer".into(), handbrake: "handbrake".into() }
+    }
+}
+
+/// Binds what a new driver goes by, where nothing is.
+fn seated(world: &mut World, entity: Entity) {
+    let Some(driver) = world.get::<PlayerDriver>(entity).cloned() else { return };
+    let Some(actions) = world.get_resource_mut::<Actions>() else { return };
+    let free = |actions: &Actions, axis: &str| actions.axis_bindings(axis).is_empty() && actions.stick_bindings(axis).is_empty();
+    if free(actions, &driver.drive) {
+        actions.bind_axis(&driver.drive, KeyCode::KeyS, KeyCode::KeyW).bind_axis(&driver.drive, KeyCode::ArrowDown, KeyCode::ArrowUp);
+        actions.bind_axis(&driver.drive, PadButton::LeftTrigger, PadButton::RightTrigger);
+    }
+    if free(actions, &driver.steer) {
+        actions.bind_axis(&driver.steer, KeyCode::KeyA, KeyCode::KeyD).bind_axis(&driver.steer, KeyCode::ArrowLeft, KeyCode::ArrowRight);
+        actions.bind_stick(&driver.steer, PadAxis::LeftX);
+    }
+    if actions.bindings(&driver.handbrake).is_empty() {
+        actions.bind(&driver.handbrake, KeyCode::Space).bind(&driver.handbrake, PadButton::South);
+    }
+}
+
+fn steer_by_hand(actions: Option<Res<Actions>>, mut driven: Query<(&PlayerDriver, &mut VehicleControls)>) {
+    let Some(actions) = actions else { return };
+    for (driver, mut controls) in &mut driven {
+        let handbrake = if actions.pressed(&driver.handbrake) { 1.0 } else { 0.0 };
+        *controls = VehicleControls { throttle: actions.value(&driver.drive), steer: actions.value(&driver.steer), brake: 0.0, handbrake };
+    }
+}
+
 /// Gives a new vehicle what it lacks.
 fn arrive(world: &mut World, entity: Entity) {
     let Some(vehicle) = world.get::<Vehicle>(entity).cloned() else { return };
@@ -312,13 +389,14 @@ fn arrive(world: &mut World, entity: Entity) {
     if !world.has::<VehicleControls>(entity) {
         world.insert(entity, VehicleControls::default());
     }
-    world.insert(entity, VehicleState::default());
+    world.insert(entity, (VehicleState::default(), look::Look::default()));
     if world.has::<Parent>(entity) {
         log::warn!("vehicle {entity:?} is below another entity: bodies move only at the top, so it will not drive");
     }
 }
 
 fn leave(world: &mut World, entity: Entity) {
+    look::take_off(world, entity);
     world.remove::<VehicleState>(entity);
     world.remove::<VehicleControls>(entity);
 }
@@ -331,8 +409,13 @@ impl Plugin for VehiclePlugin {
             .register_type::<Footing>()
             .register_unsaved_type::<VehicleControls>()
             .register_unsaved_type::<VehicleState>()
+            .register_type::<VehicleWheel>()
+            .register_type::<PlayerDriver>()
             .on_add::<Vehicle>(arrive)
-            .on_remove::<Vehicle>(leave);
+            .on_remove::<Vehicle>(leave)
+            .on_add::<PlayerDriver>(seated)
+            .add_systems(Stage::PreUpdate, steer_by_hand)
+            .add_systems(Stage::PostUpdate, look::follow.before("transforms"));
         app.world.export_component::<VehicleControls>("mira.VehicleControls");
     }
 }

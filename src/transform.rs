@@ -2,7 +2,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::{
     app::{App, Plugin, Stage},
-    ecs::{Changed, Commands, Component, Entity, EntityCommands, Local, Query, Res, ResMut, With, Without, World},
+    ecs::{IntoSystems, Changed, Commands, Component, Entity, EntityCommands, Local, Query, Res, ResMut, With, Without, World},
     reflect::Reflect,
     relation::{self, Related, Relation},
     time::FixedTime,
@@ -408,7 +408,9 @@ impl Plugin for TransformPlugin {
                     add_global_transforms,
                     relation::sync::<Parent>,
                     propagate_transforms,
-                ),
+                )
+                    // What moves a child before it is drawn runs `.before("transforms")`.
+                    .in_set("transforms"),
             );
     }
 }

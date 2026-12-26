@@ -4,12 +4,16 @@ use glam::{Quat, Vec3};
 
 use super::*;
 use crate::{
+    actions::Actions,
     app::App,
+    assets::Assets,
     ecs::{Entity, World},
+    input::{ButtonInput, KeyCode, MouseButton},
     physics::{Collider, PhysicsPlugin, PhysicsWorld, RigidBody},
     reflect::{json, Scene, TypeRegistry},
+    render::{Color, Material, Mesh, Mesh3d},
     time::{FixedTime, Time, TimePlugin},
-    transform::{Children, Name, Transform, TransformPlugin},
+    transform::{Children, GlobalTransform, Name, Parent, Transform, TransformPlugin},
 };
 
 /// The physics and nothing else, with no window.
@@ -347,4 +351,135 @@ fn a_ray_sees_the_vehicle_and_its_own_wheels_do_not() {
     run(&mut app, 1.0, |_, _| {});
     let hit = app.world.resource::<PhysicsWorld>().raycast(Vec3::Y * 5.0, Vec3::NEG_Y, 10.0, None).unwrap();
     assert_eq!(hit.entity, car);
+}
+
+// ---- How it looks.
+
+/// An app that has somewhere to keep meshes, as one that draws has.
+fn drawn() -> App {
+    let mut app = app();
+    app.init_resource::<Assets<Mesh>>();
+    app
+}
+
+fn parts(app: &App, car: Entity) -> Vec<Entity> {
+    app.world.get::<Children>(car).map_or(Vec::new(), |children| children.iter().collect())
+}
+
+#[test]
+fn with_no_model_of_its_own_it_is_given_a_plain_one_that_goes_with_it() {
+    let mut app = drawn();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
+    run(&mut app, 0.5, |_, _| {});
+    let made = parts(&app, car);
+    assert_eq!(made.iter().filter(|e| app.world.has::<VehicleWheel>(**e)).count(), 4);
+    assert!(made.len() > 4 && made.iter().all(|e| app.world.has::<Mesh3d>(*e)));
+    let scene = Scene::capture(&app.world, app.world.resource::<TypeRegistry>()).to_json();
+    assert!(!scene.contains("mira.VehicleWheel"), "its parts are saved: {scene}");
+    // Another size: made again, and nothing left of the first.
+    app.world.get_mut::<Vehicle>(car).unwrap().size.z = 5.5;
+    run(&mut app, 0.2, |_, _| {});
+    assert_eq!(parts(&app, car).len(), made.len());
+    assert!(made.iter().all(|e| !app.world.contains_entity(*e)));
+    app.world.despawn(car);
+    run(&mut app, 0.2, |_, _| {});
+    assert_eq!(app.world.entity_count(), 1, "only the ground is left");
+    assert!(app.world.resource::<Assets<Mesh>>().is_empty());
+}
+
+#[test]
+fn a_new_paint_is_put_on_without_making_it_again() {
+    let mut app = drawn();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
+    run(&mut app, 0.2, |_, _| {});
+    let made = parts(&app, car);
+    app.world.get_mut::<Vehicle>(car).unwrap().paint = Color::rgb(0.0, 1.0, 0.0);
+    run(&mut app, 0.1, |_, _| {});
+    assert_eq!(parts(&app, car), made);
+    assert!(made.iter().any(|e| app.world.get::<Material>(*e).unwrap().color.g == 1.0));
+}
+
+#[test]
+fn a_model_of_the_games_own_takes_the_plain_ones_place() {
+    let mut app = drawn();
+    let mesh = app.world.resource_mut::<Assets<Mesh>>().add(Mesh::cube(1.0));
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
+    let own = app.world.spawn((Transform::IDENTITY, Mesh3d(mesh), Parent(car)));
+    run(&mut app, 0.5, |_, _| {});
+    assert_eq!(parts(&app, car), [own]);
+    // And one that is to be seen as nothing at all.
+    let ghost = put(&mut app, Vehicle { plain: false, ..Vehicle::car() }, Vec3::new(9.0, 0.6, 0.0));
+    run(&mut app, 0.5, |_, _| {});
+    assert!(parts(&app, ghost).is_empty());
+}
+
+#[test]
+fn a_wheel_of_the_games_own_steers_rolls_and_follows_its_spring() {
+    let mut app = drawn();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
+    let wheel = app.world.spawn((Transform { scale: Vec3::splat(2.0), ..Transform::IDENTITY }, Parent(car), VehicleWheel { wheel: 1 }));
+    run(&mut app, 1.0, |world, _| ask(world, car, 0.3, 1.0));
+    let (place, state) = (*app.world.get::<Transform>(wheel).unwrap(), app.world.get::<VehicleState>(car).unwrap());
+    let hub = Vec3::new(0.79, 0.33 - 0.54, -1.28);
+    assert!(place.translation.distance(hub) < 0.1, "{}", place.translation);
+    assert!((place.translation.y - hub.y - state.wheels[1].up).abs() < 1e-3);
+    assert_eq!(place.scale, Vec3::splat(2.0));
+    // Turned right, its axle, which pointed right, points back as well.
+    let axle = place.rotation * Vec3::X;
+    assert!((axle.z.atan2(axle.x) - state.steer).abs() < 1e-3 && state.steer > 0.2, "{axle} at {}", state.steer);
+    // It is where the car is in the same frame, and not where that was.
+    let (seen, root) = (app.world.get::<GlobalTransform>(wheel).unwrap().translation(), app.world.get::<GlobalTransform>(car).unwrap().0);
+    assert!(seen.distance(root.transform_point3(place.translation)) < 1e-4);
+}
+
+#[test]
+fn a_wheel_rolling_forward_turns_its_top_forward() {
+    let mut app = drawn();
+    let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
+    let wheel = app.world.spawn((Transform::IDENTITY, Parent(car), VehicleWheel { wheel: 2 }));
+    run(&mut app, 1.0, |_, _| {});
+    let mut last = app.world.get::<Transform>(wheel).unwrap().rotation;
+    let mut turned = 0.0;
+    run(&mut app, 0.5, |world, _| {
+        ask(world, car, 0.2, 0.0);
+        let now = world.get::<Transform>(wheel).unwrap().rotation;
+        // What was the top went toward -Z.
+        turned -= (now * last.inverse() * Vec3::Y).z;
+        last = now;
+    });
+    assert!(turned > 0.2, "{turned}");
+}
+
+// ---- The player at the wheel.
+
+fn hold_keys(world: &mut World, keys: &[KeyCode]) {
+    let mut held = ButtonInput::<KeyCode>::default();
+    for key in keys {
+        held.press(*key);
+    }
+    let actions = world.resource_mut::<Actions>();
+    actions.update(&held, &ButtonInput::<MouseButton>::default());
+}
+
+#[test]
+fn the_player_drives_it_with_the_usual_keys() {
+    let mut app = app();
+    app.init_resource::<Actions>();
+    let car = app.world.spawn((Transform::from_xyz(0.0, 0.6, 0.0), Vehicle::car(), PlayerDriver::default()));
+    run(&mut app, 3.0, |world, _| hold_keys(world, &[KeyCode::KeyW, KeyCode::KeyD]));
+    assert!(velocity(&app, car).length() > 5.0 && at(&app, car).x > 0.5, "{} at {}", velocity(&app, car), at(&app, car));
+    run(&mut app, 7.0, |world, _| hold_keys(world, &[KeyCode::Space]));
+    assert!(velocity(&app, car).length() < 0.2, "with the handbrake on it goes {}", velocity(&app, car));
+}
+
+#[test]
+fn keys_a_game_gave_the_same_actions_are_left_as_they_are() {
+    let mut app = app();
+    app.init_resource::<Actions>();
+    app.world.resource_mut::<Actions>().bind_axis("drive", KeyCode::KeyK, KeyCode::KeyI);
+    let car = app.world.spawn((Transform::from_xyz(0.0, 0.6, 0.0), Vehicle::car(), PlayerDriver::default()));
+    run(&mut app, 1.0, |world, _| hold_keys(world, &[KeyCode::KeyW]));
+    assert!(velocity(&app, car).length() < 0.1);
+    run(&mut app, 1.0, |world, _| hold_keys(world, &[KeyCode::KeyI]));
+    assert!(velocity(&app, car).length() > 1.0);
 }
