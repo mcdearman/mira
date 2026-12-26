@@ -83,7 +83,7 @@ pub fn build() -> Car {
     twin.add(&one, Mat4::from_translation(Vec3::X * 0.14));
     twin.add(&one, Mat4::from_translation(Vec3::X * -0.14));
     Car {
-        body: assemble(&s, 0.36, 1.15),
+        body: road_dust(&s, 0.36, 1.15, &BUS),
         wheel: wheel_pieces(&wheel_shape(BUS.wheel_radius, BUS.wheel_width, Hub::Lorry)),
         wheel_twin: Some(wheel_pieces(&twin)),
         beacons: Vec::new(),
@@ -294,6 +294,7 @@ fn nose(s: &mut Shape, arch: Arch) {
     let p = |x: f32, y: f32, out: f32| Vec3::new(x, y, face(y) - out);
     let corners = [p(0.47, 0.88, 0.02), p(-0.47, 0.88, 0.02), p(-0.42, 1.42, 0.02), p(0.42, 1.42, 0.02)];
     s.quad(shadow(), corners.map(|c| c + Vec3::Z * 0.012));
+    grille::fins(s, |x, t, d| p(x * (0.44 - 0.046 * t), 0.9 + 0.50 * t, 0.009 + d), 8);
     for i in 0..4 {
         s.tube(black(), &[corners[i], corners[(i + 1) % 4]], &[0.024], 5);
     }

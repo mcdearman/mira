@@ -270,7 +270,7 @@ pub fn cruiser() -> Car {
     let beacons = light_bar(&mut s, 1.775, 0.25, 0.62);
     paint(&mut s, pale(), "17", 0.72, 0.17, |p| Vec3::new(p.x, 1.747 - 0.03 * (p.x / 0.64).powi(2), 1.12 - p.y));
     Car {
-        body: assemble(&s, 0.24, 0.85),
+        body: road_dust(&s, 0.24, 0.85, &CRUISER),
         wheel: wheel_pieces(&wheel_shape(CRUISER.wheel_radius, CRUISER.wheel_width, Hub::Patrol)),
         wheel_twin: None,
         beacons,
@@ -308,6 +308,7 @@ fn face(s: &mut Shape, l: &Lines) {
     panel(s, gap, 0.72, 6.95, 7.2, 0.004);
     s.slab(steel(), on(0.0, 6.35, 0.008), Vec3::new(0.54, 0.014, 0.012), 0.006);
     panel(s, shadow(), 0.52, 3.6, 6.2, 0.006);
+    grille::fins(s, |x, t, d| on(x * 0.52, 3.65 + 2.5 * t, 0.007 + d), 9);
     for i in 0..4 {
         let v = 4.0 + i as f32 * 0.6;
         s.slab(Skin(TRIM, hex(0x3b3e42)), on(0.0, v, 0.012), Vec3::new(0.5, 0.012, 0.012), 0.006);
@@ -424,7 +425,7 @@ pub fn pickup() -> Car {
     let beacons = light_bar(&mut s, 1.915, -0.02, 0.66);
     paint(&mut s, pale(), "9", 0.62, 0.17, |p| Vec3::new(p.x, 1.888 - 0.03 * (p.x / 0.64).powi(2), 0.43 - p.y));
     Car {
-        body: assemble(&s, 0.26, 1.0),
+        body: road_dust(&s, 0.26, 1.0, &PICKUP),
         wheel: wheel_pieces(&wheel_shape(PICKUP.wheel_radius, PICKUP.wheel_width, Hub::Patrol)),
         wheel_twin: None,
         beacons,
