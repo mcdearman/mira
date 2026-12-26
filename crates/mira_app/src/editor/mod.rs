@@ -868,10 +868,19 @@ impl Editor {
         };
         let aspect = self.place(Point::new(0.0, 0.0)).0;
         let ray = scene::sight(&camera, eye, Vec2::new(0.5, 0.5), aspect);
-        scene::on_ground(ray, 0.0)
-            // Not somewhere off at the horizon.
-            .filter(|at| (*at - ray.from).length() < 200.0)
-            .unwrap_or(Vec3::ZERO)
+        // Not somewhere off at the horizon.
+        const FAR: f32 = 200.0;
+        let level = scene::on_ground(ray, 0.0).filter(|at| (*at - ray.from).length() < FAR);
+        // Land, or other ground that is worked out, may be higher than nought there, or lower.
+        let Some(grounds) = self.game.world.get_resource::<mira::ground::Grounds>() else {
+            return level.unwrap_or(Vec3::ZERO);
+        };
+        let at = grounds
+            .seen(ray.from, ray.along, FAR)
+            .or(level)
+            .unwrap_or(Vec3::ZERO);
+        let high = grounds.height(Vec2::new(at.x, at.z));
+        Vec3::new(at.x, high.unwrap_or(at.y), at.z)
     }
 
     /// Puts a new thing in the scene, on the ground in the middle of the picture, and
@@ -4600,6 +4609,39 @@ mod tests {
         editor.update(Message::PlaceFeature("Dragon".to_owned()));
         assert_eq!(vehicles(&mut editor), 1);
         assert!(editor.told.contains("Dragon"), "{}", editor.told);
+    }
+
+    #[test]
+    fn what_is_put_on_land_stands_where_the_picture_shows_it() {
+        use mira::{land::Land, physics::PhysicsPlugin, prelude::*, time::TimePlugin};
+        let mut game = mira::app::App::new();
+        game.add_plugins(TimePlugin)
+            .add_plugins(mira::transform::TransformPlugin)
+            .add_plugins(PhysicsPlugin);
+        // A hillside far over nought, and a valley far under it.
+        game.add_land("sides", |at: Vec2, _: u32| at.x * 0.3);
+        game.world.spawn(Land {
+            clearing: 0.0,
+            ..Land::new("sides")
+        });
+        let eye = game.world.spawn((Transform::IDENTITY, Camera::default()));
+        let mut editor = Editor::new(game);
+        for x in [100.0, -100.0] {
+            let from = Vec3::new(x, x * 0.3 + 20.0, 0.0);
+            let looks = Transform::from_translation(from).looking_at(from - Vec3::new(10.0, 12.0, 3.0), Vec3::Y);
+            *editor.game_mut().world.get_mut::<Transform>(eye).unwrap() = looks;
+            editor.game_mut().update();
+            for name in ["Car", "Person"] {
+                editor.update(Message::PlaceFeature(name.to_owned()));
+                let thing = editor.chosen().expect("it is chosen");
+                let at = editor.game().world.get::<Transform>(thing).unwrap().translation;
+                let over = at.y - at.x * 0.3;
+                assert!((0.3..1.2).contains(&over), "a {name} is {over} m over the hill at {at}");
+                // Under the middle of the picture, or as good as.
+                let aside = (at - from).cross(looks.forward()).length();
+                assert!(aside < 1.0, "{aside} m from where one looks");
+            }
+        }
     }
 
     #[test]

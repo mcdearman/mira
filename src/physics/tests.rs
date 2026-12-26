@@ -938,3 +938,23 @@ fn characters_and_what_the_game_moves_are_in_the_world_wherever_they_hang() {
     let gone = turned.inverse() * (at(pushed) - crate_at);
     assert!((gone.x - 0.8).abs() < 0.1 && gone.z.abs() < 0.05, "the crate was pushed by {gone}");
 }
+
+/// Two things that touch in more ways than one, as a box does in the corner of a level that is one
+/// mesh, each remember what held them there, and not what held them another way.
+#[test]
+fn a_box_in_the_corner_of_a_mesh_lies_still() {
+    let mut sim = Sim::new();
+    let v = Vec3::new;
+    let corners = vec![v(0.0, 0.0, -9.0), v(0.0, 0.0, 9.0), v(9.0, 0.0, 9.0), v(9.0, 0.0, -9.0), v(0.0, 9.0, -9.0), v(0.0, 9.0, 9.0)];
+    let mesh = super::TriMesh::new(corners, vec![[0, 1, 2], [0, 2, 3], [0, 4, 5], [0, 5, 1]]);
+    sim.world.spawn((Transform::IDENTITY, GlobalTransform::default(), Collider::new(super::Shape::TriMesh(std::sync::Arc::new(mesh)))));
+    let there = sim.world.spawn((Transform::from_xyz(0.5, 0.5, 0.0), GlobalTransform::default(), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.5))));
+    let (mut most, mut quickest) = (0.0f32, 0.0f32);
+    for _ in 0..300 {
+        sim.run(1.0 / 60.0);
+        most = most.max(sim.world.get::<Transform>(there).unwrap().translation.distance(v(0.5, 0.5, 0.0)));
+        quickest = quickest.max(sim.world.get::<RigidBody>(there).unwrap().linear_velocity.length());
+    }
+    println!("it went {most} m, {quickest} m/s");
+    assert!(most < 0.01 && quickest < 0.02, "it went {most} m, {quickest} m/s");
+}

@@ -139,6 +139,36 @@ impl Grounds {
     pub fn at(&self, place: Vec2) -> Option<Here> {
         self.0.iter().filter_map(|(_, ground)| ground.here(place)).max_by(|a, b| a.height.total_cmp(&b.height))
     }
+
+    /// How high the highest of them is at a place, which is quicker to find than all of it.
+    pub fn height(&self, place: Vec2) -> Option<f32> {
+        self.0.iter().filter_map(|(_, ground)| ground.height(place)).max_by(f32::total_cmp)
+    }
+
+    /// Where one who looks from a place along a way first sees any of it, no further off than
+    /// `most`. It is looked for in strides, longer the further off, so a ridge that is hardly in the
+    /// way may be looked over.
+    pub fn seen(&self, from: Vec3, along: Vec3, most: f32) -> Option<Vec3> {
+        let along = along.try_normalize().filter(|_| from.is_finite() && !self.0.is_empty())?;
+        let under = |far: f32| {
+            let at = from + along * far;
+            self.height(Vec2::new(at.x, at.z)).is_some_and(|high| high >= at.y)
+        };
+        let (mut near, mut far) = (0.0, 0.0);
+        while !under(far) {
+            if far >= most {
+                return None;
+            }
+            near = far;
+            far = (far + 0.4 + far * 0.01).min(most);
+        }
+        for _ in 0..16 {
+            let middle = (near + far) * 0.5;
+            if under(middle) { far = middle } else { near = middle }
+        }
+        let at = from + along * far;
+        Some(at.with_y(self.height(Vec2::new(at.x, at.z))?))
+    }
 }
 
 /// How far up the ray that looks for ground begins, and how far down it goes.
@@ -210,6 +240,14 @@ mod tests {
         assert!((block.height - 3.0).abs() < 1e-3 && block.normal == Vec3::Y && block.kind == GroundKind::Floor);
         assert_eq!(at(&app.world, Vec2::new(50.0, 0.0)), None);
         assert_eq!(at(&app.world, Vec2::new(f32::NAN, 0.0)), None);
+        // One who looks down at it sees it where it is, and one who looks past it sees none.
+        let grounds = app.world.resource::<Grounds>();
+        let seen = grounds.seen(Vec3::new(10.0, 17.0, 0.0), Vec3::new(0.0, -2.0, 0.0), 50.0).unwrap();
+        assert!((seen - Vec3::new(10.0, 7.0, 0.0)).length() < 1e-3, "{seen}");
+        let side = grounds.seen(Vec3::new(-12.0, 12.5, 0.0), Vec3::new(1.0, -0.25, 0.0), 50.0).unwrap();
+        assert!((side.y - (12.5 - (side.x + 12.0) * 0.25)).abs() < 1e-2 && (side.y - 5.0 - side.x * side.x * 0.02).abs() < 1e-3, "{side}");
+        assert_eq!(grounds.seen(Vec3::new(0.0, 30.0, 0.0), Vec3::Y, 50.0), None);
+        assert_eq!(grounds.seen(Vec3::new(0.0, 30.0, 0.0), Vec3::NEG_Y, 20.0), None, "too far off");
         assert!(app.world.resource_mut::<Grounds>().take("dish").is_some());
         assert_eq!(at(&app.world, Vec2::ZERO), None);
     }

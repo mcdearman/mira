@@ -741,6 +741,225 @@ fn a_ray_without_an_end_ends() {
     }
 }
 
+/// The same with pictures to be made and somewhere to keep them.
+fn app_with_pictures() -> App {
+    let mut app = app();
+    app.init_resource::<Assets<crate::render::Image>>().init_resource::<crate::asset_server::AssetServer>();
+    // So that their colours can be read back.
+    app.world.resource_mut::<crate::asset_server::AssetServer>().compress = false;
+    app
+}
+
+/// One colour all over, and no more to make than there has to be.
+fn all_of(red: f32) -> impl Fn(u32, u32) -> crate::render::surfaces::Maps + Send + Sync + 'static {
+    use crate::render::surfaces::{Maps, Texel};
+    move |_, _| Maps::make(16, 1.0, 0.01, |_| Texel { color: Vec3::new(red, 0.0, 0.0), height: 0.5, rough: 0.8, metal: 0.0 })
+}
+
+/// How red the pictures are that the pieces drawn have for their level ground.
+fn redness(app: &App) -> Vec<u8> {
+    let images = app.world.resource::<Assets<crate::render::Image>>();
+    let mut all: Vec<u8> = app.world.storage::<Surface>().unwrap().entities().iter().map(|piece| images.get(app.world.get::<Material>(*piece).unwrap().base_color_texture.unwrap()).expect("a picture that is there").data[0]).collect();
+    all.dedup();
+    all
+}
+
+fn wait(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
+    for _ in 0..3000 {
+        app.update();
+        if done(app) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    panic!("never {what}");
+}
+
+#[test]
+fn a_recipe_added_or_changed_after_land_was_made_of_it_is_taken_up() {
+    let mut app = app_with_pictures();
+    for name in ["rock", "soil"] {
+        app.add_surface(name, all_of(0.2));
+    }
+    app.add_surface("moss", all_of(0.1));
+    let land = app.world.spawn(Land { far: 200.0, level_ground: "moss".into(), ..Default::default() });
+    camera(&mut app, Vec3::new(0.0, 4.0, 0.0));
+    until_ready(&mut app, land);
+    let was = redness(&app);
+    app.add_surface("moss", all_of(0.9));
+    wait(&mut app, "made of the new", |app| {
+        assert!(!drawn(app).is_empty(), "it is seen all the while");
+        redness(app)[0] > was[0]
+    });
+    assert_eq!(redness(&app).len(), 1);
+    // And one that there was none of when it was asked for.
+    app.world.get_mut::<Land>(land).unwrap().level_ground = "lichen".into();
+    app.update();
+    until_ready(&mut app, land);
+    let was = redness(&app);
+    app.add_surface("lichen", all_of(0.4));
+    wait(&mut app, "made of lichen", |app| redness(app) != was);
+    assert_eq!(app.world.resource::<Assets<crate::render::Image>>().len(), 4, "none of the old are kept");
+    app.world.despawn(land);
+    app.update();
+    assert_eq!(app.world.resource::<Assets<crate::render::Image>>().len(), 0);
+}
+
+#[test]
+fn land_whose_recipe_or_surface_is_wrong_can_still_be_seen() {
+    struct Wrong;
+    impl LandShape for Wrong {
+        fn height(&self, _: Vec2, _: &Lie) -> f32 {
+            2.0
+        }
+        fn usual(&self) -> Usual {
+            Usual { level: "gras", steep: "", third: "soli", ..Default::default() }
+        }
+    }
+    let mut app = app_with_pictures();
+    app.add_land("wrong", Wrong);
+    app.add_surface("broken", |_, _| panic!("as a game's own may"));
+    camera(&mut app, Vec3::new(0.0, 4.0, 0.0));
+    for land in [Land { far: 200.0, ..Land::new("wrong") }, Land { far: 200.0, level_ground: "broken".into(), ..Default::default() }] {
+        let land = app.world.spawn(land);
+        wait(&mut app, "seen", |app| state(app, land).ready && !drawn(app).is_empty());
+        assert!(app.world.get::<Works>(land).unwrap().look.is_some());
+        // Nor is what it is changed to waited for in vain.
+        app.world.get_mut::<Land>(land).unwrap().steep_ground = "broken".into();
+        app.world.get_mut::<Land>(land).unwrap().seed = 2;
+        app.update();
+        wait(&mut app, "changed", |app| state(app, land).ready);
+        app.world.despawn(land);
+    }
+}
+
+#[test]
+fn what_is_put_down_on_land_stands_on_it_and_not_in_a_hill() {
+    let mut app = app();
+    app.world.spawn(Land { seed: 3, ..Default::default() });
+    let (mut hills, mut far) = (0, 0.0f32);
+    for n in 0..12 {
+        let place = Vec2::from_angle(n as f32) * 700.0;
+        let ground = high(&app, place.x, place.y);
+        // As a script or an agent does, who knows no better than that the ground is about nought.
+        for name in ["Car", "Person"] {
+            let thing = crate::feature::place(&mut app.world, name, Vec3::new(place.x, 0.0, place.y)).unwrap();
+            let at = app.world.get::<Transform>(thing).unwrap().translation;
+            assert!(at.y > ground, "a {name} is put {} m in the ground", ground - at.y);
+            if ground < -1.0 {
+                assert!(at.y < 2.0, "nor is it moved from where it was asked for over the ground");
+            } else {
+                hills += 1;
+                for _ in 0..60 {
+                    app.update();
+                    let at = app.world.get::<Transform>(thing).unwrap().translation;
+                    far = far.max(at.y - high(&app, at.x, at.z));
+                    assert!(at.y > high(&app, at.x, at.z) + 0.1, "{name}: {at}");
+                }
+            }
+            app.world.despawn(thing);
+        }
+    }
+    assert!(hills > 6 && far < 2.6, "{hills} on hills, {far} m over them at the most");
+}
+
+#[test]
+fn what_is_left_on_a_hill_comes_to_rest_and_stays_there() {
+    let mut app = app();
+    app.add_land("ramps", |place: Vec2, seed: u32| ramps(place, seed) * 0.5);
+    let land = app.world.spawn(Land { clearing: 0.0, ..Land::new("ramps") });
+    // At 13 degrees: on a slope, over a crest and in a trough, and on the edges of squares and blocks.
+    let mut all = Vec::new();
+    for x in [5.0, 32.0, 20.0, 60.0] {
+        let at = |z: f32, up: f32| Transform::from_xyz(x, ramps(Vec2::new(x, z), 0) * 0.5 + up, z);
+        all.push(("box", app.world.spawn((at(0.0, 0.8), RigidBody::dynamic(), Collider::cuboid(Vec3::new(0.5, 0.4, 0.6))))));
+        all.push(("car", app.world.spawn((at(8.0, 0.9), Vehicle::car()))));
+        // A stack of three.
+        for n in 0..3 {
+            all.push(("box in a stack", app.world.spawn((at(16.0, 0.7 + 0.85 * n as f32), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.4))))));
+        }
+    }
+    for _ in 0..600 {
+        app.update();
+    }
+    let place = |app: &App| all.iter().map(|(_, who)| app.world.get::<Transform>(*who).unwrap().translation).collect::<Vec<_>>();
+    let was = place(&app);
+    for _ in 0..1800 {
+        app.update();
+    }
+    for ((what, who), (was, now)) in all.iter().zip(was.iter().zip(place(&app))) {
+        println!("{what} from {was} went {} asleep {}", was.distance(now), app.world.get::<RigidBody>(*who).unwrap().is_sleeping());
+    }
+    for ((what, who), (was, now)) in all.iter().zip(was.iter().zip(place(&app))) {
+        assert!(was.distance(now) < 0.02 && app.world.get::<RigidBody>(*who).unwrap().is_sleeping(), "the {what} at {was} went {} m in half a minute", was.distance(now));
+    }
+    // Ground that goes from under them is felt by all of them.
+    app.add_land("ramps", |place: Vec2, seed: u32| ramps(place, seed) * 0.5 - 3.0);
+    for _ in 0..240 {
+        app.update();
+    }
+    for ((what, _), (was, now)) in all.iter().zip(was.iter().zip(place(&app))) {
+        assert!((was.y - now.y - 3.0).abs() < 0.5, "the {what} was at {was} and is at {now}");
+    }
+    app.world.despawn(land);
+}
+
+#[test]
+fn two_lands_are_each_their_own() {
+    let mut app = app();
+    app.add_land("low", |_: Vec2, _: u32| 1.0);
+    app.add_land("high", |place: Vec2, _: u32| if place.x > 0.0 { 5.0 } else { -5.0 });
+    let (low, up) = (app.world.spawn(Land { clearing: 0.0, far: 200.0, ..Land::new("low") }), app.world.spawn(Land { clearing: 0.0, far: 200.0, ..Land::new("high") }));
+    camera(&mut app, Vec3::new(0.0, 8.0, 0.0));
+    until_ready(&mut app, low);
+    until_ready(&mut app, up);
+    assert_eq!((high(&app, 50.0, 0.0), high(&app, -50.0, 0.0)), (5.0, 1.0), "the higher of the two is stood on");
+    let balls = [50.0, -50.0].map(|x| app.world.spawn((Transform::from_xyz(x, 7.0, 0.0), RigidBody::dynamic(), Collider::sphere(0.5))));
+    for _ in 0..240 {
+        app.update();
+    }
+    let rests = |app: &App| balls.map(|ball| app.world.get::<Transform>(ball).unwrap().translation.y);
+    assert!((rests(&app)[0] - 5.5).abs() < 0.05 && (rests(&app)[1] - 1.5).abs() < 0.05, "{:?}", rests(&app));
+    let pieces = state(&app, low).pieces;
+    app.world.despawn(up);
+    for _ in 0..240 {
+        app.update();
+    }
+    assert!((rests(&app)[0] - 1.5).abs() < 0.05, "what stood on the one that went is on the other: {:?}", rests(&app));
+    assert_eq!((state(&app, low).pieces, drawn(&app).len() as u32), (pieces, pieces));
+}
+
+#[test]
+fn taken_off_and_put_back_and_stepped_back_over_it_is_as_it_was() {
+    use crate::live::History;
+    let mut app = app();
+    app.init_resource::<crate::live::Live>().init_resource::<History>();
+    let land = app.world.spawn((Transform::from_xyz(0.0, 3.0, 0.0), Land { seed: 5, far: 200.0, ..Default::default() }));
+    camera(&mut app, Vec3::new(0.0, 9.0, 0.0));
+    until_ready(&mut app, land);
+    let (was, there) = (high(&app, 300.0, 40.0), app.world.entity_count());
+    let whole = |app: &App| (high(app, 300.0, 40.0), app.world.entity_count(), app.world.resource::<Assets<Mesh>>().len() as u32 == state(app, app.world.storage::<Land>().unwrap().entities()[0]).kept);
+    History::snapshot(&mut app.world);
+    let frame = app.world.resource::<Time>().frame_count();
+    // Changed since, taken off since, and gone since.
+    for how in 0..3 {
+        let land = app.world.storage::<Land>().unwrap().entities()[0];
+        match how {
+            0 => app.world.get_mut::<Land>(land).unwrap().style = "dunes".into(),
+            1 => drop(app.world.remove::<Land>(land)),
+            _ => drop(app.world.despawn(land)),
+        }
+        app.update();
+        app.update();
+        History::rewind_to(&mut app.world, frame).expect("a moment to go back to");
+        let land = app.world.storage::<Land>().unwrap().entities()[0];
+        app.update();
+        until_ready(&mut app, land);
+        wait(&mut app, "whole", |app| app.world.entity_count() == there);
+        assert_eq!(whole(&app), (was, there, true), "{how}");
+    }
+}
+
 /// How far, on a picture 1080 points high that takes in 60 degrees, the ground jumps where a
 /// piece is swapped for finer ones: `cargo test --release --lib land_jumps -- --ignored --nocapture`.
 #[test]

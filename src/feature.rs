@@ -11,11 +11,12 @@
 //! From then on it is in the editor's Place panel, and an agent finds it with `mira_features`
 //! and puts it down with `mira_place`. See `docs/FEATURES.md`.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::{
     app::App,
     ecs::{Component, Entity, World},
+    ground::Grounds,
     reflect::{Reflect, TypeRegistry, Value},
     transform::{Name, Transform},
 };
@@ -89,7 +90,8 @@ impl App {
     }
 }
 
-/// Puts a feature in the scene, standing on the ground at a place, and gives its entity.
+/// Puts a feature in the scene, standing on the ground at a place, and gives its entity. Where
+/// ground that is worked out ([`Grounds`]), as land is, is higher than that place, it stands on it.
 pub fn place(world: &mut World, name: &str, ground: Vec3) -> Result<Entity, String> {
     let entity = world.spawn(());
     let placed = place_as(world, entity, name, Transform::from_translation(ground));
@@ -115,7 +117,11 @@ pub(crate) fn place_as(world: &mut World, entity: Entity, name: &str, ground: Tr
         }
         let first = feature.once.iter().filter(|(component, _)| registry.get(component).is_some_and(|kind| (kind.entities)(world).is_empty()));
         let parts: Vec<_> = feature.components.iter().chain(first).collect();
-        let stands = Transform { translation: ground.translation + Vec3::Y * feature.lift, ..ground };
+        // What stands on the ground stands on what ground there is, and not in it: whoever puts it
+        // down may not know of a hill.
+        let own = ground.translation;
+        let hill = world.get_resource::<Grounds>().filter(|_| feature.lift > 0.0).and_then(|grounds| grounds.height(Vec2::new(own.x, own.z)));
+        let stands = Transform { translation: Vec3::new(own.x, hill.map_or(own.y, |hill| own.y.max(hill)) + feature.lift, own.z), ..ground };
         world.insert(entity, (stands, Name::new(feature.name.clone())));
         for (component, value) in parts {
             let put = registry.get(component).map(|kind| (kind.insert)(world, entity, value));
