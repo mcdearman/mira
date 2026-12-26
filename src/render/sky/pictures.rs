@@ -374,11 +374,17 @@ impl Reel {
     }
 
     /// Whether one of this time is still of use now, and if it isn't, whether that is only
-    /// because the day was stopped on the way to it.
+    /// because the day or the wind was stopped on the way to it.
     fn fits(&self, moment: Moment, ahead: bool, now: Moment, pace: Pace) -> (bool, bool) {
         let off = moment.hours_to(&now).abs();
         let near = off < STEP * 3.0;
-        if pace.hours == 0.0 { (off < 0.002, ahead && near) } else { (off < STEP * 3.0 + pace.hours.abs() * 4.0 * self.takes.max(1.0), false) }
+        if pace.hours == 0.0 {
+            // Clouds are looked up where the wind has them, which holds for so far and no more.
+            let there = off < 0.002 && !(pace.stands() && (moment.carried - now.carried).abs() > DRIFT * 1.5);
+            (there, !there && ahead && near)
+        } else {
+            (off < STEP * 3.0 + pace.hours.abs() * 4.0 * self.takes.max(1.0), false)
+        }
     }
 
     /// Goes on by so many seconds of the clock, and answers with a picture to be painted when
@@ -433,7 +439,7 @@ impl Reel {
                 } else {
                     // Where the last one leaves off, or as soon as it can be there.
                     let (on, soon) = (last.moment.after(lasts, pace), now.after(lasts, pace));
-                    let late = on.hours_to(&soon) * pace.hours.signum() > 0.0 || pace.hours == 0.0 && soon.carried > on.carried;
+                    let late = on.hours_to(&soon) * pace.hours.signum() > 0.0 || pace.hours == 0.0 && (soon.carried - on.carried) * pace.metres > 0.0;
                     (width, if late { soon } else { on })
                 }
             }
@@ -535,6 +541,33 @@ mod tests {
         // Nor does one with clouds that drift get coarser for a painter who takes ten seconds.
         let orders = show(&Sky::default(), Pace { hours: 0.0, metres: 6.0 }, 40.0, 10.0, |_, _| {});
         assert!(orders.len() > 2 && orders[1..].iter().all(|order| order.width == FULL), "{:?}", orders.iter().map(|order| order.width).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn no_more_pictures_are_painted_than_the_sky_needs() {
+        // One for each hundred metres of wind, whichever way it blows, or tenth of an hour, and
+        // the first two.
+        let many = |hours: f64, metres: f64| show(&Sky::default(), Pace { hours, metres }, 60.0, 0.7, |_, _| {}).len();
+        for (hours, metres, wanted) in [(0.0, 6.0, 5), (0.0, -6.0, 5), (0.0, 20.0, 14), (0.0, -20.0, 14), (1.0 / 60.0, 6.0, 12), (1.0 / 60.0, -6.0, 12)] {
+            let made = many(hours, metres);
+            assert!((wanted - 2..=wanted + 2).contains(&made), "{made} for {hours} hours and {metres} metres a second");
+        }
+    }
+
+    #[test]
+    fn clouds_that_are_stopped_are_painted_where_they_stopped_if_they_were_far_ahead() {
+        let look = Look::of(&Sky::default());
+        let (mut reel, mut now) = (Reel::default(), Moment { hour: 10.0, carried: 0.0 });
+        let run = |reel: &mut Reel, now: &mut Moment, pace: Pace| (0..100).for_each(|_| {
+            *now = now.after(0.1, pace);
+            if let Some((order, _)) = reel.step(0.1, &look, *now, pace) {
+                reel.take(painted(&order, 128, 1e-6));
+            }
+        });
+        run(&mut reel, &mut now, Pace { hours: 0.0, metres: 900.0 });
+        run(&mut reel, &mut now, Pace::default());
+        let off = (reel.shown().unwrap().to.moment.carried - now.carried).abs();
+        assert!(off < 2.0 * DRIFT, "{off} metres");
     }
 
     #[test]
