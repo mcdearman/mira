@@ -1,0 +1,49 @@
+# Features: things that work as they come
+
+A feature is something you put down once and it works: a car that drives, and in time water,
+land without end, a sky with the time of day in it. This is what there is, how each is put in a
+game, and how to write one of your own. Which come next, and why, is in
+[the design](superpowers/specs/2026-12-26-features-design.md).
+
+| Feature | What it is | More |
+|---|---|---|
+| Car, Van, Bus | A vehicle on sprung wheels, for the player or a script to drive | [VEHICLES.md](VEHICLES.md) |
+
+## Putting one down
+
+| From | How |
+|---|---|
+| The editor | Place, under "Ready to play with". It goes on the ground in the middle of the picture, and Undo takes it back |
+| An Idyll script | `M.place sys "Car" (Vec3 0.0 0.0 0.0)`, which gives its entity, or `M.noEntity` if the game has none of that name |
+| An agent, over MCP | `mira_features` says what there is; `mira_place` puts one down |
+| Rust | `mira::feature::place(world, "Car", ground)`, or its component on an entity: `Vehicle::car()` |
+| C | `api->feature_place(system, MIRA_STR("Car"), &ground)` |
+| A scene file | Its component, by name: `"mira.Vehicle": {}` |
+
+A place is where on the ground it stands; the feature knows how far above that its entity is.
+
+## What they have in common
+
+- One component is enough, and `{}` is a good one: every setting has a default.
+- It brings what it needs (a body, a collider, a plain look) and leaves alone what the entity
+  has already.
+- The settings are saved with the scene, and so is what it was given (its body, say), which goes
+  on following them. What it is doing as the game runs is in other components and is not.
+- It costs nothing in a game that has none.
+
+## Your own
+
+Whatever a game puts down more than once can be listed beside the engine's:
+
+```rust
+app.add_feature(
+    Feature::new("Hearse", "Long, black and in no hurry.")
+        .with(Vehicle { top_speed: 12.0, paint: Color::rgb(0.01, 0.01, 0.012), ..Vehicle::van() })
+        .lifted(0.9),
+);
+```
+
+`with` gives a component to each one that is put down, and `with_first` to the first only, as a
+player's controls are. `lifted` is how far above the ground its entity is. The components have to
+be registered (`App::register_type`). One of the same name as another takes its place in the
+list, so a game can have a "Car" of its own.

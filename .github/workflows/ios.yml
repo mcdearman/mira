@@ -14,6 +14,7 @@ on:
       - 'bindings/idyll/**'
       - 'scripts/idyll-for.sh'
       - 'scripts/install-idyll.sh'
+      - 'scripts/silo-runtime.sh'
       - '.github/workflows/ios.yml'
 
 concurrency:
@@ -72,9 +73,8 @@ jobs:
           tried-alive.txt
         if-no-files-found: warn
 
-  # RetroDunk is an Idyll script: Idyll builds it into Cut, and Silo (from Meadow's release;
-  # the Apple-silicon one carries the iPhone's runtimes) builds that ahead of time into a
-  # static library, which is linked into the program, as iOS lets an app open no library of
+  # RetroDunk is an Idyll script: Idyll builds it ahead of time, with Silo (and Silo's runtime
+  # for a phone, which scripts/silo-runtime.sh sees to), into a static library, which is linked into the program, as iOS lets an app open no library of
   # its own.
   retro-dunk:
     runs-on: macos-latest

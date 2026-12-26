@@ -287,7 +287,7 @@ impl Editor {
 
     /// Things to put in the scene, and what can be done with the chosen one.
     pub(super) fn place_panel(&self) -> Element<Message> {
-        let thing = |glyph, name: &str, what: Placed| {
+        let put = |glyph, name: &str, message: Message| {
             Button::new(
                 row()
                     .spacing(8.0)
@@ -297,10 +297,11 @@ impl Editor {
             )
             .kind(ButtonKind::Ghost)
             .width(Length::Fill)
-            .on_press(Message::Place(what))
+            .on_press(message)
         };
+        let thing = |glyph, name: &str, what: Placed| put(glyph, name, Message::Place(what));
         let chosen = self.chosen.is_some();
-        let rows = column()
+        let mut rows = column()
             .spacing(2.0)
             .push(heading("Put in the scene"))
             .push(thing(icons::BOX, "Cube", Placed::Cube))
@@ -308,7 +309,16 @@ impl Editor {
             .push(thing(icons::SQUARE_DASHED, "Floor", Placed::Floor))
             .push(thing(icons::SUN, "Sun", Placed::Sun))
             .push(thing(icons::VIDEO, "Camera", Placed::Camera))
-            .push(thing(icons::LAYERS, "Empty", Placed::Empty))
+            .push(thing(icons::LAYERS, "Empty", Placed::Empty));
+        // What the engine and the game offer that works as it comes: a car, say.
+        if let Some(features) = self.game.world.get_resource::<mira::feature::Features>() {
+            rows = rows.push(heading("Ready to play with"));
+            for feature in features.iter() {
+                let message = Message::PlaceFeature(feature.name.clone());
+                rows = rows.push(put(icons::PACKAGE, &feature.name, message));
+            }
+        }
+        let rows = rows
             .push(container(Divider::horizontal()).padding([0.0, 6.0]))
             .push(heading("The chosen one"))
             .push(

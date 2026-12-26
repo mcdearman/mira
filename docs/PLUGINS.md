@@ -235,6 +235,13 @@ walk through in turn, the last at the goal, or -1 with no grid or no way. For wa
 entity along it, set its `mira.Navigator` as data. `navPath` in Idyll,
 `nav_path` in Rust.
 
+## Features
+
+`feature_place(system, name, len, ground)` puts down one of the things the game has that work as
+they come ("Car"), standing on the ground at `ground`, and gives its entity at once; what it is
+made of is on it when the system's work is applied. `place`, `placeTurned` and, for a vehicle,
+`drive` in Idyll; `place` in Rust. See [FEATURES.md](FEATURES.md) and [VEHICLES.md](VEHICLES.md).
+
 ## Hierarchy
 
 `set_parent` makes one entity a child of another, so its transform is relative to the
