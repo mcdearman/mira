@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use mira::glam::Vec2;
+use mira::{glam::Vec2, ground::GroundKind};
 
 use crate::land::{self, chance, Ground};
 
@@ -106,6 +106,21 @@ fn the_shader_has_the_same_land() {
     }
     assert!(wrong < 10, "{wrong} places at an edge fell the other way");
     assert_eq!(kinds.len(), 8, "one kind was never asked about");
+}
+
+#[test]
+fn the_engine_can_ask_what_the_county_is() {
+    let mut app = mira::prelude::App::new();
+    super::county(&mut app);
+    let farm = (0..40).find_map(|n| land::farm(n, 0)).unwrap().at;
+    let road = land::north(0).at(0.5 * land::SECTION);
+    for (at, kind) in [(farm, GroundKind::Soil), (road, GroundKind::Floor)] {
+        let here = mira::ground::at(&app.world, at).unwrap();
+        assert_eq!((here.height, here.normal), land::ground(at.x, at.y));
+        assert_eq!((here.kind, here.water, here.grass), (kind, None, 0.0));
+    }
+    let verge = road + Vec2::X * land::DITCH.1;
+    assert_eq!(mira::ground::at(&app.world, verge).map(|here| (here.kind, here.grass)), Some((GroundKind::Grass, 1.0)));
 }
 
 /// Not a test: says where to look for each kind of ground, with room about it.

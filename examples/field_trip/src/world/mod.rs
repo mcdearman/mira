@@ -13,7 +13,16 @@ pub mod props;
 pub mod tracks;
 pub mod view;
 
-use mira::{prelude::*, render::Gpu};
+use std::sync::Arc;
+
+use mira::{
+    glam::Vec2,
+    ground::{GroundKind, Grounds},
+    prelude::*,
+    render::Gpu,
+};
+
+use crate::land::{self, Ground};
 
 pub use light::light;
 #[allow(unused_imports)]
@@ -33,7 +42,35 @@ pub(crate) struct Paints {
     pub ground: Material,
 }
 
+/// What the county is, for whatever of the engine's asks what is at a place.
+struct County;
+
+impl mira::ground::Ground for County {
+    fn height(&self, at: Vec2) -> Option<f32> {
+        Some(land::height(at.x, at.y))
+    }
+
+    fn normal(&self, at: Vec2) -> Vec3 {
+        land::ground(at.x, at.y).1
+    }
+
+    fn kind(&self, at: Vec2) -> (GroundKind, f32) {
+        match land::spot(at.x, at.y).ground {
+            Ground::Tarmac => (GroundKind::Floor, 0.0),
+            Ground::Grass => (GroundKind::Grass, 1.0),
+            // Whatever is sown there has the soil to itself.
+            Ground::Gravel | Ground::Soil | Ground::Stubble | Ground::Wheat | Ground::Corn | Ground::Mud => (GroundKind::Soil, 0.0),
+        }
+    }
+}
+
+fn county(app: &mut App) {
+    app.init_resource::<Grounds>();
+    app.world.resource_mut::<Grounds>().put("county", Arc::new(County));
+}
+
 pub fn plugin(app: &mut App) {
+    county(app);
     app.init_resource::<Focus>()
         .init_resource::<chunks::Chunks>()
         .init_resource::<crops::Crops>()
