@@ -4,6 +4,8 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use mira::{prelude::*, render::Vertex};
 
+mod detail;
+
 use super::shape::{hex, Shape, Skin};
 use super::things::{finish, rough};
 use super::Pieces;
@@ -74,7 +76,9 @@ pub fn tree(kind: u8, far: bool) -> Pieces {
     let shade = |p: Vec3, way: Vec3, vary: f32| {
         // Light above and outside, dark beneath and within.
         let up = ((p.y - low) / (top - low)).clamp(0.0, 1.0);
-        dark.lerp(light, (0.12 + 0.42 * up + 0.28 * way.y.max(-0.4) + 0.3 * (vary - 0.5)).clamp(0.0, 1.0))
+        let exposure = ((p - middle).length() / (top - low)).min(0.6);
+        let sun = (0.55 * up + 0.31 * way.y + 0.4 * exposure + 0.32 * (vary - 0.5)).clamp(0.0, 1.0);
+        dark.lerp(light, sun) * Vec3::new(0.71 + 0.4 * sun, 0.82 + 0.18 * sun, 1.04 - 0.26 * sun)
     };
     // How many of the leaves' triangles are the boughs' cores, which are put down first.
     let cores;
@@ -97,10 +101,16 @@ pub fn tree(kind: u8, far: bool) -> Pieces {
             }
             Vec3::Y * y + way * reach * (0.8 + 0.2 * chance(k % sides, r, 7 + kind as u32))
         };
-        s.sheet(sides + 1, rows + 1, at, |k, r| {
-            let p = at(k, r).lerp(at(k + 1, r + 1), 0.5);
-            Some(Skin(1, shade(p, (p - middle).normalize(), chance(k, r, 3))))
-        });
+        // Lit bough by bough, as the near one is: by which way it lies from the whole tree's middle
+        // a tall one would be dark to the waist and bright above it.
+        let way = |p: Vec3| {
+            let nearest = lobes.iter().min_by(|a, b| ((p - a.at) / a.half).length().total_cmp(&((p - b.at) / b.half).length()));
+            nearest.map_or(Vec3::Y, |l| ((p - l.at) / l.half).normalize_or(Vec3::Y))
+        };
+        // And towards the top a little darker than its leaves, for the near one's shade shows
+        // between them there.
+        let shade = |p: Vec3, vary: f32| shade(p, way(p), vary) * (1.02 - 0.2 * ((p.y - low) / (top - low)));
+        s.sheet(sides + 1, rows + 1, at, |k, r| Some(Skin(1, shade(at(k, r).lerp(at(k + 1, r + 1), 0.5), chance(k, r, 3)))));
         cores = s.count(1);
         // And a few great ragged sprays, to break its edge.
         let tall = top - low;
@@ -113,14 +123,13 @@ pub fn tree(kind: u8, far: bool) -> Pieces {
                 if t.abs() > 1.0 { 0.0 } else { l.at.dot(Vec3::new(way.x, 0.0, way.z).normalize_or_zero()) + l.half.x * (1.0 - t * t).sqrt() }
             }).fold(0.0, f32::max);
             let at = Vec3::new(middle.x, y, middle.z) + Vec3::new(way.x, 0.0, way.z).normalize_or_zero() * out * 0.72;
-            blades(&mut s, at, 1.35 + 0.5 * chance(i, 5, 6), way, shade(at, way, 0.5), 9000 + i);
+            blades(&mut s, at, 1.35 + 0.5 * chance(i, 5, 6), way, shade(at, 0.5), 9000 + i);
         }
     } else {
         s.tube(bark, &[Vec3::Y * -0.4, Vec3::Y * 0.25, Vec3::new(0.05, fork * 0.6, 0.0), Vec3::new(0.0, fork + 0.6, 0.05)], &[0.42, 0.27, 0.21, 0.17], 8);
         for (i, l) in lobes.iter().enumerate() {
             let from = Vec3::Y * (fork * (0.75 + 0.3 * chance(i, 0, 1)));
-            let bend = from.lerp(l.at, 0.5) - Vec3::Y * 0.25;
-            s.tube(bark, &[from, bend, l.at], &[0.11, 0.075, 0.04], 5);
+            detail::branch(&mut s, from, l.at, i, kind);
         }
         // Triangles are few: the coat gets what the cores leave, by how large each bough is.
         let area = |l: &Lobe| l.half.x * l.half.x + 2.0 * l.half.x * l.half.y;
@@ -344,6 +353,9 @@ pub fn barn() -> Pieces {
                 let (z0, z1) = (over - 2.0 * over * i as f32 / strips as f32, over - 2.0 * over * (i + 1) as f32 / strips as f32);
                 let tin = Skin(2, hex(0x9aa0a2) * (0.82 + 0.26 * chance(i, k, 9 + side as i32 as u32 % 2)));
                 let p = |q: Vec2, z: f32| Vec3::new(q.x * side, q.y, z);
+                if i > 0 {
+                    detail::seam(&mut s, p(pair[0], z0), p(pair[1], z0), side);
+                }
                 let mut c = [p(pair[0], z0), p(pair[0], z1), p(pair[1], z1), p(pair[1], z0)];
                 if side < 0.0 {
                     c.reverse();

@@ -94,7 +94,7 @@ jobs:
         WIDE: 1280
         TALL: 720
       run: |
-        for part in field ram swat; do "opened/Field Trip.app/Contents/MacOS/field_trip" tour pictures $part; done
+        for part in field ram swat nitro blade; do "opened/Field Trip.app/Contents/MacOS/field_trip" tour pictures $part; done
         ls -l pictures
     - uses: actions/upload-artifact@v4
       if: always()

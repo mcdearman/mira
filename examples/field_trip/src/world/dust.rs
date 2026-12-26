@@ -233,6 +233,50 @@ impl Dust {
             particles.emit(glow);
         }
     }
+
+    /// A smoke of a colour let out of the ground, to be seen from far off.
+    pub fn marker(&mut self, particles: &mut Particles, at: Vec3, colour: Vec3, dt: f32) {
+        for _ in 0..Self::due(particles, 7.0, dt) {
+            let aside = Self::scatter(particles);
+            let mut puff = born(at + Vec3::new(aside.x * 0.9, 0.2, aside.z * 0.9), Vec3::new(aside.x * 0.4, 1.7, aside.z * 0.4), particles);
+            puff.life = 4.0 + 2.0 * particles.random();
+            (puff.size, puff.spread, puff.opacity) = (0.35, 6.0, 0.34);
+            (puff.color, puff.rise, puff.drag) = (colour * 0.75 + Vec3::splat(0.12), 1.4, 0.5);
+            particles.emit(puff);
+        }
+    }
+
+    /// Everything let go of at once, as a prize is taken.
+    pub fn gathered(&mut self, particles: &mut Particles, at: Vec3, colour: Vec3) {
+        for n in 0..34 {
+            let aside = Self::scatter(particles);
+            let mut spark = born(at + aside * 0.5, aside * 9.0 + Vec3::Y * 2.0, particles);
+            (spark.age, spark.life) = (0.05, 0.35 + 0.4 * particles.random());
+            (spark.size, spark.spread, spark.drag) = (if n % 3 == 0 { 0.3 } else { 0.12 }, 1.2, 2.5);
+            (spark.color, spark.opacity, spark.flash) = (colour * 16.0 + Vec3::splat(1.0), 1.0, true);
+            particles.emit(spark);
+        }
+    }
+
+    /// Fire from a nozzle, blown `way`, from something going at `velocity`.
+    pub fn jet(&mut self, particles: &mut Particles, at: Vec3, way: Vec3, velocity: Vec3, dt: f32) {
+        for _ in 0..Self::due(particles, 55.0, dt) {
+            let aside = Self::scatter(particles);
+            let back = particles.random();
+            let mut lick = born(at + way * (0.8 + back * 1.4) + aside * 0.1, velocity + way * 13.0 + aside * 1.3, particles);
+            (lick.age, lick.life) = (0.03, 0.12 + 0.16 * particles.random());
+            (lick.size, lick.spread) = (0.17, 2.2);
+            (lick.color, lick.opacity, lick.flash) = (Vec3::new(1.0, 9.0, 20.0).lerp(Vec3::new(22.0, 9.0, 3.0), back), 1.0, true);
+            particles.emit(lick);
+        }
+        for _ in 0..Self::due(particles, 12.0, dt) {
+            let aside = Self::scatter(particles);
+            let mut wisp = born(at + way * 3.0 + aside * 0.3, velocity * 0.4 + way * 5.0 + aside, particles);
+            (wisp.life, wisp.size, wisp.spread, wisp.opacity) = (1.3, 0.3, 5.0, 0.2);
+            (wisp.color, wisp.rise, wisp.drag) = (Vec3::splat(0.75), 0.6, 1.5);
+            particles.emit(wisp);
+        }
+    }
 }
 
 /// Tells the dust where it is seen from.

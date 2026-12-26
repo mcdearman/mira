@@ -22,7 +22,8 @@ use crate::{
     hud::{Readout, Screen},
     land::{self, Ground},
     pilot::{Pilot, Way},
-    police::{Aim, Cop, Job, Strip},
+    police::{Aim, Cop, Job, Strip, KEPT},
+    powers::Prize,
     show::{self, Models},
     sound::{Heard, Shot, Shots, Siren, SirenKind},
     vehicle::{self, lean, Input, Vehicle},
@@ -107,6 +108,7 @@ pub fn bind(mut actions: ResMut<Actions>) {
     actions.bind_axis("go", KeyCode::KeyS, KeyCode::KeyW).bind_axis("go", KeyCode::ArrowDown, KeyCode::ArrowUp);
     actions.bind_stick("gas", PadAxis::RightPull).bind_stick("brake", PadAxis::LeftPull);
     actions.bind("handbrake", KeyCode::Space).bind("handbrake", PadButton::South);
+    actions.bind("boost", KeyCode::ShiftLeft).bind("boost", KeyCode::ShiftRight).bind("boost", PadButton::East);
     actions.bind("camera", KeyCode::KeyC).bind("camera", PadButton::North);
     actions.bind("horn", KeyCode::KeyH).bind("horn", PadButton::West);
     actions.bind("behind", KeyCode::KeyB).bind("behind", PadButton::RightBumper);
@@ -198,7 +200,7 @@ fn step(world: &mut World, game: &mut Game) {
     let did = |name: &str| actions.just_pressed(name);
     let (mut pause, again, enter, view, figures) = (did("pause"), did("again"), did("begin"), did("camera"), did("figures"));
     let (steer, gas, brake, go) = (actions.value("steer"), actions.value("gas"), actions.value("brake"), actions.value("go"));
-    let (handbrake, behind) = (actions.pressed("handbrake"), actions.pressed("behind"));
+    let (handbrake, behind, boost) = (actions.pressed("handbrake"), actions.pressed("behind"), actions.pressed("boost"));
     let escape = world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Escape);
     let away = world.resource::<Away>().0;
     game.figures ^= figures;
@@ -228,7 +230,7 @@ fn step(world: &mut World, game: &mut Game) {
             rig.back = behind;
             let throttle = (go + gas - brake).clamp(-1.0, 1.0);
             for mut vehicle in world.query_filtered::<&mut Vehicle, With<Bus>>().iter_mut() {
-                vehicle.input = Input { throttle, steer, handbrake };
+                vehicle.input = Input { throttle, steer, handbrake, boost };
             }
             game.hint = (game.hint - real / 14.0).max(0.0);
             if again {
@@ -396,11 +398,14 @@ pub fn report(world: &mut World) {
         let place = beside(Vec2::new(strip.at.x, strip.at.z));
         spikes.push(place);
         let toward = (strip.at - at.translation).dot(v);
-        if toward > 0.0 {
+        // Those round a prize are looked for when it is near.
+        if toward > 0.0 && place.length() < if strip.hits & KEPT != 0 { 90.0 } else { 260.0 } {
             let far = place.length();
             spikes_ahead = Some(spikes_ahead.map_or(far, |near| near.min(far)));
         }
     }
+    let prize = world.query::<(&Transform, &Prize)>().iter().next().map(|(at, prize)| (at.translation, prize.kind));
+    let prize = prize.map(|(at, kind)| (beside(Vec2::new(at.x, at.z)), kind, camera::in_picture(world, at + Vec3::Y * 7.5)));
     let (i, j) = land::section(here);
     let mut roads = Vec::new();
     for (line, n) in [(land::north(i), j), (land::north(i + 1), j), (land::east(j), i), (land::east(j + 1), i)] {
@@ -443,6 +448,11 @@ pub fn report(world: &mut World) {
         laser,
         hurt: chase.hurt,
         pops: chase.pops.clone(),
+        nitro: [chase.powers.nitro, chase.powers.tank],
+        burning: chase.powers.burning,
+        bands: [chase.powers.tyres, chase.powers.set],
+        blade: [chase.powers.blade, chase.powers.edge],
+        prize,
         police,
         roads,
         spikes,
@@ -476,6 +486,7 @@ pub fn report(world: &mut World) {
         flats: vehicle.flats() as u32,
         grind: (vehicle.scrape / 14.0).min(1.0).max(if rim { (speed / 40.0).min(0.4) } else { 0.0 }),
         horn,
+        jet: chase.powers.burning,
         engine_dead: vehicle.engine <= 0.0,
         rotor: if rig.helicopter { 0.8 } else { 0.12 },
         paused: quiet,

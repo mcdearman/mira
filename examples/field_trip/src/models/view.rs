@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use mira::{prelude::*, render::Screenshot};
 
 use super::*;
+use crate::powers::Power;
 
 /// The pieces, where they stand.
 type Set = Vec<(Pieces, Transform)>;
@@ -69,6 +70,19 @@ fn set(name: &str) -> Set {
             all
         }
         "pole" => at(pole()),
+        "prizes" => Power::ALL.into_iter().enumerate().map(|(i, kind)| (gear::prize(kind), by(i as f32 * 3.6 - 3.6, 1.4, 0.0))).collect(),
+        "geared" => {
+            let mut all = set("bus");
+            all.extend([(gear::bottles(), Transform::IDENTITY), (gear::blade(), Transform::IDENTITY)]);
+            all.extend(gear::JETS.map(|at| (gear::flame(), Transform::from_translation(at).with_scale(Vec3::new(1.0, 1.0, 2.0)))));
+            for axle in BUS.axles {
+                for side in [1.0f32, -1.0] {
+                    let turn = Quat::from_rotation_y(if side < 0.0 { std::f32::consts::PI } else { 0.0 });
+                    all.push((gear::bands(axle.twin), Transform::from_translation(Vec3::new(axle.half_track * side, BUS.wheel_radius, axle.z)).with_rotation(turn)));
+                }
+            }
+            all
+        }
         _ => {
             let mut all = Vec::new();
             for (i, name) in ["cruiser", "bus", "pickup", "armour"].into_iter().enumerate() {

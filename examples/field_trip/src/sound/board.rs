@@ -118,12 +118,12 @@ impl Ear {
 /// sound that is nowhere: a menu's, a bell for everyone.
 fn reach(shot: Shot) -> (f32, f32) {
     match shot {
-        Shot::HeavyCrash | Shot::Gun => (28.0, 900.0),
+        Shot::HeavyCrash | Shot::Gun | Shot::Thrown => (28.0, 900.0),
         Shot::LightCrash | Shot::TyreBurst | Shot::PoliceHorn => (22.0, 600.0),
-        Shot::Landing | Shot::WoodSnap | Shot::BulletMetal => (20.0, 350.0),
+        Shot::Landing | Shot::WoodSnap | Shot::BulletMetal | Shot::Held => (20.0, 350.0),
         Shot::Glass | Shot::AirBrake => (16.0, 250.0),
         Shot::BulletPass => (12.0, 120.0),
-        Shot::Radio | Shot::BellStart | Shot::BellEnd | Shot::Tick => (0.0, 0.0),
+        Shot::Radio | Shot::BellStart | Shot::BellEnd | Shot::Tick | Shot::TookNitro | Shot::TookTyres | Shot::TookBlade => (0.0, 0.0),
     }
 }
 
@@ -144,6 +144,9 @@ fn weight(shot: Shot) -> (f32, f32) {
         Shot::BellStart | Shot::BellEnd => (0.3, 0.0),
         Shot::Radio => (0.14, 0.02),
         Shot::Tick => (0.18, 0.02),
+        Shot::TookNitro | Shot::TookTyres | Shot::TookBlade => (0.42, 0.0),
+        Shot::Held => (0.5, 0.06),
+        Shot::Thrown => (0.8, 0.05),
     }
 }
 
@@ -242,6 +245,7 @@ impl Board {
         own(Loop::Grind, 0.36 * grind * (0.35 + 0.65 * (speed / 8.0).min(1.0)), 0.8 + 0.25 * fast, 0.05);
         own(Loop::Rotor, 0.3 * part(heard.rotor), 1.0, 0.25);
         own(Loop::Steam, if dead { 0.3 } else { 0.0 }, 1.0, if dead { 0.5 } else { 0.1 });
+        own(Loop::Jet, if heard.jet { 0.5 } else { 0.0 }, 0.92 + 0.14 * fast, 0.05);
         own(Loop::Horn, if heard.horn { 0.36 } else { 0.0 }, 1.0, 0.018);
     }
 

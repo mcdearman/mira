@@ -35,6 +35,8 @@ pub struct Heard {
     /// How hard metal drags along the ground, 0 to 1.
     pub grind: f32,
     pub horn: bool,
+    /// The nitro is burning.
+    pub jet: bool,
     pub engine_dead: bool,
     /// How near the helicopter sounds, 0 to 1.
     pub rotor: f32,

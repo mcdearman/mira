@@ -6,6 +6,7 @@ use mira::prelude::*;
 
 use super::shape::{hex, Shape, Skin};
 use super::Pieces;
+pub(super) mod grille;
 
 /// The order of a vehicle's pieces: see [`super::Car::body`].
 pub const PAINT: usize = 0;
@@ -310,4 +311,28 @@ pub fn wheel_pieces(shape: &Shape) -> Pieces {
     });
     let looks = [Material { roughness: 0.9, ..Default::default() }, Material { roughness: 0.45, ..Default::default() }];
     meshes.into_iter().zip(looks).collect()
+}
+
+/// [`assemble`], with more of the same dust where each wheel throws it: up and back from the
+/// tyre, on the paint and trim, and like the rest of it no higher than `dust`.
+pub fn road_dust(shape: &Shape, gloss: f32, dust: f32, spec: &crate::specs::Spec) -> Pieces {
+    let mut pieces = assemble(shape, gloss, dust);
+    for (mesh, _) in &mut pieces[..2] {
+        for v in &mut mesh.vertices {
+            let p = Vec3::from(v.position);
+            let side = (p.x.abs() / spec.width * 6.0 - 1.9).clamp(0.0, 1.0);
+            let mut deposit = 0.0_f32;
+            for axle in spec.axles {
+                let behind = (p.z - axle.z) / spec.wheel_radius;
+                let rise = p.y / spec.wheel_radius;
+                let spray = ((behind - 0.5) * 1.6).clamp(0.0, 1.0) * (1.0 - behind / 5.5).max(0.0);
+                let band = (1.0 - (rise - 0.72 - 0.46 * behind).abs() * 0.64).max(0.0);
+                deposit = deposit.max(spray * band);
+            }
+            let flecks = 0.78 + 0.22 * (p.z * 17.0 - p.y * 11.0 + p.x).sin();
+            let stain = side * deposit * flecks * 0.34 * ((dust - p.y) / dust * 2.5).clamp(0.0, 1.0);
+            v.color = Vec3::from(v.color).lerp(hex(DUST), stain).into();
+        }
+    }
+    pieces
 }

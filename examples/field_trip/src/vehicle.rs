@@ -32,6 +32,8 @@ pub struct Input {
     /// 1 is full right.
     pub steer: f32,
     pub handbrake: bool,
+    /// The nitro, if there is any.
+    pub boost: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +77,8 @@ pub struct Vehicle {
     /// What part of its power it is let have, and the fastest it is let go.
     pub might: f32,
     pub most: f32,
+    /// What pushes it from behind and not through its wheels, in metres a second a second.
+    pub jet: f32,
     /// How hard the hull is dragging: metres a second, where it touches and on what.
     pub scrape: f32,
     pub scraped: (Vec3, Ground),
@@ -86,7 +90,7 @@ pub struct Vehicle {
 impl Vehicle {
     pub fn new(spec: &'static Spec) -> Self {
         let wheel = Wheel { tyres: [1.0; 2], up: 0.0, turned: 0.0, spin: 0.0, load: 0.0, at: Vec3::ZERO, touching: false, slide: 0.0, ground: Ground::Soil, was: 0.0 };
-        Self { spec, input: Input::default(), steer: 0.0, wheels: [wheel; 4], engine: 1.0, might: 1.0, most: 60.0, scrape: 0.0, scraped: (Vec3::ZERO, Ground::Soil), landed: 0.0, airborne: 0.0 }
+        Self { spec, input: Input::default(), steer: 0.0, wheels: [wheel; 4], engine: 1.0, might: 1.0, most: 60.0, jet: 0.0, scrape: 0.0, scraped: (Vec3::ZERO, Ground::Soil), landed: 0.0, airborne: 0.0 }
     }
 
     /// Which axle a wheel is on, and where its hub is at rest, from the middle of the weight.
@@ -320,6 +324,12 @@ fn step(transform: &Transform, body: &mut RigidBody, vehicle: &mut Vehicle, dt: 
     // ---- The air, which is a wall to something as square as a bus.
     push(-v * v.length() * 0.6 * 0.6 * spec.width * spec.height, Vec3::ZERO);
 
+    // ---- And what is bolted to the back, level with the bumper: under the middle of the weight,
+    // so the nose comes up.
+    if vehicle.jet > 0.0 {
+        push(turn * Vec3::NEG_Z * vehicle.jet * spec.mass, turn * Vec3::new(0.0, 0.85 - spec.weight_at, spec.back));
+    }
+
     // ---- The hull on the ground.
     vehicle.scrape *= 1.0 - (dt * 10.0).min(1.0);
     let lowest = spec.length().max(spec.height) + 1.0;
@@ -400,7 +410,7 @@ pub mod tests {
     }
 
     fn input(world: &mut World, e: Entity, throttle: f32, steer: f32) {
-        world.get_mut::<Vehicle>(e).unwrap().input = Input { throttle, steer, handbrake: false };
+        world.get_mut::<Vehicle>(e).unwrap().input = Input { throttle, steer, ..Default::default() };
     }
 
     /// The middle of a good straight stretch of road and the way it goes, and of a soil field.
