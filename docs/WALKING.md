@@ -175,4 +175,5 @@ are drawn together.
 ## Not yet
 
 Going backward and sideways without turning, crouching, crawling, climbing and swimming; being
-knocked over; pushing what they walk into; hands on rails by themselves.
+knocked over; pushing what they walk into; hands on rails by themselves. A camera that hangs from a
+walker turns as they do, so it is of use for looking on, but not for steering them any way but ahead.

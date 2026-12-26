@@ -659,12 +659,14 @@ fn think_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, 
     if figure.on.is_some() || figure.body.afoot() {
         figure.ride = Vec2::ZERO;
     }
+    let mut sinks = 0.0f32;
     if let Some((on, was, turn)) = figure.on {
         match place_of(world, on) {
             Some((now, turned)) if now.distance(was) < 2.0 => {
                 let turn = (turned * turn.inverse()).normalize();
                 if now != was || turn.dot(Quat::IDENTITY).abs() < 1.0 - 1e-9 {
-                    figure.ride = level(now + turn * (feet - was) - feet) / dt;
+                    let gone = (now + turn * (feet - was) - feet) / dt;
+                    (figure.ride, sinks) = (level(gone), gone.y.min(0.0));
                     figure.body.carry(turn, was / figure.size, (now - was) / figure.size);
                     let ahead = turn * Vec3::Z;
                     let yaw = ahead.x.atan2(ahead.z);
@@ -735,6 +737,10 @@ fn think_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, 
     if let Some(controller) = world.get_mut::<CharacterController>(entity) {
         controller.desired_velocity = asks;
         controller.jump = leaps.is_some();
+        // Down with it, and not left to fall after it. What takes them up lifts them itself.
+        if sinks < 0.0 {
+            controller.vertical_velocity = controller.vertical_velocity.min(sinks);
+        }
         if let Some(speed) = leaps {
             controller.jump_speed = speed;
         }

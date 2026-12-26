@@ -509,7 +509,7 @@ fn feet_lie_along_a_slope() {
 #[test]
 fn what_moves_under_them_takes_them_along() {
     // A floor that goes sideways, one that turns, and one that goes up and down.
-    for (name, slides, spins) in [("a cart", Vec3::X * 1.5, 0.0), ("a turntable", Vec3::ZERO, 0.6), ("a lift", Vec3::Y * 0.8, 0.0), ("a lift going down", Vec3::Y * -0.8, 0.0)] {
+    for (name, slides, spins) in [("a cart", Vec3::X * 1.5, 0.0), ("a turntable", Vec3::ZERO, 0.6), ("a lift", Vec3::Y * 0.8, 0.0), ("a lift going down", Vec3::Y * -0.8, 0.0), ("a quick lift going down", Vec3::Y * -4.0, 0.0)] {
         let mut app = app_at(60.0, 60.0);
         let body = RigidBody { angular_velocity: Vec3::Y * spins, ..RigidBody::kinematic().with_velocity(slides) };
         let floor = app.world.spawn((Transform::from_xyz(0.0, 4.5, 0.0), Collider::cuboid(Vec3::new(5.0, 0.5, 5.0)), body));
