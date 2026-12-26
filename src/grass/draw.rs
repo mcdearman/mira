@@ -24,7 +24,7 @@ use crate::{
 const MOST: usize = 4096;
 /// Blades nearer than this say how far they have moved since the last frame. Further off a gust
 /// moves them by less than a point of the picture.
-const MOVES: f32 = 18.0;
+const MOVES: f32 = 9.0;
 /// What lies under the blades is drawn this far off, as a part of how far they are.
 const THATCH: f32 = 0.7;
 /// Corners of the thatch of one patch: 8 squares by 8.

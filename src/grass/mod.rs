@@ -105,7 +105,7 @@ impl Default for Grass {
             straw: Color::rgb(0.42, 0.34, 0.165),
             dry: 0.2,
             thatch: 1.0,
-            ground: Color::rgb(0.19, 0.21, 0.066),
+            ground: Color::rgb(0.213, 0.219, 0.088),
             far: 90.0,
             across: 0.0,
             sway: 1.0,
@@ -121,7 +121,7 @@ impl Default for Grass {
 impl Grass {
     /// Mown short, and green.
     pub fn lawn() -> Self {
-        Self { style: "lawn".into(), tall: 0.4, dry: 0.12, thick: 1.6, far: 60.0, rises: 6.0, ..Self::default() }
+        Self { style: "lawn".into(), tall: 0.6, dry: 0.12, thick: 1.6, far: 60.0, rises: 6.0, ..Self::default() }
     }
 
     /// Tall tussocks at the end of a dry summer.
@@ -519,7 +519,7 @@ impl Trodden {
                 }
                 // The legs go through what the feet step over.
                 if at.distance(before) > 1e-4 {
-                    self.press_along(flat(before), flat(at), 0.34, 0.55);
+                    self.press_along(flat(before), flat(at), 0.3, 0.8);
                 }
             }
         }

@@ -194,13 +194,22 @@ fn corner_of(corner: u32, instance: u32) -> Corner {
     out.grows = grows;
     out.away = away;
     out.dew = roll(seed + 7u) > 0.35;
-    out.pressed = vec2<f32>(0.0);
-    let aside = abs(root - params.trodden.xy);
-    if params.wind.w > 0.0 && max(aside.x, aside.y) < params.trodden.z - 0.2 {
-        // Not one blade as flat as the next.
-        out.pressed = textureSampleLevel(trodden, map_sampler, root / params.trodden.w, 0.0).xy * (0.75 + 0.25 * r2);
-    }
+    // Not one blade as flat as the next.
+    out.pressed = pressed_at(root) * (0.75 + 0.25 * r2);
     return out;
+}
+
+// Which way grass has been pressed down at a place, and as long as that is far.
+fn pressed_at(p: vec2<f32>) -> vec2<f32> {
+    let aside = abs(p - params.trodden.xy);
+    if params.wind.w == 0.0 || max(aside.x, aside.y) > params.trodden.z - 0.2 {
+        return vec2<f32>(0.0);
+    }
+    return textureSampleLevel(trodden, map_sampler, p / params.trodden.w, 0.0).xy;
+}
+
+fn flatness(pressed: vec2<f32>) -> f32 {
+    return smoothstep(0.08, 0.8, length(pressed));
 }
 
 struct Stands {
@@ -211,7 +220,7 @@ struct Stands {
 
 // Where a corner is at a time.
 fn stands(c: Corner, now: f32) -> Stands {
-    let flat = smoothstep(0.08, 0.95, length(c.pressed));
+    let flat = flatness(c.pressed);
     let along = dot(c.root, normalize(params.wind.xy + 1e-5));
     let gust = 0.5 + 0.5 * sin(along * 0.33 - now * 1.5 + sin(c.root.x * 0.21 + now * 0.3) + 1.3 * sin(c.root.y * 0.13 - now * 0.17));
     let blows = saturate(length(params.wind.xy) * 4.0);
@@ -225,7 +234,7 @@ fn stands(c: Corner, now: f32) -> Stands {
     if flat > 0.0 {
         // Laid over the way it was pressed, from low down, and a little every other way.
         let way = c.pressed / max(length(c.pressed), 1e-4) + c.outward * 0.35;
-        let lies = vec3<f32>(way.x * c.t, 0.05 + 0.1 * c.r1 * c.t, way.y * c.t) * c.tall * 0.95 * smoothstep(0.0, 0.25, c.t);
+        let lies = vec3<f32>(way.x * c.t, 0.09 + 0.16 * c.r1 * c.t, way.y * c.t) * c.tall * 0.95 * smoothstep(0.0, 0.25, c.t);
         up = mix(up, lies, flat);
         leans = mix(bend, vec3<f32>(way.x, 0.0, way.y) * 1.6, flat);
     }
@@ -235,9 +244,16 @@ fn stands(c: Corner, now: f32) -> Stands {
     return out;
 }
 
-// How far what is so far off has gone into the colour of the ground, 0 to 1.
-fn into_ground(away: f32) -> f32 {
-    let part = saturate((away - 5.0) / max(params.reach.y * 0.62 - 5.0, 1.0));
+// How deep the shade is among it, 0 to 1: more the taller it is.
+fn deep_at(grows: vec4<f32>) -> f32 {
+    return smoothstep(0.06, 0.4, params.wind.z * mix(0.12, 1.0, grows.b));
+}
+
+// How far what is at a place, so far off, has gone into the colour of the ground, 0 to 1. Sooner
+// from high up, where one looks down on all of it at once and would see a round darker patch.
+fn into_ground(away: f32, high: f32) -> f32 {
+    let over = max(view.camera_position.y - high - 3.0, 0.0);
+    let part = saturate((away + over * 1.6 - 5.0) / max(params.reach.y * 0.62 - 5.0, 1.0));
     return part * part * (3.0 - 2.0 * part) * 0.96 * params.ground.w;
 }
 
@@ -274,7 +290,7 @@ fn vs_main(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance
         color = select(vec3<f32>(0.62, 0.6, 0.55), select(vec3<f32>(0.6, 0.42, 0.02), vec3<f32>(0.24, 0.12, 0.45), c.r2 > 0.8), c.r1 > 0.5);
     }
     // Far off there is no telling blades from the ground they grow from.
-    let far = into_ground(c.away);
+    let far = into_ground(c.away, c.high);
     color = mix(color, params.ground.rgb * (0.85 + 0.3 * c.t), far);
     n = normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), far * 0.9));
 
@@ -283,7 +299,12 @@ fn vs_main(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance
     out.world_position = stands.at;
     out.normal = n;
     out.color = color;
-    out.info = vec4<f32>(c.t, c.side, select(0.0, 1.0, c.dew), far);
+    // What lies flat has the sky all over it, and its paler backs up; and there is little shade in
+    // short grass.
+    let flat = flatness(c.pressed);
+    out.color *= 1.0 + 0.2 * flat;
+    let open = max(flat * 0.6, 0.75 * (1.0 - deep_at(c.grows)));
+    out.info = vec4<f32>(mix(c.t, 1.0, open), c.side, select(0.0, 1.0, c.dew), far);
     return out;
 }
 
@@ -336,12 +357,15 @@ fn vs_thatch(@builtin(vertex_index) index: u32, @builtin(instance_index) instanc
     let place = patches[instance];
     let at = vec2<i32>(round(place.corner / params.map.x)) + corner;
     let high = sample_height(at);
+    // Never so high that it hides short grass.
+    let grows = textureSampleLevel(cover, map_sampler, (vec2<f32>(at) + 0.5) / params.map.y, 0.0);
+    let deep = min(params.wind.z * mix(0.12, 1.0, grows.b) * 0.06, 0.02) * place.risen;
     var out: Thatch;
-    out.world_position = vec3<f32>(f32(at.x) * params.map.x, high + 0.02 * place.risen, f32(at.y) * params.map.x);
+    out.world_position = vec3<f32>(f32(at.x) * params.map.x, high + deep, f32(at.y) * params.map.x);
     out.normal = normalize(vec3<f32>(sample_height(at - vec2<i32>(1, 0)) - sample_height(at + vec2<i32>(1, 0)), 2.0 * params.map.x, sample_height(at - vec2<i32>(0, 1)) - sample_height(at + vec2<i32>(0, 1))));
     // Toward the eye by as much as the ground may bulge between samples.
     let toward = view.camera_position.xyz - out.world_position;
-    out.clip_position = view.view_proj * vec4<f32>(out.world_position + toward * min(0.03 / max(length(toward), 0.1), 0.2), 1.0);
+    out.clip_position = view.view_proj * vec4<f32>(out.world_position + toward * min((0.006 + deep) / max(length(toward), 0.1), 0.2), 1.0);
     if place.risen < 0.5 {
         out.clip_position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     }
@@ -358,26 +382,41 @@ fn fs_thatch(in: Thatch) -> @location(0) vec4<f32> {
     let away = distance(p, view.camera_position.xyz);
     let clumps = noise3d(vec3<f32>(p.x * 4.5, 3.0, p.z * 4.5)) * 0.65 + noise3d(vec3<f32>(p.x * 17.0, 9.0, p.z * 17.0)) * 0.35;
     // It ends raggedly, where the grass thins out and with the distance.
-    let there = saturate(grows.r * 1.25 - 0.2) * params.thatch.x * (1.0 - smoothstep(params.thatch.y * 0.55, params.thatch.y, away));
-    if clumps * 0.8 + 0.1 > there {
+    let there = saturate(grows.r * 2.0 - 0.1) * params.thatch.x * (1.0 - smoothstep(params.thatch.y * 0.55, params.thatch.y, away));
+    let ragged = clumps * 0.62 + noise3d(vec3<f32>(p.x * 61.0, 5.0, p.z * 61.0)) * 0.3;
+    if ragged + 0.05 > there {
         discard;
     }
-    let dry = saturate(grows.g + params.map.w + (clumps - 0.5) * 0.6);
-    // Blades lying every way: streaks of it, turned from clump to clump.
-    let turn = noise3d(vec3<f32>(p.x * 2.1, 1.0, p.z * 2.1)) * 9.0;
-    let q = vec2<f32>(cos(turn) * p.x + sin(turn) * p.z, cos(turn) * p.z - sin(turn) * p.x);
-    let near = 1.0 - smoothstep(2.0, 9.0, away);
-    let streaks = mix(0.5, noise3d(vec3<f32>(q.x * 14.0, 0.0, q.y * 130.0)), near);
-    var color = mix(params.green.rgb * 0.62, params.straw.rgb * 0.36, saturate(dry + 0.12)) * (0.65 + 0.7 * grows.a);
-    color *= (0.45 + 0.75 * clumps) * (0.5 + streaks);
-    let far = into_ground(away);
+    let dry = saturate(grows.g + params.map.w + (clumps - 0.5) * 0.5);
+    // Blades lying every way: streaks of it, turned from clump to clump, and where it was trodden
+    // the way that went. One clump has one turn, as one that changed from point to point would
+    // bend the streaks into swirls.
+    let pressed = pressed_at(p.xz);
+    let flat = flatness(pressed);
+    let clump = floor(p.xz * 6.0 + vec2<f32>(noise3d(vec3<f32>(p.x * 11.0, 0.0, p.z * 11.0)), noise3d(vec3<f32>(p.x * 11.0, 7.0, p.z * 11.0))) * 1.8);
+    var turn = floor(hash31(vec3<f32>(clump.x, 3.0, clump.y)) * 16.0) / 16.0 * 2.0 * PI;
+    if flat > 0.35 {
+        turn = round(atan2(pressed.y, pressed.x) * 16.0 / (2.0 * PI)) / 16.0 * 2.0 * PI;
+    }
+    let own = p.xz - floor(p.xz / 8.0) * 8.0;
+    let q = vec2<f32>(cos(turn) * own.x + sin(turn) * own.y, cos(turn) * own.y - sin(turn) * own.x);
+    let near = 1.0 - smoothstep(1.5, 8.0, away);
+    let streaks = mix(0.5, noise3d(vec3<f32>(q.x * mix(26.0, 11.0, deep_at(grows)), turn, q.y * mix(330.0, 150.0, deep_at(grows)))), near);
+    let grain = mix(0.5, noise3d(vec3<f32>(p.x * 90.0, 2.0, p.z * 90.0)), 1.0 - smoothstep(3.0, 14.0, away));
+    var color = mix(params.green.rgb * 0.62, params.straw.rgb * 0.5, saturate(dry + 0.08)) * (0.65 + 0.7 * grows.a);
+    // Tall grass is deep, and so in its own shade; short grass is as light as what stands on it.
+    let deep = deep_at(grows) * (1.0 - flat * 0.6);
+    color *= mix(0.86 + 0.28 * clumps, 0.45 + 0.75 * clumps, deep) * (0.55 + 0.6 * streaks + 0.3 * grain) * mix(1.35, 1.0, deep);
+    // Its edge goes into what lies beyond it.
+    let far = max(into_ground(away, p.y), (1.0 - smoothstep(0.0, 0.3, there - ragged)) * 0.5 * params.ground.w);
     color = mix(color, params.ground.rgb * (0.78 + 0.44 * clumps), far);
     var s = default_surface(color, normalize(in.normal));
     s.roughness = 0.9;
-    s.occlusion = mix(0.6, 1.0, far);
+    let open = max(far, 1.0 - deep);
+    s.occlusion = mix(0.6, 1.0, open);
     s.cheap = true;
     // Much of the sun is stopped by what stands over it.
-    return vec4<f32>(apply_haze(shade(s, p) * mix(0.75, 1.0, far), p), 1.0);
+    return vec4<f32>(apply_haze(shade(s, p) * mix(0.75, 1.0, open), p), 1.0);
 }
 
 // ---- How far each blade has come since the last frame, for the blend over time.
