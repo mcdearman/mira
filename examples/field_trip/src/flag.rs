@@ -10,8 +10,8 @@ use mira::{
 
 use crate::{chase::Bus, show};
 
-const LONG: f32 = 5.2;
-const TALL: f32 = 2.75;
+const LONG: f32 = 6.4;
+const TALL: f32 = 3.38;
 const ACROSS: usize = 26;
 const DOWN: usize = 10;
 

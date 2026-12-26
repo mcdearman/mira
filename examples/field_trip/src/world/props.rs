@@ -399,10 +399,13 @@ mod tests {
     }
 
     fn settle(world: &mut World) {
+        let mut still = 0;
         for _ in 0..2000 {
             follow(world);
             let props = world.resource::<Props>();
-            if props.begun && props.asked.is_empty() && props.waiting.is_empty() && props.frame % 6 == 2 {
+            // What is near is only looked over every few frames, so a while after the last is put.
+            still = if props.begun && props.asked.is_empty() && props.waiting.is_empty() { still + 1 } else { 0 };
+            if still > 12 {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));

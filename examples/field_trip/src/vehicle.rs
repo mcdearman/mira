@@ -185,7 +185,7 @@ fn step(transform: &Transform, body: &mut RigidBody, vehicle: &mut Vehicle, dt: 
 
     // The wheel is turned as fast as it can be, and less far the faster it goes: a driver
     // would not, and neither do these.
-    let asked = vehicle.input.steer.clamp(-1.0, 1.0) * spec.lock / (1.0 + (speed.abs() / 19.0).powi(2));
+    let asked = vehicle.input.steer.clamp(-1.0, 1.0) * spec.lock / (1.0 + (speed.abs() / 14.0).powi(2));
     let most = spec.steering * spec.lock * dt;
     vehicle.steer += (asked - vehicle.steer).clamp(-most, most);
 

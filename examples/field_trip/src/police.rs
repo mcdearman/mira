@@ -166,7 +166,7 @@ pub fn think(
     mut happened: ResMut<Happened>,
     bus: Query<(&Transform, &RigidBody), (With<Bus>, Without<Cop>)>,
     strips: Query<&Strip>,
-    mut cops: Query<(&Transform, &RigidBody, &mut Vehicle, &mut Cop)>,
+    mut cops: Query<(&Transform, &mut RigidBody, &mut Vehicle, &mut Cop)>,
 ) {
     let dt = fixed.timestep_secs();
     let Some((transform, body)) = bus.iter().next() else { return };
@@ -175,7 +175,7 @@ pub fn think(
     let ended = chase.over.is_some();
     let others: Vec<(u32, Vec2)> = cops.iter_mut().map(|(t, _, _, cop)| (cop.id, flat(t.translation))).collect();
 
-    for (transform, body, mut vehicle, mut cop) in &mut cops {
+    for (transform, mut body, mut vehicle, mut cop) in &mut cops {
         cop.age += dt;
         cop.clock += dt;
         cop.dazed = (cop.dazed - dt).max(0.0);
@@ -204,6 +204,15 @@ pub fn think(
         if cop.job == Job::Park {
             vehicle.input = Input { handbrake: true, ..Default::default() };
             continue;
+        }
+
+        // A hand on the roof: left to themselves they keep their wheels down, and only a good shove
+        // from the bus takes it away. A chase where the police fall over by themselves is no chase.
+        if cop.dazed <= 0.0 && leaning < 1.2 {
+            let along = transform.forward();
+            let rolling = body.angular_velocity.dot(along);
+            let hold = vehicle.spec.mass * vehicle.spec.width.powi(2);
+            body.apply_torque(along * (-lean(transform.rotation) * 9.0 - rolling * 2.2) * hold);
         }
 
         let at = flat(transform.translation);
@@ -314,17 +323,34 @@ pub fn think(
                 }
             }
         }
-        if !striking {
+        if matches!(cop.job, Job::LineUp | Job::Warn) {
+            // Out from behind it, to the side it has picked.
+            if behind > 0.0 && beside * cop.side < half + 1.6 {
+                shy += cop.side * nose.dot(quarry.ahead).signum() * 0.22;
+            }
+        } else if !striking {
             // The bus itself, by its length.
             for back in [-3.5, 0.0, 3.5] {
                 dodge(place(0.0, back), half + 2.0, 0.8);
             }
+        }
+        if !slow && !ended && !striking && nose.dot(quarry.ahead) > 0.3 {
+            // In its place already, or near: look up the road, not at the place itself, and mind
+            // how fast it is closing sideways, or it weaves from one side to the other.
+            goal += quarry.ahead * (speed * 0.8).max(6.0) - quarry.right * (v - quarry.v).dot(quarry.right) * 0.9;
         }
 
         // ---- The wheel and the pedal.
         let to = goal - at;
         let angle = to.dot(side).atan2(to.dot(nose));
         let mut steer = (angle * 2.6 + shy * 1.6).clamp(-1.0, 1.0);
+        // No further round than the tyres will take: these are trained drivers.
+        let spec = vehicle.spec;
+        let quick = speed.abs().max(4.0);
+        let full = spec.lock / (1.0 + (quick / 14.0).powi(2));
+        let takes = (spec.axles[1].z - spec.axles[0].z) * 6.2 / (quick * quick) * if spec.mass > 6000.0 { 1.0 } else { 1.7 };
+        let most = (takes / full).min(1.0);
+        steer = steer.clamp(-most, most);
         let turning = angle.abs().min(1.5);
         wants *= hurry * (1.0 - 0.5 * turning);
         wants = wants.max(if to.length() > 25.0 { 7.0 } else { 0.0 });

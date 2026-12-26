@@ -162,7 +162,7 @@ fn step(world: &mut World, game: &mut Game) {
         game.waited += 1;
         if game.waited > 3 && show::has(world) && county::ready(world) {
             game.next = None;
-            (game.mode, game.since, game.hint) = (next, 0.0, 1.0);
+            (game.mode, game.since, game.hint) = (if game.alone { Mode::Playing } else { next }, 0.0, 1.0);
             world.resource_mut::<Time>().set_scale(1.0);
             if next == Mode::Playing {
                 world.resource_mut::<Shots>().0.push((Shot::BellStart, Vec3::ZERO, 0.9));
@@ -284,7 +284,7 @@ fn pace(world: &mut World, game: &mut Game, real: f32) {
         return;
     }
     let was = post.render_scale;
-    if let Some((before, scale)) = pace.tried.take().filter(|(before, _)| each > before * 0.97) {
+    if let Some(((), scale)) = pace.tried.take().filter(|(before, _)| each > before * 0.97).map(|(_, scale)| ((), scale)) {
         // Drawing less was no quicker: something else is slow, and it is left alone a while.
         post.render_scale = scale;
         pace.wait = 8.0;

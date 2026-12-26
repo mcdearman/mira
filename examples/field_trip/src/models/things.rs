@@ -22,7 +22,7 @@ pub fn rough(roughness: f32) -> Material {
 /// The pole's foot, on the bracket at the bus's back left corner.
 const FOOT: Vec3 = Vec3::new(-1.05, 0.7, 5.8);
 /// Where the flag's top corner is tied, from the foot.
-const HOIST: Vec3 = Vec3::new(0.0, 6.55, 0.23);
+const HOIST: Vec3 = Vec3::new(0.0, 10.3, 0.3);
 
 pub fn flag_pole() -> (Pieces, Vec3, Vec3) {
     let mut s = Shape::default();
@@ -31,7 +31,7 @@ pub fn flag_pole() -> (Pieces, Vec3, Vec3) {
     let way = HOIST.normalize();
     let at = |up: f32| way * up;
     let top = HOIST.length() + 0.12;
-    s.tube(steel, &[at(0.0), at(3.0), at(3.001), at(top)], &[0.052, 0.05, 0.042, 0.03], 10);
+    s.tube(steel, &[at(0.0), at(4.5), at(4.501), at(top)], &[0.075, 0.07, 0.056, 0.036], 10);
     s.egg(Skin(1, hex(0xc9a23a)), at(top + 0.07), Vec3::splat(0.085), 10, 7);
     // A socket on the bumper, and two arms from the back wall that clamp it.
     s.slab(dark, Vec3::new(0.0, 0.05, -0.02), Vec3::new(0.085, 0.13, 0.1), 0.02);
@@ -45,7 +45,7 @@ pub fn flag_pole() -> (Pieces, Vec3, Vec3) {
         s.tube(dark, &[at(up - 0.05), at(up + 0.05)], &[0.07], 9);
     }
     // The rings the flag's hoist is tied to, and the line that holds it.
-    for down in [0.0, 2.72] {
+    for down in [0.0, 3.36] {
         s.tube(dark, &[at(HOIST.length() - down - 0.03), at(HOIST.length() - down + 0.03)], &[0.05], 8);
     }
     s.tube(dark, &[at(1.0) + Vec3::Z * 0.06, at(top - 0.05) + Vec3::Z * 0.045], &[0.006], 4);

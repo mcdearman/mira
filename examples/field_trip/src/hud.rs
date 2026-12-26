@@ -1185,7 +1185,7 @@ fn cap(canvas: &mut Canvas, at: Vec2, name: &str, high: f32, shown: f32) -> f32 
 
 /// What each key does, on a dark plate: the keyboard's column and the pad's.
 fn controls(canvas: &mut Canvas, at: Vec2) -> Vec2 {
-    let each = 46.0;
+    let each = 40.0;
     let size = Vec2::new(780.0, 78.0 + each * CONTROLS.len() as f32);
     canvas.fill(at, size, 14.0, [0.04, 0.035, 0.03, 0.9]);
     let head = Style::broad(16.0, YELLOW).weight(2.7);

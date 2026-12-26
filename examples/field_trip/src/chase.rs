@@ -310,6 +310,7 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
             continue;
         }
         let both = vehicles.contains(a) && vehicles.contains(b);
+        let with_bus = [a, b].iter().any(|e| vehicles.get_mut(*e).is_some_and(|(.., bus)| bus.is_some()));
         let (first, second, push) = if vehicles.contains(a) { (a, b, push) } else { (b, a, -push) };
         happened.0.push(Event::Crash { a: first, b: both.then_some(second), at, push, hard });
         for who in [a, b] {
@@ -317,10 +318,10 @@ fn bump(fixed: Res<FixedTime>, world: Res<PhysicsWorld>, mut bumps: ResMut<Bumps
             // What it does to each is how fast that one is thrown.
             let thrown = push.length() / vehicle.spec.mass;
             if let Some(mut cop) = cop {
-                // Trees and barns are harder than cars.
-                cop.health -= ((thrown - 1.5).max(0.0) / if both { 13.0 } else { 8.0 }).powf(1.25);
-                if thrown > 4.0 {
-                    cop.dazed = cop.dazed.max(0.5);
+                // Trees and barns are harder than cars, and they are careful of one another.
+                cop.health -= ((thrown - 1.5).max(0.0) / if with_bus { 12.0 } else if both { 34.0 } else { 9.0 }).powf(1.25);
+                if thrown > if with_bus { 2.2 } else { 4.0 } {
+                    cop.dazed = cop.dazed.max(if with_bus { 1.1 } else { 0.4 });
                 }
             }
             if bus.is_some() {

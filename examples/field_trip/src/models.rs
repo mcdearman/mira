@@ -334,7 +334,7 @@ mod tests {
         let (pole, foot, top) = flag_pole();
         assert!((bounds(&pole).1.y - top.y).abs() < 0.4 && foot.z > 5.5 && foot.x.abs() > 0.8);
         // The flag's lower edge clears the bus's roof.
-        assert!(foot.y + top.y - 2.75 > BUS.height + 0.5);
+        assert!(foot.y + top.y - 3.38 > BUS.height + 2.0);
         assert!((bounds(&turret()).0.z - MUZZLE.z).abs() < 0.02);
     }
 }
