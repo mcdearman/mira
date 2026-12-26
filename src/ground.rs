@@ -1,0 +1,216 @@
+//! What the ground is at a place: the one question that whatever stands on it, drives over it or
+//! grows from it asks, however the ground is made.
+//!
+//! Ground that is worked out answers by [`Ground`]: [`mira.Land`](crate::land::Land) does, and a
+//! game's own may, by putting it among [`Grounds`]. [`at`] asks those, and where none of them
+//! has anything to say it asks the physics by a ray straight down, so that it works on any level.
+//!
+//! ```ignore
+//! let Some(here) = mira::ground::at(world, Vec2::new(x, z)) else { return };
+//! let grass = here.grass * here.normal.y;
+//! ```
+//!
+//! All of it is in the scene's own metres, up being +Y.
+
+use std::sync::Arc;
+
+use glam::{Vec2, Vec3};
+
+use crate::{
+    ecs::World,
+    physics::{vehicle::Footing, PhysicsWorld},
+};
+
+/// What ground is made of, as far as standing on it goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GroundKind {
+    Grass,
+    Soil,
+    Sand,
+    Rock,
+    Snow,
+    Ice,
+    /// Something built, or nothing that is known.
+    #[default]
+    Floor,
+}
+
+impl GroundKind {
+    /// The kind a made surface is, by its name ([`MadeOf`](crate::render::surfaces::MadeOf)). A
+    /// game's own surface is of no kind that is known here.
+    pub fn of_surface(name: &str) -> Self {
+        match name {
+            "grass" | "meadow" => Self::Grass,
+            "soil" | "scree" | "red_scree" => Self::Soil,
+            "sand" | "red_sand" | "dune_sand" | "salt" => Self::Sand,
+            "rock" | "limestone" | "sandstone" | "basalt" | "travertine" => Self::Rock,
+            "snow" => Self::Snow,
+            "ice" => Self::Ice,
+            _ => Self::Floor,
+        }
+    }
+
+    /// How it is to drive on.
+    pub fn footing(self) -> Footing {
+        match self {
+            Self::Grass => Footing::grass(),
+            Self::Soil => Footing::gravel(),
+            Self::Sand => Footing::sand(),
+            Self::Rock => Footing { grip: 0.84, sliding: 0.7, slip: 0.13, drag: 0.02 },
+            Self::Snow => Footing { grip: 0.32, sliding: 0.26, slip: 0.22, drag: 0.07 },
+            Self::Ice => Footing::ice(),
+            Self::Floor => Footing::road(),
+        }
+    }
+}
+
+/// The ground at a place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Here {
+    /// How high it is, and which way it faces.
+    pub height: f32,
+    pub normal: Vec3,
+    /// How high water stands there, if any is above the ground.
+    pub water: Option<f32>,
+    pub kind: GroundKind,
+    /// How thick grass would grow, 0 to 1.
+    pub grass: f32,
+}
+
+/// Ground that is worked out and can be asked. Where it has none, it says none, and the next is
+/// asked. It is asked from any thread, and often: a field of grass asks for every blade.
+pub trait Ground: Send + Sync {
+    /// How high it is at a place, X and Z, or none where there is none of it.
+    fn height(&self, place: Vec2) -> Option<f32>;
+
+    /// Which way it faces there. As it comes it is found from the heights a hand's breadth away.
+    fn normal(&self, place: Vec2) -> Vec3 {
+        const BESIDE: f32 = 0.2;
+        let high = |x: f32, z: f32| self.height(place + Vec2::new(x, z)).or_else(|| self.height(place)).unwrap_or(0.0);
+        Vec3::new(high(-BESIDE, 0.0) - high(BESIDE, 0.0), 2.0 * BESIDE, high(0.0, -BESIDE) - high(0.0, BESIDE)).normalize_or(Vec3::Y)
+    }
+
+    /// The level that water stands at there, whether or not the ground is under it.
+    fn water(&self, place: Vec2) -> Option<f32> {
+        let _ = place;
+        None
+    }
+
+    /// What it is there, and how thick grass would grow, 0 to 1.
+    fn kind(&self, place: Vec2) -> (GroundKind, f32) {
+        let _ = place;
+        (GroundKind::Floor, 0.0)
+    }
+
+    /// All of it together, which a ground may be able to find quicker than one thing at a time.
+    fn here(&self, place: Vec2) -> Option<Here> {
+        let height = self.height(place)?;
+        let (kind, grass) = self.kind(place);
+        let water = self.water(place).filter(|level| *level > height);
+        Some(Here { height, normal: self.normal(place), water, kind, grass: if water.is_some() { 0.0 } else { grass } })
+    }
+}
+
+/// The grounds that can be asked, each by a name of its own. A resource; a game puts its own in,
+/// and takes it out again when it is gone.
+#[derive(Clone, Default)]
+pub struct Grounds(Vec<(String, Arc<dyn Ground>)>);
+
+impl Grounds {
+    /// Adds one, or puts it in place of the one of that name.
+    pub fn put(&mut self, name: impl Into<String>, ground: Arc<dyn Ground>) {
+        let name = name.into();
+        match self.0.iter_mut().find(|(had, _)| *had == name) {
+            Some((_, had)) => *had = ground,
+            None => self.0.push((name, ground)),
+        }
+    }
+
+    pub fn take(&mut self, name: &str) -> Option<Arc<dyn Ground>> {
+        let at = self.0.iter().position(|(had, _)| had == name)?;
+        Some(self.0.remove(at).1)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn Ground>> {
+        self.0.iter().find(|(had, _)| had == name).map(|(_, ground)| ground)
+    }
+
+    /// The highest there is at a place, of those that have any there.
+    pub fn at(&self, place: Vec2) -> Option<Here> {
+        self.0.iter().filter_map(|(_, ground)| ground.here(place)).max_by(|a, b| a.height.total_cmp(&b.height))
+    }
+}
+
+/// How far up the ray that looks for ground begins, and how far down it goes.
+const SKY: f32 = 5_000.0;
+
+/// The ground at a place, X and Z: of those that are worked out, and where there is none of
+/// those, whatever solid thing that stays where it is a ray from the sky meets first (as the
+/// physics had it at its last step).
+///
+/// Kept to hand to many threads or to ask thousands of times, [`Grounds`] alone is quicker.
+pub fn at(world: &World, place: Vec2) -> Option<Here> {
+    if !place.is_finite() {
+        return None;
+    }
+    if let Some(here) = world.get_resource::<Grounds>().and_then(|grounds| grounds.at(place)) {
+        return Some(here);
+    }
+    let hit = world.get_resource::<PhysicsWorld>()?.raycast_where(Vec3::new(place.x, SKY, place.y), Vec3::NEG_Y, SKY * 2.0, |_, moves| !moves)?;
+    Some(Here { height: hit.point.y, normal: hit.normal, water: None, kind: GroundKind::Floor, grass: 0.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::App,
+        physics::{Collider, PhysicsPlugin, RigidBody},
+        time::{Time, TimePlugin},
+        transform::{Transform, TransformPlugin},
+    };
+
+    /// A dish of ground forty metres across with a pool in it.
+    struct Dish;
+
+    impl Ground for Dish {
+        fn height(&self, place: Vec2) -> Option<f32> {
+            (place.length() < 20.0).then(|| place.length_squared() * 0.02 + 5.0)
+        }
+
+        fn water(&self, _: Vec2) -> Option<f32> {
+            Some(6.0)
+        }
+
+        fn kind(&self, _: Vec2) -> (GroundKind, f32) {
+            (GroundKind::Grass, 0.8)
+        }
+    }
+
+    #[test]
+    fn a_games_own_ground_is_asked_and_the_physics_where_it_has_none() {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(PhysicsPlugin);
+        app.world.spawn((Transform::from_xyz(100.0, 2.0, 0.0), Collider::cuboid(Vec3::new(5.0, 1.0, 5.0))));
+        app.world.spawn((Transform::from_xyz(100.0, 9.0, 0.0), Collider::sphere(1.0), RigidBody::dynamic()));
+        app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+        app.update();
+        app.update();
+        app.world.init_resource::<Grounds>();
+        app.world.resource_mut::<Grounds>().put("dish", Arc::new(Dish));
+
+        let bed = at(&app.world, Vec2::ZERO).unwrap();
+        assert_eq!((bed.height, bed.water, bed.kind, bed.grass), (5.0, Some(6.0), GroundKind::Grass, 0.0), "no grass under water");
+        let dry = at(&app.world, Vec2::new(10.0, 0.0)).unwrap();
+        assert!((dry.height, dry.water, dry.grass) == (7.0, None, 0.8));
+        assert!((dry.normal - Vec3::new(-0.4, 1.0, 0.0).normalize()).length() < 1e-3, "{}", dry.normal);
+
+        // On the block, and not on the ball that is falling on it.
+        let block = at(&app.world, Vec2::new(100.0, 0.0)).unwrap();
+        assert!((block.height - 3.0).abs() < 1e-3 && block.normal == Vec3::Y && block.kind == GroundKind::Floor);
+        assert_eq!(at(&app.world, Vec2::new(50.0, 0.0)), None);
+        assert_eq!(at(&app.world, Vec2::new(f32::NAN, 0.0)), None);
+        assert!(app.world.resource_mut::<Grounds>().take("dish").is_some());
+        assert_eq!(at(&app.world, Vec2::ZERO), None);
+    }
+}
