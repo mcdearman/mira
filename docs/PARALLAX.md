@@ -90,7 +90,19 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
 
 `parallax bench` walks the traveller about and prints frame rates, with no wait for the screen.
 
-FRAMES
+On GitHub's virtual M1 Macs, in a window 1024 by 643, in frames a second:
+
+| | Drawn at full size | At half size |
+|---|---|---|
+| The Downs, outside | 25.6 | 37.8 |
+| Before the open door | 19.5 | 25.2 |
+| The hall | 21.6 | 37.6 |
+| The lookout | 33.2 | |
+| Kharis, outside | 26.5 | 22.0 |
+
+One run differs from another by a fifth or so, and a virtual Mac's graphics are slower than a
+real one's. Kharis at half size came out slower than at full size, which only noise explains:
+the run before gave 24.3 and 34.9. It has not been timed on a real Mac, nor on Windows.
 
 When a frame takes too long, the scene is drawn at down to half the size and made up from
 the frames before it; F3 shows how much.
