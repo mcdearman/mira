@@ -101,8 +101,9 @@ On GitHub's virtual M1 Macs, in a window 1024 by 643, in frames a second:
 | Kharis, outside | 26.5 | 22.0 |
 
 One run differs from another by a fifth or so, and a virtual Mac's graphics are slower than a
-real one's. Kharis at half size came out slower than at full size, which only noise explains:
-the run before gave 24.3 and 34.9. It has not been timed on a real Mac, nor on Windows.
+real one's. Kharis came out slower at half size than at full in two runs of three, and why is
+not known; the game notices when drawing less helps nothing, and stops. It has not been timed
+on a real Mac, nor on Windows.
 
 When a frame takes too long, the scene is drawn at down to half the size and made up from
 the frames before it; F3 shows how much.

@@ -61,6 +61,8 @@ pub struct Tour {
     frames: u32,
     shot: u32,
     started: Option<std::time::Instant>,
+    /// How long each frame being measured took, in seconds.
+    took: Vec<f32>,
     since: std::time::Instant,
     /// How many frames a picture is given to settle.
     settle: u32,
@@ -103,7 +105,7 @@ fn v(x: f32, y: f32, z: f32) -> Vec3 {
 
 impl Tour {
     fn new(kind: Kind, steps: Vec<Do>) -> Self {
-        Self { steps: steps.into(), kind, t: 0.0, frames: 0, shot: 0, started: None, since: std::time::Instant::now(), settle: std::env::var("PARALLAX_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(26), watching: false, beside: None, acting: false }
+        Self { steps: steps.into(), kind, t: 0.0, frames: 0, shot: 0, started: None, took: vec![], since: std::time::Instant::now(), settle: std::env::var("PARALLAX_SETTLE").ok().and_then(|v| v.parse().ok()).unwrap_or(26), watching: false, beside: None, acting: false }
     }
 
     /// The pictures of one part of the tour.
@@ -277,6 +279,7 @@ impl Tour {
                 Scale(0.5),
                 Measure("Kharis, outside", 4.0),
                 Scale(1.0),
+                Measure("Kharis, outside", 4.0),
             ],
         )
     }
@@ -472,11 +475,18 @@ impl Tour {
                 self.frames += 1;
                 if self.frames == 20 {
                     self.started = Some(std::time::Instant::now());
+                    self.took.clear();
+                } else if self.frames > 20 {
+                    self.took.push(world.resource::<Time>().delta_secs());
                 }
                 if let Some(from) = self.started.filter(|s| s.elapsed().as_secs_f32() > long) {
                     let each = from.elapsed().as_secs_f32() / (self.frames - 20) as f32;
                     let window = world.get_resource::<Window>().map_or(Default::default(), |w| w.size());
                     let line = format!("BENCH {name}: {:.1} frames a second, {:.2} ms, at {}x{}, drawn at {:.0}%", 1.0 / each, each * 1000.0, window.x, window.y, world.resource::<PostProcess>().render_scale * 100.0);
+                    // A few long frames and many even ones are different troubles.
+                    self.took.sort_by(f32::total_cmp);
+                    let at = |part: f32| self.took.get((self.took.len() as f32 * part) as usize).map_or(0.0, |took| took * 1000.0);
+                    let line = format!("{line}; half take under {:.1} ms, nine in ten under {:.1} ms", at(0.5), at(0.9));
                     println!("{line}");
                     // What the card spent it on, where the card says.
                     let mut passes: Vec<_> = world.resource_mut::<mira::render::RenderGraph>().describe().unwrap_or_default().into_iter().filter_map(|pass| pass.on_card.map(|took| (took, pass.name))).collect();
