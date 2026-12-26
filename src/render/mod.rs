@@ -1347,7 +1347,8 @@ fn build_traced_scene(world: &mut World, cx: &mut PassContext) {
     world.resource_scope(|world, rt: &mut RayTracing| {
         rt.build(&mut cx.encoder);
         let scene = rt.scene_key();
-        if rt.ready() && rt.probes.wants_bake(scene) {
+        // They keep the light they are baked by, so a sky that is not there yet is waited for.
+        if rt.ready() && !world.resource::<sky::SkyShow>().is_awaited() && rt.probes.wants_bake(scene) {
             let view = &world.resource::<ViewBinding>().bind_group;
             world
                 .resource::<ProbeBaker>()

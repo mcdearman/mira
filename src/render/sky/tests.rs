@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// A game with skies in it, and no card to draw them: they are painted all the same.
-fn app() -> App {
+pub(super) fn app() -> App {
     let mut app = App::new();
     app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(SkyPlugin);
     app.world.resource_mut::<SkyShow>().anyhow = true;
@@ -18,7 +18,7 @@ fn app() -> App {
 }
 
 /// Runs a game until its sky is seen, or for as long as anyone would wait.
-fn until(app: &mut App, seen: impl Fn(&show::Lighting) -> bool) -> show::Lighting {
+pub(super) fn until(app: &mut App, seen: impl Fn(&show::Lighting) -> bool) -> show::Lighting {
     for _ in 0..3_000 {
         app.update();
         if let Some(now) = app.world.resource::<SkyShow>().now.filter(&seen) {
@@ -148,6 +148,21 @@ fn a_setting_changed_while_the_game_is_stopped_is_shown() {
     app.world.get_mut::<Sky>(sky).unwrap().clouds = 1.0;
     let grey = until(&mut app, |now| luminance(now.light) < 0.3 * luminance(blue.light));
     assert!(grey.sh[0].z / grey.sh[0].x < blue.sh[0].z / blue.sh[0].x);
+}
+
+#[test]
+fn a_sky_that_stands_still_is_not_said_to_have_changed() {
+    #[derive(Default)]
+    struct Times(u32);
+    let mut app = app();
+    app.init_resource::<Times>();
+    app.add_systems(Stage::Update, |changed: crate::ecs::Query<Entity, crate::ecs::Changed<Sky>>, mut times: crate::ecs::ResMut<Times>| times.0 += changed.iter().count() as u32);
+    let sky = app.world.spawn(Sky::default());
+    (0..10).for_each(|_| app.update());
+    assert_eq!(app.world.resource::<Times>().0, 1, "once, as it came");
+    app.world.get_mut::<Sky>(sky).unwrap().day_minutes = 5.0;
+    (0..10).for_each(|_| app.update());
+    assert_eq!(app.world.resource::<Times>().0, 11, "and as its hour goes on");
 }
 
 #[test]

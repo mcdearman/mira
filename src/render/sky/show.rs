@@ -80,6 +80,9 @@ pub(crate) struct SkyShow {
     /// When the last frame was, and how fast the game's time goes by the clock.
     last: Option<Instant>,
     speed: f64,
+    /// How far the wind has carried the clouds, in metres: where they were painted goes by it,
+    /// so it lasts as long as the pictures do, whichever entity the sky is on.
+    carried: f64,
     /// Paints where there is no card to show it: for tests.
     #[cfg(test)]
     pub anyhow: bool,
@@ -91,8 +94,8 @@ impl SkyShow {
         self.last.is_none()
     }
 
-    /// Goes on by a frame, in which the game's own time went on by so many seconds.
-    pub(super) fn go_on(&mut self, sky: &Sky, now: Moment, seconds: f64, card: Option<&wgpu::Device>) {
+    /// Goes on by a frame, in which the game's own time went on by so many seconds, to this hour.
+    pub(super) fn go_on(&mut self, sky: &Sky, hour: f64, seconds: f64, card: Option<&wgpu::Device>) {
         #[cfg(test)]
         let anyhow = self.anyhow;
         #[cfg(not(test))]
@@ -102,26 +105,42 @@ impl SkyShow {
         }
         let clock = Instant::now();
         let passed = self.last.replace(clock).map_or(0.0, |last| (clock - last).as_secs_f64());
-        self.speed = match (seconds > 0.0, self.speed > 0.0) {
-            (false, _) => 0.0,
-            (true, false) => 1.0,
-            (true, true) => self.speed + (seconds / passed.max(1e-4) - self.speed).clamp(-10.0, 10.0) * 0.05,
-        };
+        let on = self.on_by(passed, seconds);
         let day = f64::from(sky.day_minutes) * 60.0;
         let hours = if day > 0.0 && day.is_finite() { 24.0 / day.max(1.0) } else { 0.0 };
+        // With no clouds there is nothing for it to carry: the air stays where it is.
         let wind = if sky.wind.is_finite() && (sky.clouds > 0.0 || sky.high_clouds > 0.0) { f64::from(sky.wind.clamp(-1e3, 1e3)) } else { 0.0 };
+        self.carried += wind * seconds;
+        let now = Moment { hour, carried: self.carried };
         let pace = Pace { hours: hours * self.speed, metres: wind * self.speed };
 
         let look = Look::of(sky);
         while let Ok(picture) = self.done.try_recv() {
             self.reel.take(picture);
         }
-        // A frame that was held up doesn't hurry the sky on.
-        if let Some((order, stop)) = self.reel.step(passed.min(0.1), &look, now, pace) {
+        if let Some((order, stop)) = self.reel.step(on, &look, now, pace) {
             pictures::paint(order, stop, card.cloned(), self.done.sender.clone());
         }
         self.portray(sky, &look, now, card);
         self.now = self.lighting(sky, &look, now);
+    }
+
+    /// How far a frame takes what is shown on, in seconds of the clock, and with it how fast the
+    /// game's time goes by the clock: the clock went on by `passed`, and the game by `seconds`.
+    fn on_by(&mut self, passed: f64, seconds: f64) -> f64 {
+        self.speed = match (seconds > 0.0, self.speed > 0.0) {
+            (false, _) => 0.0,
+            (true, false) => 1.0,
+            (true, true) => self.speed + (seconds / passed.max(1e-4) - self.speed).clamp(-10.0, 10.0) * 0.05,
+        };
+        // As far as the game went at that pace, so that however long its frames take, what is
+        // shown is of the time it is. One frame that was held up doesn't hurry it on.
+        if self.speed > 0.0 { seconds / self.speed } else { passed.min(0.1) }
+    }
+
+    /// Whether there is a sky with nothing to be seen of it yet.
+    pub fn is_awaited(&self) -> bool {
+        !self.is_empty() && self.now.is_none()
     }
 
     /// Keeps the neighbour's picture as its settings and the sun have it.
@@ -267,5 +286,87 @@ impl Painted {
         }
         gpu.queue.submit([encoder.finish()]);
         fresh
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::{app, until}, *};
+
+    #[test]
+    fn a_sky_put_back_as_it_was_has_its_clouds_where_they_were() {
+        // As a scene does that is loaded again, or stepped back to: one goes and one like it
+        // comes, between two frames, and what is shown goes on with the same pictures.
+        let mut app = app();
+        let windy = Sky { wind: 900.0, ..Sky::default() };
+        let sky = app.world.spawn(windy.clone());
+        for _ in 0..100 {
+            app.update();
+        }
+        let before = app.world.resource::<SkyShow>().carried;
+        app.world.despawn(sky);
+        app.world.spawn(windy);
+        app.update();
+        let on = app.world.resource::<SkyShow>().carried - before;
+        assert!((on - 45.0).abs() < 1e-6, "a frame's wind further on, not {on} metres");
+    }
+
+    #[test]
+    fn the_wind_carries_nothing_off_where_there_is_no_cloud() {
+        let mut app = app();
+        app.world.spawn(Sky { wind: 900.0, clouds: 0.0, high_clouds: 0.0, ..Sky::default() });
+        until(&mut app, |_| true);
+        for _ in 0..100 {
+            app.update();
+        }
+        assert_eq!(app.world.resource::<SkyShow>().now.unwrap().heavens.carried, [0.0; 4], "the air stays where it is");
+    }
+
+    #[test]
+    fn what_is_shown_keeps_up_with_the_game_however_long_a_frame_takes() {
+        // A film drawn a frame at a time, two seconds each, for a twenty-fourth of one.
+        let mut show = SkyShow::default();
+        for _ in 0..300 {
+            let on = show.on_by(2.0, 1.0 / 24.0);
+            assert!((on * show.speed - 1.0 / 24.0).abs() < 1e-6, "{on} at {}", show.speed);
+        }
+        // But one frame that was held up, which the game cuts short, doesn't hurry it on.
+        let mut show = SkyShow::default();
+        (0..10).for_each(|_| _ = show.on_by(1.0 / 60.0, 1.0 / 60.0));
+        assert!(show.on_by(3.0, 0.25) < 0.3);
+        // Nor does one while the game stands still.
+        assert!(show.on_by(3.0, 0.0) <= 0.1);
+    }
+
+    #[test]
+    fn a_sky_is_awaited_until_there_is_something_of_it() {
+        let mut app = app();
+        app.update();
+        assert!(!app.world.resource::<SkyShow>().is_awaited(), "there is none");
+        let sky = app.world.spawn(Sky::default());
+        app.update();
+        assert!(app.world.resource::<SkyShow>().is_awaited());
+        until(&mut app, |_| true);
+        assert!(!app.world.resource::<SkyShow>().is_awaited());
+        app.world.despawn(sky);
+        app.update();
+        assert!(!app.world.resource::<SkyShow>().is_awaited());
+    }
+
+    #[test]
+    fn settings_out_of_all_reason_still_give_a_light() {
+        for (hour, day_minutes) in [(-1.0, -5.0), (f32::NAN, 0.0), (f32::INFINITY, f32::NAN), (1e30, f32::INFINITY), (24.0, 1e-30), (5.0, 1e30)] {
+            let mut app = app();
+            let sky = app.world.spawn(Sky { hour, day_minutes, wind: f32::NAN, clouds: -3.0, ..Sky::default() });
+            until(&mut app, |_| true);
+            for _ in 0..40 {
+                app.update();
+                let now = app.world.resource::<SkyShow>().now.expect("it stays");
+                let heavens: &[f32] = bytemuck::cast_slice(bytemuck::bytes_of(&now.heavens));
+                assert!(now.light.is_finite() && now.toward.is_finite() && now.exposure.is_finite() && now.sh.iter().all(|c| c.is_finite()) && heavens.iter().all(|part| part.is_finite()), "{hour} {day_minutes}: {now:?}");
+            }
+            let state = app.world.get::<super::super::SkyState>(sky).unwrap();
+            assert!(state.sun.is_normalized() && state.moon.is_normalized() && state.daylight.is_finite(), "{hour} {day_minutes}: {state:?}");
+        }
     }
 }

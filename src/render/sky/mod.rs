@@ -30,7 +30,6 @@ use crate::{
     time::Time,
 };
 use look::Look;
-use pictures::Moment;
 
 pub use paint::{Clouds, Neighbour, SkySpec};
 pub(crate) use show::{Heavens, Painted, SkyShow};
@@ -237,9 +236,6 @@ pub struct SkyState {
     clock: f64,
     #[reflect(skip)]
     given: f32,
-    /// How far the wind has carried the clouds, in metres.
-    #[reflect(skip)]
-    carried: f64,
 }
 
 impl Component for SkyState {}
@@ -267,7 +263,8 @@ fn go_on(world: &mut World) {
     }
     let seconds = world.get_resource::<Time>().map_or(0.0, |time| time.delta().as_secs_f64());
     let mut state = world.get_mut::<SkyState>(first).map(std::mem::take).unwrap_or_default();
-    let Some(sky) = world.get_mut::<Sky>(first) else { return };
+    let Some(sky) = world.get::<Sky>(first) else { return };
+    let mut sky = sky.clone();
     if sky.hour.to_bits() != state.given.to_bits() {
         // Set by somebody.
         state.clock = f64::from(if sky.hour.is_finite() { sky.hour.rem_euclid(24.0) } else { 12.0 });
@@ -277,18 +274,20 @@ fn go_on(world: &mut World) {
         state.clock = (state.clock + seconds * 24.0 / (f64::from(sky.day_minutes) * 60.0).max(1.0)).rem_euclid(24.0);
         state.given = state.clock as f32;
         sky.hour = state.given;
+        // Written only where it goes on, so that a sky that stands still is not said to change.
+        if let Some(set) = world.get_mut::<Sky>(first) {
+            set.hour = sky.hour;
+        }
     }
-    let sky = sky.clone();
-    state.carried += f64::from(look::within(sky.wind, -1e3, 1e3, 0.0)) * seconds;
     let look = Look::of(&sky);
     (state.sun, state.moon) = (look.sun(state.clock), look.moon(state.clock));
     state.sun_height = state.sun.y.clamp(-1.0, 1.0).asin().to_degrees();
     state.daylight = smoothstep(-0.1, 0.2, state.sun.y);
-    let now = Moment { hour: state.clock, carried: state.carried };
+    let hour = state.clock;
     world.insert(first, state);
 
     let card = world.get_resource::<Gpu>().map(|gpu| gpu.device.clone());
-    world.resource_mut::<SkyShow>().go_on(&sky, now, seconds, card.as_ref());
+    world.resource_mut::<SkyShow>().go_on(&sky, hour, seconds, card.as_ref());
 }
 
 pub(crate) struct SkyPlugin;
