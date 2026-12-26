@@ -7,6 +7,8 @@
 //! Everything here is made by the code when it starts: hills, stones, skies, cloth, brass, the
 //! traveller and every sound. See `docs/PARALLAX.md`.
 
+// On Windows, no console beside the game.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 // Meshes, bones and sounds are worked out by index, two or three lists at once.
 #![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::too_many_arguments)]
 
