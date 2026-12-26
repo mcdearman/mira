@@ -63,43 +63,29 @@ jobs:
         name: parallax-macos-apple-silicon
         path: dist/parallax-macos-apple-silicon.zip
     - run: cargo build --release --example paris
-    - uses: actions/upload-artifact@v4
-      with:
-        name: look
-        path: |
-          target/release/parallax
-          target/release/examples/paris
-          assets
-
-  look:
-    needs: mac
-    strategy:
-      fail-fast: false
-      matrix:
-        off: [none, trace, shadows, "grass,glass", "figure,hall", paris]
-    runs-on: macos-latest
-    timeout-minutes: 8
-    steps:
-    - uses: actions/download-artifact@v4
-      with:
-        name: look
-    - env:
+    - name: Look
+      env:
         MIRA_AUDIO: 0
         RUST_LOG: info
-        PARALLAX_WITHOUT: ${{ matrix.off }}
         PARALLAX_WIDTH: 640
         PARALLAX_HEIGHT: 360
         PARALLAX_DETAIL: 128
         PARALLAX_SETTLE: 12
         MIRA_SCREENSHOT: shot.png
         MIRA_SCREENSHOT_DELAY: 6
+      timeout-minutes: 12
       run: |
-        find . -name parallax -o -name paris | head
-        chmod +x $(find . -name parallax -type f) $(find . -name paris -type f)
-        go="$(find $PWD -name parallax -type f) tour pictures case"
-        if [ "$PARALLAX_WITHOUT" = paris ]; then go="$(find $PWD -name paris -type f)"; fi
-        $go > run.log 2>&1 & pid=$!
-        for i in $(seq 1 12); do sleep 5; kill -0 $pid 2>/dev/null || break; ps -o stat,time,%cpu,rss -p $pid | tail -1; done
-        kill -9 $pid 2>/dev/null || true
-        cut -c1-300 run.log | grep -v "a frame" | head -40
-        grep "a frame" run.log | head -40
+        sudo mdutil -a -i off || true
+        for off in paris grass,glass,figure,hall,room,trace,shadows trace shadows grass,glass figure,hall none; do
+          echo "=== without $off"
+          export PARALLAX_WITHOUT=$off
+          go="target/release/parallax tour pictures case"
+          if [ $off = paris ]; then go=target/release/examples/paris; fi
+          $go > run.log 2>&1 & pid=$!
+          for i in $(seq 1 10); do sleep 5; kill -0 $pid 2>/dev/null || break; ps -o stat,time,%cpu,rss -p $pid | tail -1; done
+          kill -9 $pid 2>/dev/null || true
+          sleep 1
+          cut -c1-300 run.log | grep -v "a frame" | head -30
+          grep "a frame" run.log | awk '{print $1}' | tr '\n' ' ' | cut -c1-1500
+          echo
+        done
