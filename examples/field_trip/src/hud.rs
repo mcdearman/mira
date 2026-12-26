@@ -20,6 +20,8 @@ pub const CONTROLS: &[(&str, &[&str], &[&str])] = &[
     ("BRAKE, REVERSE", &["S", "↓"], &["LT"]),
     ("STEER", &["A", "D", "←", "→"], &["STICK"]),
     ("HANDBRAKE", &["SPACE"], &["A"]),
+    ("HORN", &["H"], &["X"]),
+    ("LOOK BEHIND", &["B"], &["RB"]),
     ("CAMERA", &["C"], &["Y"]),
     ("PAUSE", &["P"], &["START"]),
     ("START AGAIN", &["R"], &["BACK"]),
