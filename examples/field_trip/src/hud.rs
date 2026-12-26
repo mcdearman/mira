@@ -6,6 +6,7 @@
 //! it is the bus's own: school-bus yellow and warm white in the corners, the road left clear.
 //! From the air it is an instrument's: white strokes with black edges, everything in capitals.
 
+use crate::powers::Power;
 use crate::overlay::{blend, compass, faint, fitted, measure, paint, Canvas, Corner, Ink, Style};
 use mira::{
     glam::Vec2,
@@ -20,6 +21,7 @@ pub const CONTROLS: &[(&str, &[&str], &[&str])] = &[
     ("BRAKE, REVERSE", &["S", "↓"], &["LT"]),
     ("STEER", &["A", "D", "←", "→"], &["STICK"]),
     ("HANDBRAKE", &["SPACE"], &["A"]),
+    ("NITRO", &["SHIFT"], &["B"]),
     ("HORN", &["H"], &["X"]),
     ("LOOK BEHIND", &["B"], &["RB"]),
     ("CAMERA", &["C"], &["Y"]),
@@ -122,6 +124,17 @@ pub struct Readout {
     pub hurt: f32,
     /// What was just scored for, and how many seconds ago.
     pub pops: Vec<(String, f32)>,
+
+    /// Seconds of nitro left and how many there were, and whether it burns.
+    pub nitro: [f32; 2],
+    pub burning: bool,
+    /// Strips the tyres will still stand, and how many they would.
+    pub bands: [u8; 2],
+    /// Seconds the blade has left, and how many it had.
+    pub blade: [f32; 2],
+    /// What there is to drive through: beside the bus, what it is, and where it is in the
+    /// picture, from the top left at nought to one.
+    pub prize: Option<(Vec2, Power, Option<Vec2>)>,
 
     pub police: Vec<(Vec2, Kind)>,
     pub roads: Vec<[Vec2; 2]>,
@@ -498,7 +511,9 @@ fn drive(readout: &Readout, canvas: &mut Canvas) {
     canvas.text(gauge + Vec2::new(4.0, 18.0), &lean, &broad(20.0, ink).middle());
     bus_above(canvas, readout, Vec2::new(right - 606.0, floor - 84.0), 1.24, false);
 
+    staked(readout, canvas, false);
     map(readout, canvas, Vec2::new(IN + 116.0, floor - 116.0), 116.0);
+    having(readout, canvas, Vec2::new(IN, floor - 246.0));
 
     // The score, top right.
     canvas.text(Vec2::new(right, IN - 4.0), &thousands(readout.score), &broad(50.0, CREAM).right());
@@ -605,8 +620,8 @@ fn drive(readout: &Readout, canvas: &mut Canvas) {
     if hint > 0.0 {
         let style = broad(16.0, CREAM);
         let style = Style { ink: faint(CREAM, hint), edge_ink: faint(EDGE, hint), ..style };
-        let mut at = Vec2::new(middle - 316.0, 108.0);
-        for (keys, does) in [(&["W", "A", "S", "D"][..], "DRIVE"), (&["SPACE"], "HANDBRAKE"), (&["C"], "CAMERA")] {
+        let mut at = Vec2::new(middle - 400.0, 108.0);
+        for (keys, does) in [(&["W", "A", "S", "D"][..], "DRIVE"), (&["SPACE"], "HANDBRAKE"), (&["SHIFT"], "NITRO"), (&["C"], "CAMERA")] {
             for key in keys {
                 at.x += cap(canvas, at, key, 26.0, hint) + 5.0;
             }
@@ -671,6 +686,97 @@ fn ram(canvas: &mut Canvas, middle: Vec2, from: f32, now: f32) {
     }
 }
 
+/// The colour a power goes by, as an ink.
+fn ink_of(kind: Power) -> Ink {
+    // Paler than its light, to be read.
+    let [r, g, b] = kind.colour();
+    blend([r, g, b, 1.0], CREAM, 0.12)
+}
+
+fn metres(far: f32) -> String {
+    format!("{} M", (real(far, 9_999.0).max(0.0) / 10.0).round() as u32 * 10)
+}
+
+/// A power's sign, about `size` across.
+fn sign_of(canvas: &mut Canvas, kind: Power, at: Vec2, size: f32, ink: Ink) {
+    let k = size / 20.0;
+    let p = |x: f32, y: f32| at + Vec2::new(x, y) * k;
+    match kind {
+        Power::Nitro => {
+            // A flame.
+            canvas.shape(&[p(0.0, -10.0), p(5.0, -2.0), p(6.5, 4.0), p(3.5, 9.0), p(-3.5, 9.0), p(-6.5, 4.0), p(-5.0, -2.0)], ink);
+            canvas.shape(&[p(0.0, 0.0), p(2.6, 5.0), p(0.0, 8.0), p(-2.6, 5.0)], COAL);
+        }
+        Power::Tyres => {
+            canvas.ring(at, 6.6 * k, 4.2 * k, ink);
+            for i in 0..8 {
+                let way = compass(TAU * i as f32 / 8.0);
+                canvas.line(at + way * 8.0 * k, at + way * 11.0 * k, 2.8 * k, ink);
+            }
+        }
+        Power::Blade => {
+            for (x, wide) in [(-3.0, 3.6), (4.5, 3.6)] {
+                canvas.path(&[p(x - 3.0, -8.5), p(x + 4.0, 0.0), p(x - 3.0, 8.5)], false, wide * k, ink);
+            }
+        }
+    }
+}
+
+/// What the bus has, a row for each, going up from `foot`.
+fn having(readout: &Readout, canvas: &mut Canvas, foot: Vec2) {
+    let mut down = foot.y;
+    let full = |[left, most]: [f32; 2]| part(real(left, 999.0) / real(most, 999.0).max(0.1));
+    let rows = [(Power::Nitro, full(readout.nitro)), (Power::Tyres, readout.bands[0].min(9) as f32), (Power::Blade, full(readout.blade))];
+    for (kind, left) in rows {
+        if left <= 0.0 {
+            continue;
+        }
+        down -= 50.0;
+        let ink = ink_of(kind);
+        let at = Vec2::new(foot.x, down);
+        // Nearly gone, or being used.
+        let busy = kind == Power::Nitro && readout.burning;
+        let going = kind != Power::Tyres && left < 0.25 && !blink(readout.now, 5.0);
+        canvas.fill(at, Vec2::new(232.0, 42.0), 9.0, faint(COAL, 0.86));
+        if busy {
+            canvas.outline(at, Vec2::new(232.0, 42.0), 9.0, 2.6, ink);
+        }
+        sign_of(canvas, kind, at + Vec2::new(24.0, 21.0), 25.0, ink);
+        let long = canvas.text(at + Vec2::new(48.0, 7.0), kind.name(), &Style::broad(14.0, CREAM).weight(2.5));
+        let bar = at + Vec2::new(48.0, 28.0);
+        if kind == Power::Tyres {
+            for i in 0..readout.bands[1].clamp(1, 9) {
+                let pip = bar + Vec2::new(i as f32 * 26.0, 0.0);
+                canvas.fill(pip, Vec2::new(21.0, 7.0), 3.0, if i < readout.bands[0] { ink } else { faint(CREAM, 0.25) });
+            }
+        } else {
+            canvas.fill(bar, Vec2::new(170.0, 7.0), 3.5, faint(CREAM, 0.25));
+            canvas.fill(bar, Vec2::new((170.0 * left).max(7.0), 7.0), 3.5, if going { CREAM } else { ink });
+        }
+        if kind == Power::Nitro {
+            cap(canvas, at + Vec2::new(58.0 + long, 4.0), "SHIFT", 18.0, 1.0);
+        }
+    }
+}
+
+/// Over what there is to drive through, where it is seen, what it is and how far.
+fn staked(readout: &Readout, canvas: &mut Canvas, plain: bool) {
+    let Some((place, kind, Some(at))) = readout.prize else { return };
+    let far = real(place.length(), 9_999.0);
+    // Close to, there is no mistaking it, and it would only be in the way.
+    if far < 28.0 {
+        return;
+    }
+    let sheet = Vec2::new(canvas.width, canvas.height);
+    let at = (Vec2::new(real(at.x, 50.0), real(at.y, 50.0)) * sheet).clamp(Vec2::new(150.0, 150.0), sheet - Vec2::new(150.0, 300.0));
+    let ink = if plain { WHITE } else { ink_of(kind) };
+    canvas.disc(at, 21.0, if plain { BLACK } else { faint(COAL, 0.9) });
+    canvas.ring(at, 20.0, 2.6, ink);
+    sign_of(canvas, kind, at, 22.0, ink);
+    let style = if plain { read(17.0) } else { broad(17.0, ink) };
+    canvas.text(at + Vec2::new(0.0, 29.0), &metres(far), &style.middle());
+}
+
 /// The small round map: the bus in the middle, going up.
 fn map(readout: &Readout, canvas: &mut Canvas, middle: Vec2, radius: f32) {
     /// How many metres from the middle to the rim.
@@ -718,6 +824,15 @@ fn map(readout: &Readout, canvas: &mut Canvas, middle: Vec2, radius: f32) {
                 canvas.disc(at, size, ink);
             }
         }
+    }
+    if let Some((place, kind, _)) = readout.prize.filter(|(place, ..)| place.is_finite()) {
+        // Always on it: at the rim if it is further off.
+        let far = place.length().max(1.0);
+        let at = middle + place * (far.min(REACH * 0.93) / far) * k;
+        let size = 15.0 + 4.0 * swell(readout.now, 1.4);
+        canvas.disc(at, size * 0.86, COAL);
+        canvas.ring(at, size * 0.8, 2.0, ink_of(kind));
+        sign_of(canvas, kind, at, size, ink_of(kind));
     }
     let bus = [(0.0, -13.0), (8.5, 10.0), (0.0, 5.5), (-8.5, 10.0)].map(|(x, y)| middle + Vec2::new(x, y));
     canvas.path(&bus, true, 5.0, COAL);
@@ -920,8 +1035,21 @@ fn air(readout: &Readout, canvas: &mut Canvas) {
         trace(canvas, &[middle + way * 44.0 - across * 7.0, middle + way * 44.0 + across * 7.0], false, 2.4);
     }
 
+    staked(readout, canvas, true);
     if let Some(at) = readout.target_at {
         follow(readout, canvas, at);
+    }
+    // What it has been seen to take.
+    let mut down = IN + 220.0;
+    let time = |[left, _]: [f32; 2]| format!("{:.1} S", real(left, 999.0).max(0.0));
+    for (name, has, much, lit) in [("NITRO", readout.nitro[0] > 0.0, time(readout.nitro), readout.burning), ("TYRES", readout.bands[0] > 0, format!("{} LEFT", readout.bands[0]), false), ("RAM", readout.blade[0] > 0.0, time(readout.blade), true)] {
+        if has {
+            canvas.text(Vec2::new(right - 196.0, down + 2.0), name, &read(16.0).right());
+            if !lit || blink(readout.now, 4.0) {
+                canvas.text(Vec2::new(right, down), &much, &read(20.0).right());
+            }
+            down += 33.0;
+        }
     }
 
     // The camera's two dials.
@@ -1187,7 +1315,7 @@ fn cap(canvas: &mut Canvas, at: Vec2, name: &str, high: f32, shown: f32) -> f32 
 
 /// What each key does, on a dark plate: the keyboard's column and the pad's.
 fn controls(canvas: &mut Canvas, at: Vec2) -> Vec2 {
-    let each = 40.0;
+    let each = 36.0;
     let size = Vec2::new(780.0, 78.0 + each * CONTROLS.len() as f32);
     canvas.fill(at, size, 14.0, [0.04, 0.035, 0.03, 0.9]);
     let head = Style::broad(16.0, YELLOW).weight(2.7);
@@ -1414,6 +1542,8 @@ fn example(busy: f32) -> Readout {
         target_at: Some(Vec2::new(0.47, 0.54)),
         clock: "16:42:07".into(),
         fps: Some("60 FPS 14.1 MS".into()),
+        nitro: [3.1, 4.5],
+        prize: Some((Vec2::new(-60.0, -210.0), Power::Tyres, Some(Vec2::new(0.34, 0.4)))),
         ..Readout::default()
     };
     if hot {
@@ -1427,6 +1557,10 @@ fn example(busy: f32) -> Readout {
         readout.spikes = vec![Vec2::new(26.0, -118.0)];
         readout.ram = Some(2.5);
         readout.laser = true;
+        readout.burning = true;
+        readout.bands = [2, 4];
+        readout.blade = [2.2, 14.0];
+        readout.prize = Some((Vec2::new(70.0, -90.0), Power::Blade, Some(Vec2::new(0.7, 0.42))));
         readout.boxed = 0.65;
         readout.hurt = 0.35;
         readout.pops = vec![("Near miss +50".into(), 1.1), ("Two wheels 2.1s".into(), 0.4)];
@@ -1608,6 +1742,11 @@ mod tests {
                 target_at: Some(at),
                 clock: "1".repeat(300),
                 fps: Some("60 ".repeat(100)),
+                nitro: [wrong; 2],
+                burning: true,
+                bands: [255, 255],
+                blade: [1.0, wrong],
+                prize: Some((at, Power::Nitro, Some(at))),
                 hint: wrong,
                 ..Readout::default()
             };

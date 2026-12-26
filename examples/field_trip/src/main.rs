@@ -16,6 +16,7 @@ mod models;
 mod overlay;
 mod pilot;
 mod police;
+mod powers;
 mod show;
 mod sound;
 mod specs;
