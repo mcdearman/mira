@@ -160,8 +160,10 @@ impl Tour {
         }
         match &self.kind {
             Kind::Bench => {
-                let world_time = world.resource_mut::<Time>();
-                world_time.set_fixed_step(None);
+                // Once only: being told to follow the clock begins it again from nothing.
+                if self.started.is_none() {
+                    world.resource_mut::<Time>().set_fixed_step(None);
+                }
                 let since = self.started.get_or_insert((std::time::Instant::now(), 0));
                 since.1 += 1;
                 let long = since.0.elapsed().as_secs_f32();

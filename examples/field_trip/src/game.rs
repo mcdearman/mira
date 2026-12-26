@@ -220,7 +220,7 @@ fn step(world: &mut World, game: &mut Game) {
             }
         }
         Mode::Playing => {
-            if away {
+            if away && !game.alone {
                 pause = true;
             }
             let rig = world.resource_mut::<Rig>();
