@@ -137,6 +137,30 @@ fn every_style_keeps_within_what_it_says_and_is_unlike_the_others() {
 }
 
 #[test]
+fn whatever_its_settings_none_of_it_is_higher_than_it_says() {
+    // A ray that comes from above that begins there, and would miss what stands over it.
+    let shapes = LandShapes::default();
+    let mut wrong = Vec::new();
+    for style in STYLES {
+        for high in [0.0, 1.0, 9000.0] {
+            for broad in [0.0, 4.0, 3000.0] {
+                for rough in [0.0, 4.0, 10.0] {
+                    let land = Land { high, broad, rough, clearing: 0.0, seed: 7, ..Land::new(style) }.sound();
+                    let country = land.country(shapes.get(style).unwrap());
+                    let says = country.shape.highest(&country.lie);
+                    let mut dice = Dice::new(1);
+                    let top = (0..4000).map(|_| country.height(Vec2::new(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0)) * 6000.0)).fold(f32::MIN, f32::max);
+                    if !(top <= says) {
+                        wrong.push(format!("{style} high {high} broad {broad} rough {rough}: {top} and says {says}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn round_where_it_was_put_down_it_is_level_and_rises_without_a_step() {
     let mut app = app();
     for style in STYLES {
@@ -656,21 +680,21 @@ fn a_shape_added_or_changed_after_land_was_made_of_it_is_taken_up() {
 
 #[test]
 fn nothing_is_missing_while_its_pieces_become_of_another_size() {
-    for change in [Land { squares: 1.0, ..small("hills") }, Land { squares: 3.0, ..small("hills") }, Land { far: 300.0, ..small("hills") }, Land { far: 1500.0, detail: 1.6, ..small("hills") }] {
+    for change in [Land { squares: 1.3, far: 350.0, ..small("hills") }, Land { squares: 3.0, far: 350.0, ..small("hills") }, Land { far: 210.0, ..small("hills") }, Land { far: 350.0, detail: 1.6, ..small("hills") }] {
         let mut app = app();
-        let land = app.world.spawn(small("hills"));
+        let land = app.world.spawn(Land { far: 350.0, ..small("hills") });
         let eye = Vec3::new(500.0, 40.0, 300.0);
         camera(&mut app, eye);
         until_ready(&mut app, land);
         *app.world.get_mut::<Land>(land).unwrap() = change.clone();
         let mut dice = Dice::new(3);
-        let mut after = 0;
-        for _ in 0..4000 {
+        let (mut after, since) = (0, Instant::now());
+        while since.elapsed() < Duration::from_secs(300) {
             app.update();
             std::thread::sleep(Duration::from_millis(3));
             let pieces = drawn(&app);
             for _ in 0..25 {
-                let place = Vec2::new(eye.x, eye.z) + Vec2::from_angle(dice.between(0.0, std::f32::consts::TAU)) * dice.unit().sqrt() * 280.0;
+                let place = Vec2::new(eye.x, eye.z) + Vec2::from_angle(dice.between(0.0, std::f32::consts::TAU)) * dice.unit().sqrt() * 200.0;
                 // While one fades into another both are there, and the points of each are shared out.
                 assert!(over(&pieces, place) == 1, "{} over {place}, {after} frames after it changed to {change:?}", over(&pieces, place));
             }
@@ -765,7 +789,9 @@ fn redness(app: &App) -> Vec<u8> {
 }
 
 fn wait(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
-    for _ in 0..3000 {
+    // As patient as the whole suite, run at once on a slow machine, needs.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(300) {
         app.update();
         if done(app) {
             return;

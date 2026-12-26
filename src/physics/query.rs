@@ -359,7 +359,7 @@ pub(super) fn move_characters(
             if under(settled).is_some_and(|below| below.dot(up) > 0.999) {
                 settled = Vec3::new(across.x, settled.y + back.dot(up) / up.y, across.z);
             }
-        } else if let Some(below) = under(settled).filter(|_| c.grounded && ground.is_none()) {
+        } else if let Some(below) = (c.grounded && ground.is_none()).then(|| under(settled)).flatten() {
             // Down a hill the ground goes away from under it quicker than it falls. It keeps to the
             // ground as far down as that falls away by its slope, where it was or where it is now,
             // in the way it went, and a hair more, for one that the two sides of a hollow pushed

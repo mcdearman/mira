@@ -228,7 +228,7 @@ impl LandShape for Mountains {
     }
 
     fn highest(&self, lie: &Lie) -> f32 {
-        lie.high * 1.7 + 14.0 * lie.rough
+        lie.high * 1.7 + 18.0 * lie.rough
     }
 
     fn usual(&self) -> Usual {
@@ -261,7 +261,7 @@ impl LandShape for Mesas {
     }
 
     fn highest(&self, lie: &Lie) -> f32 {
-        lie.high * 1.6 + 6.0
+        lie.high * 1.6 + 6.0 + 1.4 * lie.rough
     }
 
     fn usual(&self) -> Usual {
@@ -303,7 +303,7 @@ impl LandShape for Dunes {
     }
 
     fn highest(&self, lie: &Lie) -> f32 {
-        lie.high * 2.6 + 1.0
+        lie.high * (2.3 + 0.3 * lie.rough) + 1.0
     }
 
     fn usual(&self) -> Usual {
@@ -381,7 +381,7 @@ impl LandShape for Islands {
     }
 
     fn highest(&self, lie: &Lie) -> f32 {
-        lie.high * 4.0 + 6.0
+        lie.high * 4.0 + 6.0 + 1.6 * lie.rough
     }
 
     fn usual(&self) -> Usual {
