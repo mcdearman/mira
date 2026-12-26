@@ -583,8 +583,8 @@ impl Body {
         let dir = if speed > 0.1 { moved.went / speed } else { ahead_of(self.facing) };
         let under = ground.floor(here, height).unwrap_or(moved.at.y);
         // How steep it is the way it goes, and the floor about it: a body goes up a stair as if
-        // up a ramp. Not beyond an edge that is a fall.
-        // From step to step outward, so that it is ground one could walk to.
+        // up a ramp. Asked from step to step outward, so that it is ground one could walk to and
+        // not beyond an edge that is a fall.
         let mut about = [under; 9];
         for way in [-1.0f32, 1.0] {
             let mut last = under;

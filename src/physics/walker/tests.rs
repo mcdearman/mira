@@ -354,6 +354,42 @@ fn a_jump_goes_up_and_comes_down() {
     }
 }
 
+/// As high as the settings say, under whatever gravity; and not at all for one who can't.
+#[test]
+fn a_jump_is_as_high_as_its_setting_on_any_world() {
+    for (high, gravity) in [(1.2, 9.81), (0.6, 1.62), (0.0, 9.81)] {
+        let mut app = app();
+        app.world.resource_mut::<PhysicsSettings>().gravity = Vec3::NEG_Y * gravity;
+        let person = put(&mut app, Vec3::ZERO);
+        app.world.get_mut::<Walker>(person).unwrap().jump_height = high;
+        run(&mut app, 0.5, |_| {});
+        leap(&mut app, person);
+        let mut top = 0.0f32;
+        run(&mut app, 4.0, |app| top = top.max(feet(app, person).y));
+        assert!((top - high).abs() < 0.03, "{high} under {gravity}: {top}");
+        assert!(state(&app, person).afoot);
+    }
+}
+
+#[test]
+fn a_head_turns_to_what_it_is_told_to_look_at() {
+    let mut app = app();
+    let person = put(&mut app, Vec3::ZERO);
+    let looks = |app: &App| {
+        let figure = of(app, person);
+        Quat::from_rotation_y(figure.body.facing) * figure.now.pose.turn[HEAD] * Vec3::Z
+    };
+    app.update();
+    // To its right, up, and behind it, which is as far as a neck goes.
+    for (look, right, up) in [(Vec3::new(1.0, 0.0, -1.0), 0.4..0.9, -0.2..0.2), (Vec3::new(0.0, 0.5, -1.0), -0.2..0.2, 0.15..0.6), (Vec3::new(1.0, 0.0, 0.1), 0.5..0.95, -0.2..0.2)] {
+        *app.world.get_mut::<WalkerControls>(person).unwrap() = WalkerControls { look, ..Default::default() };
+        run(&mut app, 1.5, |_| {});
+        let now = looks(&app);
+        assert!(right.contains(&now.x) && up.contains(&now.y), "told {look}, it looks {now}");
+    }
+    assert!(state(&app, person).speed < 1e-3);
+}
+
 /// And as high where frames are few.
 #[test]
 fn a_jump_is_as_high_at_ten_frames_a_second() {

@@ -417,7 +417,8 @@ impl Figure {
 
     fn stand_at(&mut self, feet: Vec3, facing: f32) {
         self.mover = Mover { facing, meant: facing, ..Default::default() };
-        let seed = self.body.gait.speed + facing + feet.x * 3.7 + feet.z * 5.3;
+        // By where they stand, so that no two breathe and fidget together.
+        let seed = facing + feet.x * 3.7 + feet.z * 5.3;
         self.body = Body::new(self.body.build.clone(), feet / self.size, facing, seed.rem_euclid(90.0));
         self.now = Posed { pose: self.body.pose(0.0), feet };
         (self.was, self.shown) = (self.now, self.now.pose);
