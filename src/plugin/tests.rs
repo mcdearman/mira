@@ -4192,6 +4192,53 @@ fn the_land_sample_is_driven_over_without_end() {
     assert!(app.world.get::<Transform>(car).unwrap().translation.length() > 150.0);
 }
 
+/// The meadow sample: grass over its hills as its script has it, and someone who leaves a track in
+/// it as they walk.
+#[test]
+fn the_meadow_sample_is_walked_through() {
+    use crate::{
+        assets::Assets,
+        grass::{Grass, GrassState, Trodden},
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        land::Land,
+        physics::{walker::Walker, PhysicsPlugin},
+        render::{Image, Mesh, Sky, SkyPlugin},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("meadow");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/meadow/Meadow.idl");
+    std::fs::copy(script, workspace.dir.join("Meadow.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).add_plugins(SkyPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    (0..30).for_each(|_| app.update());
+    let grass = app.world.query::<(crate::ecs::Entity, &Grass)>().iter().map(|(entity, grass)| (entity, grass.clone())).next().expect("the grass");
+    assert_eq!(grass.1, Grass { tall: 0.55, rises: 40.0, ..Default::default() }, "as its settings say, and the rest as they come");
+    assert!(app.world.query::<&Land>().iter().next().is_some_and(|land| land.seed == 3) && app.world.query::<&Sky>().iter().next().is_some_and(|sky| sky.wind == 7.0));
+    let since = std::time::Instant::now();
+    while !app.world.get::<GrassState>(grass.0).unwrap().ready {
+        assert!(since.elapsed().as_secs() < 60, "never ready");
+        app.update();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let one = app.world.query::<(crate::ecs::Entity, &Walker)>().iter().map(|(entity, _)| entity).next().expect("someone");
+    let at = |app: &App| app.world.get::<Transform>(one).unwrap().translation;
+    let first = at(&app);
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    (0..240).for_each(|_| app.update());
+    let now = at(&app);
+    assert!(now.distance(first) > 4.0, "walked to {now}");
+    let middle = glam::Vec2::new(first.x + now.x, first.z + now.z) * 0.5;
+    let lies = app.world.resource::<Trodden>().at(middle);
+    assert!(lies.length() > 0.4 && lies.dot(glam::Vec2::new(now.x - first.x, now.z - first.z)) > 0.0, "it lies the way they went: {lies}");
+}
+
 /// The surfaces sample: every kind it names is one there is, and each piece is made of its own.
 #[test]
 fn the_surfaces_sample_has_a_piece_of_everything() {

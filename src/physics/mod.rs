@@ -479,7 +479,7 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Collider>()
             .register_type::<Joint>()
             .register_type::<CharacterController>();
-        app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin);
+        app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin).add_plugins(crate::grass::GrassPlugin);
         app.init_resource::<PhysicsDebug>()
             .register_resource_type::<PhysicsDebug>()
             .init_resource::<PhysicsSettings>()

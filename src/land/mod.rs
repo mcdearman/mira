@@ -240,6 +240,12 @@ struct Works {
 
 impl Component for Works {}
 
+/// The meadow the styles have where it is level, for what grows on it to be of its colour.
+#[cfg(test)]
+pub(crate) fn meadow(size: u32) -> crate::render::surfaces::Maps {
+    turf::meadow(size, 0)
+}
+
 impl App {
     /// Adds a shape for land to be made in, by a name for [`Land::style`]. It is given a place in
     /// metres, X and Z from where the land is put down, and a seed, and says how high it is

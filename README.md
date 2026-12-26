@@ -256,8 +256,9 @@ Finding the way round a level: [docs/NAVIGATION.md](docs/NAVIGATION.md).
 
 Things to put in a game that work as they come: [docs/FEATURES.md](docs/FEATURES.md); cars, vans
 and buses: [docs/VEHICLES.md](docs/VEHICLES.md); people on foot:
-[docs/WALKING.md](docs/WALKING.md); land without end: [docs/LAND.md](docs/LAND.md); a sky with
-the time of day in it: [docs/SKY.md](docs/SKY.md); rock, wood, earth and bronze made from code:
+[docs/WALKING.md](docs/WALKING.md); land without end: [docs/LAND.md](docs/LAND.md); grass on
+it: [docs/GRASS.md](docs/GRASS.md); a sky with the time of day in it:
+[docs/SKY.md](docs/SKY.md); rock, wood, earth and bronze made from code:
 [docs/SURFACES.md](docs/SURFACES.md). What to make a world of your own from:
 [docs/NOISE.md](docs/NOISE.md).
 

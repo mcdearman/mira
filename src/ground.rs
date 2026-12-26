@@ -135,6 +135,11 @@ impl Grounds {
         self.0.iter().find(|(had, _)| had == name).map(|(_, ground)| ground)
     }
 
+    /// Whether these are the very same grounds as others.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|((name, ground), (known, had))| name == known && Arc::ptr_eq(ground, had))
+    }
+
     /// The highest there is at a place, of those that have any there.
     pub fn at(&self, place: Vec2) -> Option<Here> {
         self.0.iter().filter_map(|(_, ground)| ground.here(place)).max_by(|a, b| a.height.total_cmp(&b.height))

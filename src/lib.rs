@@ -13,6 +13,7 @@ pub mod assets;
 pub use mira_ecs as ecs;
 pub mod feature;
 pub mod gamepad;
+pub mod grass;
 pub mod ground;
 pub mod input;
 pub mod land;
@@ -55,6 +56,7 @@ pub mod prelude {
         ecs::prelude::*,
         feature::{Feature, Features},
         gamepad::{Gamepads, PadAxis, PadButton},
+        grass::{Grass, GrassState, GrassStyle, Growth, Trodden},
         ground::{GroundKind, Grounds},
         input::{ButtonInput, KeyCode, Mouse, MouseButton},
         land::{Land, LandShape, LandState, LandViewer},
