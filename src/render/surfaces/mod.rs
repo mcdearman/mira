@@ -14,6 +14,7 @@
 
 use std::{
     collections::BTreeMap,
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, OnceLock},
 };
 
@@ -111,8 +112,16 @@ impl MadeOf {
 #[derive(Clone)]
 pub struct Recipe {
     make: Arc<dyn Fn(u32, u32) -> Maps + Send + Sync>,
-    /// How large it is and its colour overall, from a glance at it.
-    glance: Arc<OnceLock<(f32, Vec3)>>,
+    glance: Arc<OnceLock<Glance>>,
+}
+
+/// What a recipe comes to, taken overall, from a few of its texels.
+#[derive(Clone, Copy)]
+struct Glance {
+    /// Metres across.
+    across: f32,
+    color: Vec3,
+    metal: f32,
 }
 
 impl Recipe {
@@ -125,12 +134,20 @@ impl Recipe {
         (self.make)(size, seed)
     }
 
-    /// Metres across, and its colour overall.
-    fn glance(&self) -> (f32, Vec3) {
+    fn glance(&self) -> Glance {
         *self.glance.get_or_init(|| {
-            let maps = self.make(16, 0);
-            (maps.across, maps.texels.iter().map(|texel| texel.color).sum::<Vec3>() / maps.texels.len().max(1) as f32)
+            // A game's own may fail: that is said where its pictures are made.
+            let Ok(maps) = catch_unwind(AssertUnwindSafe(|| self.make(16, 0))) else {
+                return Glance { across: 1.0, color: Vec3::ONE, metal: 0.0 };
+            };
+            let many = maps.texels.len().max(1) as f32;
+            Glance { across: maps.across, color: maps.texels.iter().map(|texel| texel.color).sum::<Vec3>() / many, metal: maps.texels.iter().map(|texel| texel.metal).sum::<f32>() / many }
         })
+    }
+
+    /// Whether it is that very one, and not another of its name.
+    fn is(&self, other: &Recipe) -> bool {
+        Arc::ptr_eq(&self.glance, &other.glance)
     }
 }
 
@@ -168,7 +185,7 @@ pub(crate) fn recipes() -> BTreeMap<String, Recipe> {
 }
 
 /// One surface's pictures as an asset's name gives them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct MadeName {
     pub what: String,
     pub seed: u32,
@@ -183,6 +200,11 @@ impl MadeName {
         WHICH.contains(&which).then_some(Self { what: what.to_owned(), seed: seed.parse().ok()?, size })
     }
 
+    /// Which of the three the picture of this name is, by its place in [`WHICH`].
+    pub fn which(name: &str) -> usize {
+        WHICH.iter().position(|which| name.ends_with(which)).unwrap_or(0)
+    }
+
     pub fn of(&self, which: &str) -> String {
         format!("{MADE}{}:{}:{}:{which}", self.what, self.seed, self.size)
     }
@@ -195,14 +217,29 @@ pub(crate) fn pictures(recipe: &Recipe, made: &MadeName) -> [Image; 3] {
 }
 
 /// What a thing was last made of, and how far that has got. Not saved: it is found out again.
-#[derive(Debug)]
 struct Dressed {
     from: MadeOf,
-    /// Its pictures, while they are being made.
+    /// The recipe as it was then: a game may put another in its place. None where there is none
+    /// of that name.
+    recipe: Option<Recipe>,
+    /// `MadeOf` has been written since, if only with what it said before: the whole entity may
+    /// have been put back as it was at some other moment, its material too.
+    written: bool,
+    /// Its pictures, while they are being made, and those it has on.
     waiting: Option<[Handle<Image>; 3]>,
+    worn: Option<[Handle<Image>; 3]>,
+    /// What to give back when it is no longer made of anything: the material it had, where that
+    /// is known, and the block it was given for want of a mesh.
+    before: Option<Material>,
+    block: Option<Handle<Mesh>>,
 }
 
 impl Component for Dressed {}
+
+/// The pictures things are waiting for, which nothing else refers to yet.
+pub(crate) fn awaited(world: &mut World) -> Vec<Handle<Image>> {
+    world.query::<&Dressed>().iter().filter_map(|dressed| dressed.waiting).flatten().collect()
+}
 
 /// Gives a new one what it lacks.
 fn arrive(world: &mut World, entity: Entity) {
@@ -211,111 +248,161 @@ fn arrive(world: &mut World, entity: Entity) {
     }
 }
 
+fn written(world: &mut World, entity: Entity) {
+    if let Some(dressed) = world.get_mut::<Dressed>(entity) {
+        dressed.written = true;
+    }
+}
+
 /// Before a thing is no longer made of anything.
 fn leave(world: &mut World, entity: Entity) {
-    if world.remove::<Dressed>(entity).is_none() {
-        return;
-    }
+    let Some(Dressed { before, block, .. }) = world.remove::<Dressed>(entity) else { return };
     if world.get::<Surface>(entity).is_some_and(|surface| surface.shader == SHADER) {
         world.remove::<Surface>(entity);
     }
     if let Some(material) = world.get_mut::<Material>(entity) {
-        *material = Material { roughness: 0.8, metallic: 0.0, base_color_texture: None, normal_texture: None, normal_strength: 1.0, metallic_roughness_texture: None, flow: Vec2::ZERO, ..*material };
+        let had = before.unwrap_or(Material { color: material.color, ..Default::default() });
+        *material = Material {
+            color: had.color,
+            roughness: had.roughness,
+            metallic: had.metallic,
+            base_color_texture: had.base_color_texture,
+            normal_texture: had.normal_texture,
+            normal_strength: had.normal_strength,
+            metallic_roughness_texture: had.metallic_roughness_texture,
+            height_texture: had.height_texture,
+            alpha_cutoff: had.alpha_cutoff,
+            flow: had.flow,
+            ..*material
+        };
     }
+    if block.is_some() && world.get::<Mesh3d>(entity).map(|mesh| mesh.0) == block {
+        world.remove::<Mesh3d>(entity);
+    }
+}
+
+/// Whether it still has on what it was last given.
+fn wears(world: &World, entity: Entity, pictures: [Handle<Image>; 3]) -> bool {
+    let has = |m: &Material| [m.base_color_texture, m.normal_texture, m.metallic_roughness_texture] == pictures.map(Some);
+    world.get::<Material>(entity).is_some_and(has) && world.has::<Surface>(entity)
 }
 
 /// Every frame: whatever is newly made of something, or of something else, is given its look.
 fn dress(world: &mut World) {
     let all: Vec<Entity> = world.storage::<MadeOf>().map_or(Vec::new(), |all| all.entities().to_vec());
     for entity in all {
-        let Some(made) = world.get::<MadeOf>(entity) else { continue };
-        let ready = match world.get::<Dressed>(entity) {
-            Some(dressed) if dressed.from == made.sound() => match dressed.waiting {
-                None => continue,
-                Some(pictures) => {
-                    let there = |picture| world.get_resource::<Assets<Image>>().is_some_and(|images| images.get(picture).is_some());
-                    if !pictures.into_iter().all(there) {
-                        continue;
-                    }
-                    Some(pictures)
-                }
-            },
-            _ => None,
-        };
-        let made = made.sound();
-        match ready {
-            Some(pictures) => finish(world, entity, made, pictures),
-            None => begin(world, entity, made),
+        if !world.contains_resource::<Assets<Image>>() {
+            return;
+        }
+        let Some(server) = world.get_resource::<AssetServer>() else { return };
+        let Some(made) = world.get::<MadeOf>(entity).map(MadeOf::sound) else { continue };
+        let anew = world.get::<Dressed>(entity).is_none_or(|dressed| {
+            // One at a time, or a number dragged about would have as many made as it passes.
+            if dressed.waiting.is_some_and(|pictures| pictures.into_iter().any(|picture| server.is_loading(picture))) {
+                return false;
+            }
+            let the_same = match (&dressed.recipe, server.recipe(&made.what)) {
+                (Some(then), Some(now)) => then.is(now),
+                (then, now) => then.is_none() && now.is_none(),
+            };
+            dressed.from != made || !the_same || dressed.written || dressed.worn.is_some_and(|pictures| !wears(world, entity, pictures))
+        });
+        if anew {
+            begin(world, entity, made);
+        }
+        let images = world.resource::<Assets<Image>>();
+        if let Some(pictures) = world.get::<Dressed>(entity).and_then(|dressed| dressed.waiting) {
+            if pictures.into_iter().all(|picture| images.get(picture).is_some()) {
+                finish(world, entity, pictures);
+            }
         }
     }
 }
 
 /// Asks for the pictures; until they are made it is of one colour, their own overall.
 fn begin(world: &mut World, entity: Entity, made: MadeOf) {
-    if !world.contains_resource::<Assets<Image>>() || !world.contains_resource::<AssetServer>() {
-        return;
-    }
     let shows = world.has::<Mesh3d>(entity) || world.has::<Model>(entity) || world.has::<PrefabInstance>(entity) || world.get::<Children>(entity).is_some_and(|below| below.iter().next().is_some());
-    let asked = world.resource_scope(|world, server: &mut AssetServer| {
-        if !shows {
-            let meshes = world.resource_mut::<Assets<Mesh>>();
-            let block = server.shape(meshes, "shape:block:1").expect("a block of a metre");
-            world.insert(entity, Mesh3d(block));
-        }
-        let glance = server.recipe(&made.what).map(Recipe::glance);
+    let first = !world.has::<Dressed>(entity);
+    let unsaid = world.get::<Dressed>(entity).is_none_or(|dressed| dressed.from != made);
+    let (asked, block, recipe) = world.resource_scope(|world, server: &mut AssetServer| {
+        let block = (!shows).then(|| server.shape(world.resource_mut::<Assets<Mesh>>(), "shape:block:1").expect("a block of a metre"));
+        let recipe = server.recipe(&made.what).cloned();
         let name = MadeName { what: made.what.clone(), seed: made.seed, size: made.detail };
         let images = world.resource_mut::<Assets<Image>>();
         let mut pictures = [Handle::from_id(0); 3];
         for (picture, which) in pictures.iter_mut().zip(WHICH) {
-            *picture = server.made_image(images, &name.of(which)).map_err(|why| format!("{why:#}"))?;
-        }
-        Ok::<_, String>((glance.map_or(Vec3::ONE, |(_, color)| color), pictures))
-    });
-    match asked {
-        Ok((color, pictures)) => {
-            let before = world.get::<Material>(entity).copied().unwrap_or_default();
-            // Going from one surface to another it keeps the last one's look until the new one is
-            // there.
-            if !world.has::<Dressed>(entity) {
-                let t = made.tint;
-                let plain = Material { color: Color { r: t.r * color.x, g: t.g * color.y, b: t.b * color.z, a: t.a }, roughness: 0.8, metallic: 0.0, base_color_texture: None, normal_texture: None, metallic_roughness_texture: None, ..before };
-                world.insert(entity, plain);
-                if world.get::<Surface>(entity).is_some_and(|surface| surface.shader == SHADER) {
-                    world.remove::<Surface>(entity);
+            match server.made_image(images, &name.of(which)) {
+                Ok(there) => *picture = there,
+                Err(why) => {
+                    if unsaid {
+                        log::warn!("{why:#}");
+                    }
+                    return (None, block, recipe);
                 }
             }
-            world.insert(entity, Dressed { from: made, waiting: Some(pictures) });
         }
-        Err(why) => {
-            log::warn!("{why}");
-            world.insert(entity, Dressed { from: made, waiting: None });
+        (Some(pictures), block, recipe)
+    });
+    if let Some(block) = block {
+        world.insert(entity, Mesh3d(block));
+    }
+    if first {
+        let there = world.get::<Material>(entity).copied();
+        // One that comes from a scene saved with these pictures on it: what it had before them
+        // is not known.
+        let already = there.and_then(|material| material.base_color_texture).is_some_and(|picture| {
+            world.resource::<AssetServer>().name_of(picture).is_some_and(|name| MadeName::read(name).is_some())
+        });
+        let before = (!already).then(|| there.unwrap_or_default());
+        world.insert(entity, Dressed { from: made.clone(), recipe: None, written: false, waiting: None, worn: None, before, block });
+        // Going from one surface to another it keeps the last one's look until the new one is
+        // there.
+        if let (Some(_), Some(recipe)) = (asked, &recipe) {
+            let (t, Glance { color, .. }) = (made.tint, recipe.glance());
+            let color = Color { r: t.r * color.x, g: t.g * color.y, b: t.b * color.z, a: t.a };
+            let plain = Material { color, roughness: 0.8, metallic: 0.0, base_color_texture: None, normal_texture: None, metallic_roughness_texture: None, ..there.unwrap_or_default() };
+            world.insert(entity, plain);
+            if world.get::<Surface>(entity).is_some_and(|surface| surface.shader == SHADER) {
+                world.remove::<Surface>(entity);
+            }
         }
     }
+    let dressed = world.get_mut::<Dressed>(entity).expect("it has been given one");
+    *dressed = Dressed { from: made, recipe, written: false, waiting: asked, worn: None, before: dressed.before, block: dressed.block.or(block) };
 }
 
-fn finish(world: &mut World, entity: Entity, made: MadeOf, [color, normal, finish]: [Handle<Image>; 3]) {
-    let own = world.get_resource::<AssetServer>().and_then(|server| server.recipe(&made.what)).map_or(1.0, |recipe| recipe.glance().0);
+fn finish(world: &mut World, entity: Entity, pictures: [Handle<Image>; 3]) {
+    let Some(Dressed { from: made, recipe: Some(recipe), .. }) = world.get::<Dressed>(entity) else { return };
+    let (made, Glance { across: own, metal, .. }) = (made.clone(), recipe.glance());
     let across = if made.across > 0.0 { made.across } else { own.max(0.001) };
     let before = world.get::<Material>(entity).copied().unwrap_or_default();
+    // A game's own shader is left: it has the pictures to draw with.
+    let others = world.get::<Surface>(entity).is_some_and(|surface| surface.shader != SHADER);
+    let [color, normal, finish] = pictures;
     let material = Material {
         color: made.tint,
         roughness: made.roughness,
-        metallic: 1.0,
+        // Where it is metal is in its picture, and the engine's own shader for these goes by
+        // that alone. What this says is what a traced ray that meets it is told.
+        metallic: if others { 1.0 } else { metal },
         base_color_texture: Some(color),
         normal_texture: Some(normal),
         // The bumps are as steep as they are high for how wide they are laid.
         normal_strength: made.relief * (own / across).clamp(0.1, 10.0),
         metallic_roughness_texture: Some(finish),
         height_texture: None,
+        // The colour picture's alpha is how high it stands, and cuts nothing out.
+        alpha_cutoff: None,
         flow: Vec2::new(1.0 / across, 0.0),
         ..before
     };
     world.insert(entity, material);
-    // A game's own shader is left: it has the pictures to draw with.
-    if !world.has::<Surface>(entity) {
+    if !others {
         world.insert(entity, Surface::new(SHADER));
     }
-    world.insert(entity, Dressed { from: made, waiting: None });
+    if let Some(dressed) = world.get_mut::<Dressed>(entity) {
+        (dressed.waiting, dressed.worn) = (None, Some(pictures));
+    }
 }
 
 impl App {
@@ -349,6 +436,7 @@ impl Plugin for SurfacesPlugin {
         app.register_type::<MadeOf>()
             .on_add::<MadeOf>(arrive)
             .on_remove::<MadeOf>(leave)
+            .on_change::<MadeOf>(written)
             .add_systems(Stage::PreStartup, load_shader)
             .add_systems(Stage::First, dress);
         app.add_feature(

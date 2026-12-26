@@ -43,7 +43,10 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     out.albedo = color * in.color.rgb * weathering(in.world_position, n, in.extra.z);
     out.normal = normalize(n + own * lean);
     out.roughness = clamp(in.params.x * finish.g, 0.03, 1.0);
-    out.metallic = saturate(in.params.y * finish.b);
-    out.occlusion = s.occlusion * finish.r;
+    out.metallic = saturate(finish.b);
+    // The engine has read the shade by the mesh's texture coordinates, which mean nothing here:
+    // that is taken out again, and what else hems the place in is kept.
+    let read = textureSampleGrad(metallic_roughness_texture, material_sampler, in.uv, dpdx(in.uv), dpdy(in.uv)).r;
+    out.occlusion = min(s.occlusion / max(read, 0.05), 1.0) * finish.r;
     return out;
 }
