@@ -6,7 +6,15 @@
 //!
 //! Everything here is made by the code when it starts. See `docs/FIELD_TRIP.md`.
 
+mod hud;
 mod land;
+mod overlay;
 mod specs;
 
-fn main() {}
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|word| word == "hud") {
+        return hud::view(&args[1..]);
+    }
+    Ok(())
+}
