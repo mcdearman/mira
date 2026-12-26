@@ -7,6 +7,15 @@
 //! Everything here is made by the code when it starts. See `docs/FIELD_TRIP.md`.
 
 mod land;
+mod sound;
 mod specs;
 
-fn main() {}
+fn main() -> anyhow::Result<()> {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if let [word, folder] = words.as_slice() {
+        if word == "sounds" {
+            return sound::measure::write_all(folder.as_ref());
+        }
+    }
+    Ok(())
+}
