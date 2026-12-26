@@ -32,6 +32,8 @@ pub enum Loop {
     Steam,
     Flag,
     Horn,
+    /// The nitro burning.
+    Jet,
 }
 
 /// The sounds of things that happen once.
@@ -57,6 +59,15 @@ pub enum Shot {
     BellEnd,
     /// Something chosen on a menu.
     Tick,
+    /// Each of the prizes as the bus takes it: gas let into a line, bolts driven home, and a
+    /// great piece of steel dropped into its brackets.
+    TookNitro,
+    TookTyres,
+    TookBlade,
+    /// Spikes breaking under banded tyres.
+    Held,
+    /// The blade throwing a car.
+    Thrown,
 }
 
 pub const ENGINE_RPM: f32 = 1100.0;
@@ -64,7 +75,7 @@ pub const PETROL_RPM: f32 = 2400.0;
 pub const FLAT_SPEED: f32 = 10.0;
 
 impl Loop {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::EngineIdle,
         Self::EngineLoad,
         Self::Petrol,
@@ -81,6 +92,7 @@ impl Loop {
         Self::Steam,
         Self::Flag,
         Self::Horn,
+        Self::Jet,
     ];
 
     /// Whether several vehicles may sound it at once.
@@ -90,7 +102,7 @@ impl Loop {
 }
 
 impl Shot {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 20] = [
         Self::HeavyCrash,
         Self::LightCrash,
         Self::Glass,
@@ -106,6 +118,11 @@ impl Shot {
         Self::BellStart,
         Self::BellEnd,
         Self::Tick,
+        Self::TookNitro,
+        Self::TookTyres,
+        Self::TookBlade,
+        Self::Held,
+        Self::Thrown,
     ];
 
     /// How many of it there are, so that it isn't heard the same twice running.
@@ -113,8 +130,9 @@ impl Shot {
         match self {
             Self::HeavyCrash | Self::LightCrash | Self::BulletMetal => 4,
             Self::Glass | Self::Landing | Self::Gun | Self::BulletPass | Self::WoodSnap | Self::Radio => 3,
-            Self::TyreBurst | Self::AirBrake | Self::PoliceHorn => 2,
-            Self::BellStart | Self::BellEnd | Self::Tick => 1,
+            Self::TyreBurst | Self::AirBrake | Self::PoliceHorn | Self::Held => 2,
+            Self::Thrown => 3,
+            Self::BellStart | Self::BellEnd | Self::Tick | Self::TookNitro | Self::TookTyres | Self::TookBlade => 1,
         }
     }
 }
@@ -156,6 +174,7 @@ fn make_loop(which: Loop) -> Vec<f32> {
         Loop::Steam => steam(rng),
         Loop::Flag => flag(rng),
         Loop::Horn => horn(rng),
+        Loop::Jet => jet(rng),
     }
 }
 
@@ -561,6 +580,11 @@ fn make_shot(which: Shot, variant: usize) -> Vec<f32> {
         Shot::BellStart => bell(rng),
         Shot::BellEnd => bell_running_down(rng),
         Shot::Tick => tick(),
+        Shot::TookNitro => took_nitro(rng),
+        Shot::TookTyres => took_tyres(rng),
+        Shot::TookBlade => took_blade(rng),
+        Shot::Held => held(rng),
+        Shot::Thrown => thrown(rng),
     })
 }
 
@@ -864,6 +888,104 @@ fn bell_running_down(rng: &mut Rng) -> Vec<f32> {
         from += 1.0 - 0.42 * smooth(from / RATE as f32 / 2.8);
     }
     out
+}
+
+/// Gas burning at two nozzles: a tearing roar, the flutter of the flame going back and forward,
+/// and over it the thin scream of the valves.
+fn jet(rng: &mut Rng) -> Vec<f32> {
+    let n = frames(2.6);
+    let flutter = between(&wander(n, 150, rng), 0.35, 1.0);
+    let body = times(&Filter::band(240.0, 0.5).round(&noise(n, rng)), &flutter);
+    let tear = times(&Filter::band(1300.0, 0.45).round(&noise(n, rng)), &between(&wander(n, 260, rng), 0.3, 1.0));
+    let hiss = Filter::high(4200.0, 0.6).round(&noise(n, rng));
+    let drift = wander(n, 13, rng);
+    let scream = sung(n, |t| 1870.0 * (1.0 + 0.012 * drift[((t * n as f32) as usize).min(n - 1)]), |k, _| [1.0, 0.35, 0.2][k - 1], 3);
+    finish_loop(&driven(&layers(&[(&body, 1.0), (&tear, 0.8), (&hiss, 0.25), (&scream, 0.12)]), 1.8), 0.2)
+}
+
+/// A valve thrown open, and gas filling a line: the note climbs as it fills, and stops short.
+fn took_nitro(rng: &mut Rng) -> Vec<f32> {
+    let n = frames(1.1);
+    let valve = Ringing::new(&scattered(9, 700.0, 5200.0, 0.09, rng)).over(&blows(n, 3, 0.05, 0.0015, rng));
+    let mut band = Filter::band(700.0, 3.0);
+    let long = 0.72;
+    let fill: Vec<f32> = (0..n).map(|at| {
+        let t = at as f32 / RATE as f32;
+        if at % 32 == 0 {
+            band.move_band(600.0 * (4600.0f32 / 600.0).powf((t / long).min(1.0)), 2.6);
+        }
+        let loud = smooth(t / 0.03) * if t < long { 0.4 + 0.6 * t / long } else { (-(t - long) / 0.035).exp() };
+        band.run(rng.both()) * loud
+    }).collect();
+    let note = sung(n, |t| 330.0 * (1980.0f32 / 330.0).powf((t * 1.1 / long).min(1.0)), |k, _| 0.55f32.powi(k as i32), 5);
+    let note: Vec<f32> = note.iter().enumerate().map(|(at, x)| {
+        let t = at as f32 / RATE as f32;
+        x * smooth(t / 0.05) * if t < long { 0.5 + 0.5 * t / long } else { (-(t - long) / 0.09).exp() }
+    }).collect();
+    outdoors(&layers(&[(&valve, 0.7), (&fill, 0.9), (&note, 0.42)]), 0.25, rng)
+}
+
+/// A wheel gun: three quick runs of hammering, each ending higher as its bolt comes tight.
+fn took_tyres(rng: &mut Rng) -> Vec<f32> {
+    let n = frames(1.15);
+    let mut hits = vec![0.0; n];
+    let mut motor = vec![0.0; n];
+    for k in 0..3 {
+        let from = 0.33 * k as f32;
+        let mut at = from;
+        while at < from + 0.24 {
+            lay(&mut hits, at, &burst(frames(0.0012), 0.0, 0.0011, rng), rng.between(0.7, 1.0));
+            at += 1.0 / (31.0 + 26.0 * (at - from) / 0.24);
+        }
+        let whirr = sung(frames(0.27), |t| 260.0 + 210.0 * t, |k, _| 1.0 / k as f32, 12);
+        let whirr: Vec<f32> = whirr.iter().enumerate().map(|(at, x)| x * smooth(at as f32 / frames(0.02) as f32) * (1.0 - smooth((at as f32 / frames(0.27) as f32 - 0.85) / 0.15))).collect();
+        lay(&mut motor, from, &whirr, 1.0);
+    }
+    let socket = Ringing::new(&[(1420.0, 0.05, 0.8), (2210.0, 0.045, 1.0), (3370.0, 0.035, 0.8), (5120.0, 0.02, 0.5), (640.0, 0.04, 0.5)]).over(&hits);
+    let mut home = vec![0.0; n];
+    lay(&mut home, 0.94, &Ringing::new(&[(880.0, 0.3, 1.0), (1320.0, 0.26, 0.8), (2640.0, 0.16, 0.4)]).over(&{
+        let mut hit = burst(frames(0.001), 0.0, 0.001, rng);
+        hit.resize(frames(0.2), 0.0);
+        hit
+    }), 1.0);
+    outdoors(&driven(&layers(&[(&socket, 1.0), (&motor, 0.28), (&home, 0.7)]), 1.4), 0.2, rng)
+}
+
+/// Half a tonne of steel dropped into its brackets, and ringing.
+fn took_blade(rng: &mut Rng) -> Vec<f32> {
+    let n = frames(1.5);
+    let mut hits = blows(n, 5, 0.03, 0.003, rng);
+    lay(&mut hits, 0.19, &burst(frames(0.006), 0.0, 0.004, rng), 0.7);
+    let plate = Ringing::new(&[(196.0, 1.3, 1.0), (311.0, 1.1, 0.8), (523.0, 0.9, 0.75), (741.0, 0.7, 0.6), (1187.0, 0.5, 0.5), (1890.0, 0.3, 0.35), (2960.0, 0.2, 0.25)]).over(&hits);
+    let drop = thump(n, 120.0, 46.0, 0.4);
+    outdoors(&driven(&layers(&[(&plate, 1.0), (&drop, 0.9)]), 1.8), 0.4, rng)
+}
+
+/// A lattice of spikes flattened by something that does not mind: a run of small hard snaps
+/// and the strip slapping the ground.
+fn held(rng: &mut Rng) -> Vec<f32> {
+    let n = frames(0.6);
+    let snaps = Ringing::new(&scattered(14, 1300.0, 7800.0, 0.07, rng)).over(&blows(n, 26, 0.2, 0.0009, rng));
+    let slap = Filter::band(900.0, 0.6).over(&burst(n, 0.0004, 0.05, rng));
+    let rubber = thump(n, 160.0, 82.0, 0.13);
+    outdoors(&driven(&layers(&[(&snaps, 1.0), (&slap, 0.6), (&rubber, 0.7)]), 1.6), 0.25, rng)
+}
+
+/// A car leaving the ground: the blade's own deep note, and the weight going.
+fn thrown(rng: &mut Rng) -> Vec<f32> {
+    let n = frames(1.4);
+    let hits = blows(n, 7, 0.05, 0.004, rng);
+    let by = rng.between(0.93, 1.07);
+    let plate = Ringing::new(&[(131.0 * by, 1.1, 1.0), (207.0 * by, 0.9, 0.9), (349.0 * by, 0.7, 0.7), (612.0 * by, 0.45, 0.5), (1040.0 * by, 0.3, 0.35)]).over(&hits);
+    let boom = thump(n, rng.between(130.0, 150.0), 34.0, 0.7);
+    let mut band = Filter::band(300.0, 0.7);
+    let rush: Vec<f32> = fading(n, 0.08, 0.7).enumerate().map(|(at, loud)| {
+        if at % 32 == 0 {
+            band.move_band(250.0 + 1500.0 * smooth(at as f32 / RATE as f32 / 0.35), 0.7);
+        }
+        band.run(rng.both()) * loud
+    }).collect();
+    outdoors(&driven(&layers(&[(&plate, 0.9), (&boom, 1.0), (&rush, 0.45)]), 2.2), 0.6, rng)
 }
 
 /// A small dry knock, as of a switch on a dashboard.
