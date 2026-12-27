@@ -33,6 +33,12 @@ use crate::{
     transform::{GlobalTransform, Parent, Transform},
 };
 
+/// The curves people's legs go by: those of `mira.Walker` and of [`Gait::person`], for a game with
+/// a way of walking of its own to be made from.
+pub mod people {
+    pub use crate::physics::walker::curves::{Going, Leg};
+}
+
 /// Offsets into the stride cycle of a four-beat walk, for legs in the order left hind, left
 /// fore, right hind, right fore: each foot lands a quarter-cycle after the one before.
 pub const WALK: [f32; 4] = [0.0, 0.25, 0.5, 0.75];

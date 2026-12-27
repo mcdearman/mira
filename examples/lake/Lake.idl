@@ -1,0 +1,129 @@
+-- Lake: water to wade into in a meadow, things that float on it, and a car that goes round
+-- through its shallows. The smallest game with water in it, to copy and make your own
+-- (docs/WATER.md).
+--
+-- > cargo run --bin mira-play -- examples/lake
+--
+-- Walk with W A S D, run with Shift and jump with Space, or with a controller. The camera
+-- follows by itself: turn it with the arrow keys, or the mouse with a button held. Go on into
+-- the water: it holds you back, and where it is deep enough it holds you up.
+
+use Mira as M
+use Mira (Color, Motion, Shape, Stage, System, Term, Vec3)
+use Mira.Vec3.*
+use Std.Collections.List as L
+use Std.Num.Float as F
+
+-- What the water is like. A setting left out is as it comes: try "clear" or "sea" for its kind,
+-- 1.9 metres for how deep it is, or 60 for how far it goes across.
+lake : String = "{\"kind\": \"lake\", \"across\": 40.0, \"deep\": 1.0}"
+
+-- Where it is put down, and the middle of the ring the car goes round, on its shore.
+middle : Vec3
+middle = Vec3 0.0 0.0 (0.0 - 27.0)
+
+ring : Vec3
+ring = Vec3 20.0 0.0 (0.0 - 27.0)
+
+wide : Float = 13.0
+
+-- What the land and the sky are like. Level ground goes on for 60 metres.
+land : String = "{\"style\": \"plains\", \"seed\": 4, \"clearing\": 60.0}"
+
+sky : String = "{\"hour\": 16.0, \"wind\": 5.0}"
+
+-- What the systems are kept, by place.
+transformAt : Int = 0
+
+carAt : Int = 1
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        car = M.registerComponent p "lake.Car" 4 4
+        _ = M.keep p #[M.componentId transform, M.componentId car]
+        added =
+          #[
+            M.addSystem p "setup" Stage.Startup "lake_setup" Nil,
+            M.addSystem p "round" Stage.Update "lake_round" #[Term.Reads transform, Term.Having car]
+          ]
+    in if L.all (\status -> status == 0) added then 0 else 0 - 1)
+
+@export
+lake_setup : (s : Int) -> (user : Int) -> () ! Process
+lake_setup s user =
+  let sys = M.system s user
+      _ = put sys "Land" "mira.Land" land origin
+      _ = put sys "Sky" "mira.Sky" sky origin
+      _ = put sys "Grass" "mira.Grass" "{}" origin
+      _ = put sys "Water" "mira.Lake" lake middle
+      _ = M.place sys "Person" origin
+      -- It drives itself, and leaves the keys to whoever walks: one put down with `M.place` alone
+      -- is the player's.
+      car = M.spawn sys
+      _ = M.insertAt sys car (M.keptComponent sys transformAt) (M.plus ring (Vec3 wide 0.6 0.0))
+      _ = M.setComponentValue sys car "mira.Vehicle" "{}"
+      _ = M.insertFloat32 sys car (M.keptComponent sys carAt) 0.0
+      _ = L.map (crate sys) (L.range 0 6)
+      _ = L.map (buoy sys) (L.range 0 5)
+      eye = M.spawn sys
+      _ = M.insertAt sys eye (M.keptComponent sys transformAt) (Vec3 0.0 2.0 4.0)
+  in M.setCamera sys eye
+
+origin : Vec3
+origin = Vec3 0.0 0.0 0.0
+
+-- Something from the list of what works as it comes, with settings of its own.
+put : System -> String -> String -> String -> Vec3 -> () ! Process
+put sys name component settings at =
+  let made = M.place sys name at
+      _ = M.setComponentValue sys made component settings
+  in ()
+
+-- A crate that has been dropped in, a third as heavy as the water it takes the place of.
+crate : System -> Int -> () ! Process
+crate sys n =
+  let across = toFloat (n % 3) * 1.6 - 4.0
+      at = M.plus middle (Vec3 across (2.0 + toFloat (n / 3) * 1.2) (6.0 + toFloat (n % 2)))
+      made = body sys at (Shape.Box (Vec3 0.4 0.3 0.4)) 125.0
+      _ =
+        M.insertTransform sys made (M.keptComponent sys transformAt) at (M.around (Vec3 0.3 1.0 0.2) (toFloat n)) (Vec3 0.8 0.6 0.8)
+      _ = M.setMesh sys made (M.meshCube sys 1.0)
+  in M.setColor sys made (M.rgb 0.35 0.21 0.1)
+
+-- One of a line of buoys, light enough to lie on it like a ball.
+buoy : System -> Int -> () ! Process
+buoy sys n =
+  let at = M.plus middle (Vec3 (toFloat n * 2.4 - 9.0) 1.6 (0.0 - 3.0))
+      made = body sys at (Shape.Sphere 0.3) 28.0
+      _ = M.insertAt sys made (M.keptComponent sys transformAt) at
+      _ = M.setMesh sys made (M.meshSphere sys 0.3)
+  in M.setColor sys made (if n % 2 == 0 then M.rgb 0.75 0.09 0.04 else M.rgb 0.85 0.82 0.75)
+
+-- Something solid that moves, of so many kilograms.
+body : System -> Vec3 -> Shape -> Float -> M.Entity ! Process
+body sys at shape heavy =
+  let made = M.spawn sys
+      _ = M.setCollider sys made shape 0.6 0.05 False
+      _ = M.setBody sys made Motion.Dynamic heavy origin False
+  in made
+
+-- The car goes round its ring, half of which is in the water: it steers for a place on it that
+-- is a little ahead of it.
+@export
+lake_round : (s : Int) -> (user : Int) -> () ! Process
+lake_round s user =
+  let sys = M.system s user
+  in M.forEach1 sys (\car own ->
+    let at = M.translation own
+        out = M.unit (level (M.minus at ring))
+        ahead = M.unit (M.plus out (M.scaled 0.7 (M.cross (Vec3 0.0 1.0 0.0) out)))
+        wanted = level (M.minus (M.plus ring (M.scaled wide ahead)) at)
+        aside = M.dot (M.unit wanted) (M.rotating (M.rotation own) (Vec3 1.0 0.0 0.0))
+    in M.drive sys car 0.42 (F.max (0.0 - 1.0) (F.min 1.0 (2.0 * aside))) 0.0 0.0)
+
+-- A direction laid flat.
+level : Vec3 -> Vec3
+level (Vec3 x _ z) = Vec3 x 0.0 z

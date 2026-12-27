@@ -26,10 +26,12 @@ mod post;
 mod probes;
 mod raytrace;
 mod renderer;
+mod ripples;
 mod room_light;
 mod screen_trace;
 mod screenshot;
 mod shaders;
+mod shift;
 mod shadow;
 mod skin;
 pub mod surfaces;
@@ -39,6 +41,8 @@ mod texture;
 mod view;
 mod views;
 mod volumetric;
+mod water;
+mod waves;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
@@ -46,6 +50,8 @@ pub use debug_lines::DebugLines;
 pub use environment::{direction_to_uv, uv_to_direction, Environment};
 pub use glass::Glass;
 pub use gltf_scene::{GltfPart, GltfScene, Imported};
+#[cfg(test)]
+pub(crate) use gpu::card;
 pub use gpu::{
     samples,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
@@ -62,6 +68,7 @@ pub use passage::{Passage, Porthole, Space, Within};
 pub use post::PostProcess;
 pub use room_light::{BakeLamp, RoomBake, RoomLight};
 pub use screen_trace::ScreenTracing;
+pub use shift::{Shifted, SurfaceValues};
 pub use shaders::{Install, Rebuild, Shader, ShaderReload};
 pub use raytrace::{GeometryId, HitMaterial, RayTracing, RayTracingSettings};
 pub use anim_graph::{AnimationGraph, AnimationLayer, AnimationState, AnimationTransition, BlendPoint};
@@ -75,6 +82,9 @@ pub use reach::{Limb, Reach};
 pub use motion_recording::MotionRecording;
 pub use probes::ProbeGrid;
 pub use volumetric::VolumetricLight;
+pub use water::Water;
+pub use waves::Waves;
+pub use ripples::Ripples;
 pub use renderer::MeshRenderer;
 pub use screenshot::Screenshot;
 pub use surfaces::MadeOf;
@@ -86,7 +96,7 @@ pub use texture::TextureArray;
 pub use view::{ViewBinding, ViewMode};
 pub(crate) use views::draw as draw_extra_views;
 pub(crate) use views::take_shots as take_view_shots;
-pub use views::{view_texture, ViewTarget};
+pub use views::{view_texture, EyeIn, ShownOn, ViewTarget};
 use probes::ProbeBaker;
 
 use crate::{
@@ -530,6 +540,11 @@ impl Default for Fog {
     }
 }
 
+/// The radius of the planet the ground is part of, in metres, for haze that follows its round as far
+/// as one sees from high up. Nought, as it is unless set, is flat ground without end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlanetRadius(pub f32);
+
 /// What the renderer needs from the world for one frame, collected by `extract`.
 /// The draw code only ever sees this, never the ECS.
 #[derive(Default)]
@@ -559,6 +574,8 @@ pub struct RenderFrame {
     /// How large the sun's disk looks: its radius in radians.
     pub sun_radius: f32,
     pub fog: Fog,
+    /// See `PlanetRadius`.
+    pub planet_radius: f32,
     pub cascades: CascadeData,
     /// Whether the cascades' maps hold what the last frame drew into them.
     pub(crate) maps_hold: bool,
@@ -582,11 +599,19 @@ pub struct RenderFrame {
     pub(crate) traces_now: bool,
     /// Panes of glass, the furthest first.
     pub(crate) panes: Vec<glass::Pane>,
+    /// Sheets of water, and which of them the view sees, the nearest first.
+    pub(crate) waters: Vec<water::Sheet>,
+    pub(crate) waters_seen: Vec<u32>,
     /// The camera this frame is seen through, when it is not the active one: a view with a
     /// target of its own (see `views`).
     pub(crate) through: Option<crate::ecs::Entity>,
     /// The camera a frame ago, without the jitter.
     pub(crate) previous_view_proj: Mat4,
+    /// Whether everything was moved at once since the last frame, and the game's own numbers
+    /// for its shaders (see `shift`).
+    pub(crate) shifted: bool,
+    pub(crate) shift: Option<Mat4>,
+    pub(crate) game: [glam::Vec4; 8],
     /// The meshes in view that are not where they were (see `motion`).
     pub(crate) moved: Vec<motion::Moved>,
     /// The sky that goes with the hour, where there is one.
@@ -702,6 +727,7 @@ fn init_gpu(world: &mut World) {
     world.insert_resource(taa::Taa::new(&gpu));
     world.insert_resource(screen_trace::ScreenTracer::new(&gpu, &view));
     world.insert_resource(glass::GlassRenderer::new(&gpu, &view));
+    world.insert_resource(water::WaterRenderer::new(&gpu, &view));
     world.insert_resource(skin::Skinner::new(&gpu));
     world.insert_resource(volumetric::Shafts::new(&gpu, &view.layout));
     world.insert_resource(sky);
@@ -723,6 +749,7 @@ fn rebuild_pipelines(world: &World) -> Option<shaders::Install> {
     let post = PostRenderer::new(gpu);
     let taa = taa::Taa::new(gpu);
     let panes = glass::GlassRenderer::new(gpu, view);
+    let mut waters = water::WaterRenderer::new(gpu, view);
     let tracer = screen_trace::ScreenTracer::new(gpu, view);
     let skinner = skin::Skinner::new(gpu);
     let shafts = volumetric::Shafts::new(gpu, &view.layout);
@@ -735,6 +762,10 @@ fn rebuild_pipelines(world: &World) -> Option<shaders::Install> {
         world.insert_resource(taa);
         world.insert_resource(tracer);
         world.insert_resource(panes);
+        if let Some(last) = world.remove_resource::<water::WaterRenderer>() {
+            waters.go_on_from(last);
+        }
+        world.insert_resource(waters);
         world.insert_resource(shafts);
     }))
 }
@@ -821,7 +852,7 @@ fn extract(
     gpu: Res<Gpu>,
     time: Res<Time>,
     ambient: Res<AmbientLight>,
-    fog: Res<Fog>,
+    (fog, planet): (Res<Fog>, Res<PlanetRadius>),
     (environment, show): (Res<Environment>, Res<sky::SkyShow>),
     shadow_settings: Res<ShadowSettings>,
     post: Res<PostProcess>,
@@ -834,6 +865,7 @@ fn extract(
     frame.time = time.elapsed_secs();
     frame.exposure = post.exposure;
     frame.fog = *fog;
+    frame.planet_radius = planet.0;
     frame.ambient_color = ambient.color.to_vec3() * ambient.intensity;
     frame.sh = environment.sh;
     frame.sun_radius = environment.sun_radius.max(1e-4);
@@ -1056,7 +1088,7 @@ fn prepare(    gpu: Res<Gpu>,
         camera: frame.camera_position,
         cascades: if frame.shadows { frame.cascades.matrices.to_vec() } else { vec![] },
         shadow_reach: frame.shadow_reach,
-        blended: frame.temporal,
+        blended: frame.temporal && !frame.shifted,
         lights: frame.light_shadows.clone(),
         rooms: lights::rooms(&frame.lights),
         spaces: frame.passage.map_or(3, |passage| passage.seen(&instances::unit_planes(frame.view_proj))),
@@ -1317,8 +1349,13 @@ fn render(world: &mut World) {
 fn scene_targets(graph: &mut RenderGraph) {
     use slots::*;
     let samples = gpu::samples();
+    // Water is drawn over a copy of it, where there is one sample a pixel to copy.
+    let mut depth = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+    if samples == 1 {
+        depth |= wgpu::TextureUsages::COPY_SRC;
+    }
     graph
-        .target(DEPTH, TargetDesc::new(DEPTH_FORMAT).samples(samples).of_scene())
+        .target(DEPTH, TargetDesc::new(DEPTH_FORMAT).samples(samples).usage(depth).of_scene())
         .target(HDR, TargetDesc::new(HDR_FORMAT).usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC).of_scene())
         .target(MOTION, TargetDesc::new(gpu::MOTION_FORMAT).samples(samples).of_scene());
     if samples > 1 {
@@ -1341,8 +1378,10 @@ fn frame_graph() -> RenderGraph {
         .add(Pass::new("shadows", draw_shadows).reads(&[SKINNED, SEEN]).writes(&[SHADOW_MAPS]))
         .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
         // Glass reflects what the last frame kept, so this frame's distances are kept after it.
+        // Over the scene and before the glass, which shows it.
+        .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR_MSAA, HDR, DEPTH, BENEATH]))
         .add(Pass::new("glass", glass::draw_glass).reads(&[HDR, DEPTH]).writes(&[HDR]))
-        .add(Pass::new("keep depth", screen_trace::keep_depth).reads(&[DEPTH]).writes(&[LAST_DEPTH]))
+        .add(Pass::new("keep depth", screen_trace::keep_depth).reads(&[DEPTH, BENEATH]).writes(&[LAST_DEPTH]))
         .add(Pass::new("light shafts", draw_shafts).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))
         .add(Pass::new("motion", draw_motion).reads(&[DEPTH]).writes(&[MOTION]))
         .add(Pass::new("blend over time", blend_over_time).reads(&[HDR, DEPTH, MOTION]).writes(&[SCENE]))
@@ -1453,7 +1492,9 @@ fn draw_scene(world: &mut World, cx: &mut PassContext) {
     for draw in &world.resource::<DrawFunctions>().0 {
         draw(world, &mut pass);
     }
-    for draw in &world.resource::<TransparentDrawFunctions>().0 {
+    // With water in view these come after it: see `draw_water`.
+    let after = if world.resource::<RenderFrame>().waters_seen.is_empty() { &world.resource::<TransparentDrawFunctions>().0[..] } else { &[] };
+    for draw in after {
         draw(world, &mut pass);
     }
 }
@@ -1628,7 +1669,12 @@ impl Plugin for RenderPlugin {
             .register_type::<NotShadowCaster>()
             .register_type::<Within>()
             .register_type::<Glass>()
+            .register_type::<Water>()
             .register_resource_type::<Passage>()
+            .init_resource::<Waves>()
+            .register_resource_type::<Waves>()
+            .init_resource::<Ripples>()
+            .register_resource_type::<Ripples>()
             .register_resource_type::<ScreenTracing>()
             .register_resource_type::<AmbientLight>()
             .register_resource_type::<Fog>()
@@ -1641,6 +1687,7 @@ impl Plugin for RenderPlugin {
             .init_resource::<Assets<Image>>()
             .init_resource::<AmbientLight>()
             .init_resource::<Fog>()
+            .init_resource::<PlanetRadius>()
             .init_resource::<ShadowSettings>()
             .init_resource::<PostProcess>()
             .init_resource::<Screenshot>()
@@ -1661,11 +1708,11 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::PreUpdate, (resize, follow_pointer))
             .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, anim_graph::run_animation_graphs, crate::physics::walker::pose_rigs, gait::walk, reach::reach))
             .init_resource::<Particles>()
-            .add_systems(Stage::Last, particles::simulate)
+            .add_systems(Stage::Last, (ripples::throw_spray, particles::simulate))
             .add_systems(Stage::Last, follow_sun)
             .add_systems(Stage::Last, motion_recording::record_motion)
-            .add_systems(Stage::Extract, (sync_instances, extract_beside, extract, extract_skins, glass::extract_glass))
-            .add_systems(Stage::Prepare, (prepare_beside, prepare, particles::prepare))
+            .add_systems(Stage::Extract, (sync_instances, extract_beside, shift::extract_shift, extract, extract_skins, glass::extract_glass, water::extract_water))
+            .add_systems(Stage::Prepare, (prepare_beside, prepare, particles::prepare, water::find_water))
             .add_systems(Stage::Render, render);
         app.add_plugins(surfaces::SurfacesPlugin);
         app.world.insert_resource(frame_graph());
@@ -1775,9 +1822,7 @@ mod tests {
     /// there is no camera. Needs a graphics card, so a machine without one has nothing to say.
     #[test]
     fn a_game_with_no_camera_still_shows_what_is_drawn_over_it() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some((device, queue)) = card() else { return };
         let mut app = App::new();
         app.add_plugins(crate::prelude::DefaultPlugins);
         app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);

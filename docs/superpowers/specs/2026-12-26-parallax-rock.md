@@ -51,7 +51,7 @@ than any want of detail, is why it did not look like rock.
 
 - `crag.rs` makes the mesas and the peaks. `worlds.rs` puts them on each world. Rings of the
   land's mesh are drawn in where the land is steep, so that walls have as many as they need.
-- `lith.rs` makes the pictures of each rock and ground, once, when the game starts.
+- `src/render/surfaces/`, in the engine, makes the pictures of each rock and ground, once, when the game starts.
 - `ground.wgsl` lays them on from three sides and leaves out sides that hardly show. By place,
   slope and height it then adds the beds, the streaks, the rubble, and the sand or snow on ledges.
   Far off, it goes over to the same picture at five times the size, so that no repeat shows.

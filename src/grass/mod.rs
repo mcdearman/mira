@@ -16,10 +16,12 @@ mod styles;
 #[cfg(test)]
 mod tests;
 mod trodden;
+#[cfg(test)]
+pub(crate) use tests::thick_at;
 
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{collections::HashMap, sync::Arc};
 
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Vec2, Vec3};
 
 pub use self::{
     styles::{Growth, GrassStyle, GrassStyles},
@@ -27,7 +29,7 @@ pub use self::{
 };
 use self::{
     maps::Ring,
-    soil::{Soil, Thing},
+    soil::Soil,
 };
 use crate::{
     app::{App, Plugin, Stage},
@@ -35,15 +37,16 @@ use crate::{
     feature::Feature,
     ground::Grounds,
     physics::{
+        things::{Thing, Things},
         vehicle::{Vehicle, VehicleState},
         walker::WalkerState,
-        CharacterController, Collider, Iso, RigidBody, Shape,
+        CharacterController, Shape,
     },
     reflect::Reflect,
     render::{Camera, Color, Sky, ViewTarget},
     tasks::{Mailbox, TaskPool},
     time::Time,
-    transform::{GlobalTransform, Parent, Placing, Transform},
+    transform::{place_of, GlobalTransform, Placing, Transform},
 };
 
 /// Grass. Over land that is worked out ([`Land`](crate::land::Land), or a game's own
@@ -224,24 +227,6 @@ enum Changed {
     Within(Vec<(Vec2, Vec2)>),
 }
 
-/// The solid things of the scene that stay where they are, looked over now and then for every
-/// grass together.
-#[derive(Default)]
-struct Things {
-    looked: Option<Instant>,
-    /// Those that were in the same place twice running, and a number that goes up as they change.
-    settled: Vec<Thing>,
-    number: u64,
-    /// Where they have changed, each with its number.
-    changes: Vec<(u64, Vec2, Vec2)>,
-    seen: Vec<Thing>,
-    /// Whether all that were seen had settled.
-    still: bool,
-}
-
-/// How often they are looked over, in seconds.
-const LOOK: f32 = 0.4;
-
 impl App {
     /// Adds a way for grass to grow, by a name for [`Grass::style`]: given a place in the world
     /// and what the ground is there, it says how thick, dry, tall and lush it grows. One of the
@@ -270,96 +255,6 @@ fn style_of(world: &mut World, name: &str) -> Arc<dyn GrassStyle> {
         }
         styles.get("meadow").expect("the engine has a meadow")
     })
-}
-
-/// Where an entity is in the world as of the last frame, or, if it has only just come, as it is
-/// about to be worked out: to the last figure the same, or it would seem to move as it is.
-fn place_of(world: &World, entity: Entity) -> Option<Mat4> {
-    let (mut below, mut over) = (entity, Vec::new());
-    // No deeper than any scene is: one that goes round in a ring must not hang here.
-    let top = loop {
-        if let Some(global) = world.get::<GlobalTransform>(below) {
-            break global.0;
-        }
-        let Some(own) = world.get::<Transform>(below).filter(|_| over.len() < 64) else { break Mat4::IDENTITY };
-        over.push(own.matrix());
-        let Some(parent) = world.get::<Parent>(below) else { break Mat4::IDENTITY };
-        below = parent.0;
-    };
-    (world.has::<GlobalTransform>(entity) || !over.is_empty()).then(|| over.iter().rev().fold(top, |top, own| top * *own))
-}
-
-/// Each thing that is solid, has no body and is not someone walking about, and where it is.
-fn solid<'a>(world: &'a World) -> impl Iterator<Item = (Entity, &'a Shape, Iso)> + 'a {
-    let colliders = world.storage::<Collider>();
-    let entities = colliders.map_or(&[][..], |all| all.entities()).iter().copied();
-    let there = entities.filter(|entity| !world.has::<RigidBody>(*entity) && !world.has::<CharacterController>(*entity));
-    there.flat_map(move |entity| {
-        let collider = colliders.and_then(|all| all.get(entity)).filter(|collider| !collider.sensor);
-        let base = place_of(world, entity).map(|place| {
-            let (_, rotation, translation) = place.to_scale_rotation_translation();
-            Iso::new(translation, rotation)
-        });
-        let base = base.filter(|base| base.position.is_finite() && base.rotation.is_finite());
-        let shapes = collider.map_or(&[][..], |collider| &collider.shapes);
-        base.into_iter().flat_map(move |base| shapes.iter().map(move |(offset, shape)| (entity, shape, base.mul(offset))))
-    })
-}
-
-impl Things {
-    /// Looks over the scene, if it is time to.
-    fn look(&mut self, world: &World) {
-        let first = self.looked.is_none();
-        if self.looked.is_some_and(|at| at.elapsed().as_secs_f32() < LOOK) {
-            return;
-        }
-        self.looked = Some(Instant::now());
-        // Most times nothing has changed, and to see that is quick.
-        let mut had = self.seen.iter();
-        let same = solid(world).all(|(entity, shape, iso)| had.next().is_some_and(|had| had.is(entity, shape, &iso)));
-        if !first && self.still && same && had.next().is_none() {
-            return;
-        }
-        let now: Vec<Thing> = solid(world).map(|(entity, shape, iso)| Thing { entity, shape: shape.clone(), iso, bounds: shape.aabb(&iso) }).collect();
-        // Only what has not moved since the last look counts, so that a door does not take the grass
-        // with it as it swings. What is there at the first look is all counted.
-        let mut had: HashMap<Entity, Vec<&Thing>> = HashMap::new();
-        self.seen.iter().for_each(|thing| had.entry(thing.entity).or_default().push(thing));
-        let still = |thing: &Thing| first || had.get(&thing.entity).is_some_and(|all| all.iter().any(|had| had.same(thing)));
-        let settled: Vec<Thing> = now.iter().filter(|thing| still(thing)).cloned().collect();
-        self.still = settled.len() == now.len();
-        if settled.len() != self.settled.len() || !settled.iter().zip(&self.settled).all(|(a, b)| a.same(b)) {
-            let mut before: HashMap<Entity, Vec<&Thing>> = HashMap::new();
-            self.settled.iter().for_each(|thing| before.entry(thing.entity).or_default().push(thing));
-            let mut after: HashMap<Entity, Vec<&Thing>> = HashMap::new();
-            settled.iter().for_each(|thing| after.entry(thing.entity).or_default().push(thing));
-            let missing = |things: &[Thing], among: &HashMap<Entity, Vec<&Thing>>| {
-                things.iter().filter(|thing| !among.get(&thing.entity).is_some_and(|all| all.iter().any(|other| other.same(thing)))).map(|thing| thing.bounds).collect::<Vec<_>>()
-            };
-            let places: Vec<_> = missing(&settled, &before).into_iter().chain(missing(&self.settled, &after)).collect();
-            if !places.is_empty() {
-                self.number += 1;
-                self.changes.extend(places.iter().map(|bounds| (self.number, Vec2::new(bounds.min.x, bounds.min.z), Vec2::new(bounds.max.x, bounds.max.z))));
-                // One who last asked long ago has all of it made again. What changed together is
-                // forgotten together, or it would seem to be known where all of it was.
-                if let Some(last) = self.changes.len().checked_sub(4097) {
-                    let last = self.changes[last].0;
-                    self.changes.retain(|(when, ..)| *when > last);
-                }
-            }
-            self.settled = settled;
-        }
-        self.seen = now;
-    }
-
-    /// Where they have changed since a number, if that is still known.
-    fn since(&self, number: u64) -> Option<Vec<(Vec2, Vec2)>> {
-        if number == self.number {
-            return Some(Vec::new());
-        }
-        let known = self.changes.first().is_some_and(|(first, ..)| *first <= number + 1);
-        known.then(|| self.changes.iter().filter(|(when, ..)| *when > number).map(|(_, low, high)| (*low, *high)).collect())
-    }
 }
 
 fn arrive(world: &mut World, entity: Entity) {

@@ -5,7 +5,7 @@
 //! ground's colour and height, whose bumps the shader finds from its heights. `land.wgsl` takes
 //! them apart again.
 
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 
 use super::{country::Country, shapes::Usual, turf};
 use crate::{
@@ -182,10 +182,4 @@ impl Look {
 /// Land that there are no pictures for.
 pub(super) fn plain() -> Material {
     Material { color: Color::rgb(0.09, 0.12, 0.04), ..Default::default() }
-}
-
-/// The sea, where a shape has one: what it is drawn with.
-pub(super) fn sea() -> Material {
-    let deep = Vec3::new(0.008, 0.034, 0.042);
-    Material { color: Color::rgb(deep.x, deep.y, deep.z), roughness: 0.05, waves: 0.22, flow: Vec2::new(0.06, 0.035), ..Default::default() }
 }

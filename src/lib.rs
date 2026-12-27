@@ -42,6 +42,7 @@ pub mod time;
 pub mod touch;
 pub mod transform;
 pub mod voxel;
+pub mod water;
 pub mod window;
 
 pub use glam;
@@ -89,6 +90,7 @@ pub mod prelude {
         transform::{
             Children, GlobalTransform, HierarchyCommands, Interpolate, Name, Parent, Transform,
         },
+        water::{InWater, Lake, LakeState},
         voxel::{BlockId, BlockRegistry, ChunkViewer, VoxelPlugin, VoxelSettings, VoxelWorld},
         window::{Lifecycle, Window, WindowFocused, WindowResized, WindowSettings},
     };

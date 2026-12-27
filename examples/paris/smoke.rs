@@ -34,6 +34,7 @@ impl Kinds for Smoke {
             opacity: 0.35,
             rise: -0.6,
             drag: 2.5,
+            fall: 0.0,
             rotation: angle,
             spin: (c - 0.5) * 2.0,
             layer: (a * 4.0) as u32 % 4,

@@ -138,11 +138,12 @@ pub(super) fn rgb(r: f32, g: f32, b: f32) -> Vec3 {
 
 /// Fine straight scratches lying about one way, 0 to 1.
 pub(super) fn scratches(p: Vec2, along: Vec2, fine: f32, seed: u32) -> f32 {
+    // Whole numbers across and along, so that they meet again at the picture's edges.
     let across = Vec2::new(-along.y, along.x);
-    let q = Vec2::new(p.dot(along), p.dot(across) * fine);
-    let line = gradient2(Vec2::new(q.x * 2.0, q.y), 0, seed).abs();
-    let there = smoothstep(0.1, 0.45, fractal2(p * 5.0, 5, 3, 0.5, seed + 9));
-    (1.0 - smoothstep(0.0, 0.05, line)) * there
+    let q = Vec2::new(p.dot((along * 2.0).round()), p.dot((across * fine).round()));
+    let line = gradient2(q, 1, seed).abs();
+    let there = smoothstep(0.08, 0.38, fractal2(p * 5.0, 5, 3, 0.5, seed + 9));
+    (1.0 - smoothstep(0.01, 0.095, line)) * there
 }
 
 /// Bends a place about, by octaves of noise, before it is asked anything else.

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{IVec2, Mat4, Quat, Vec4};
 
@@ -11,11 +11,11 @@ use crate::{
     ground::{Ground, GroundKind, Here},
     land::Land,
     noise::Dice,
-    physics::{PhysicsPlugin, TriMesh},
+    physics::{things::LOOK, Collider, PhysicsPlugin, RigidBody, TriMesh},
     reflect::{json, Scene, TypeRegistry},
     render::{Gpu, Material, Mesh},
     time::TimePlugin,
-    transform::{Name, TransformPlugin},
+    transform::{Name, Parent, TransformPlugin},
 };
 
 /// The physics, with nothing to draw with.
@@ -55,7 +55,11 @@ fn until_ready(app: &mut App, grass: Entity) {
 /// The grass there is at a place, by the map a camera's picture would be drawn from: how high the
 /// ground is as the card finds it, and how thick it grows at the nearest sample.
 fn on_card(app: &App, grass: Entity, place: Vec2) -> Option<(f32, f32)> {
-    let works = app.world.get::<Works>(grass)?;
+    of_card(&app.world, grass, place)
+}
+
+fn of_card(world: &World, grass: Entity, place: Vec2) -> Option<(f32, f32)> {
+    let works = world.get::<Works>(grass)?;
     let ring = works.rings.values().next()?;
     let cell = (place / STEP).floor();
     let sample = |x: i32, z: i32| {
@@ -71,6 +75,11 @@ fn on_card(app: &App, grass: Entity, place: Vec2) -> Option<(f32, f32)> {
         Some(along(0)? * (1.0 - part.y) + along(1)? * part.y)
     };
     Some((mix(|sample| sample.0)?, mix(|sample| sample.1)?))
+}
+
+/// How thick it grows at a place, for the tests of what clears it.
+pub(crate) fn thick_at(world: &World, grass: Entity, place: Vec2) -> f32 {
+    of_card(world, grass, place).map_or(0.0, |(_, thick)| thick)
 }
 
 fn thick(app: &App, grass: Entity, x: f32, z: f32) -> f32 {
@@ -924,9 +933,7 @@ fn picture(app: &mut App, called: &str) -> (f32, f32) {
 
 /// Something to draw with, if only a card of software; a machine without one has nothing to say.
 fn drawing() -> Option<App> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+    let (device, queue) = crate::render::card()?;
     let mut app = App::new();
     app.add_plugins(crate::prelude::DefaultPlugins).add_plugins(PhysicsPlugin);
     app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 160, 120);
@@ -983,9 +990,7 @@ fn old_tracks_do_not_come_back() {
 /// Needs a graphics card, if only one of software; a machine without one has nothing to say.
 #[test]
 fn it_is_drawn_in_its_own_look_or_the_games_and_gone_when_it_is_taken_away() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let Some((device, queue)) = crate::render::card() else { return };
     let mut app = App::new();
     app.add_plugins(crate::prelude::DefaultPlugins).add_plugins(PhysicsPlugin);
     app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 160, 120);

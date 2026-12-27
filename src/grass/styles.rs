@@ -83,8 +83,7 @@ fn lawn(p: Vec2, here: &Here) -> Growth {
 
 /// Tussocks with bare ground between, as on a moor or a steppe.
 fn tussocks(p: Vec2, here: &Here) -> Growth {
-    let at = p / 1.3;
-    let tussock = smoothstep(0.62, 0.2, nearest2(at, 27).0.distance(at));
+    let tussock = smoothstep(0.62, 0.2, nearest2(p / 1.3, 27).0.length());
     thinned(Growth { thick: 0.12 + tussock * 0.88, dry: 0.35 + drift(p) * 0.4, tall: 0.15 + tussock * 0.85, lush: lush(p) }, here)
 }
 

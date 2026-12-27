@@ -34,6 +34,9 @@ pub struct Feature {
     pub once: Vec<(&'static str, Value)>,
     /// How far above the ground its entity's own place is, in metres.
     pub lift: f32,
+    /// Whether it stands on what ground there is where it is put down, and not in it: so does
+    /// whatever is lifted.
+    pub stands: bool,
     /// Whether it leans as the ground does where it is put down, as what has wheels must: put
     /// level on a hillside it would have its nose in the hill, and be thrown out of it.
     pub leans: bool,
@@ -41,7 +44,7 @@ pub struct Feature {
 
 impl Feature {
     pub fn new(name: impl Into<String>, about: impl Into<String>) -> Self {
-        Self { name: name.into(), about: about.into(), components: Vec::new(), once: Vec::new(), lift: 0.0, leans: false }
+        Self { name: name.into(), about: about.into(), components: Vec::new(), once: Vec::new(), lift: 0.0, stands: false, leans: false }
     }
 
     pub fn with<C: Component + Reflect>(mut self, component: C) -> Self {
@@ -57,7 +60,13 @@ impl Feature {
 
     pub fn lifted(mut self, metres: f32) -> Self {
         self.lift = metres;
+        self.stands = true;
         self
+    }
+
+    /// It stands on the ground with its own place at the height of that.
+    pub fn standing(self) -> Self {
+        self.lifted(0.0)
     }
 
     /// It leans as the ground does where it is put down on a hillside.
@@ -135,7 +144,7 @@ pub(crate) fn place_as(world: &mut World, entity: Entity, name: &str, ground: Tr
         // down may not know of a hill.
         let own = ground.translation;
         crate::land::catch_up(world);
-        let hill = world.get_resource::<Grounds>().filter(|_| feature.lift > 0.0).and_then(|grounds| grounds.at(Vec2::new(own.x, own.z)));
+        let hill = world.get_resource::<Grounds>().filter(|_| feature.stands).and_then(|grounds| grounds.at(Vec2::new(own.x, own.z)));
         // Over a hand's breadth from it, it is on something else, or is to fall.
         let on = hill.filter(|hill| own.y < hill.height + 0.1);
         let up = on.map(|hill| hill.normal).filter(|up| feature.leans && up.y > 0.5).unwrap_or(Vec3::Y);

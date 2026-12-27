@@ -14,29 +14,35 @@
 
 mod camera;
 mod case;
+mod country;
 mod crag;
-mod gait;
+mod door;
+mod flight;
 mod game;
+mod globe;
 mod grass;
 mod hall;
 mod hud;
-mod lith;
+mod land;
 mod mask;
 mod motion;
-mod noise;
+mod pieces;
 mod shapes;
-mod sky;
 mod sound;
 mod study;
+mod strew;
 mod stuff;
+mod swim;
 mod textures;
 mod tour;
 mod traveller;
+mod wading;
 mod worlds;
 
 use std::time::Duration;
 
 use mira::{
+    noise,
     prelude::*,
     render::{Gpu, Multisampling, RayTracingSettings, ScreenTracing, Screenshot},
 };
@@ -44,6 +50,8 @@ use mira_ui::UiPlugin;
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Nothing is shown until what is being made is there.
+    noise::leave_cores(0);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let word = |i: usize| args.get(i).map(String::as_str);
     let mut choice = worlds::Choice { world: 0, late: false, seed: 7 };
@@ -62,6 +70,7 @@ fn main() -> anyhow::Result<()> {
         Some("act") => {
             let folder = word(1).unwrap_or("act");
             std::fs::create_dir_all(folder)?;
+            choice = tour::first(word(2).unwrap_or("walk"));
             Some(tour::Tour::acts(folder.into(), word(2).unwrap_or("walk")))
         }
         Some("watch") => {
@@ -70,6 +79,14 @@ fn main() -> anyhow::Result<()> {
             Some(tour::Tour::watch(folder.into(), word(2).unwrap_or("hall")))
         }
         Some("gait") => return Ok(study::write(word(1).unwrap_or("gait.txt").as_ref())?),
+        Some("shores") => {
+            study::shores(tour::first(word(1).unwrap_or("kharis")), word(2).and_then(|w| w.parse().ok()).unwrap_or(1.0));
+            return Ok(());
+        }
+        Some("bench") if word(1) == Some("water") => {
+            choice = tour::first("kharis");
+            Some(tour::Tour::bench_water())
+        }
         Some("bench") => Some(tour::Tour::bench()),
         Some("at") => {
             // Any world, by its name or by a number for one on no chart.
@@ -115,8 +132,12 @@ fn main() -> anyhow::Result<()> {
     app.run()
 }
 
+fn all_shaders() -> impl Iterator<Item = (&'static str, &'static str)> {
+    hall::SHADERS.into_iter().chain(worlds::SHADERS).chain(traveller::SHADERS).chain(mask::SHADERS)
+}
+
 fn shaders(mut gpu: ResMut<Gpu>) {
-    for (name, text) in hall::SHADERS.into_iter().chain(worlds::SHADERS).chain(traveller::SHADERS).chain(mask::SHADERS) {
+    for (name, text) in all_shaders() {
         gpu.shaders.add_text(name, text);
     }
 }
@@ -142,5 +163,29 @@ fn window(window: Res<Window>, keys: Res<ButtonInput<KeyCode>>, buttons: Res<But
     }
     if keys.just_pressed(KeyCode::F2) {
         shot.request(format!("parallax-{}.png", time.frame_count()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mira::render::ShaderLibrary;
+    use wgpu::naga::{front::wgsl::parse_str, valid::{Capabilities, ValidationFlags, Validator}};
+
+    /// One that isn't is drawn as something plain, with no more than a line in the log. A name that
+    /// the engine comes to use for a function of its own is enough.
+    #[test]
+    fn every_shader_goes_together_with_the_engines() {
+        let mut library = ShaderLibrary::engine();
+        for (name, text) in super::all_shaders() {
+            library.add_text(name, text);
+        }
+        for (name, _) in super::all_shaders() {
+            let source = format!("{}\n#import {name}\n", include_str!("../../../src/render/mesh.wgsl"));
+            let whole = library.compose(&source, &["SURFACE"]).unwrap_or_else(|mistake| panic!("{name}: {mistake}"));
+            let module = parse_str(&whole).unwrap_or_else(|wrong| panic!("{name}:\n{}", wrong.emit_to_string(&whole)));
+            if let Err(wrong) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
+                panic!("{name}:\n{}", wrong.emit_to_string(&whole));
+            }
+        }
     }
 }
