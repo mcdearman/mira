@@ -599,7 +599,7 @@ fn trodden_grass_lies_the_way_one_went_and_rises_again() {
     assert_eq!(trodden.at(Vec2::new(1.0, 0.03)), lies, "a lighter step does not raise it");
     let mut had = lies.length();
     for n in 0..600 {
-        trodden.rise(1.0 / 60.0, 8.0);
+        trodden.rise(1.0 / 60.0, |_, _| 8.0);
         let now = trodden.at(Vec2::new(1.0, 0.03)).length();
         assert!(now <= had && had - now < 0.05, "little by little");
         had = now;
@@ -630,7 +630,7 @@ fn the_card_is_given_what_is_trodden_once_and_told_when_it_is_no_more() {
     let sent = show(&mut trodden, Vec2::ZERO);
     assert_eq!(sent.len(), 1, "back again: {sent:?}");
     for _ in 0..200 {
-        trodden.rise(0.1, 2.0);
+        trodden.rise(0.1, |_, _| 2.0);
     }
     let sent = show(&mut trodden, Vec2::ZERO);
     assert!(sent.len() == 1 && sent[0].1 == 0, "it has risen: {sent:?}");
@@ -695,6 +695,23 @@ fn it_can_be_pressed_as_soon_as_there_is_grass() {
     assert!(!app.world.resource::<Trodden>().is_empty());
 }
 
+#[test]
+fn each_grass_rises_in_its_own_time() {
+    let mut app = app();
+    level(&mut app);
+    camera(&mut app, Vec3::new(0.0, 1.7, 0.0));
+    let quick = app.world.spawn((Transform::from_xyz(-30.0, 0.0, 0.0), Grass { across: 20.0, rises: 1.0, ..Default::default() }));
+    let slow = app.world.spawn((Transform::from_xyz(30.0, 0.0, 0.0), Grass { across: 20.0, rises: 100.0, ..Default::default() }));
+    until_ready(&mut app, quick);
+    until_ready(&mut app, slow);
+    for x in [-30.0, 30.0] {
+        app.world.resource_mut::<Trodden>().press(Vec2::new(x, 0.0), 0.8, Vec2::X, 1.0);
+    }
+    (0..120).for_each(|_| app.update());
+    let flat = |x: f32| app.world.resource::<Trodden>().at(Vec2::new(x, 0.0)).length();
+    assert!(flat(-30.0) == 0.0 && flat(30.0) > 0.9, "{} and {}", flat(-30.0), flat(30.0));
+}
+
 /// What the page in `docs/` says it costs: `cargo test --release --lib grass::tests::what_it_costs -- --ignored --nocapture`.
 #[test]
 #[ignore = "measures, and proves nothing"]
@@ -742,7 +759,7 @@ fn what_it_costs() {
         trodden.press_along(Vec2::new(n as f32 * 2.0, 250.0), Vec2::new(n as f32 * 2.0, 500.0), 0.2, 1.0);
     }
     let since = Instant::now();
-    (0..60).for_each(|_| trodden.rise(1.0 / 60.0, 1000.0));
+    (0..60).for_each(|_| trodden.rise(1.0 / 60.0, |_, _| 1000.0));
     println!("500 m of a car's four tracks: {:.3} ms a frame", since.elapsed().as_secs_f32() * 1000.0 / 60.0);
 }
 

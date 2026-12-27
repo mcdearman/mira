@@ -95,8 +95,9 @@ impl Trodden {
         self.squares.is_empty()
     }
 
-    /// Time goes by: what is flat has risen after `rises` seconds, and what is less so sooner.
-    pub(super) fn rise(&mut self, seconds: f32, rises: f32) {
+    /// Time goes by: what is flat has risen after as many seconds as `rises` says it takes between
+    /// two corners, and what is less so sooner.
+    pub(super) fn rise(&mut self, seconds: f32, rises: impl Fn(Vec2, Vec2) -> f32) {
         self.turn = self.turn.wrapping_add(1);
         let turn = self.turn;
         self.squares.retain(|at, square| {
@@ -105,7 +106,8 @@ impl Trodden {
             if square.waited <= 0.0 || !its_turn {
                 return true;
             }
-            let less = std::mem::take(&mut square.waited) / rises.max(0.01);
+            let low = at.as_vec2() * SQUARE;
+            let less = std::mem::take(&mut square.waited) / rises(low, low + SQUARE).max(0.01);
             let mut any = false;
             for lies in square.lies.iter_mut() {
                 let flat = lies.length();

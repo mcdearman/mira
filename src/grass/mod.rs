@@ -485,17 +485,19 @@ impl Works {
 
 /// Whoever and whatever has gone over grass since the last frame, and what has risen since.
 fn tread(world: &mut World, all: &[Entity]) {
-    let soils: Vec<Arc<Soil>> = all.iter().filter_map(|entity| world.get::<Works>(*entity)).filter(|works| works.set.rises > 0.0).filter_map(|works| works.soil.clone()).collect();
-    let rises = all.iter().filter_map(|entity| world.get::<Works>(*entity)).map(|works| works.set.rises).fold(0.0, f32::max);
-    if rises <= 0.0 {
+    let pressed = || all.iter().filter_map(|entity| world.get::<Works>(*entity)).filter(|works| works.set.rises > 0.0);
+    let soils: Vec<(Arc<Soil>, f32)> = pressed().filter_map(|works| Some((works.soil.clone()?, works.set.rises))).collect();
+    let longest = pressed().map(|works| works.set.rises).fold(0.0, f32::max);
+    if longest <= 0.0 {
         world.remove_resource::<Trodden>();
         return;
     }
     let seconds = world.get_resource::<Time>().map_or(0.0, Time::delta_secs);
     let mut trodden = world.remove_resource::<Trodden>().unwrap_or_default();
-    trodden.rise(seconds, rises);
+    // Each rises as the grass does that is there: where there are two, as the slower.
+    trodden.rise(seconds, |low, high| soils.iter().filter(|(soil, _)| soil.may_grow(low, high)).map(|(_, rises)| *rises).reduce(f32::max).unwrap_or(longest));
     if seconds > 0.0 {
-        let on_ground = |at: Vec3| soils.iter().any(|soil| soil.height(Vec2::new(at.x, at.z)).is_some_and(|high| (at.y - high).abs() < 0.3));
+        let on_ground = |at: Vec3| soils.iter().any(|(soil, _)| soil.height(Vec2::new(at.x, at.z)).is_some_and(|high| (at.y - high).abs() < 0.3));
         trodden.follow(world, on_ground);
     }
     world.insert_resource(trodden);

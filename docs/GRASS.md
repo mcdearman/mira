@@ -92,6 +92,7 @@ world.resource_mut::<Trodden>().press(Vec2::new(x, z), 0.8, Vec2::ZERO, 1.0);
 
 which is a place, how wide, which way it lies (none for outward) and how flat. `press_along` does it
 all the way from one place to another. The resource is there while there is grass that can be pressed.
+Where two that can be pressed grow in one place, it is as long flat as the slower has it.
 
 What is trodden is kept everywhere, and seen within 32 m of the camera.
 
