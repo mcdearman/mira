@@ -190,7 +190,15 @@ fn step(transform: &Transform, body: &mut RigidBody, vehicle: &mut Vehicle, dt: 
     (vehicle.settings.power, vehicle.settings.pull, vehicle.settings.top_speed) = (spec.power * going, spec.pull * going, vehicle.most);
     let Input { throttle, steer, handbrake, .. } = vehicle.input;
     let controls = VehicleControls { throttle, steer, brake: 0.0, handbrake: if handbrake { 1.0 } else { 0.0 } };
+    let before = std::array::from_fn::<_, 4, _>(|n| vehicle.state.wheels.get(n).map_or((0.0, 0.0), |wheel| (wheel.spin, wheel.turned)));
     let (mut force, mut torque) = vehicle.settings.forces(transform, body, &found.map(|found| found.0), &controls, &mut vehicle.state, dt);
+    // In the air a wheel goes round as fast as what is left of the engine turns it, and else as it
+    // did: the engine's vehicles race as a whole one does, and stop at a touch of the brake.
+    for (n, (now, (spin, turned))) in vehicle.state.wheels.iter_mut().zip(before).enumerate().filter(|(_, (now, _))| now.load <= 0.0) {
+        let wants = if handbrake && n >= 2 { 0.0 } else if spec.axles[n / 2].drives && throttle > 0.0 { 60.0 * throttle.min(1.0) * going } else { spin };
+        now.spin = spin + (wants - spin) * (dt * 5.0).min(1.0);
+        now.turned = (turned + now.spin * dt) % std::f32::consts::TAU;
+    }
     for ((wheel, now), (_, foot, ground)) in vehicle.wheels.iter_mut().zip(&vehicle.state.wheels).zip(found) {
         (wheel.now, wheel.now.at, wheel.ground) = (*now, at + foot, ground);
     }
@@ -415,6 +423,28 @@ pub mod tests {
         };
         let straight = turned(None);
         assert!(turned(Some(0)) < straight - 0.02 && turned(Some(1)) > straight + 0.02, "{} {straight} {}", turned(Some(0)), turned(Some(1)));
+    }
+
+    #[test]
+    fn in_the_air_its_wheels_race_as_what_is_left_of_the_engine_turns_them() {
+        let mut app = app();
+        let e = put(&mut app, &BUS, soil(), 0.0, 0.0);
+        let place = app.world.get_mut::<Transform>(e).unwrap();
+        (place.translation.y, place.rotation) = (place.translation.y + 60.0, Quat::IDENTITY);
+        app.world.get_mut::<Vehicle>(e).unwrap().engine = 0.0;
+        run(&mut app, 2.0, |world, _| input(world, e, 1.0, 0.0));
+        let spin = |app: &App| {
+            let wheel = app.world.get::<Vehicle>(e).unwrap().wheels[2];
+            assert!(!wheel.touching);
+            wheel.spin
+        };
+        assert_eq!(spin(&app), 0.0);
+        // Half an engine turns them less fast than a whole one, and the brakes leave them be.
+        app.world.get_mut::<Vehicle>(e).unwrap().engine = 0.5;
+        run(&mut app, 1.0, |world, _| input(world, e, 1.0, 0.0));
+        assert!((40.0..45.0).contains(&spin(&app)), "{}", spin(&app));
+        run(&mut app, 0.4, |world, _| input(world, e, -1.0, 0.0));
+        assert!((40.0..45.0).contains(&spin(&app)), "{}", spin(&app));
     }
 
     #[test]
