@@ -905,3 +905,19 @@ fn on_the_entity_of_a_land_it_leaves_that_solid() {
     app.world.remove::<Lake>(land);
     whole(&mut app, "without");
 }
+
+#[test]
+fn what_is_drawn_of_it_comes_back_when_it_is_taken_away_by_itself() {
+    let mut app = app();
+    level(&mut app);
+    let lake = put(&mut app, Vec3::ZERO, Lake::default());
+    let there = app.world.entity_count();
+    let parts = |app: &mut App| app.world.query::<(Entity, &Name)>().iter().filter(|(_, name)| name.0.starts_with("Water's")).map(|(entity, _)| entity).collect::<Vec<_>>();
+    for part in parts(&mut app) {
+        app.world.despawn(part);
+        until(&mut app, "there again", |app| app.world.entity_count() == there && state(app, lake).ready);
+        assert_eq!((sheets(&mut app).len(), app.world.resource::<Assets<Mesh>>().len()), (1, 2));
+        run(&mut app, 0.1);
+        assert!(solid(&app, 12.4, 0.0) > 0.5);
+    }
+}

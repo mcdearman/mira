@@ -313,6 +313,13 @@ impl Works {
         self.set = set;
         let at = place_of(world, entity).map(|place| place.w_axis.truncate()).filter(|at| at.is_finite()).unwrap_or(Vec3::ZERO);
         self.take_in(world, entity);
+        // Something of it was taken away by itself, as in the editor it may be: all of it is made again.
+        let parts = self.sheet.iter().chain(&self.bank).map(|(part, _)| part).chain(&self.solid);
+        if parts.copied().any(|part| !world.contains_entity(part)) {
+            self.let_go(world);
+            // What is on its way is all of it, too.
+            self.asked.take_if(|asked| asked.made);
+        }
         self.ask(world, entity, at, eye, things);
         self.show(world);
         self.tell(world, entity, at);
