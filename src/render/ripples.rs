@@ -445,9 +445,7 @@ mod tests {
 
     impl Card {
         fn open(cells: u32) -> Option<Self> {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-            let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+            let (device, queue) = crate::render::card()?;
             let shader = crate::shader!("water_ripples.wgsl");
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(shader.embedded.into()) });
             let mut simulation = Simulation::on(&device, &module);

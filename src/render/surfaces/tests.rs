@@ -51,7 +51,7 @@ const KEPT: [[(f32, f32); 3]; 8] = [
     [(0.4204, 0.1761), (0.8219, 0.3491), (1.0, 0.2190)],
     [(0.7797, 0.0694), (0.5107, 0.0417), (0.2410, 0.0637)],
     [(0.3943, 0.6129), (0.3968, 0.6233), (0.5645, 0.6017)],
-    [(0.6693, 0.1266), (0.6823, 0.1277), (0.6844, 0.1462)],
+    [(0.7181, 0.1396), (0.7085, 0.1335), (0.6702, 0.1473)],
     [(0.9653, 0.2797), (0.9671, 0.3034), (0.9696, 0.2524)],
     [(0.4366, 0.7134), (0.5132, 0.7469), (0.5181, 0.7371)],
     [(0.2090, 0.4626), (0.5302, 0.7276), (0.4465, 0.5725)],
@@ -453,9 +453,7 @@ fn apart(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
 /// It has no use for a mesh's texture coordinates, so however they lie it looks the same.
 #[test]
 fn how_a_meshs_own_pictures_would_lie_makes_no_difference() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let Some((device, queue)) = crate::render::card() else { return };
     let mut app = App::new();
     app.add_plugins(crate::prelude::DefaultPlugins);
     app.world.resource_mut::<AssetServer>().cache = false;

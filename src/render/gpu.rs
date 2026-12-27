@@ -362,3 +362,19 @@ impl Gpu {
         self.compose(&format!("#import {}", compose::PBR))
     }
 }
+
+/// Something for a test to draw with, if only a card of software, or nothing on a machine that
+/// has none. All tests share one instance, which is never let go of: Windows falls over when one
+/// thread closes its drivers as another looks for them.
+#[cfg(test)]
+pub(crate) fn card() -> Option<(wgpu::Device, wgpu::Queue)> {
+    static ADAPTER: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Adapter)>> = std::sync::OnceLock::new();
+    let (_, adapter) = ADAPTER
+        .get_or_init(|| {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+            Some((instance, adapter))
+        })
+        .as_ref()?;
+    pollster::block_on(adapter.request_device(&Default::default())).ok()
+}

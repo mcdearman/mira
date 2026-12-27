@@ -50,6 +50,8 @@ pub use debug_lines::DebugLines;
 pub use environment::{direction_to_uv, uv_to_direction, Environment};
 pub use glass::Glass;
 pub use gltf_scene::{GltfPart, GltfScene, Imported};
+#[cfg(test)]
+pub(crate) use gpu::card;
 pub use gpu::{
     samples,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
@@ -1820,9 +1822,7 @@ mod tests {
     /// there is no camera. Needs a graphics card, so a machine without one has nothing to say.
     #[test]
     fn a_game_with_no_camera_still_shows_what_is_drawn_over_it() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some((device, queue)) = card() else { return };
         let mut app = App::new();
         app.add_plugins(crate::prelude::DefaultPlugins);
         app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);

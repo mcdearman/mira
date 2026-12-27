@@ -933,9 +933,7 @@ fn picture(app: &mut App, called: &str) -> (f32, f32) {
 
 /// Something to draw with, if only a card of software; a machine without one has nothing to say.
 fn drawing() -> Option<App> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+    let (device, queue) = crate::render::card()?;
     let mut app = App::new();
     app.add_plugins(crate::prelude::DefaultPlugins).add_plugins(PhysicsPlugin);
     app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 160, 120);
@@ -992,9 +990,7 @@ fn old_tracks_do_not_come_back() {
 /// Needs a graphics card, if only one of software; a machine without one has nothing to say.
 #[test]
 fn it_is_drawn_in_its_own_look_or_the_games_and_gone_when_it_is_taken_away() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+    let Some((device, queue)) = crate::render::card() else { return };
     let mut app = App::new();
     app.add_plugins(crate::prelude::DefaultPlugins).add_plugins(PhysicsPlugin);
     app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 160, 120);
