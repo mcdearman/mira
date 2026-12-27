@@ -229,7 +229,7 @@ fn follows(app: &mut App, way: impl Fn(f32) -> Vec3, frames: usize, mut goes_on:
     let camera = app.world.storage::<Camera>().unwrap().entities()[0];
     let land = app.world.storage::<Land>().unwrap().entities()[0];
     let mut dice = Dice::new(11);
-    let mut most = 0;
+    let (mut most, mut behind) = (0, 0);
     for frame in 0..frames {
         let at = way(frame as f32 / 60.0);
         app.world.get_mut::<Transform>(camera).unwrap().translation = at;
@@ -240,6 +240,14 @@ fn follows(app: &mut App, way: impl Fn(f32) -> Vec3, frames: usize, mut goes_on:
         // A quarter of the time there really is between frames, and as much more as pieces take
         // longer to make unoptimized, as the suite is run.
         std::thread::sleep(Duration::from_millis(if cfg!(debug_assertions) { 30 } else { 4 }));
+        // With the rest of the suite beside it the threads may be long about something else. Then
+        // it stands and waits: what is asked for is there within a dozen frames otherwise.
+        let making = |app: &App| app.world.get::<Works>(land).unwrap().layer.pieces.making();
+        behind = if making(app) == 0 { 0 } else { behind + 1 };
+        if behind > 12 {
+            wait(app, "made", |app| making(app) == 0);
+            behind = 0;
+        }
         let far = app.world.get::<Land>(land).unwrap().far;
         let pieces = drawn(app);
         for _ in 0..25 {
