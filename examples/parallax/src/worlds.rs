@@ -229,7 +229,7 @@ impl Look {
                 let air = v(0.045, 0.1, 0.2).lerp(tint * 0.14, 0.7) * if late { 0.55 } else { 1.0 };
                 let star = v(5.0, dice.between(3.4, 4.9), dice.between(2.2, 5.0));
                 let up = dice.between(9.0, 40.0);
-                let clouds = Clouds { cover: dice.between(0.2, 0.55), size: dice.between(1300.0, 3000.0), depth: dice.between(0.4, 0.8), drawn: dice.unit() * 0.5, seed: dice.next() % 1000 };
+                let clouds = Clouds { cover: dice.between(0.2, 0.55), size: dice.between(1300.0, 3000.0), depth: dice.between(0.4, 0.8), drawn: dice.unit() * 0.5, seed: dice.roll() % 1000 };
                 let clouds = (!late).then_some(clouds);
                 let far = dice.between(-70.0, 70.0f32).to_radians();
                 let ringed = dice.unit() > 0.45;

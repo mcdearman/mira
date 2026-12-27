@@ -6,18 +6,22 @@ same for the same place and seed, on every machine (`gullies` but for its last d
 seed is a saved world.
 
 ```rust
-use mira::{glam::{Vec2, Vec3}, noise::*};
+use mira::{glam::{DVec2, DVec3, Vec2, Vec3}, noise::*};
 ```
 
 Most take a place and a `seed`. Those on the plane, but for `nearest2` and `gullies`, also take a
 `period`: what is made repeats after so many units and so tiles without a seam. 0 never repeats. One unit is about the size of the
 largest thing in it, so divide a place in metres by how large you want things to be.
 
+Those on the plane, but for `cells2`, take a `DVec2` as well as a `Vec2`, for a world so large that 32
+bits are too coarse for it: from some tens of kilometres out for fine things, and on any planet.
+
 | | It looks like | Good for |
 |---|---|---|
 | [`gradient2`, `gradient3`](#gradient2-gradient3) | Soft blobs, all of a size | Slow changes, bending other noise |
 | [`fractal2`, `fractal3`](#fractal2-fractal3) | Hills with hills on them | Land, clouds, stains, almost everything |
 | [`ridged2`](#ridged2) | Sharp crests and round valleys | Mountains, veins, cracks |
+| [`rolling`, `far3`](#rolling-far3) | The same as `fractal2` and `fractal3` | Planets, and land made coarser far off |
 | [`cells2`](#cells2) | Pebbles, or a dried lake bed | Stones, scales, cobbles, froth |
 | [`nearest2`](#nearest2) | A place scattered in each square | Trees, rocks, plates of rock |
 | [`gullies`](#gullies) | Channels that run downhill | Rain-worn slopes |
@@ -59,6 +63,18 @@ let mountains = 900.0 * ridged2(at / 2_500.0, 0, 7, 0.5, seed);
 let vein = smoothstep(0.86, 0.94, ridged2(p * 4.0, 4, 3, 0.5, seed));
 ```
 
+## rolling, far3
+
+`fractal2` and `fractal3` for a place in metres, however far out, with the size of the longest wave
+beside it. `cell` is how far apart the places are that are asked for, and waves too short to be shown
+at that are left out, so land seen from far off can be made of few points without glittering. `seen`
+says how much of a wave is kept, for detail of your own.
+
+```rust
+let height = 400.0 * rolling(at, 3_000.0, 9, 0.5, cell, seed);
+let country = far3(on_the_globe * RADIUS, 900_000.0, 12, 0.5, cell, seed);
+```
+
 ## cells2
 
 One point in each square, and for a place: how far the nearest point is, how far the next, and a
@@ -73,15 +89,17 @@ let (mortar, shade) = (smoothstep(0.08, 0.02, next - near), 0.8 + 0.2 * unit(who
 
 ## nearest2
 
-The same, but it says where the nearest point is, which stays out of its square's corners. Go
+The same, but it says which way and how far the nearest point is, which stays out of its square's corners. Go
 through the squares of a field and each gives a place for one thing, no two of them close; or let
 each place in a cell take the height at the cell's own point, and the land is in plates.
 
 ```rust
-let (trunk, _, whose) = nearest2(square.as_vec2() + 0.5, seed);
+let middle = square.as_vec2() + 0.5;
+let (to, _, whose) = nearest2(middle, seed);
+let trunk = middle + to;
 let tall = 4.0 + 5.0 * unit(whose);
-let (site, _, _) = nearest2(at / 12.0, seed);
-let plate = height_at(site * 12.0);
+let (to, _, _) = nearest2(at / 12.0, seed);
+let plate = height_at(at + to * 12.0);
 ```
 
 ## gullies
