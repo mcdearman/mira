@@ -666,6 +666,7 @@ fn what_it_costs() {
     let mut stirring = Duration::ZERO;
     for _ in 0..600 {
         app.update();
+        bodies.iter().for_each(|body| app.world.get_mut::<RigidBody>(*body).unwrap().wake());
         let since = Instant::now();
         touch::bear(&mut app.world);
         bearing += since.elapsed();
@@ -676,4 +677,21 @@ fn what_it_costs() {
     }
     println!("bearing a hundred up {:.3} ms, stirring {:.3} ms", bearing.as_secs_f32() / 0.6, stirring.as_secs_f32() / 0.6);
     spent(&mut app, "a hundred blocks afloat");
+
+    // The sea, as one goes along by it at 35 m/s.
+    let mut app = self::app();
+    let land = app.world.spawn((Transform::IDENTITY, Land::new("islands")));
+    let camera = app.world.spawn((Transform::from_xyz(0.0, 20.0, 0.0), Camera::default()));
+    until(&mut app, "land", |app| app.world.get::<crate::land::LandState>(land).unwrap().ready);
+    let (mut longest, mut all) = (0.0f32, Duration::ZERO);
+    for _ in 0..600 {
+        app.world.get_mut::<Transform>(camera).unwrap().translation.x += 35.0 / 60.0;
+        app.update();
+        let since = Instant::now();
+        follow(&mut app.world);
+        all += since.elapsed();
+        longest = longest.max(app.world.query::<&LakeState>().iter().map(|state| state.millis).fold(0.0, f32::max));
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    println!("the sea: {:.3} ms a frame, {longest:.1} ms on its thread every 16 m at the most", all.as_secs_f32() / 0.6);
 }
