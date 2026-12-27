@@ -59,8 +59,9 @@ planet all the while. Step out of the door in space and you float, on a line sev
 
 There is not one picture, model or recording in `examples/parallax`.
 
-- **Materials** (`textures.rs`, `lith.rs`): stone, brass, wood, cloth, sand, snow and the rest are worked
-  out texel by texel, with their heights, normals, roughness and shade.
+- **Materials**: stone, brass, wood, cloth, sand, snow and the rest are worked out texel by texel, with
+  their heights, normals, roughness and shade. They are the engine's ([SURFACES.md](SURFACES.md)), in the
+  colours that `worlds.rs` and `stuff.rs` ask for; the ship's own plating is in `textures.rs`.
 - **Shapes** (`shapes.rs`, `case.rs`, `hall.rs`): turned, swept and cut in code. The case is
   only in `case.rs`, for whoever wants the ship to look like something else.
 - **The mask** (`mask.rs`, `burnished.wgsl`): Tutankhamun's, at its true size. The face is a

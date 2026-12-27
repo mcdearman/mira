@@ -4,7 +4,10 @@
 use mira::{
     glam::{Vec2, Vec3},
     prelude::*,
-    render::{LodLevel, Lods, Mesh, Water, Waves},
+    render::{
+        surfaces::{self, Maps},
+        LodLevel, Lods, Mesh, Water, Waves,
+    },
 };
 
 use crate::{
@@ -12,13 +15,11 @@ use crate::{
     globe::Frame,
     grass::Meadow,
     land::{Land, HOME},
-    lith,
     noise::{lerp, Dice},
     pieces::period,
     shapes::{stone, turned, vertex, TAU},
     sky::{Clouds, Neighbour, SkySpec},
     strew,
-    textures::{self, Maps},
 };
 
 /// Which world, and when.
@@ -251,22 +252,26 @@ impl Look {
 
 /// The two materials the ground is made of, what lies on the rock, and how much.
 fn ground_maps(choice: Choice, size: u32) -> (Maps, Maps, Vec3, f32) {
-    let red = |size| lith::sandstone(size, v(0.52, 0.255, 0.14), v(0.27, 0.105, 0.055), 203);
-    let grey = |size, pale: f32| lith::gneiss(size, v(0.165, 0.16, 0.156) * pale, v(0.05, 0.049, 0.053) * pale, 205);
+    use surfaces::{
+        stone::{basalt, gneiss, sandstone, travertine},
+        stuff::{ice, salt, sand, turf},
+    };
+    let red = |size| sandstone(size, v(0.52, 0.255, 0.14), v(0.27, 0.105, 0.055), 203);
+    let grey = |size, pale: f32| gneiss(size, v(0.165, 0.16, 0.156) * pale, v(0.05, 0.049, 0.053) * pale, 205);
     match (choice.world, choice.late) {
-        (0, false) => (textures::turf(size), lith::sandstone(size, v(0.55, 0.53, 0.47), v(0.3, 0.29, 0.25), 201), v(0.05, 0.07, 0.02), 0.8),
-        (0, true) => (lith::salt(size), lith::sandstone(size, v(0.5, 0.4, 0.32), v(0.24, 0.17, 0.13), 202), v(0.55, 0.47, 0.4), 0.7),
-        (1, false) => (lith::travertine(size), red(size), v(0.36, 0.185, 0.1), 0.35),
-        (1, true) => (textures::sand(size, v(0.5, 0.265, 0.12), 204), red(size), v(0.48, 0.26, 0.12), 0.75),
-        (2, false) => (textures::ice(size, 0.72), grey(size, 1.0), v(0.8, 0.85, 0.9), 1.0),
-        (2, true) => (lith::basalt(size), grey(size, 0.8), v(0.7, 0.74, 0.78), 0.12),
+        (0, false) => (turf(size, 0), sandstone(size, v(0.55, 0.53, 0.47), v(0.3, 0.29, 0.25), 201), v(0.05, 0.07, 0.02), 0.8),
+        (0, true) => (salt(size, 0), sandstone(size, v(0.5, 0.4, 0.32), v(0.24, 0.17, 0.13), 202), v(0.55, 0.47, 0.4), 0.7),
+        (1, false) => (travertine(size, 0), red(size), v(0.36, 0.185, 0.1), 0.35),
+        (1, true) => (sand(size, v(0.5, 0.265, 0.12), 204), red(size), v(0.48, 0.26, 0.12), 0.75),
+        (2, false) => (ice(size, 0.72, 0), grey(size, 1.0), v(0.8, 0.85, 0.9), 1.0),
+        (2, true) => (basalt(size, 0), grey(size, 0.8), v(0.7, 0.74, 0.78), 0.12),
         (_, late) => {
             let mut dice = Dice::new(choice.ground() + 9);
             let mut hue = |low: f32, high: f32| v(dice.between(low, high), dice.between(low, high), dice.between(low, high));
             let (a, b) = (hue(0.12, 0.6), hue(0.12, 0.5));
-            let first = if late { lith::salt(size) } else { textures::sand(size, a, choice.ground()) };
+            let first = if late { salt(size, 0) } else { sand(size, a, choice.ground()) };
             let seed = choice.ground() + 1;
-            (first, if Land::new(choice).bedded() { lith::sandstone(size, b, b * 0.42, seed) } else { lith::gneiss(size, b * 0.8, b * 0.32, seed) }, a, 0.6)
+            (first, if Land::new(choice).bedded() { sandstone(size, b, b * 0.42, seed) } else { gneiss(size, b * 0.8, b * 0.32, seed) }, a, 0.6)
         }
     }
 }
@@ -382,11 +387,11 @@ fn shapes(land: &Land, detail: u32) -> (Vec<Shape>, Vec<[Image; 3]>) {
     };
     // The stuff of the stones that lie about.
     let maps = match (c.world, c.late) {
-        (0, _) => textures::limestone(detail),
+        (0, _) => surfaces::stone::limestone(detail, 0),
         _ => ground_maps(c, detail).1,
     };
     let often = 1.0 / maps.across * if c.world == 0 { 1.0 } else { 1.7 };
-    let ice = textures::ice(if c.world == 2 { detail } else { 8 }, 0.12);
+    let ice = surfaces::stuff::ice(if c.world == 2 { detail } else { 8 }, 0.12, 0);
     let images = vec![pictures(maps), pictures(ice)];
     let material = |often: f32, tint: Vec3, settled: (Vec3, f32), rough: f32| Material {
         color: Color::rgb(tint.x, tint.y, tint.z),

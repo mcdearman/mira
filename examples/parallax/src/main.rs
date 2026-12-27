@@ -25,7 +25,6 @@ mod grass;
 mod hall;
 mod hud;
 mod land;
-mod lith;
 mod mask;
 mod motion;
 mod pieces;
