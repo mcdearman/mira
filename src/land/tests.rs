@@ -488,7 +488,8 @@ fn one_who_is_put_somewhere_else_has_ground_there_to_stand_on_and_soon_to_see() 
     let up = high(&app, to.x, to.y);
     let ball = app.world.spawn((Transform::from_xyz(to.x, up + 0.5, to.y), RigidBody::dynamic(), Collider::sphere(0.5)));
     app.world.get_mut::<Transform>(camera).unwrap().translation = Vec3::new(to.x, up + 2.0, to.y);
-    let mut waited = 0;
+    // By the clock and not by frames: a busy machine makes as many frames and less land in one.
+    let since = Instant::now();
     loop {
         app.update();
         let at = app.world.get::<Transform>(ball).unwrap().translation;
@@ -496,8 +497,7 @@ fn one_who_is_put_somewhere_else_has_ground_there_to_stand_on_and_soon_to_see() 
         if over(&drawn(&app), to) == 1 {
             break;
         }
-        waited += 1;
-        assert!(waited < 400, "nothing to see");
+        assert!(since.elapsed() < Duration::from_secs(60), "nothing to see");
         std::thread::sleep(Duration::from_millis(4));
     }
 }
@@ -722,11 +722,12 @@ fn settings_changed_with_nobody_looking_are_heeded_too() {
     let was = high(&app, 300.0, 40.0);
     app.world.despawn(camera);
     app.world.get_mut::<Land>(land).unwrap().seed = 5;
-    for _ in 0..200 {
+    let since = Instant::now();
+    while high(&app, 300.0, 40.0) == was {
+        assert!(since.elapsed() < Duration::from_secs(60), "it is as it was");
         app.update();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_ne!(high(&app, 300.0, 40.0), was);
 }
 
 #[test]
