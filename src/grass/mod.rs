@@ -349,6 +349,10 @@ fn arrive(world: &mut World, entity: Entity) {
         world.insert(entity, Transform::IDENTITY);
     }
     let Some(set) = world.get::<Grass>(entity).map(Grass::sound) else { return };
+    // Whoever puts it down may press it in the same breath.
+    if set.rises > 0.0 {
+        world.init_resource::<Trodden>();
+    }
     world.insert(entity, GrassState::default());
     world.insert(entity, Works { set, soil: None, number: 0, next: Mailbox::default(), asked: None, rings: HashMap::new() });
 }

@@ -678,6 +678,23 @@ fn who_walks_through_it_and_what_drives_over_it_leave_a_track() {
     assert!(!app.world.contains_resource::<Trodden>());
 }
 
+#[test]
+fn a_long_way_pressed_at_once_is_pressed_all_the_way() {
+    let mut trodden = Trodden::default();
+    trodden.press_along(Vec2::ZERO, Vec2::new(300.0, 0.0), 0.2, 1.0);
+    let bare = (0..3000).filter(|n| trodden.at(Vec2::new(*n as f32 * 0.1, 0.03)).length() < 0.9).count();
+    assert_eq!(bare, 0, "places on the way where it still stands");
+}
+
+#[test]
+fn it_can_be_pressed_as_soon_as_there_is_grass() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Grass::default()));
+    app.world.get_resource_mut::<Trodden>().expect("there while there is grass").press(Vec2::ZERO, 0.8, Vec2::ZERO, 1.0);
+    app.update();
+    assert!(!app.world.resource::<Trodden>().is_empty());
+}
+
 /// What the page in `docs/` says it costs: `cargo test --release --lib grass::tests::what_it_costs -- --ignored --nocapture`.
 #[test]
 #[ignore = "measures, and proves nothing"]

@@ -74,10 +74,11 @@ impl Trodden {
         }
     }
 
-    /// The same all the way from one place to another, as by a wheel.
+    /// The same all the way from one place to another, as by a wheel, for some kilometres at the
+    /// most.
     pub fn press_along(&mut self, from: Vec2, to: Vec2, wide: f32, hard: f32) {
         let way = to - from;
-        let steps = (way.length() / (wide * 0.5).max(CELL)).ceil().clamp(1.0, 256.0);
+        let steps = (way.length() / (wide * 0.5).max(CELL)).ceil().clamp(1.0, 65_536.0);
         for n in 1..=steps as u32 {
             self.press(from + way * (n as f32 / steps), wide, way.normalize_or_zero(), hard);
         }
