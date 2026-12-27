@@ -370,6 +370,22 @@ fn what_is_there_from_the_first_does_not_seem_to_move() {
     }
 }
 
+#[test]
+fn much_that_is_built_at_once_clears_all_of_its_places() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Land { clearing: 200.0, ..Default::default() }));
+    let grass = lawn(&mut app, Grass { far: 60.0, ..Default::default() });
+    assert!(thick(&app, grass, 0.0, 0.0) > 0.8);
+    // The first of them where one looks, and more than are remembered one by one far off.
+    let first = app.world.spawn((Transform::IDENTITY, Collider::cuboid(Vec3::ONE)));
+    for n in 0..5000 {
+        app.world.spawn((Transform::from_xyz(1000.0 + n as f32 * 3.0, 0.0, 0.0), Collider::cuboid(Vec3::ONE)));
+    }
+    until(&mut app, "looked over", |app| app.world.resource::<Things>().settled.len() == 5001);
+    until_ready(&mut app, grass);
+    assert_eq!(thick(&app, grass, 0.0, 0.0), 0.0, "{first:?} stands there");
+}
+
 /// Ground of a game's own: a meadow as high as it is far east, with a road, a pond, and none at
 /// all beyond a hundred metres.
 struct Own;

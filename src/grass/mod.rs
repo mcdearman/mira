@@ -339,9 +339,12 @@ impl Things {
             if !places.is_empty() {
                 self.number += 1;
                 self.changes.extend(places.iter().map(|bounds| (self.number, Vec2::new(bounds.min.x, bounds.min.z), Vec2::new(bounds.max.x, bounds.max.z))));
-                // One who last asked long ago has all of it made again.
-                let least = self.changes.len().saturating_sub(4096);
-                self.changes.drain(..least);
+                // One who last asked long ago has all of it made again. What changed together is
+                // forgotten together, or it would seem to be known where all of it was.
+                if let Some(last) = self.changes.len().checked_sub(4097) {
+                    let last = self.changes[last].0;
+                    self.changes.retain(|(when, ..)| *when > last);
+                }
             }
             self.settled = settled;
         }
