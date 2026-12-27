@@ -100,7 +100,8 @@ fn stall(mut cars: Query<(&InWater, &mut VehicleControls)>) {
 ```
 
 `mira::water::at(world, place)` says how high the water stands at a place, and none where there is
-none. `mira.LakeState` says whether it is `ready`, its `level`, how deep it is where it is
+none, or only beneath the bed of a lake; where two lakes go over one another, the higher counts.
+`mira.LakeState` says whether it is `ready`, its `level`, how deep it is where it is
 `deepest`, and whether it was `banked`.
 
 ## A look of your own

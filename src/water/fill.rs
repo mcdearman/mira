@@ -181,6 +181,8 @@ struct Rows {
     step: f32,
     side: usize,
     floor: Vec<f32>,
+    /// The same where there is any ground, and no end to it where none was found.
+    bottom: Vec<f32>,
     /// Whether there is water.
     wet: Vec<bool>,
 }
@@ -194,6 +196,13 @@ impl Rows {
         let at = ((place - self.corner) / self.step).round();
         let most = self.side as f32;
         (at.x >= 0.0 && at.y >= 0.0 && at.x < most && at.y < most).then(|| at.y as usize * self.side + at.x as usize)
+    }
+
+    /// Those next to one that have water.
+    fn beside(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
+        let (x, z, side) = ((n % self.side) as i32, (n / self.side) as i32, self.side as i32);
+        let all = [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)];
+        all.into_iter().filter(move |(x, z)| (0..side).contains(x) && (0..side).contains(z)).map(move |(x, z)| (z * side + x) as usize).filter(|n| self.wet[*n])
     }
 
     fn floor_at(&self, place: Vec2) -> f32 {
@@ -228,7 +237,7 @@ impl Filled {
         let rim = Rim { half: wanted.across * 0.5, seed: wanted.seed };
         let many = (wanted.across / APART).ceil().clamp(8.0, MOST);
         let (side, step) = (many as usize + 1, wanted.across / many);
-        let mut rows = Rows { corner: middle - wanted.across * 0.5, step, side, floor: Vec::with_capacity(side * side), wet: vec![false; side * side] };
+        let mut rows = Rows { corner: middle - wanted.across * 0.5, step, side, floor: Vec::with_capacity(side * side), bottom: Vec::with_capacity(side * side), wet: vec![false; side * side] };
         // Where there is nothing at all it is as if there were a bottom not far down, over which it
         // stands only as far as a bank holds it.
         let none = wanted.at.y - 1.0;
@@ -236,6 +245,7 @@ impl Filled {
             for x in 0..side {
                 let floor = level.under(rows.place(x, z), stands);
                 rows.floor.push(floor.unwrap_or(none).max(stands - DEEPEST));
+                rows.bottom.push(floor.unwrap_or(f32::NEG_INFINITY));
             }
         }
         let open = |rows: &Rows, n: usize| rows.floor[n] < stands - THIN;
@@ -311,10 +321,15 @@ impl Filled {
             return within;
         }
         // Between a place that has some and one the ground is higher at, there is some still.
-        let (x, z) = (n % self.rows.side, n / self.rows.side);
-        let beside = |x: i32, z: i32| x >= 0 && z >= 0 && x < self.rows.side as i32 && z < self.rows.side as i32 && self.rows.wet[z as usize * self.rows.side + x as usize];
-        let (x, z) = (x as i32, z as i32);
-        self.rows.floor[n] >= self.level - THIN && (beside(x + 1, z) || beside(x - 1, z) || beside(x, z + 1) || beside(x, z - 1)) && within
+        self.rows.floor[n] >= self.level - THIN && self.rows.beside(n).next().is_some() && within
+    }
+
+    /// Whether a height is over its bed at a place that has water, or in that, and not beneath it.
+    pub fn is_over_bed(&self, place: Vec2, high: f32) -> bool {
+        let Some(n) = self.rows.nearest(place) else { return true };
+        let lowest = self.rows.beside(n).chain([n]).map(|n| self.rows.bottom[n]).fold(f32::INFINITY, f32::min);
+        // Between the places that were asked it may be lower than at any of them.
+        high >= lowest - 0.2 - self.rows.step * 0.5
     }
 
     /// How high its bed is at a place, or its bank, as far as those go.

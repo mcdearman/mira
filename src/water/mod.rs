@@ -157,9 +157,11 @@ enum There {
 }
 
 impl There {
-    fn at(&self, place: Vec2) -> Option<f32> {
+    /// How high it stands over or under a place that is no lower than its bed.
+    fn at(&self, at: Vec3) -> Option<f32> {
+        let place = Vec2::new(at.x, at.z);
         match self {
-            Self::Lake(filled) => filled.is_at(place).then_some(filled.level),
+            Self::Lake(filled) => (filled.is_at(place) && filled.is_over_bed(place, at.y)).then_some(filled.level),
             Self::Sea(level, grounds) => grounds.height(place).is_none_or(|high| high < *level).then_some(*level),
         }
     }
@@ -174,14 +176,13 @@ impl Waters {
         if !at.is_finite() {
             return None;
         }
-        let place = Vec2::new(at.x, at.z);
-        self.0.iter().filter_map(|(_, there)| there.at(place)).min_by(|a, b| (a - at.y).abs().total_cmp(&(b - at.y).abs()))
+        self.0.iter().filter_map(|(_, there)| there.at(at)).max_by(f32::total_cmp)
     }
 }
 
 /// How high the water of any [`Lake`] stands over or under a place, if there is any there: where
-/// there is more than one, that which is nearest to it in height. Something at the place is in it if
-/// this is higher than that.
+/// there is more than one, the highest. Something at the place is in it if this is higher than that.
+/// What is beneath the bed of a lake, as a room under a pool on a roof is, has none of it.
 pub fn at(world: &World, at: Vec3) -> Option<f32> {
     world.get_resource::<Waters>()?.at(at)
 }

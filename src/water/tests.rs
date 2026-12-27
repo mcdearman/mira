@@ -61,7 +61,7 @@ fn place(app: &App, entity: Entity) -> Vec3 {
 
 /// How high the water stands at a place, seen from the height of the ground.
 fn water(app: &App, x: f32, z: f32) -> Option<f32> {
-    at(&app.world, Vec3::new(x, 0.0, z))
+    at(&app.world, Vec3::new(x, ground::at(&app.world, Vec2::new(x, z)).map_or(0.0, |here| here.height), z))
 }
 
 fn sheets(app: &mut App) -> Vec<(Vec3, Mesh)> {
@@ -725,4 +725,49 @@ fn what_it_costs() {
         std::thread::sleep(Duration::from_millis(4));
     }
     println!("the sea: {:.3} ms a frame, {longest:.1} ms on its thread every 16 m at the most", all.as_secs_f32() / 0.6);
+}
+
+/// A slab on the level, its top so high, with walls a metre and a half over that.
+fn basin(app: &mut App, top: f32) {
+    app.world.spawn((Transform::from_xyz(0.0, top - 0.2, 0.0), Collider::cuboid(Vec3::new(4.0, 0.2, 4.0))));
+    for (x, z, half) in [(4.1, 0.0, (0.1, 4.2)), (-4.1, 0.0, (0.1, 4.2)), (0.0, 4.1, (4.2, 0.1)), (0.0, -4.1, (4.2, 0.1))] {
+        app.world.spawn((Transform::from_xyz(x, top + 0.65, z), Collider::cuboid(Vec3::new(half.0, 0.85, half.1))));
+    }
+}
+
+#[test]
+fn whoever_is_beneath_a_raised_pool_is_not_in_it() {
+    let mut app = app();
+    level(&mut app);
+    basin(&mut app, 3.2);
+    put(&mut app, Vec3::new(0.0, 3.2, 0.0), Lake { deep: 0.9, ..Lake::pool() });
+    let high = |x: f32, y: f32| at(&app.world, Vec3::new(x, y, 0.3));
+    for x in [0.0, 2.0, -3.7, 3.9] {
+        assert!(high(x, 0.0).is_none() && high(x, 1.8).is_none() && high(x, 3.2).is_some() && high(x, 9.0).is_some(), "{x}");
+    }
+    let who = walker(&mut app, Vec3::new(1.0, 0.95, 0.0), Vec3::X, 0.0);
+    let body = block(&mut app, Vec3::new(-1.0, 0.8, 0.0), 300.0);
+    let afloat = block(&mut app, Vec3::new(-1.0, 4.5, 2.0), 300.0);
+    run(&mut app, 4.0);
+    assert!((place(&app, who).y - 0.89).abs() < 0.05 && !app.world.has::<InWater>(who), "{}", place(&app, who));
+    assert!((place(&app, body).y - 0.25).abs() < 0.03 && !app.world.has::<InWater>(body), "{}", place(&app, body));
+    assert!((place(&app, afloat).y - 4.2).abs() < 0.05 && app.world.has::<InWater>(afloat), "{}", place(&app, afloat));
+}
+
+#[test]
+fn where_two_go_over_one_another_it_is_as_deep_as_the_higher() {
+    for deep in [[0.6, 2.4], [2.4, 0.6]] {
+        let mut app = app();
+        level(&mut app);
+        for deep in deep {
+            put(&mut app, Vec3::ZERO, Lake { deep, across: 30.0, ..Lake::default() });
+        }
+        for y in [0.1, 0.5, 0.7, 1.4, 1.6, 2.3, 3.0] {
+            assert_eq!(at(&app.world, Vec3::new(0.0, y, 0.0)), Some(2.4), "{y}");
+        }
+        // From the bottom of it to the top.
+        let own = block(&mut app, Vec3::new(0.0, 0.7, 0.0), 300.0);
+        run(&mut app, 8.0);
+        assert!((place(&app, own).y - 2.5).abs() < 0.05, "{}", place(&app, own));
+    }
 }
