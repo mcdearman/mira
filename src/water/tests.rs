@@ -824,3 +824,58 @@ fn gone_before_it_was_ever_there_it_leaves_nothing_either() {
     app.update();
     assert!(!app.world.contains_resource::<Looked>() && !app.world.contains_resource::<Waters>());
 }
+
+#[test]
+fn its_bank_is_solid_where_it_is_and_not_in_what_is_beside_it_or_beneath() {
+    let mut app = app();
+    level(&mut app);
+    // A mesa with a pond on it and a roof beside that, and a pond on an upper floor.
+    app.world.spawn((Transform::from_xyz(0.0, 2.5, 0.0), Collider::cuboid(Vec3::new(20.0, 2.5, 20.0))));
+    app.world.spawn((Transform::from_xyz(30.0, 3.0, 0.0), Collider::cuboid(Vec3::new(4.0, 0.1, 4.0))));
+    app.world.spawn((Transform::from_xyz(100.0, 3.0, 0.0), Collider::cuboid(Vec3::new(26.0, 0.1, 26.0))));
+    for at in [Vec3::new(0.0, 5.0, 0.0), Vec3::new(100.0, 3.1, 0.0)] {
+        let lake = put(&mut app, at, Lake::default());
+        assert!(state(&app, lake).banked);
+    }
+    for x in [30.0, 103.0, 112.5] {
+        let who = walker(&mut app, Vec3::new(x, 0.95, 0.0), Vec3::X, 0.0);
+        let ball = app.world.spawn((Transform::from_xyz(x + 1.0, 0.5, 1.0), RigidBody::dynamic(), Collider::sphere(0.3)));
+        let crate_ = block(&mut app, Vec3::new(x - 1.0, 0.5, 1.0), 1500.0);
+        run(&mut app, 2.0);
+        for (one, high) in [(who, 0.89), (ball, 0.3), (crate_, 0.25)] {
+            assert!((place(&app, one).y - high).abs() < 0.05, "{x}: {}", place(&app, one));
+        }
+    }
+    // One sees across beneath the floor, and up to it.
+    let along = |from: Vec3, way: Vec3| app.world.resource::<PhysicsWorld>().raycast(from, way, 60.0, None).map(|hit| hit.point);
+    assert!(along(Vec3::new(70.0, 1.9, -5.0), Vec3::X).is_none_or(|at| at.x > 110.0), "{:?}", along(Vec3::new(70.0, 1.9, -5.0), Vec3::X));
+    assert!((along(Vec3::new(105.0, 1.0, -5.0), Vec3::Y).unwrap().y - 2.9).abs() < 1e-3);
+    // And beside the wall of a thing there is no slope up it.
+    assert!(solid(&app, 34.1, 0.0).abs() < 1e-3 && solid(&app, 30.0, 4.2).abs() < 1e-3);
+    // The bank itself is there for all that.
+    let highest = (0..60).map(|n| solid(&app, 108.0 + n as f32 * 0.1, 0.0)).fold(0.0, f32::max);
+    assert!((highest - 3.87).abs() < 0.05, "{highest}");
+}
+
+#[test]
+fn what_stands_in_it_or_over_it_has_no_earth_heaped_up_it() {
+    let mut app = app();
+    level(&mut app);
+    // A pillar, and a landing stage a hand over the water.
+    app.world.spawn((Transform::from_xyz(4.0, 2.0, 0.0), Collider::cuboid(Vec3::new(0.6, 2.0, 0.6))));
+    app.world.spawn((Transform::from_xyz(-4.0, 1.07, 0.0), Collider::cuboid(Vec3::new(1.0, 0.03, 1.0))));
+    let lake = put(&mut app, Vec3::ZERO, Lake { deep: 1.0, ..Lake::default() });
+    app.update();
+    assert!(state(&app, lake).banked);
+    let bank = app.world.get::<Works>(lake).unwrap().bank.unwrap().1;
+    let mesh = app.world.resource::<Assets<Mesh>>().get(bank).unwrap().clone();
+    let high = |x: f32, z: f32| {
+        let at = |n: &u32| Vec3::from(mesh.vertices[*n as usize].position) + Vec3::Y;
+        mesh.indices.chunks(3).filter_map(|t| crate::physics::ray_triangle(Vec3::new(x, 900.0, z), Vec3::NEG_Y, at(&t[0]), at(&t[1]), at(&t[2]))).map(|far| 900.0 - far.0).fold(f32::MIN, f32::max)
+    };
+    for x in [3.35, 3.2, 3.0, 4.7, 5.0, -2.95, -2.7, -5.1, -5.4] {
+        assert!((solid(&app, x, 0.0) - 0.02).abs() < 0.01, "{x}: {}", solid(&app, x, 0.0));
+        assert!(high(x, 0.013) < 0.1, "{x}: seen at {}", high(x, 0.013));
+    }
+    assert!((solid(&app, 4.0, 0.0) - 4.0).abs() < 1e-3 && (solid(&app, -4.0, 0.0) - 1.1).abs() < 1e-3);
+}

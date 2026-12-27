@@ -86,6 +86,24 @@ impl Level {
         best
     }
 
+    /// What earth is heaped on round water that stands so high: what there is under the crest of its
+    /// bank. What goes up through that, as a pillar does, and what is wholly over the water, as a
+    /// landing stage is, is solid by itself, and there is only what lies beneath it.
+    fn beneath(&self, place: Vec2, high: f32) -> Option<f32> {
+        let from = high + FREE;
+        let mut best = self.grounds.height(place).filter(|high| high.is_finite());
+        if best.is_some_and(|high| high >= from) {
+            return best;
+        }
+        let at = Vec3::new(place.x, from, place.y);
+        for thing in self.over(place).filter(|thing| thing.bounds.min.y < high && !holds(thing, at)) {
+            if let Some((down, _)) = thing.shape.ray(&thing.iso, at, Vec3::NEG_Y, DEEPEST) {
+                best = Some(best.map_or(from - down, |had| had.max(from - down)));
+            }
+        }
+        best
+    }
+
     /// Where something solid stands between two places on a level, if anything does.
     fn between(&self, from: Vec2, to: Vec2, high: f32) -> Option<Vec2> {
         let way = to - from;
@@ -295,11 +313,18 @@ impl Filled {
         let banked = reaches && wanted.banks;
         let made = Made { sheet: own.sheet(&stopped, banked), bank: banked.then(|| own.bank(&level)) };
         own.solid = banked.then(|| {
-            // Where it goes into the ground it is under that, and it is nowhere else.
+            // Where it goes into the ground it is under that, and what is under the ground there, or
+            // beside the bank, has nothing to do with it: the ground may be the roof of a house.
+            let level = Arc::new(level);
+            let ground = level.clone();
             let field = Field::new(SQUARES.min(rim.half * 0.1), move |away: Vec2| {
                 let place = middle + away;
-                let floor = || level.under(place, stands + FREE);
+                let floor = || ground.beneath(place, stands);
                 edge.bed(place, floor).or_else(|| Some(floor()? - 0.3)).unwrap_or(stands - 1000.0) - stands
+            });
+            let field = field.lying_on(move |away: Vec2| {
+                let floor = level.beneath(middle + away, stands);
+                edge.bed(middle + away, || floor).map(|_| floor.unwrap_or(stands - TALLEST) - stands)
             });
             // As much of it as is soon asked for is there before anyone does.
             let blocks = ((rim.half + 8.0) / (field.step() * BLOCK as f32)).ceil().min(8.0) as i32;
@@ -392,6 +417,7 @@ impl Filled {
         let edge = &self.edge;
         let round = (edge.rim.half * std::f32::consts::TAU / 0.7).ceil().clamp(40.0, 320.0) as usize;
         let floor = |away: Vec2| level.under(edge.middle + away, self.level + FREE).unwrap_or(self.level - TALLEST);
+        let beneath = |away: Vec2| level.beneath(edge.middle + away, self.level).unwrap_or(self.level - TALLEST);
         let mut points: Vec<Vec3> = Vec::new();
         let across = BED + INNER + OUTER;
         for n in 0..round {
@@ -417,7 +443,7 @@ impl Filled {
                     (crest + outer.max(0.05) * part, if k == across { -0.2 } else { LINED })
                 };
                 let at = way * away;
-                let own = if k < BED { floor(at) } else { edge.over(away - crest, floor(at)) };
+                let own = if k < BED { beneath(at) } else { edge.over(away - crest, beneath(at)) };
                 points.push(Vec3::new(at.x, own + lies - self.level, at.y));
             }
         }

@@ -64,6 +64,9 @@ pub struct Field {
     height: Box<dyn Fn(Vec2) -> f32 + Send + Sync>,
     /// None of it is higher than this.
     most: f32,
+    /// If it is only a layer, how high what it lies on is, and none where there is none of it.
+    #[allow(clippy::type_complexity)]
+    lies_on: Option<Box<dyn Fn(Vec2) -> Option<f32> + Send + Sync>>,
     blocks: RwLock<HashMap<IVec2, Arc<Block>>>,
     clock: AtomicU64,
 }
@@ -109,13 +112,25 @@ impl Field {
     /// comes back as no number is taken as nought.
     pub fn new(step: f32, height: impl Fn(Vec2) -> f32 + Send + Sync + 'static) -> Self {
         let step = if step.is_finite() { step.clamp(0.01, 1e4) } else { 1.0 };
-        Self { step, height: Box::new(height), most: f32::INFINITY, blocks: RwLock::default(), clock: AtomicU64::new(0) }
+        Self { step, height: Box::new(height), most: f32::INFINITY, lies_on: None, blocks: RwLock::default(), clock: AtomicU64::new(0) }
     }
 
     /// Says that none of it is higher than this, so that a ray that has risen past it is done.
     pub fn no_higher_than(mut self, most: f32) -> Self {
         self.most = most;
         self
+    }
+
+    /// Says that it is only a layer on something that is so high, as a bank of earth is on a floor,
+    /// and where there is none of it: what is lower than that floor is beneath it and not in it.
+    pub(crate) fn lying_on(mut self, height: impl Fn(Vec2) -> Option<f32> + Send + Sync + 'static) -> Self {
+        self.lies_on = Some(Box::new(height));
+        self
+    }
+
+    /// Whether there is any of it at a place that is on it or under it.
+    fn is_at(&self, at: Vec3) -> bool {
+        self.lies_on.as_ref().is_none_or(|height| height(Vec2::new(at.x, at.z)).is_some_and(|high| at.y > high - 0.05))
     }
 
     /// How wide its squares are, in metres.
@@ -216,7 +231,7 @@ impl Field {
         let (high, up) = self.at(place(from));
         let mut over = (origin.y + dir.y * from - high) * up.y;
         // Begun on the ground and leaving it, it may be a hair below by rounding.
-        if over < 0.0 && (over < -0.05 || dir.dot(up) <= 0.0) {
+        if over < 0.0 && (over < -0.05 || dir.dot(up) <= 0.0) && self.is_at(origin + dir * from) {
             return Some((from, up));
         }
         let level = Vec2::new(dir.x, dir.z);
@@ -255,7 +270,9 @@ impl Field {
                     let (first, then) = (above(begin), above(end));
                     if then < 0.0 && over >= 0.0 {
                         let t = if first <= 0.0 { begin } else { begin + (end - begin) * first / (first - then) };
-                        return Some((t, square.up(far)));
+                        if self.is_at(origin + dir * t) {
+                            return Some((t, square.up(far)));
+                        }
                     }
                     over = then;
                 }
@@ -283,7 +300,9 @@ impl Field {
         let (high, up) = self.at(Vec2::new(middle.x, middle.z));
         let over = (middle.y - high) * up.y;
         if over <= 0.0 {
-            touch.push((up, middle - up * over, (radius - over).min(radius.max(DEEPEST))));
+            if self.is_at(middle) {
+                touch.push((up, middle - up * over, (radius - over).min(radius.max(DEEPEST))));
+            }
             return;
         }
         let reach = radius + MARGIN;
@@ -304,7 +323,7 @@ impl Field {
                     let on = closest_on_triangle(middle, a, b, c);
                     let (away, faces) = (middle - on, square.up(n == 1));
                     let far = away.length();
-                    if radius - far < -MARGIN || far < 1e-6 {
+                    if radius - far < -MARGIN || far < 1e-6 || !self.is_at(on) {
                         continue;
                     }
                     // Whether it rests on the face of it, or against its edge.
@@ -363,7 +382,7 @@ pub(super) fn against(shape: &Shape, iso: &Iso, field: &Field, at: Vec3, out: &m
                         let (high, up) = field.at(Vec2::new(place.x, place.z));
                         // None of it is that low, for all that can be told from here.
                         let depth = (high - place.y) * up.y;
-                        if depth >= -MARGIN {
+                        if depth >= -MARGIN && field.is_at(place) {
                             touch.push((up, place, depth.min(DEEPEST.max(most * 0.5))));
                         }
                     }
