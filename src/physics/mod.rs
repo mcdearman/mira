@@ -14,6 +14,7 @@
 mod collide;
 mod debug;
 pub mod fluid;
+pub mod vehicle;
 mod query;
 mod shape;
 #[cfg(test)]
@@ -461,6 +462,7 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Collider>()
             .register_type::<Joint>()
             .register_type::<CharacterController>();
+        app.add_plugins(vehicle::VehiclePlugin);
         app.init_resource::<PhysicsDebug>()
             .register_resource_type::<PhysicsDebug>()
             .init_resource::<PhysicsSettings>()
@@ -468,7 +470,7 @@ impl Plugin for PhysicsPlugin {
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
-                (step, publish_contacts, query::move_characters, fluid::step_water, fluid::step_particles),
+                (vehicle::drive, step, publish_contacts, query::move_characters, fluid::step_water, fluid::step_particles),
             )
             .add_systems(Stage::PostUpdate, (fluid::update_fluid_meshes, debug::draw));
     }

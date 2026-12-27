@@ -123,16 +123,21 @@ On GitHub's virtual M1 Macs, in a window 1024 by 643, in frames a second:
 
 | | Drawn at full size | At half size |
 |---|---|---|
-| The Downs, outside | 25.6 | 37.8 |
-| Before the open door | 19.5 | 25.2 |
-| The hall | 21.6 | 37.6 |
-| The lookout | 33.2 | |
-| Kharis, outside | 26.5 | 22.0 |
+| The Downs, outside | 20.3 | 18.3 |
+| Before the open door | 16.8 | 23.6 |
+| The hall | 17.4 | 23.2 |
+| The hall, by the monitor | 16.1 | |
+| The lookout | 20.6 | |
+| Kharis, outside | 17.9 | 31.5 |
+| Kharis, by the lake | 14.9 | |
+| The lake just stirred | 13.3 | |
+| Over Kharis, 1100 km up | 32.3 | |
+| Over Kharis, 20 km up | 31.7 | |
+| Over Kharis, coming down | 18.0 | |
 
-One run differs from another by a fifth or so, and a virtual Mac's graphics are slower than a
-real one's. Kharis came out slower at half size than at full in two runs of three, and why is
-not known; the game notices when drawing less helps nothing, and stops. It has not been timed
-on a real Mac, nor on Windows.
+Before the worlds were whole planets, the Downs ran at 25.6, the hall at 21.6 and the lookout
+at 33.2. One run differs from another by a fifth or so, more at half size, and a virtual Mac's
+graphics are slower than a real one's. It has not been timed on a real Mac, nor on Windows.
 
 When a frame takes too long, the scene is drawn at down to half the size and made up from
 the frames before it; F3 shows how much.

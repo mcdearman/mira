@@ -190,6 +190,7 @@ typedef struct MiraApi {
     void *load_game; /* not described here: see mira.h */
     void *saved_games; /* not described here: see mira.h */
     void *nav_path; /* not described here: see mira.h */
+    void *feature_place; /* not described here: see mira.h */
 } MiraApi;
 
 /* Expands a string literal to the (pointer, length) pair the API takes. */
