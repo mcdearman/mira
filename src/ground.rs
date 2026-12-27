@@ -151,9 +151,11 @@ impl Grounds {
         Self(self.0.iter().filter(|(_, ground)| !ground.lies_on_others()).cloned().collect())
     }
 
-    /// The highest there is at a place, of those that have any there.
+    /// The highest there is at a place, of those that have any there. A lake's bed is as high as the
+    /// ground it lies on, and of the two it is the one that knows of the water.
     pub fn at(&self, place: Vec2) -> Option<Here> {
-        self.0.iter().filter_map(|(_, ground)| ground.here(place)).max_by(|a, b| a.height.total_cmp(&b.height))
+        let water = |here: &Here| here.water.unwrap_or(f32::NEG_INFINITY);
+        self.0.iter().filter_map(|(_, ground)| ground.here(place)).max_by(|a, b| a.height.total_cmp(&b.height).then(water(a).total_cmp(&water(b))))
     }
 
     /// How high the highest of them is at a place, which is quicker to find than all of it.

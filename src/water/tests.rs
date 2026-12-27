@@ -791,3 +791,24 @@ fn what_is_taken_up_out_of_it_is_no_longer_in_it() {
     run(&mut app, 0.1);
     assert_eq!(all.map(|one| app.world.has::<InWater>(one)), [false; 4]);
 }
+
+#[test]
+fn it_is_known_to_be_there_whichever_came_first() {
+    for sea in [false, true] {
+        for first in [false, true] {
+            let mut app = app();
+            let set = if sea { Lake { deep: 2.0, ..Lake::sea() } } else { Lake { across: 50.0, deep: 2.0, ..Lake::default() } };
+            let dish = |app: &mut App| app.world.resource_mut::<Grounds>().put("dish", Arc::new(Dish));
+            if !first {
+                dish(&mut app);
+            }
+            let lake = put(&mut app, Vec3::ZERO, set);
+            if first {
+                dish(&mut app);
+                until(&mut app, "in the dish", |app| state(app, lake).ready && !state(app, lake).banked);
+            }
+            let here = ground::at(&app.world, Vec2::new(3.0, 0.0)).unwrap();
+            assert!(here.water == Some(2.0) && here.grass == 0.0 && (here.height - 0.18).abs() < 1e-3, "sea {sea}, first {first}: {here:?}");
+        }
+    }
+}
