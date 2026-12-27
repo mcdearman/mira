@@ -77,3 +77,18 @@ fn start(mixer: Arc<Mutex<Mixer>>) -> Result<(cpal::Stream, u32), String> {
     stream.play().map_err(|err| err.to_string())?;
     Ok((stream, rate))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each game opened in a program looks for an output, on a machine that may have none.
+    #[test]
+    fn an_output_can_be_looked_for_again_and_again() {
+        for _ in 0..4 {
+            let _ = open(Arc::new(Mutex::new(Mixer::new(48_000))));
+            // Time for its thread to end, if it does.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}

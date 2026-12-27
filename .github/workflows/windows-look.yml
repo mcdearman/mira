@@ -14,22 +14,17 @@ jobs:
       with: { shared-key: windows-look }
     - name: Build
       run: cargo test -p mira --lib --no-run
-    - name: Where it falls
+    - name: As it was
       shell: bash
       run: |
         set +e +o pipefail
-        exe=$(ls -t target/debug/build/mira/*/out/mira-*.exe target/debug/deps/mira-*.exe 2>/dev/null | head -1); echo "$exe"
-        cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; ls "$cdb"; ls "/c/Program Files (x86)/Windows Kits/10/"
-        try() { echo "=== $*"; timeout 300 "$exe" "$@" > out.txt 2>&1; echo "code $?"; grep -E "test result|FAILED" out.txt; tail -2 out.txt; true; }
-        try grass:: --test-threads=1
-        try grass::
-        try render::surfaces
-        try render::sky
-        try render::ripples
-        try render:: --test-threads=1
-        try render::
-        for n in 1 2; do
-          echo "=== debugger $n"
-          MSYS2_ARG_CONV_EXCL='*' timeout 420 "$cdb" -g -G -lines -c ".lastevent;.ecxr;kp 60;~*kn 14;q" "$(cygpath -w "$exe")" grass:: render:: > dbg.txt 2>&1; echo "code $?"
-          grep -n -A 260 -i "access violation\|Last event" dbg.txt | cut -c1-220 | head -330
-        done
+        cargo test -p mira --lib -- audio:: 2>&1 | grep -E "test result|exit code|again_and_again"
+        true
+    - name: As it is
+      shell: bash
+      run: |
+        set +e +o pipefail
+        cp .github/device.fixed.rs src/audio/device.rs; touch src/lib.rs
+        cargo test -p mira --lib --no-run
+        for n in 1 2 3; do cargo test -p mira --lib -- audio:: grass:: render:: 2>&1 | grep -E "test result|exit code|FAILED|again_and_again"; done
+        cargo test -p mira --lib -- --skip plugin:: 2>&1 | grep -E "test result|exit code|FAILED|panicked" -A3 | head -80
