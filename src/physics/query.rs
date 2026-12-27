@@ -273,6 +273,9 @@ impl CharacterController {
 /// The fastest a character falls, in metres a second (about a person's speed in free fall).
 pub const MAX_FALL_SPEED: f32 = 55.0;
 
+/// Those to be moved, what each is under, and the water it is in.
+type Characters<'w> = Query<'w, (Entity, &'static mut Transform, &'static mut CharacterController, Option<&'static Parent>, Option<&'static InWater>)>;
+
 /// A voxel world, if there is one: its blocks, what kinds they are, and which chunks it has.
 type Voxels<'w> = (Option<Res<'w, crate::voxel::VoxelWorld>>, Option<Res<'w, crate::voxel::BlockRegistry>>, Option<Res<'w, crate::voxel::VoxelSettings>>);
 
@@ -291,7 +294,7 @@ pub(super) fn move_characters(
     (voxels, blocks, voxel_settings): Voxels,
     viewers: Query<&GlobalTransform, With<crate::voxel::ChunkViewer>>,
     placed: Placed,
-    mut characters: Query<(Entity, &mut Transform, &mut CharacterController, Option<&Parent>, Option<&InWater>)>,
+    mut characters: Characters,
 ) {
     let dt = fixed.timestep_secs();
     // A voxel world's blocks are met as boxes: those loaded. A character near space that the

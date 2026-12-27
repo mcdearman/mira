@@ -202,7 +202,7 @@ struct Asked {
 
 /// What comes of it.
 enum Done {
-    Lake(Filled, Made),
+    Lake(Box<Filled>, Made),
     Sea(Vec2, Mesh),
 }
 
@@ -367,7 +367,7 @@ impl Works {
                 Some(about) => Done::Sea(about, fill::sea(about, wanted.at.y + wanted.deep, far, &level)),
                 None => {
                     let (filled, made) = Filled::new(&wanted, &level);
-                    Done::Lake(filled, made)
+                    Done::Lake(Box::new(filled), made)
                 }
             }));
             let made = made.map_err(|_| log::error!("there is no water at {at}: the ground failed there")).ok();
@@ -408,7 +408,7 @@ impl Works {
             let (wanted, grounds) = (asked.wanted, asked.grounds.clone());
             match done {
                 Done::Lake(filled, made) => {
-                    let filled = Arc::new(filled);
+                    let filled: Arc<Filled> = Arc::from(filled);
                     self.at = wanted.at.with_y(filled.level);
                     self.filled = Some(filled.clone());
                     self.fill(world, entity, There::Lake(filled.clone()));

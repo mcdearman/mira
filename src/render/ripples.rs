@@ -103,6 +103,7 @@ impl Ripples {
     /// Where the water has been touched so far in this frame, how wide and how deep, and where
     /// something has struck it.
     #[cfg(test)]
+    #[allow(clippy::type_complexity)]
     pub(crate) fn told(&self) -> (Vec<(Vec3, f32, f32, Vec3)>, Vec<Vec3>) {
         (self.pushes.iter().filter(|push| push.deep > 0.0).map(|push| (push.at, push.radius, push.deep, push.velocity)).collect(), self.splashes.iter().map(|splash| splash.at).collect())
     }
