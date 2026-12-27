@@ -88,7 +88,7 @@ fn main() -> anyhow::Result<()> {
     let mut app = App::new();
     app.insert_resource(WindowSettings { title: "pool".into(), width: 1280, height: 720, ..Default::default() })
         .insert_resource(RayTracingSettings { enabled: false, ..Default::default() })
-        // Water sees through itself to the finished picture, which has one sample a pixel.
+        // The blend over time smooths the picture, and water is quicker to draw with one sample a pixel.
         .insert_resource(Multisampling(false))
         .insert_resource(PostProcess { taa: true, ..Default::default() })
         .insert_resource(Waves { wind: 1.2, ..Default::default() })

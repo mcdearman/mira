@@ -37,10 +37,11 @@ use crate::{
     ground::Grounds,
     physics::{field::within_reach, Collider, Field, Grown, RigidBody, Shape},
     reflect::{NotSaved, Reflect},
-    render::{Camera, Gpu, Material, Mesh, Mesh3d, NotShadowCaster, Surface, Vertex},
+    render::{Camera, Gpu, Material, Mesh, Mesh3d, NotShadowCaster, Surface},
     tasks::{Mailbox, TaskPool},
     time::Time,
     transform::{GlobalTransform, Name, Parent, Placing, Transform},
+    water::{Lake, OfLand},
 };
 
 /// Ground without end. The height of its entity is the land's level and its place is the land's
@@ -225,7 +226,8 @@ struct Works {
     at: Vec3,
     /// Under this are its pieces.
     holder: Option<Entity>,
-    sea: Option<(Entity, Handle<Mesh>)>,
+    /// Its water, where its shape has any.
+    sea: Option<Entity>,
     /// Meshes nothing is drawn with any more, let go of a few at a time.
     gone: Vec<Handle<Mesh>>,
     /// Where each of those who look was last, and how fast it goes.
@@ -339,10 +341,7 @@ fn leave(world: &mut World, entity: Entity) {
             gone.push(shown.mesh);
         }
     }
-    if let Some((entity, mesh)) = sea {
-        world.despawn(entity);
-        gone.push(mesh);
-    }
+    sea.map(|sea| world.despawn(sea));
     holder.map(|holder| world.despawn(holder));
     for look in look.into_iter().chain(next_look) {
         look.let_go(world);
@@ -417,7 +416,7 @@ impl Works {
                 meshes.remove(mesh);
             }
         }
-        self.place(world, &eyes);
+        self.place(world);
         self.tell(world, entity);
     }
 
@@ -485,9 +484,8 @@ impl Works {
                 old.let_go(world);
             }
         }
-        if let Some((sea, mesh)) = self.sea.take() {
+        if let Some(sea) = self.sea.take() {
             world.despawn(sea);
-            self.gone.push(mesh);
         }
         self.show(world);
     }
@@ -650,31 +648,30 @@ impl Works {
         }
     }
 
-    /// A sheet of water as wide as the land is made, or none.
+    /// A sea as wide as the land is made, or none. It is water like any other
+    /// ([`Lake`](crate::water::Lake)), and what a game sets of how it looks stays.
     fn fill(&mut self, world: &mut World) {
-        if let Some((sea, mesh)) = self.sea.take() {
+        if let Some(sea) = self.sea.take() {
             world.despawn(sea);
-            self.gone.push(mesh);
             return;
         }
-        let mesh = world.resource_mut::<Assets<Mesh>>().add(sheet(self.layer.country.far));
-        let entity = world.spawn((Transform::from_translation(self.at), Name::new("Land's sea"), NotSaved, NotShadowCaster, Mesh3d(mesh), look::sea()));
-        self.sea = Some((entity, mesh));
+        let far = self.layer.country.far;
+        self.sea = Some(world.spawn((Transform::from_translation(self.sea_at()), Name::new("Land's sea"), NotSaved, OfLand { far }, Lake::sea())));
+    }
+
+    fn sea_at(&self) -> Vec3 {
+        self.at + Vec3::Y * self.layer.country.shape.water(&self.layer.country.lie).unwrap_or(0.0)
     }
 
     /// Puts all of it where the land is.
-    fn place(&mut self, world: &mut World, eyes: &[Eye]) {
+    fn place(&mut self, world: &mut World) {
         let mut put = |entity: Option<Entity>, at: Vec3| {
             if let Some(own) = entity.and_then(|entity| world.get_mut::<Transform>(entity)).filter(|own| own.translation != at) {
                 own.translation = at;
             }
         };
         put(self.holder, self.at);
-        if let (Some((sea, _)), Some(level)) = (&self.sea, self.layer.country.shape.water(&self.layer.country.lie)) {
-            // It goes along with the first who looks, in strides, so that its ripples hold still.
-            let eye = eyes.first().map_or(Vec2::ZERO, |eye| (eye.at / 256.0).round() * 256.0);
-            put(Some(*sea), self.at + Vec3::new(eye.x, level, eye.y));
-        }
+        put(self.sea, self.sea_at());
     }
 
     fn tell(&self, world: &mut World, entity: Entity) {
@@ -698,27 +695,6 @@ impl Works {
 
 /// The coarsest pieces that cast shadows.
 const SHADOWS: u32 = 1;
-
-/// A round sheet, finer in the middle.
-fn sheet(wide: f32) -> Mesh {
-    const ROUND: u32 = 64;
-    const RINGS: u32 = 24;
-    let mut mesh = Mesh::default();
-    for ring in 0..=RINGS {
-        let away = wide * (ring as f32 / RINGS as f32).powi(3);
-        for n in 0..ROUND {
-            let at = Vec2::from_angle(std::f32::consts::TAU * n as f32 / ROUND as f32) * away;
-            mesh.vertices.push(Vertex::new(Vec3::new(at.x, 0.0, at.y), Vec3::Y, at));
-        }
-    }
-    for ring in 0..RINGS {
-        for n in 0..ROUND {
-            let (a, b) = (ring * ROUND + n, ring * ROUND + (n + 1) % ROUND);
-            mesh.indices.extend([a, b, a + ROUND, b, b + ROUND, a + ROUND]);
-        }
-    }
-    mesh
-}
 
 fn load_shader(world: &mut World) {
     if let Some(gpu) = world.get_resource_mut::<Gpu>() {

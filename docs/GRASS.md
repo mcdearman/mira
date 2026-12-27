@@ -62,7 +62,7 @@ It asks [what the ground is](LAND.md#asking-what-the-ground-is), and there are t
 
 - **The ground says how thick grass would grow** (`mira.Land`, or a game's own `Ground`). Then it
   grows as thick as that: all of it on turf, shorter and thinner toward rock and worn earth, none on
-  rock, sand, snow or under water. On land made of `sand` there is none.
+  rock, sand, snow or under [water](WATER.md). On land made of `sand` there is none.
 - **The ground says nothing of it.** On a level of floors, boxes and meshes it finds what is solid
   under its entity, and everything that goes on from there without a step or a wall, and grows on
   that, within its patch. So it covers ground made of many pieces, and not the top of a crate. A patch

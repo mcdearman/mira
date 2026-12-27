@@ -244,8 +244,7 @@ What a frame costs, and how to measure it: [docs/PERFORMANCE.md](docs/PERFORMANC
 The sun, and lamps by the thousand: [docs/LIGHTS.md](docs/LIGHTS.md). Rooms bigger than what
 they stand in, clear glass, and light in them without ray tracing: [docs/ROOMS.md](docs/ROOMS.md).
 
-Smoke, dust, spray and flashes: [docs/PARTICLES.md](docs/PARTICLES.md). Pools, lakes and seas, and
-what wades in them: [docs/WATER.md](docs/WATER.md).
+Smoke, dust, spray and flashes: [docs/PARTICLES.md](docs/PARTICLES.md).
 
 Sound, heard from where it is, and music: [docs/AUDIO.md](docs/AUDIO.md).
 
@@ -258,8 +257,8 @@ Finding the way round a level: [docs/NAVIGATION.md](docs/NAVIGATION.md).
 Things to put in a game that work as they come: [docs/FEATURES.md](docs/FEATURES.md); cars, vans
 and buses: [docs/VEHICLES.md](docs/VEHICLES.md); people on foot:
 [docs/WALKING.md](docs/WALKING.md); land without end: [docs/LAND.md](docs/LAND.md); grass on
-it: [docs/GRASS.md](docs/GRASS.md); a sky with the time of day in it:
-[docs/SKY.md](docs/SKY.md); rock, wood, earth and bronze made from code:
+it: [docs/GRASS.md](docs/GRASS.md); ponds, lakes and seas to wade in, drive through and float things
+on: [docs/WATER.md](docs/WATER.md); a sky with the time of day in it: [docs/SKY.md](docs/SKY.md); rock, wood, earth and bronze made from code:
 [docs/SURFACES.md](docs/SURFACES.md). What to make a world of your own from:
 [docs/NOISE.md](docs/NOISE.md).
 

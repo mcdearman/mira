@@ -98,8 +98,8 @@ the trait `mira::ground::Ground`, of which only `height` has to be written. Wher
 ray is sent down through the physics. To ask thousands of times, or from other threads, take a copy
 of the resource `Grounds` and call its `at`.
 
-`grass` is how thick grass would grow, 0 to 1. `water` is the level of the sea, for `islands`, and
-only where it is over the ground.
+`grass` is how thick grass would grow, 0 to 1. `water` is the level of the sea, for `islands`, or
+of a [lake](WATER.md), and only where it is over the ground.
 
 ## A look of your own
 
@@ -139,7 +139,7 @@ impl LandShape for County {
 app.add_land("county", County { roads });
 ```
 
-`water` gives it a sea at a level, and `highest` makes rays that miss it quicker.
+`water` gives it a [sea](WATER.md) at a level, and `highest` makes rays that miss it quicker.
 
 **Ground of your own** is a recipe: `app.add_surface("moss", ...)`, as [SURFACES.md](SURFACES.md)
 says, and then `level_ground: "moss"`.
@@ -196,5 +196,5 @@ more. Going further needs the world to be moved back under the player, which Mir
 - Caves and overhangs: there is one height at each place.
 - Digging, and roads laid into it by a setting. A shape of the game's own can have both.
 - A script giving it a shape. An Idyll game can set everything else.
-- Trees on it, and water that does more than lie there. [Grass](GRASS.md) there is.
+- Trees on it, and rivers. [Grass](GRASS.md) and [lakes](WATER.md) there are.
 - The debug view of colliders does not draw it, as it is drawn already.

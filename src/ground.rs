@@ -102,6 +102,12 @@ pub trait Ground: Send + Sync {
         (GroundKind::Floor, 0.0)
     }
 
+    /// Whether it only lies on other ground, as the bank of a pond does, and is no ground to go by
+    /// where it is not.
+    fn lies_on_others(&self) -> bool {
+        false
+    }
+
     /// All of it together, which a ground may be able to find quicker than one thing at a time.
     fn here(&self, place: Vec2) -> Option<Here> {
         let height = self.height(place)?;
@@ -138,6 +144,11 @@ impl Grounds {
     /// Whether these are the very same grounds as others.
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|((name, ground), (known, had))| name == known && Arc::ptr_eq(ground, had))
+    }
+
+    /// These without any that only lies on others.
+    pub(crate) fn bare(&self) -> Self {
+        Self(self.0.iter().filter(|(_, ground)| !ground.lies_on_others()).cloned().collect())
     }
 
     /// The highest there is at a place, of those that have any there.

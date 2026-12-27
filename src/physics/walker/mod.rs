@@ -35,8 +35,9 @@ use crate::{
     reflect::Reflect,
     render::Color,
     time::FixedTime,
-    transform::{Interpolate, Placing, Transform, Within},
+    transform::{GlobalTransform, Interpolate, Placing, Transform, Within},
     voxel::{BlockRegistry, VoxelWorld},
+    water::{wades, InWater},
 };
 use body::{ahead_of, turn_between, Body, Build, Footfall, Ground, Manner, Moved, Pose, There, DEEP};
 
@@ -427,6 +428,24 @@ impl Figure {
     }
 }
 
+/// A walker's legs, each its hip, its knee and its sole, and their hips, in the world and as they
+/// are drawn; and how large they are against most people.
+pub(crate) struct Limbs {
+    pub legs: [[Vec3; 3]; 2],
+    pub hips: Vec3,
+    pub size: f32,
+}
+
+pub(crate) fn limbs(world: &World, entity: Entity) -> Option<Limbs> {
+    let (figure, own) = (figure(world, entity)?, world.get::<GlobalTransform>(entity)?.0);
+    let height = world.get::<CharacterController>(entity)?.height;
+    let place = |p: Vec3| own.transform_point3(figure.local(p, height));
+    let joint = |bone: usize| place(figure.shown.place[bone]);
+    let sole = |k: usize| place(figure.shown.place[body::LEG[k] + 2] + Vec3::Y * figure.body.build.ball.y);
+    let limbs = Limbs { legs: [0, 1].map(|k| [joint(body::LEG[k]), joint(body::LEG[k] + 1), sole(k)]), hips: joint(body::HIPS), size: figure.size };
+    limbs.hips.is_finite().then_some(limbs)
+}
+
 /// Which way an entity turned so faces, in the measure of the walk, and back.
 fn facing_of(turn: Quat) -> f32 {
     let ahead = turn * Vec3::NEG_Z;
@@ -696,6 +715,10 @@ fn think_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, 
         figure.meant = 0.15;
     }
     figure.asked = jump;
+    // Water holds them back, the more the deeper they are in it.
+    if let Some(water) = world.get::<InWater>(entity) {
+        wish = wish.clamp_length_max(wades(water.deep / controller.height, controller.height));
+    }
 
     figure.wants = wish;
 

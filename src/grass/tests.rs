@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{IVec2, Mat4, Quat, Vec4};
 
@@ -11,11 +11,11 @@ use crate::{
     ground::{Ground, GroundKind, Here},
     land::Land,
     noise::Dice,
-    physics::{PhysicsPlugin, TriMesh},
+    physics::{things::LOOK, Collider, PhysicsPlugin, RigidBody, TriMesh},
     reflect::{json, Scene, TypeRegistry},
     render::{Gpu, Material, Mesh},
     time::TimePlugin,
-    transform::{Name, TransformPlugin},
+    transform::{Name, Parent, TransformPlugin},
 };
 
 /// The physics, with nothing to draw with.
@@ -55,7 +55,11 @@ fn until_ready(app: &mut App, grass: Entity) {
 /// The grass there is at a place, by the map a camera's picture would be drawn from: how high the
 /// ground is as the card finds it, and how thick it grows at the nearest sample.
 fn on_card(app: &App, grass: Entity, place: Vec2) -> Option<(f32, f32)> {
-    let works = app.world.get::<Works>(grass)?;
+    of_card(&app.world, grass, place)
+}
+
+fn of_card(world: &World, grass: Entity, place: Vec2) -> Option<(f32, f32)> {
+    let works = world.get::<Works>(grass)?;
     let ring = works.rings.values().next()?;
     let cell = (place / STEP).floor();
     let sample = |x: i32, z: i32| {
@@ -71,6 +75,11 @@ fn on_card(app: &App, grass: Entity, place: Vec2) -> Option<(f32, f32)> {
         Some(along(0)? * (1.0 - part.y) + along(1)? * part.y)
     };
     Some((mix(|sample| sample.0)?, mix(|sample| sample.1)?))
+}
+
+/// How thick it grows at a place, for the tests of what clears it.
+pub(crate) fn thick_at(world: &World, grass: Entity, place: Vec2) -> f32 {
+    of_card(world, grass, place).map_or(0.0, |(_, thick)| thick)
 }
 
 fn thick(app: &App, grass: Entity, x: f32, z: f32) -> f32 {

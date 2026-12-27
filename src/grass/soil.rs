@@ -7,10 +7,9 @@ use glam::{IVec2, Vec2, Vec3};
 
 use super::styles::{GrassStyle, Growth};
 use crate::{
-    ecs::Entity,
     ground::{Grounds, GroundKind, Here},
     noise::{fractal2, smoothstep},
-    physics::{Aabb, Iso, Shape},
+    physics::{things::Thing, Aabb, Shape},
 };
 
 /// Metres between the places that are asked.
@@ -26,34 +25,7 @@ const SQUARE: f32 = 8.0;
 /// Something solid within this of the ground is in the grass's way.
 const CLEAR: f32 = 0.6;
 
-/// Something solid that stays where it is.
-#[derive(Clone, Debug)]
-pub(super) struct Thing {
-    pub entity: Entity,
-    pub shape: Shape,
-    pub iso: Iso,
-    pub bounds: Aabb,
-}
-
 impl Thing {
-    /// Whether it is the same, where it was.
-    pub fn same(&self, other: &Self) -> bool {
-        self.is(other.entity, &other.shape, &other.iso)
-    }
-
-    /// Whether it is of an entity and a shape, where that is.
-    pub fn is(&self, entity: Entity, shape: &Shape, iso: &Iso) -> bool {
-        self.entity == entity && self.iso == *iso && match (&self.shape, shape) {
-            (Shape::Sphere { radius: a }, Shape::Sphere { radius: b }) => a == b,
-            (Shape::Cuboid { half: a }, Shape::Cuboid { half: b }) => a == b,
-            (Shape::Capsule { half_height: a, radius: r }, Shape::Capsule { half_height: b, radius: s }) => (a, r) == (b, s),
-            (Shape::HalfSpace { normal: a }, Shape::HalfSpace { normal: b }) => a == b,
-            (Shape::TriMesh(a), Shape::TriMesh(b)) => Arc::ptr_eq(a, b),
-            (Shape::Field(a), Shape::Field(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-
     /// Whether it stands in the way of what would grow at a place from the ground up to `CLEAR`;
     /// `own` if it is the ground there too.
     fn stands_at(&self, foot: Vec3, own: bool) -> bool {
@@ -235,7 +207,7 @@ pub(super) struct Soil {
 impl Soil {
     /// Takes a while on a level with no ground that can be asked: not for the game's own thread.
     pub fn new(at: Vec3, across: f32, grounds: Grounds, things: Vec<Thing>, style: Arc<dyn GrassStyle>) -> Self {
-        let under = grounds.at(Vec2::new(at.x, at.z));
+        let under = grounds.bare().at(Vec2::new(at.x, at.z));
         let by_hand = under.is_none_or(|here| here.kind == GroundKind::Floor && here.grass <= 0.0 && here.water.is_none());
         let standing = Standing::new(things);
         let wide = if across > 0.0 { across } else { BY_HAND };

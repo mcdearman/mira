@@ -639,7 +639,9 @@ depends on resolution rather than scene size.
       shape (`mira.Land`; see [LAND.md](LAND.md))
 - [x] Grass over all of it that says it has some, blown and trodden down (`mira.Grass`; see
       [GRASS.md](GRASS.md))
-- [ ] Other foliage (bushes, trees, crops), water and weather as engine features (lifted from the
+- [x] Water that fills what is lower than it, floats things, holds back and holds up who wades, and is
+      the sea of islands (`mira.Lake`; see [WATER.md](WATER.md))
+- [ ] Other foliage (bushes, trees, crops) and weather as engine features (lifted from the
       demos), each in the list of [features](FEATURES.md)
 - [ ] Destruction: meshes that fracture, voxel structures that collapse
 
