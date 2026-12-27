@@ -1,15 +1,137 @@
 # Water
 
-Pools, lakes, rivers and seas for any game: a surface that moves by the wind, that one sees
-through to what is really beneath it, that mirrors the sky and the shore, and that answers what
-wades, falls or blows on it. The demo game [Parallax](PARALLAX.md) uses it, and
-`examples/pool` is the least there is to it:
+`mira.Lake` is water that works as it comes: a pond, a lake or a sea. Put it down and there is water
+there, lying in what is lower than its level. It moves by the wind, one sees through it to what is
+really beneath, it mirrors the sky and the shore, things float in it, and whoever wades, falls or
+drives in stirs it up. It is among the [features](FEATURES.md) that work as they come, wherever
+physics is (`PhysicsPlugin`, which `mira-play` and the editor add).
 
 ```sh
-cargo run --release --example pool
+cargo run --bin mira-play -- examples/lake
 ```
 
+[`examples/lake/Lake.idl`](../examples/lake/Lake.idl) is a whole small game to copy: a lake in a
+meadow to wade into, crates and buoys that float on it, and a car that goes round through its
+shallows. A game that would rather say all of it itself has [the parts it is made
+of](#a-sheet-of-water), as the demo game [Parallax](PARALLAX.md) has and `examples/pool` in the least
+there is to it.
+
+## Adding one
+
+In the editor, press Place, then Water. In a script:
+
+```
+let lake = M.place sys "Water" (Vec3 0.0 0.0 0.0)
+```
+
+In Rust, or in a scene file as `"mira.Lake": {}`:
+
+```rust
+commands.spawn((Transform::IDENTITY, Lake::default()));
+```
+
+`Lake::sea()` is the sea at the height of its entity, and `Lake::pool()` is clear water for walls of the
+game's own. [Land](LAND.md) in the style `islands` has a sea by itself.
+
+**Put it down on the bottom.** It stands `deep` metres over the place of its entity, and goes from there
+as far as the ground, or a wall, lets it, out to `across`:
+
+- In a hollow of the land, or of a mesh, it fills that to its level, and the ground is its shore.
+- On the floor of a basin or a room it fills that from wall to wall, however thin the walls are.
+- On level ground, or on a hillside, there is nothing to hold it. There it has a bank of earth put
+  up round it, somewhat higher than the water and gentle enough to walk and drive over. On a hillside that is a
+  dam on the lower side, so a hollow is the better place. The bank is solid and goes with it, and
+  `bank: ""` has none.
+
+What is solid and stays where it is is gone round, and so is what is built in it later, or taken
+away. What only the eye sees, with no collider, is not known to be there.
+
+## Settings
+
+| Setting | What it does | As it comes |
+|---|---|---|
+| `kind` | `lake`, a little green; `clear`, as a spring or a tank is; `sea`, which runs up its shores | `lake` |
+| `across` | How far across it may go, in metres, up to 4000. At 0 it is everywhere that is lower, as a sea is, and has no bank | 26 |
+| `deep` | How high it stands over the place of its entity, in metres. At 0 its entity is at its level | 0.6 |
+| `bank` | What the bank is made of where one is needed, by the names of [`MadeOf`](SURFACES.md); empty for none | `soil` |
+| `seed` | Another number, a pond of another outline | 0 |
+| `rough` | How rough the wind makes it: 0 for a mirror. A pond has less of the wind than a sea by itself | 1 |
+| `clear` | How clear it is: 2 to see twice as far down | 1 |
+| `shallow`, `bottomless` | The colour of a white bottom under a metre of it, and the colour where no bottom is seen. At an alpha of 0 they are its kind's own | Its kind's |
+
+Its look changes at once, also while the game is paused. How far it goes is worked out on a thread of
+its own, in some milliseconds, and what was there stays until then. A scene keeps the settings and
+nothing else.
+
+The wind on it is that of the scene's [sky](SKY.md), or a light one where there is none. A game that
+sets [`Waves`](#the-wind) itself has its own.
+
+## What it does by itself
+
+- **It bears things up.** A `RigidBody` that is dynamic floats as deep as it is heavy: at a
+  `density` of 600, as wood has, six tenths of it are under. It rights itself, bobs and comes to
+  rest. What is heavier than water (1000, which is what a body is that says nothing) sinks, slower
+  than it would fall. A body with a `mass` of its own goes by that and by the size of its collider.
+- **It holds back** whatever goes through it, the more the broader that is.
+- **Who wades goes slower** the deeper it is: at a run to the ankles, at a stroll to the waist. Out of
+  their depth they are held up with their head over it, and go on where they are steered, slowly. They
+  come up the side of a pool that is no more than a step over the water. That is so for a
+  [`mira.Walker`](WALKING.md) and for any other `CharacterController`; what the game asked of either is
+  not written over.
+- **Vehicles drive through it** and are held back. They are no boats: in deep water they go to the bottom,
+  and their engine goes on.
+- **All of them stir it**: legs, wheels and hulls heap it up before them and leave a wake, feet and
+  wheels throw spray, and what falls in splashes.
+- **[Grass](GRASS.md)** does not grow in it, and `mira::ground::at` says of every place how high the
+  water stands.
+
+Whatever is in it has a `mira.InWater` for as long as it is, which says how high the water stands
+(`level`) and how far under that the lowest of it is (`deep`). That is where a game plugs in what
+else water should do: a sound, a light that goes out, an engine that stalls.
+
+```rust
+fn stall(mut cars: Query<(&InWater, &mut VehicleControls)>) {
+    for (water, mut controls) in &mut cars {
+        if water.deep > 1.0 {
+            controls.throttle = 0.0;
+        }
+    }
+}
+```
+
+`mira::water::at(world, place)` says how high the water stands at a place, and none where there is
+none. `mira.LakeState` says whether it is `ready`, its `level`, how deep it is where it is `deepest`,
+and whether it was `banked`.
+
+## A look of your own
+
+`kind`, `shallow`, `bottomless`, `clear` and `rough` go a long way: a swimming pool is `clear` with a
+`shallow` of light blue, a moor's tarn is a `bottomless` near black with `clear` at 0.4. Its bank is of
+any surface there is, or of the game's own (`App::add_surface`); or put `bank: ""` in a hole that the game has
+made itself. For more than that, `Water` below is the sheet itself, with froth, laps and the net of light
+to set one by one, and [`Ripples`](#what-touches-it) is there for whatever else a game has touch the water: a
+`Lake`'s and the game's own go into the same.
+
+## What it costs a game
+
+Nothing where there is none. What was measured on four cores of a server, as it comes:
+
+COSTS
+
+What drawing it costs is [further down](#what-it-costs).
+
+## Not yet
+
+- Swimming: who is out of their depth is held up and goes on, and makes no strokes.
+- Water that flows. A river is a sheet of the game's own.
+- Boats that plane, and things that drift with the wind.
+- A lake a kilometre across is worked out in squares of nine metres, so what is smaller than that on its
+  shore is not known to it. What one sees goes by the ground itself, and is right.
+- A sea put down by hand over a cellar or a tunnel is in there too.
+
 ## A sheet of water
+
+What follows is what a `Lake` is made of, for a game that has water of a shape of its own.
 
 ```rust
 use mira::render::{Ripples, Water, Waves};
@@ -62,7 +184,8 @@ The heap before a wader, the wake, the rings, and how they come back from a wall
 own doing. Said of a place where there is no water, all this does nothing. At most 48 things
 touch it in a frame.
 
-The ripples live on a square about `Ripples::about` (the camera, unless a game names a place),
+The ripples live on a square about `Ripples::about` (the camera, unless a game names a place, or a
+`Lake` has something in it, which is then in the middle),
 `cells` squares along a side, `cell` metres each: 384 of 4 cm, about 15 m, unless told. Water
 beyond has only the wind's waves. Fourteen seconds after the last touch they are put to sleep,
 and cost nothing until the next.
@@ -71,8 +194,9 @@ A splash throws drops up as [particles](PARTICLES.md) with a `fall`, which is th
 and gravel as well.
 
 This is for the eye alone. What the water does to a walker, how deep it is and where it can be
-swum is the game's to say; Parallax does it in `motion.rs`, `swim.rs` and `wading.rs`. Physics
-has a body of water of its own that floats things, `WaterSurface`; it knows nothing of this one.
+swum is said by a `Lake`, or else is the game's to say; Parallax does it in `motion.rs`, `swim.rs`
+and `wading.rs`. Physics has a small basin of its own whose surface rises and falls as it is
+struck, `WaterSurface`; it knows nothing of this one.
 
 ## What it goes with
 

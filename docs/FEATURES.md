@@ -13,6 +13,7 @@ game, and how to write one of your own. Which come next, and why, is in
 | Person | Someone on foot, who walks, runs, jumps and takes stairs as people do | [WALKING.md](WALKING.md) |
 | Land | Ground without end, solid and made as one goes: hills, mountains, mesas, dunes, plains, islands or a shape of the game's own | [LAND.md](LAND.md) |
 | Grass | A meadow, a lawn or dry tussocks wherever the ground would have grass, blown by the wind and trodden down | [GRASS.md](GRASS.md) |
+| Water | A pond, a lake or a sea that fills what is lower than it: things float in it, people wade, cars drive through, and all of them stir it | [WATER.md](WATER.md) |
 
 ## Putting one down
 
@@ -52,7 +53,7 @@ app.add_feature(
 ```
 
 `with` gives a component to each one that is put down, and `with_first` to the first only, as a
-player's controls are. `lifted` is how far above the ground its entity is, and
-`leaning` has it lie along a hillside, as what has wheels must. The components have to
+player's controls are. `lifted` is how far above the ground its entity is (`standing` for
+at its height), and `leaning` has it lie along a hillside, as what has wheels must. The components have to
 be registered (`App::register_type`). One of the same name as another takes its place in the
 list, so a game can have a "Car" of its own.

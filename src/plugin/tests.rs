@@ -4239,6 +4239,63 @@ fn the_meadow_sample_is_walked_through() {
     assert!(lies.length() > 0.4 && lies.dot(glam::Vec2::new(now.x - first.x, now.z - first.z)) > 0.0, "it lies the way they went: {lies}");
 }
 
+/// The lake sample: someone wades out into it, its crates and buoys float, and its car goes round
+/// through the water and out of it again.
+#[test]
+fn the_lake_sample_is_waded_into_and_driven_through() {
+    use crate::{
+        assets::Assets,
+        ecs::Entity,
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        physics::{vehicle::Vehicle, walker::Walker, PhysicsPlugin, RigidBody},
+        render::{Image, Mesh, SkyPlugin},
+        time::Time,
+        transform::Transform,
+        water::{InWater, Lake, LakeState},
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("lake");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lake/Lake.idl");
+    std::fs::copy(script, workspace.dir.join("Lake.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).add_plugins(SkyPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    let since = std::time::Instant::now();
+    let lake = loop {
+        app.update();
+        if let Some((entity, set, _)) = app.world.query::<(Entity, &Lake, &LakeState)>().iter().next().filter(|(.., state)| state.ready) {
+            assert_eq!(*set, Lake { across: 40.0, deep: 1.0, ..Default::default() });
+            break entity;
+        }
+        assert!(since.elapsed().as_secs() < 60, "never ready");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    let level = app.world.get::<LakeState>(lake).unwrap().level;
+    let one = app.world.query::<(Entity, &Walker)>().iter().map(|(entity, _)| entity).next().expect("someone");
+    let car = app.world.query::<(Entity, &Vehicle)>().iter().map(|(entity, _)| entity).next().expect("a car");
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    let (mut wet, mut dry, mut turns, mut last) = (0, 0, 0.0f32, None);
+    for _ in 0..60 * 30 {
+        app.update();
+        let at = *app.world.get::<Transform>(car).unwrap();
+        assert!(at.up().y > 0.7, "the car stays on its wheels: {at:?}");
+        if app.world.get::<InWater>(car).is_some_and(|water| water.deep > 0.3) { wet += 1 } else { dry += 1 }
+        let angle = (at.translation.z + 27.0).atan2(at.translation.x - 20.0);
+        turns += last.map_or(0.0, |last: f32| (angle - last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI);
+        last = Some(angle);
+    }
+    println!("in the water {wet}, out of it {dry}, {turns} round");
+    assert!(wet > 200 && dry > 200 && turns.abs() > 6.0, "in the water {wet}, out of it {dry}, {turns} round");
+    let at = app.world.get::<Transform>(one).unwrap().translation;
+    assert!(app.world.get::<InWater>(one).is_some_and(|water| water.deep > 0.7) && at.z < -14.0, "waded to {at}");
+    let floats: Vec<f32> = app.world.query::<(Entity, &Transform, &RigidBody, &InWater)>().iter().filter(|(entity, ..)| *entity != car && *entity != one).map(|(_, at, ..)| at.translation.y - level).collect();
+    assert!(floats.len() == 11 && floats.iter().all(|high| (0.0..0.45).contains(high)), "{floats:?}");
+}
+
 /// The surfaces sample: every kind it names is one there is, and each piece is made of its own.
 #[test]
 fn the_surfaces_sample_has_a_piece_of_everything() {

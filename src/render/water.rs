@@ -60,6 +60,11 @@ pub struct Water {
     pub laps: f32,
     /// How bright the net of light on its bottom is, from 0 for none to 1 as it would be.
     pub caustics: f32,
+    /// Whether it is as deep as its mesh says, near enough, and what is seen bent through it is to
+    /// be looked for by that. Without it, it is guessed at from what lies straight ahead, which is
+    /// further off and may be over an edge.
+    #[reflect(skip)]
+    pub sounded: bool,
 }
 
 impl Component for Water {}
@@ -67,7 +72,7 @@ impl Component for Water {}
 impl Water {
     /// Clear water: a brook, a spring, a tank.
     pub fn clear(mesh: Handle<Mesh>) -> Self {
-        Self { mesh, absorbs: Color::rgb(0.38, 0.075, 0.045), scatters: Color::rgb(0.004, 0.012, 0.016), waves: 1.0, froth: 1.0, laps: 0.0, caustics: 1.0 }
+        Self { mesh, absorbs: Color::rgb(0.38, 0.075, 0.045), scatters: Color::rgb(0.004, 0.012, 0.016), waves: 1.0, froth: 1.0, laps: 0.0, caustics: 1.0, sounded: false }
     }
 
     /// A lake: a little green, and one sees down some metres.
@@ -126,7 +131,7 @@ impl BodyRaw {
             rows: rows(&sheet.model),
             absorbs: color(w.absorbs, sheet.within.number()),
             scatters: color(w.scatters, sound(w.waves, 4.0)),
-            more: [sound(w.froth, 4.0), sound(w.laps, 2.0), sound(w.caustics, 4.0), 0.0],
+            more: [sound(w.froth, 4.0), sound(w.laps, 2.0), sound(w.caustics, 4.0), f32::from(u8::from(w.sounded))],
         }
     }
 }

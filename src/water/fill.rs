@@ -21,12 +21,16 @@ const APART: f32 = 0.3;
 const DEEPEST: f32 = 60.0;
 /// Water no deeper than this is none.
 const THIN: f32 = 0.02;
-/// How high the crest of a bank is over the water, and how steep it is within and without.
-const FREE: f32 = 0.2;
+/// How high the crest of a bank is over the water, and how steep it is within and without: there
+/// the more the further it goes, so that on a hillside it comes to an end.
+const FREE: f32 = 0.15;
 const WITHIN: f32 = 0.3;
-const WITHOUT: f32 = 0.36;
-/// A bank is no taller than this, however far down the ground goes from the water's edge.
-const TALLEST: f32 = 8.0;
+const WITHOUT: f32 = 0.26;
+const STEEPENS: f32 = 0.022;
+/// A bank goes no further out than this, and where there is no ground under it at all it goes down
+/// so far.
+const WIDEST: f32 = 26.0;
+const TALLEST: f32 = 6.0;
 
 /// What a level is made of as far as water goes: ground that can be asked, and what is solid.
 pub(super) struct Level {
@@ -234,7 +238,7 @@ impl Filled {
 
     /// How high the bank is so far beyond the edge of the round, whatever the ground is.
     fn profile(&self, beyond: f32) -> f32 {
-        let slope = if beyond < 0.0 { self.slope } else { WITHOUT };
+        let slope = if beyond < 0.0 { self.slope } else { WITHOUT + STEEPENS * beyond };
         self.level + FREE - slope * ((beyond * beyond + self.round * self.round).sqrt() - self.round)
     }
 
@@ -257,7 +261,7 @@ impl Filled {
         let from_middle = place - self.middle;
         let beyond = self.rim.beyond(from_middle);
         let floor = base.unwrap_or_else(|| self.rows.floor_at(place));
-        if self.banked && beyond < self.round + (FREE + TALLEST) / WITHOUT {
+        if self.banked && beyond < WIDEST {
             let bank = self.profile(beyond);
             // Beyond what is known of the ground there is only the bank to go by.
             if beyond < 0.0 || base.is_some() || self.rows.nearest(place).is_some() || bank > floor {
@@ -329,7 +333,7 @@ impl Filled {
                 }
                 far.min(most)
             };
-            let (inner, outer) = (foot(-1.0, crest * 0.8), foot(1.0, self.round + (FREE + TALLEST) / WITHOUT));
+            let (inner, outer) = (foot(-1.0, crest * 0.8), foot(1.0, WIDEST));
             for k in 0..=across {
                 let (away, lies) = if k < BED {
                     (((crest - inner) * (k as f32 / BED as f32)).max(crest * 0.004), 0.03)
@@ -381,7 +385,7 @@ pub(super) struct Laid {
 
 impl Ground for Laid {
     fn height(&self, place: Vec2) -> Option<f32> {
-        if !place.is_finite() || (place - self.filled.middle).length() > self.filled.rim.half + self.filled.round + (FREE + TALLEST) / WITHOUT {
+        if !place.is_finite() || (place - self.filled.middle).length() > self.filled.rim.half + WIDEST {
             return None;
         }
         self.filled.bed(place, self.grounds.height(place))
@@ -406,9 +410,11 @@ impl Ground for Laid {
     }
 }
 
-/// How far the sea is made fine about whoever looks, and how large its squares are there.
+/// How far the sea is made fine about whoever looks, and how large its squares are there; and how
+/// far off it is asked how deep it is. Beyond that nobody can tell.
 const NEAR: f32 = 48.0;
 const FINE: f32 = 2.0;
+const ASKED: f32 = 160.0;
 
 /// The sea about a place, out to `far`: fine near by, and coarser further off.
 pub(super) fn sea(middle: Vec2, high: f32, far: f32, level: &Level) -> Mesh {
@@ -425,7 +431,8 @@ pub(super) fn sea(middle: Vec2, high: f32, far: f32, level: &Level) -> Mesh {
     for z in &line {
         for x in &line {
             let at = Vec2::new(*x, *z);
-            let deep = level.under(middle + at, high).map_or(10.0, |floor| high - floor).clamp(-DEEPEST, DEEPEST);
+            let floor = (at.abs().max_element() < ASKED).then(|| level.under(middle + at, high)).flatten();
+            let deep = floor.map_or(DEEPEST, |floor| high - floor).clamp(-DEEPEST, DEEPEST);
             mesh.vertices.push(Vertex { color: [deep, 0.0, 0.0], ..Vertex::new(Vec3::new(*x, 0.0, *z), Vec3::Y, at) });
         }
     }

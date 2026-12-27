@@ -65,7 +65,7 @@ impl Component for Lake {}
 impl Default for Lake {
     fn default() -> Self {
         let own = Color { a: 0.0, ..Color::BLACK };
-        Self { kind: "lake".into(), across: 26.0, deep: 0.9, bank: "soil".into(), seed: 0, rough: 1.0, clear: 1.0, shallow: own, bottomless: own }
+        Self { kind: "lake".into(), across: 26.0, deep: 0.6, bank: "soil".into(), seed: 0, rough: 1.0, clear: 1.0, shallow: own, bottomless: own }
     }
 }
 
@@ -119,7 +119,7 @@ impl Lake {
         let less = |c: Color| Color::rgb(c.r / self.clear, c.g / self.clear, c.b / self.clear);
         // On a pond the wind has no room to raise much.
         let room = if self.across > 0.0 { 0.3 + 0.7 * crate::noise::smoothstep(8.0, 400.0, self.across) } else { 1.0 };
-        Water { absorbs: less(water.absorbs), scatters: less(water.scatters), waves: self.rough * room, ..water }
+        Water { absorbs: less(water.absorbs), scatters: less(water.scatters), waves: self.rough * room, sounded: true, ..water }
     }
 }
 
@@ -558,8 +558,9 @@ impl Plugin for WaterPlugin {
             .add_systems(Stage::PostUpdate, touch::stir);
         app.world.resource_mut::<Placing>().0.push(follow);
         app.add_feature(
-            Feature::new("Water", "Water to look into, wade in, drive through and float things on. Put down in a hollow it fills it to 0.9 m over where it was put, out to 26 m across; on level ground it is a pond with a bank of earth round it. It can be a clear pool in walls of the game's own, a lake, or a sea as far as one can see.")
-                .with(Lake::default()),
+            Feature::new("Water", "Water to look into, wade in, drive through and float things on. Put down in a hollow it fills it to 0.6 m over where it was put, out to 26 m across; on level ground it is a pond with a bank of earth round it. It can be a clear pool in walls of the game's own, a lake, or a sea as far as one can see.")
+                .with(Lake::default())
+                .standing(),
         );
     }
 }

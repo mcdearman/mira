@@ -105,7 +105,7 @@ fn one_empty_component_set_by_name_is_a_pond_with_a_bank_on_a_plain_level() {
     until(&mut app, "ready", |app| state(app, lake).ready);
     app.update();
     let own = state(&app, lake);
-    assert!(own.banked && (own.level - 0.9).abs() < 1e-4 && (own.deepest - 0.9).abs() < 1e-3, "{own:?}");
+    assert!(own.banked && (own.level - 0.6).abs() < 1e-4 && (own.deepest - 0.6).abs() < 1e-3, "{own:?}");
     assert_eq!(water(&app, 3.0, -2.0), Some(own.level));
     assert_eq!(water(&app, 11.0, -2.0), Some(own.level));
     assert_eq!(water(&app, 17.0, -2.0), None);
@@ -114,8 +114,8 @@ fn one_empty_component_set_by_name_is_a_pond_with_a_bank_on_a_plain_level() {
         let way = Vec2::from_angle(turn as f32 * 0.4);
         let high = |far: f32| solid(&app, 3.0 + way.x * far, -2.0 + way.y * far);
         let highest = (0..80).map(|n| high(8.0 + n as f32 * 0.1)).fold(0.0, f32::max);
-        assert!((1.0..1.2).contains(&highest), "{highest}");
-        assert!(high(0.5) < 0.05 && high(19.0).abs() < 1e-3);
+        assert!((0.7..0.8).contains(&highest), "{highest}");
+        assert!(high(0.5) < 0.05 && high(20.0).abs() < 1e-3);
     }
     let sheets = sheets(&mut app);
     assert!(sheets.len() == 1 && over(&sheets[0], 3.0, -2.0) && over(&sheets[0], 12.0, -2.0) && !over(&sheets[0], 17.0, -2.0));
@@ -132,6 +132,16 @@ fn it_is_among_what_can_be_put_down_and_costs_a_game_without_nothing() {
     assert!(app.world.resource::<Ripples>().told().0.is_empty() && app.world.resource::<Ripples>().about.is_none());
     let lake = crate::feature::place(&mut app.world, "water", Vec3::new(1.0, 0.0, 2.0)).unwrap();
     assert!(app.world.has::<Lake>(lake) && place(&app, lake) == Vec3::new(1.0, 0.0, 2.0));
+}
+
+#[test]
+fn put_down_under_a_hill_it_is_on_the_hill() {
+    let mut app = app();
+    app.add_land("slope", |place: Vec2, _: u32| place.x * 0.12);
+    app.world.spawn((Transform::IDENTITY, Land { clearing: 0.0, far: 200.0, ..Land::new("slope") }));
+    app.update();
+    let lake = crate::feature::place(&mut app.world, "Water", Vec3::new(40.0, 0.0, 0.0)).unwrap();
+    assert!((place(&app, lake).y - 4.8).abs() < 1e-3, "{}", place(&app, lake));
 }
 
 #[test]
@@ -179,7 +189,7 @@ fn taken_away_it_leaves_nothing() {
         assert!(!app.world.contains_resource::<Waters>() && app.world.resource::<Ripples>().about.is_none());
         assert_eq!((water(&app, 0.0, 0.0), ground::at(&app.world, Vec2::ZERO).unwrap().water), (None, None));
         run(&mut app, 2.0);
-        assert!((place(&app, crate_).y - 0.3).abs() < 0.03 && solid(&app, 13.0, 0.0).abs() < 1e-3, "what floated lies on the ground");
+        assert!((place(&app, crate_).y - 0.3).abs() < 0.03 && solid(&app, 12.4, 0.0).abs() < 1e-3, "what floated lies on the ground");
     }
 }
 
@@ -237,7 +247,7 @@ fn on_a_hillside_it_has_a_dam_below_and_a_shore_above() {
     app.add_land("slope", |place: Vec2, _: u32| place.x * 0.12);
     app.world.spawn((Transform::IDENTITY, Land { clearing: 0.0, far: 200.0, ..Land::new("slope") }));
     app.update();
-    let lake = put(&mut app, Vec3::new(40.0, 4.8, 0.0), Lake::default());
+    let lake = put(&mut app, Vec3::new(40.0, 4.8, 0.0), Lake { deep: 0.9, ..Lake::default() });
     app.update();
     assert!(state(&app, lake).banked);
     let level = state(&app, lake).level;
@@ -269,7 +279,7 @@ fn two_of_them_have_each_their_own_level_and_one_may_go() {
     level(&mut app);
     let low = put(&mut app, Vec3::ZERO, Lake { across: 12.0, ..Lake::default() });
     let high = put(&mut app, Vec3::new(40.0, 0.0, 0.0), Lake { across: 12.0, deep: 1.6, ..Lake::default() });
-    assert_eq!((water(&app, 0.0, 0.0), water(&app, 40.0, 0.0), water(&app, 20.0, 0.0)), (Some(0.9), Some(1.6), None));
+    assert_eq!((water(&app, 0.0, 0.0), water(&app, 40.0, 0.0), water(&app, 20.0, 0.0)), (Some(0.6), Some(1.6), None));
     assert_eq!(sheets(&mut app).len(), 2);
     app.world.despawn(low);
     app.update();
@@ -301,7 +311,7 @@ fn settings_past_reason_are_brought_within_it() {
     assert!(state(&app, least).level.is_finite());
     let most = put(&mut app, Vec3::new(500.0, 0.0, 0.0), Lake { across: 1e9, ..Lake::default() });
     assert!(state(&app, most).millis < 20_000.0 && sheets(&mut app).iter().all(|sheet| sheet.1.vertices.len() < 40_000));
-    assert_eq!(water(&app, 1200.0, 0.0), Some(0.9));
+    assert_eq!(water(&app, 1200.0, 0.0), Some(0.6));
 }
 
 #[test]
