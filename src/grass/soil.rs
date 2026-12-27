@@ -63,9 +63,15 @@ impl Thing {
         if self.shape.ray(&self.iso, from, Vec3::NEG_Y, CLEAR - clear).is_some() {
             return true;
         }
+        // A ray begun in the middle part of a capsule goes on down it and meets nothing near by.
+        if let Shape::Capsule { half_height, radius } = &self.shape {
+            let at = self.iso.inverse_transform_point(from);
+            return at.y.abs() <= *half_height && Vec2::new(at.x, at.z).length() < *radius;
+        }
         let Shape::TriMesh(mesh) = &self.shape else { return false };
-        // Within a closed mesh, a rock's say, an odd number of its sides is overhead.
-        if own {
+        // Within a closed mesh, a rock's say, an odd number of its sides is overhead. So it is under
+        // a sheet, but there all of it is.
+        if own || from.y < self.bounds.min.y {
             return false;
         }
         // A hair aside, or the line may run up an edge that two sides share and count both.
@@ -145,7 +151,7 @@ struct Floor {
 
 impl Floor {
     fn new(standing: &Standing, middle: Vec3, across: f32) -> Self {
-        let half = (across.min(WIDEST_FLOOR) * 0.5 / STEP).ceil() as i32 + 1;
+        let half = (across * 0.5 / STEP).ceil() as i32 + 1;
         let first = (Vec2::new(middle.x, middle.z) / STEP).round().as_ivec2() - half;
         let side = half * 2 + 1;
         let mut own = Self { first, side, cells: vec![None; (side * side) as usize] };
@@ -233,6 +239,8 @@ impl Soil {
         let by_hand = under.is_none_or(|here| here.kind == GroundKind::Floor && here.grass <= 0.0 && here.water.is_none());
         let standing = Standing::new(things);
         let wide = if across > 0.0 { across } else { BY_HAND };
+        // No further than its floor is looked for, or it would be cut off there.
+        let wide = if under.is_none() { wide.min(WIDEST_FLOOR) } else { wide };
         let floor = (by_hand && under.is_none()).then(|| Floor::new(&standing, at, wide));
         Self { at, across: if by_hand { wide } else { across }, grounds, standing, style, floor, by_hand }
     }
@@ -270,7 +278,7 @@ impl Soil {
             None => match self.floor.as_ref().and_then(|floor| floor.at(place)) {
                 Some(cell) if !cell.reached => return none(cell.high),
                 Some(cell) => (Here { height: cell.high, normal: Vec3::new((1.0 - cell.up * cell.up).max(0.0).sqrt(), cell.up, 0.0), water: None, kind: GroundKind::Floor, grass: 0.0 }, Some(cell.of)),
-                None => return none(self.at.y),
+                None => return none(self.beside(place).unwrap_or(self.at.y)),
             },
         };
         if !here.height.is_finite() {
@@ -288,6 +296,12 @@ impl Soil {
         }
         let growth = self.style.growth(place, &Here { grass: thick, ..here });
         Spot { height: here.height, growth: growth.sound() }
+    }
+
+    /// How high the ground is next to a place that has none, if there is any.
+    fn beside(&self, place: Vec2) -> Option<f32> {
+        const ROUND: [Vec2; 8] = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y, Vec2::ONE, Vec2::NEG_ONE, Vec2::new(1.0, -1.0), Vec2::new(-1.0, 1.0)];
+        ROUND.iter().find_map(|way| self.grounds.height(place + *way * STEP)).filter(|high| high.is_finite())
     }
 
     /// How high the ground is, for what goes over it.

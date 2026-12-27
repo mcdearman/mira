@@ -371,6 +371,51 @@ fn what_is_there_from_the_first_does_not_seem_to_move() {
 }
 
 #[test]
+fn it_grows_under_a_roof_with_no_thickness_and_not_in_a_pillar_sunk_in_the_ground() {
+    let mut app = app();
+    level(&mut app);
+    let v = Vec3::new;
+    let roof = TriMesh::new(vec![v(-3.0, 0.0, -3.0), v(-3.0, 0.0, 3.0), v(3.0, 0.0, 3.0), v(3.0, 0.0, -3.0)], vec![[0, 1, 2], [0, 2, 3]]);
+    app.world.spawn((Transform::from_xyz(6.0, 3.0, 0.0), Collider::trimesh(roof)));
+    // As much of it below the ground as above.
+    app.world.spawn((Transform::from_xyz(-6.0, 0.0, 0.0), Collider::capsule(12.0, 1.0)));
+    let grass = lawn(&mut app, Grass::default());
+    assert!(thick(&app, grass, 6.0, 1.0) > 0.8, "under the roof");
+    assert_eq!(thick(&app, grass, -6.0, 0.0), 0.0, "in the pillar");
+}
+
+/// Where the ground ends, blades stand on it to its edge and are not drawn down to nowhere.
+#[test]
+fn it_stands_on_the_ground_up_to_where_that_ends() {
+    let mut app = app();
+    app.world.resource_mut::<Grounds>().put("own", Arc::new(Own));
+    camera(&mut app, Vec3::new(90.0, 12.0, 10.0));
+    let grass = app.world.spawn((Transform::from_xyz(0.0, 0.0, 8.0), Grass { far: 30.0, ..Default::default() }));
+    until_ready(&mut app, grass);
+    let edges = (0..200).map(|n| Vec2::from_angle(n as f32 * 0.001 + 0.05) * 99.9);
+    let off = edges.filter_map(|at| on_card(&app, grass, at).filter(|(_, thick)| *thick > 0.05).map(|(high, _)| (high - at.x * 0.1).abs())).fold(0.0, f32::max);
+    assert!(off < 0.2, "{off} m off the ground at its edge");
+}
+
+#[test]
+fn a_patch_wider_than_a_floor_is_looked_for_ends_as_any_other() {
+    let mut app = app();
+    // A long slope, so that whatever is not on it is seen to be off it.
+    app.world.spawn((Transform::IDENTITY.with_rotation(Quat::from_rotation_z(0.2)), Collider::ground()));
+    camera(&mut app, Vec3::new(120.0, 25.0, 0.0));
+    let grass = app.world.spawn((Transform::IDENTITY, Grass { across: 1000.0, far: 40.0, ..Default::default() }));
+    until_ready(&mut app, grass);
+    let mut seen = 0;
+    for n in 0..400 {
+        let at = Vec2::new(100.0 + n as f32 * 0.1, 1.0);
+        let Some((high, _)) = on_card(&app, grass, at).filter(|(_, thick)| *thick > 0.05) else { continue };
+        seen += 1;
+        assert!((high - at.x * 0.2f32.tan()).abs() < 0.3, "at {at} it stands at {high}");
+    }
+    assert!(seen > 200, "{seen}");
+}
+
+#[test]
 fn much_that_is_built_at_once_clears_all_of_its_places() {
     let mut app = app();
     app.world.spawn((Transform::IDENTITY, Land { clearing: 200.0, ..Default::default() }));
