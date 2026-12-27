@@ -1377,7 +1377,7 @@ fn frame_graph() -> RenderGraph {
         .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
         // Glass reflects what the last frame kept, so this frame's distances are kept after it.
         // Over the scene and before the glass, which shows it.
-        .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR, DEPTH, BENEATH]))
+        .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR_MSAA, HDR, DEPTH, BENEATH]))
         .add(Pass::new("glass", glass::draw_glass).reads(&[HDR, DEPTH]).writes(&[HDR]))
         .add(Pass::new("keep depth", screen_trace::keep_depth).reads(&[DEPTH, BENEATH]).writes(&[LAST_DEPTH]))
         .add(Pass::new("light shafts", draw_shafts).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))

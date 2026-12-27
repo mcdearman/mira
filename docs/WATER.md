@@ -14,7 +14,6 @@ cargo run --release --example pool
 ```rust
 use mira::render::{Ripples, Water, Waves};
 
-app.insert_resource(Multisampling(false));
 commands.spawn((Transform::from_xyz(0.0, 12.0, 0.0), Water::lake(meshes.add(sheet))));
 ```
 
@@ -77,8 +76,9 @@ has a body of water of its own that floats things, `WaterSurface`; it knows noth
 
 ## What it goes with
 
-- `Multisampling(false)`. With it on, which is how a game begins, water is not drawn, and the log
-  says so. `PostProcess::taa` smooths the picture in its place.
+- Several samples a pixel (`Multisampling`, which is how a game begins), or one. With several, what
+  is under the water is copied with one, so where something stands in water its edge there is as
+  sharp as with none, and `PostProcess::taa` smooths it. `Multisampling(false)` saves two passes.
 - `Passage`: say `Within::Outside` or `Within::Room`, as for anything else.
 - `Shifted`, for worlds whose origin moves: waves and ripples stay over the ground they were on.
   Say what touches the water by where it is after the shift.

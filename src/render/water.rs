@@ -207,11 +207,7 @@ pub(crate) fn extract_water(mut frame: ResMut<RenderFrame>, time: Res<Time>, wav
 /// Works out which sheets are seen, the nearest first, so that what they hide of one another is
 /// not worked out twice.
 pub(crate) fn find_water(mut frame: ResMut<RenderFrame>, meshes: Res<MeshRenderer>) {
-    if frame.waters.is_empty() || super::gpu::samples() > 1 {
-        if !frame.waters.is_empty() {
-            static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| log::warn!("water is not drawn in a multisampled scene: insert `Multisampling(false)`"));
-        }
+    if frame.waters.is_empty() {
         return;
     }
     let planes = unit_planes(frame.view_proj);
@@ -272,10 +268,68 @@ pub(crate) struct WaterRenderer {
     lit: bool,
     /// The picture and its depth beneath the water; each view has its own (see `ViewState::swap`).
     pub copies: Copies,
+    /// Only where the scene has several samples a pixel.
+    many: Option<Many>,
 }
 
-/// The scene without its water: how large, its colours and its depth.
-pub(crate) type Copies = Option<((u32, u32), wgpu::Texture, wgpu::Texture)>;
+/// The scene without its water: how large, its colours and its depth; and, where the scene has
+/// several samples a pixel, its depth with one, for the water to be drawn into.
+pub(crate) type Copies = Option<((u32, u32), wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>)>;
+
+/// What it takes to have water in a scene with several samples a pixel, which it can neither be
+/// drawn into nor copied from: the scene's depth is made into one sample a pixel, the water is
+/// drawn over that and over the picture as it was resolved, and then all of it is laid back into
+/// every sample, so that smoke and spray are drawn over it as they would be over anything.
+struct Many {
+    first: wgpu::RenderPipeline,
+    lay: wgpu::RenderPipeline,
+    level: wgpu::RenderPipeline,
+}
+
+impl Many {
+    fn new(gpu: &Gpu) -> Self {
+        let module = gpu.shader(crate::shader!("water_many.wgsl"));
+        let make = |entry: &'static str, target: Option<wgpu::ColorTargetState>, write: bool, depth_compare, samples| {
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("water among many samples"),
+                layout: None,
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), targets: target.is_some().then_some(target).as_slice(), compilation_options: Default::default() }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH_FORMAT, depth_write_enabled: Some(write), depth_compare: Some(depth_compare), stencil: Default::default(), bias: Default::default() }),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let colour = |write_mask| Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask });
+        let (always, samples) = (wgpu::CompareFunction::Always, super::gpu::samples());
+        Self {
+            first: make("first", None, true, always, 1),
+            lay: make("lay", colour(wgpu::ColorWrites::ALL), false, always, samples),
+            level: make("level", colour(wgpu::ColorWrites::empty()), true, DEPTH_COMPARE, samples),
+        }
+    }
+
+    /// The scene's depth with one sample a pixel.
+    fn first(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView, into: &wgpu::TextureView) {
+        let group = bound(gpu, &self.first, &[(0, depth)]);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("depth for the water"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: into, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.first);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// What a pipeline that has made its own layout is given.
+fn bound(gpu: &Gpu, pipeline: &wgpu::RenderPipeline, views: &[(u32, &wgpu::TextureView)]) -> wgpu::BindGroup {
+    let entries: Vec<_> = views.iter().map(|(binding, view)| wgpu::BindGroupEntry { binding: *binding, resource: wgpu::BindingResource::TextureView(view) }).collect();
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("water among many samples"), layout: &pipeline.get_bind_group_layout(0), entries: &entries })
+}
 
 fn texture(device: &wgpu::Device, label: &str, (width, height, layers): (u32, u32, u32), mips: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
@@ -444,6 +498,7 @@ impl WaterRenderer {
             rounds: 0,
             lit: false,
             copies: None,
+            many: (super::gpu::samples() > 1).then(|| Many::new(gpu)),
         }
     }
 
@@ -553,13 +608,14 @@ impl WaterRenderer {
         }
     }
 
-    fn copies(&mut self, gpu: &Gpu, size: (u32, u32)) -> (wgpu::Texture, wgpu::Texture) {
+    fn copies(&mut self, gpu: &Gpu, size: (u32, u32)) -> (wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>) {
         if self.copies.as_ref().is_none_or(|(made, ..)| *made != size) {
-            let of = |label, format| texture(&gpu.device, label, (size.0, size.1, 1), 1, format, wgpu::TextureUsages::COPY_DST);
-            self.copies = Some((size, of("beneath the water", HDR_FORMAT), of("depth beneath the water", DEPTH_FORMAT)));
+            let of = |label, format, usage| texture(&gpu.device, label, (size.0, size.1, 1), 1, format, usage);
+            let own = self.many.is_some().then(|| of("depth with the water", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC));
+            self.copies = Some((size, of("beneath the water", HDR_FORMAT, wgpu::TextureUsages::COPY_DST), of("depth beneath the water", DEPTH_FORMAT, wgpu::TextureUsages::COPY_DST), own));
         }
-        let (_, color, depth) = self.copies.as_ref().expect("made above");
-        (color.clone(), depth.clone())
+        let (_, color, depth, own) = self.copies.as_ref().expect("made above");
+        (color.clone(), depth.clone(), own.clone())
     }
 }
 
@@ -596,9 +652,15 @@ pub(crate) fn draw_water(world: &mut World, cx: &mut PassContext) {
         let raw: Vec<BodyRaw> = frame.waters_seen.iter().map(|i| BodyRaw::of(&frame.waters[*i as usize])).collect();
         gpu.queue.write_buffer(&water.bodies, 0, bytemuck::cast_slice(&raw));
         gpu.queue.write_buffer(&water.sea, 0, bytemuck::bytes_of(&water.told(frame.camera_position)));
-        let (color, below) = water.copies(gpu, size);
+        let (color, below, own) = water.copies(gpu, size);
+        // With several samples a pixel, a depth of its own with one.
+        let own = own.map(|own| own.create_view(&Default::default()));
+        if let (Some(many), Some(own)) = (&water.many, &own) {
+            many.first(gpu, &mut cx.encoder, &depth, own);
+        }
+        let single = own.as_ref().unwrap_or(&depth);
         cx.encoder.copy_texture_to_texture(hdr.texture().as_image_copy(), color.as_image_copy(), color.size());
-        cx.encoder.copy_texture_to_texture(depth.texture().as_image_copy(), below.as_image_copy(), below.size());
+        cx.encoder.copy_texture_to_texture(single.texture().as_image_copy(), below.as_image_copy(), below.size());
         let below = below.create_view(&Default::default());
         let color = color.create_view(&Default::default());
         let whole = |binding, resource| wgpu::BindGroupEntry { binding, resource };
@@ -621,7 +683,7 @@ pub(crate) fn draw_water(world: &mut World, cx: &mut PassContext) {
         let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &hdr, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: single, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
@@ -632,14 +694,39 @@ pub(crate) fn draw_water(world: &mut World, cx: &mut PassContext) {
         for (at, i) in frame.waters_seen.iter().enumerate() {
             draw_sheet(&mut pass, meshes, &frame.waters[*i as usize], at as u32);
         }
-        for draw in &world.resource::<TransparentDrawFunctions>().0 {
-            draw(world, &mut pass);
+        if let (Some(many), Some(own)) = (&water.many, &own) {
+            drop(pass);
+            cx.encoder.copy_texture_to_texture(hdr.texture().as_image_copy(), color.texture().as_image_copy(), color.texture().size());
+            let (lay, level) = (bound(gpu, &many.lay, &[(1, &color)]), bound(gpu, &many.level, &[(2, &below), (3, own)]));
+            let all = cx.view(slots::HDR_MSAA).clone();
+            let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water among many samples"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &all, resolve_target: Some(&hdr), depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Discard } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                ..Default::default()
+            });
+            for (pipeline, group) in [(&many.lay, &lay), (&many.level, &level)] {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            draw_after(world, &mut pass);
+            return;
         }
+        draw_after(world, &mut pass);
         drop(pass);
         // What is kept of this frame's distances for the next one's light is without the water:
         // the ground under it is not shut in by it.
         cx.set_view(slots::BENEATH, below);
     });
+}
+
+/// Smoke and spray and the like, which the main pass has left for after the water.
+fn draw_after(world: &World, pass: &mut wgpu::RenderPass<'_>) {
+    pass.set_bind_group(0, &world.resource::<ViewBinding>().bind_group, &[]);
+    for draw in &world.resource::<TransparentDrawFunctions>().0 {
+        draw(world, pass);
+    }
 }
 
 #[cfg(test)]
