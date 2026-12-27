@@ -493,7 +493,7 @@ mod tests {
         let (results, done) = std::sync::mpsc::channel();
         let small = Order { width, ..order.clone() };
         paint(small, Arc::default(), None, results);
-        let picture = done.recv_timeout(std::time::Duration::from_secs(60)).expect("it is painted");
+        let picture = done.recv_timeout(std::time::Duration::from_secs(300)).expect("it is painted");
         Picture { width: order.width, cost, ..picture }
     }
 

@@ -2,10 +2,12 @@
 //! shares of a query's work, and work in the background such as reading files and building
 //! terrain.
 //!
-//! There are two queues. Work of the frame (systems, a query's shares) is always taken
+//! There are three queues. Work of the frame (systems, a query's shares) is always taken
 //! first, and a thread waiting for its own jobs helps with it. Background work is taken when
 //! there is none, by all the workers but one, so however much there is to load a worker is
-//! left for the frame.
+//! left for the frame. Long work, a picture that takes seconds, say, comes after the rest of
+//! the background's and leaves that a thread where there are two, so that the ground someone
+//! is coming to does not wait for how a wall looks.
 
 use std::{
     collections::VecDeque,
@@ -45,8 +47,10 @@ impl Latch {
 struct Queues {
     frame: VecDeque<Job>,
     background: VecDeque<Job>,
-    /// How many background jobs are being done now.
+    long: VecDeque<Job>,
+    /// How many background jobs are being done now, and how many of those are long ones.
     background_running: usize,
+    long_running: usize,
 }
 
 struct Shared {
@@ -55,6 +59,16 @@ struct Shared {
     more: Condvar,
     /// The most background jobs done at once.
     background_most: usize,
+    /// The most of those that may be long ones.
+    long_most: usize,
+}
+
+/// What kind of job a worker has taken.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Frame,
+    Background,
+    Long,
 }
 
 impl Shared {
@@ -65,28 +79,38 @@ impl Shared {
     /// A worker's life: frame work first, then background work while there is room for it.
     fn work(&self, frame_too: bool) {
         loop {
-            let (job, background) = {
+            let (job, kind) = {
                 let mut queues = self.lock();
                 loop {
                     if let Some(job) = frame_too.then(|| queues.frame.pop_front()).flatten() {
-                        break (job, false);
+                        break (job, Kind::Frame);
                     }
                     if queues.background_running < self.background_most {
                         if let Some(job) = queues.background.pop_front() {
                             queues.background_running += 1;
-                            break (job, true);
+                            break (job, Kind::Background);
+                        }
+                        if queues.long_running < self.long_most {
+                            if let Some(job) = queues.long.pop_front() {
+                                queues.background_running += 1;
+                                queues.long_running += 1;
+                                break (job, Kind::Long);
+                            }
                         }
                     }
                     queues = self.more.wait(queues).unwrap_or_else(|p| p.into_inner());
                 }
             };
-            if background {
+            if kind != Kind::Frame {
                 // Nobody waits for a background job, so a panic in one ends the job and not
                 // the thread; what was waiting for its result goes without.
                 if catch_unwind(AssertUnwindSafe(job)).is_err() {
                     eprintln!("a background job panicked");
                 }
-                self.lock().background_running -= 1;
+                let mut queues = self.lock();
+                queues.background_running -= 1;
+                queues.long_running -= usize::from(kind == Kind::Long);
+                drop(queues);
                 self.more.notify_all();
             } else {
                 job();
@@ -103,11 +127,13 @@ pub struct Pool {
 
 impl Pool {
     fn new(workers: usize) -> Self {
+        // One worker is left for the frame, where there is more than one.
+        let background_most = workers.saturating_sub(1).max(1);
         let shared = Arc::new(Shared {
             queues: Mutex::default(),
             more: Condvar::new(),
-            // One worker is left for the frame, where there is more than one.
-            background_most: workers.saturating_sub(1).max(1),
+            background_most,
+            long_most: background_most.saturating_sub(1).max(1),
         });
         let start = |name: String, frame_too: bool| {
             let shared = Arc::clone(&shared);
@@ -162,6 +188,13 @@ impl Pool {
     /// the frame's work, and hands its result back however the caller arranged (a channel).
     pub fn spawn(&self, job: impl FnOnce() + Send + 'static) {
         self.shared.lock().background.push_back(Box::new(job));
+        self.shared.more.notify_all();
+    }
+
+    /// As [`spawn`](Self::spawn), for a job that takes a second or more, or that can wait for
+    /// all others: it is begun when nothing else is asked for.
+    pub fn spawn_later(&self, job: impl FnOnce() + Send + 'static) {
+        self.shared.lock().long.push_back(Box::new(job));
         self.shared.more.notify_all();
     }
 
@@ -289,6 +322,45 @@ mod tests {
             pool.run(others, inner);
         }
         assert_eq!(done.load(Ordering::Relaxed), 20 * 3 * 5);
+    }
+
+    #[test]
+    fn long_work_waits_for_the_rest_and_leaves_it_a_thread() {
+        use std::sync::mpsc::channel;
+        // Workers, how many are in the background, and how many of those long work may have.
+        for (workers, background, long) in [(1, 1, 1), (2, 1, 1), (4, 3, 2)] {
+            let pool = Pool::new(workers);
+            let (said, heard) = channel();
+            let (go, gate) = channel::<()>();
+            let gate = Arc::new(Mutex::new(gate));
+            let held = |name: &'static str| {
+                let (said, gate) = (said.clone(), Arc::clone(&gate));
+                move || {
+                    said.send(name).unwrap();
+                    let _ = gate.lock().unwrap().recv();
+                }
+            };
+            for _ in 0..background + 1 {
+                pool.spawn_later(held("long"));
+            }
+            for _ in 0..long {
+                assert_eq!(heard.recv().unwrap(), "long");
+            }
+            // No more of it begins, though more is asked for and a thread may be free.
+            assert!(heard.recv_timeout(std::time::Duration::from_millis(30)).is_err());
+            pool.spawn(held("short"));
+            if background > long {
+                assert_eq!(heard.recv().unwrap(), "short", "there is a thread for it");
+                (0..1 + background + 1).for_each(|_| go.send(()).unwrap());
+            } else {
+                // One long one ends, and what was asked for last is begun next.
+                go.send(()).unwrap();
+                assert_eq!(heard.recv().unwrap(), "short", "it does not wait for all of them");
+                (0..1 + background).for_each(|_| go.send(()).unwrap());
+            }
+            let rest = (0..background + 1 - long).map(|_| heard.recv().unwrap()).collect::<Vec<_>>();
+            assert!(rest.iter().all(|name| *name == "long"), "and all of it is done: {rest:?}");
+        }
     }
 
     #[test]

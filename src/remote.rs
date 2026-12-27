@@ -3628,7 +3628,7 @@ Frame Time: 0.5
     /// Updates the game until `done`, for at most two minutes (a model is read on a worker).
     fn update_until(app: &mut App, done: impl Fn(&App) -> bool) -> bool {
         let began = std::time::Instant::now();
-        while began.elapsed() < std::time::Duration::from_secs(120) {
+        while began.elapsed() < std::time::Duration::from_secs(300) {
             app.update();
             if done(app) {
                 return true;

@@ -725,7 +725,7 @@ impl AssetServer {
         let Some(last) = wanted.pop() else { return };
         let how = self.processing();
         let sender = self.decoded.sender.clone();
-        self.pool.get_or_insert_with(|| TaskPool::new(2)).spawn(&self.decoded.sender, move || {
+        self.pool.get_or_insert_with(|| TaskPool::new(2)).spawn_later(&self.decoded.sender, move || {
             // A game's own recipe may be wrong: it is said, and nothing waits for it.
             let pictures = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| surfaces::pictures(&recipe, &made).map(Some)));
             let mut pictures = pictures.unwrap_or_default();

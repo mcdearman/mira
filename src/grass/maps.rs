@@ -136,6 +136,12 @@ impl Ring {
         Self { side, far, slots: (0..side * side).map(|_| None).collect(), making: HashSet::new(), made: Mailbox::default(), ready: false, last: None, took: (0, 0.0) }
     }
 
+    /// How many tiles are being made.
+    #[cfg(test)]
+    pub fn making(&self) -> usize {
+        self.making.len()
+    }
+
     /// For another who looks: what the card has of it is not in their map.
     pub fn handed_on(mut self) -> Self {
         self.tiles_mut().for_each(|tile| tile.sent = false);

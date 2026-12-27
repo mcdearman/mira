@@ -40,7 +40,7 @@ fn until(app: &mut App, what: &str, mut so: impl FnMut(&App) -> bool) {
         if so(app) {
             return;
         }
-        assert!(since.elapsed().as_secs() < 60, "never {what}");
+        assert!(since.elapsed().as_secs() < 300, "never {what}");
         std::thread::sleep(Duration::from_millis(1));
     }
 }

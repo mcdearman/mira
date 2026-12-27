@@ -16,7 +16,7 @@ use crate::{
         surfaces::{Maps, Recipe},
         Color, Image, Material,
     },
-    tasks::{Mailbox, TaskPool},
+    tasks::{fallible, Mailbox, TaskPool},
 };
 
 pub(super) const SHADER: &str = "mira::land";
@@ -103,16 +103,18 @@ impl Look {
         let done = Mailbox::default();
         let again = recipes.clone();
         TaskPool.spawn_fallible(&done.sender, move || paint(&recipes, FIRST));
-        TaskPool.spawn_fallible(&done.sender, move || {
-            let mut painted = paint(&again, FULL);
-            if compress {
-                for picture in &mut painted.pictures {
-                    if let Some(processed) = picture.process() {
-                        *picture = Image::from_processed(processed);
+        TaskPool.spawn_later(&done.sender, move || {
+            fallible(move || {
+                let mut painted = paint(&again, FULL);
+                if compress {
+                    for picture in &mut painted.pictures {
+                        if let Some(processed) = picture.process() {
+                            *picture = Image::from_processed(processed);
+                        }
                     }
                 }
-            }
-            painted
+                painted
+            })
         });
         Some(Self { made_of: country.made_of.clone(), had, pictures, done, material: None, size: 0 })
     }

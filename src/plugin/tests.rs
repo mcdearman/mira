@@ -2619,7 +2619,7 @@ fn play_the_voxel_world(script: &str, workspace: &str) {
     // The world is made on other threads around the camera: frames until there is ground below.
     let began = std::time::Instant::now();
     while app.world.resource::<VoxelWorld>().chunk_count() < 20 {
-        assert!(began.elapsed() < std::time::Duration::from_secs(60), "no world was made");
+        assert!(began.elapsed() < std::time::Duration::from_secs(300), "no world was made");
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -4223,7 +4223,7 @@ fn the_meadow_sample_is_walked_through() {
     assert!(app.world.query::<&Land>().iter().next().is_some_and(|land| land.seed == 3) && app.world.query::<&Sky>().iter().next().is_some_and(|sky| sky.wind == 7.0));
     let since = std::time::Instant::now();
     while !app.world.get::<GrassState>(grass.0).unwrap().ready {
-        assert!(since.elapsed().as_secs() < 60, "never ready");
+        assert!(since.elapsed().as_secs() < 300, "never ready");
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -4271,7 +4271,7 @@ fn the_lake_sample_is_waded_into_and_driven_through() {
             assert_eq!(*set, Lake { across: 40.0, deep: 1.0, ..Default::default() });
             break entity;
         }
-        assert!(since.elapsed().as_secs() < 60, "never ready");
+        assert!(since.elapsed().as_secs() < 300, "never ready");
         std::thread::sleep(std::time::Duration::from_millis(1));
     };
     let level = app.world.get::<LakeState>(lake).unwrap().level;

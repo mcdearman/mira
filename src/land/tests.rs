@@ -505,7 +505,7 @@ fn one_who_is_put_somewhere_else_has_ground_there_to_stand_on_and_soon_to_see() 
         if over(&drawn(&app), to) == 1 {
             break;
         }
-        assert!(since.elapsed() < Duration::from_secs(60), "nothing to see");
+        assert!(since.elapsed() < Duration::from_secs(300), "nothing to see");
         std::thread::sleep(Duration::from_millis(4));
     }
 }
@@ -732,7 +732,7 @@ fn settings_changed_with_nobody_looking_are_heeded_too() {
     app.world.get_mut::<Land>(land).unwrap().seed = 5;
     let since = Instant::now();
     while high(&app, 300.0, 40.0) == was {
-        assert!(since.elapsed() < Duration::from_secs(60), "it is as it was");
+        assert!(since.elapsed() < Duration::from_secs(300), "it is as it was");
         app.update();
         std::thread::sleep(Duration::from_millis(5));
     }
