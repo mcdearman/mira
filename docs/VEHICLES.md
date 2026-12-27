@@ -80,8 +80,8 @@ and rolls over if it is swerved at speed. Settings may be changed while it drive
 
 Wheels stand on whatever has a collider, moving things included, and push back on them. What a
 surface is like is `mira.Footing` on the thing that is driven on; without one it is a good road.
-`Footing` has `road`, `gravel`, `grass`, `sand`, `mud` and `ice`. [Land](LAND.md) is each of them
-where it is grass, sand, rock or snow, unless it has a `mira.Footing` of its own.
+`Footing` has `road`, `gravel`, `grass`, `sand`, `mud` and `ice`. [Land](LAND.md) holds as what it is
+at each place, be that grass, soil, sand, rock, snow or ice, unless it has a `mira.Footing` of its own.
 
 Voxel ground has no colliders of its own, so vehicles do not stand on it yet.
 
@@ -89,8 +89,8 @@ Voxel ground has no colliders of its own, so vehicles do not stand on it yet.
 
 A game whose ground is no collider, or whose tyres are each their own, can find for itself what
 each wheel stands on and have the rest worked out as it is here. `Vehicle::forces` takes a `Stand`
-for each wheel that touches (how far it is pressed up from hanging free, which way the ground
-faces, and its footing), the controls and a `VehicleState` to keep, and gives the force on the body
+for each wheel that touches (how far it is pressed up from hanging free, where it touches, which way
+the ground faces and how fast it moves there, and its footing), the controls and a `VehicleState` to keep, and gives the force on the body
 in that step and how it turns it. The entity has a body and a collider and no `mira.Vehicle`, or it
 would be driven twice.
 
@@ -101,6 +101,9 @@ let foot = place.rotation * (settings.hub(n) - Vec3::Y * (settings.wheel_radius 
 is where a wheel's lowest point hangs, from the middle of the weight.
 [`examples/field_trip`](../examples/field_trip/src/vehicle.rs) does this: its fields are bumpier
 than they are drawn, and its tyres burst one at a time.
+
+The springs are then made for 9.81 m/s² down, whatever `PhysicsSettings` says, where those of a
+`mira.Vehicle` are made for the scene's own gravity.
 
 ## A model of your own
 

@@ -222,7 +222,8 @@ impl Vehicle {
         Set::of(self, GRAVITY).hub(wheel.min(MOST_AXLES * 2 - 1)).1
     }
 
-    /// How far below its place at rest a wheel hangs with nothing under it, in metres.
+    /// How far below its place at rest a wheel hangs with nothing under it, in metres, its springs
+    /// being those of [`forces`](Self::forces): made for 9.81 m/s² down.
     pub fn hang(&self) -> f32 {
         Set::of(self, GRAVITY).sag
     }
@@ -376,7 +377,7 @@ pub struct Footing {
     /// How far a tyre must slip aside before it holds its most, as the slope of its angle: small
     /// on a road, which bites at once, and large on what gives way.
     pub slip: f32,
-    /// What holds back a wheel that rolls, as a part of its load.
+    /// What holds back a wheel that rolls or is dragged along, as a part of its load.
     pub drag: f32,
 }
 
