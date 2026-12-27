@@ -264,7 +264,8 @@ fn eye(world: &World) -> Option<Vec3> {
 fn follow(world: &mut World) {
     let all: Vec<Entity> = world.storage::<Lake>().map_or(Vec::new(), |all| all.entities().to_vec());
     if all.is_empty() {
-        if world.contains_resource::<Waters>() {
+        // This is there as soon as there is a lake, and may be when no water is yet.
+        if world.contains_resource::<Looked>() {
             world.remove_resource::<Waters>();
             world.remove_resource::<Looked>();
         }

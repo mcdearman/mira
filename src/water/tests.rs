@@ -812,3 +812,15 @@ fn it_is_known_to_be_there_whichever_came_first() {
         }
     }
 }
+
+#[test]
+fn gone_before_it_was_ever_there_it_leaves_nothing_either() {
+    let mut app = app();
+    level(&mut app);
+    let lake = app.world.spawn((Transform::IDENTITY, Lake::default()));
+    app.update();
+    assert!(app.world.contains_resource::<Looked>());
+    app.world.despawn(lake);
+    app.update();
+    assert!(!app.world.contains_resource::<Looked>() && !app.world.contains_resource::<Waters>());
+}
