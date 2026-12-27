@@ -983,7 +983,8 @@ fn forces(transform: &Transform, body: &RigidBody, set: &Set, stands: &[Option<S
             fore = want;
             aside = still(across, most * room * if slow { 1.0 } else { hold(slant, sliding) }, &mut wheel.held.y);
             let spinning = (spun * 1.5).min(1.0);
-            slid = (((slant - 0.9) / 2.2).clamp(0.0, 1.0) * (along.hypot(across) / 4.0).min(1.0)).max(spinning);
+            // Aside or round: a wheel that spins under one standing still slides little yet.
+            slid = ((slant - 0.9) / 2.2).clamp(0.0, 1.0).max(spinning) * (along.hypot(across) / 4.0).min(1.0).max(spinning);
             let rolling = along / set.radius + if spun > 0.0 { want.signum() * (spun * 14.0).min(24.0) } else { 0.0 };
             wheel.spin += (rolling - wheel.spin) * (dt * 14.0).min(1.0);
         }

@@ -547,6 +547,24 @@ fn an_engine_that_gives_nothing_turns_no_wheel_in_the_air() {
 }
 
 #[test]
+fn wheels_that_spin_under_one_standing_still_slide_less_than_on_the_move() {
+    let car = Vehicle::car();
+    // Two fifths more than its tyres hold.
+    let car = Vehicle { power: 1e9, pull: 1.4 * car.mass * 9.81 * car.grip * Footing::road().grip, ..car };
+    let place = Transform::from_xyz(0.0, car.weight_height, 0.0);
+    let slide = |speed: f32| {
+        let body = RigidBody::dynamic().with_mass(car.mass).with_velocity(Vec3::NEG_Z * speed);
+        let mut state = VehicleState::default();
+        for _ in 0..200 {
+            car.forces(&place, &body, &on_the_plane(&car, &place), &VehicleControls { throttle: 1.0, ..Default::default() }, &mut state, 0.01);
+        }
+        state.wheels.iter().map(|wheel| wheel.slide).sum::<f32>() * 0.25
+    };
+    let (standing, moving) = (slide(0.0), slide(8.0));
+    assert!((moving - 0.6).abs() < 0.05 && (standing - 0.36).abs() < 0.05, "{standing} {moving}");
+}
+
+#[test]
 fn settings_changed_while_it_drives_are_taken_up() {
     let mut app = app();
     let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
