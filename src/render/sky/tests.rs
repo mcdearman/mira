@@ -19,7 +19,8 @@ pub(super) fn app() -> App {
 
 /// Runs a game until its sky is seen, or for as long as anyone would wait.
 pub(super) fn until(app: &mut App, seen: impl Fn(&show::Lighting) -> bool) -> show::Lighting {
-    for _ in 0..3_000 {
+    let since = std::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(180) {
         app.update();
         if let Some(now) = app.world.resource::<SkyShow>().now.filter(&seen) {
             return now;
