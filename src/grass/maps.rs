@@ -19,6 +19,9 @@ pub(super) const TILE: f32 = SAMPLES as f32 * STEP;
 const PATCHES: i32 = (TILE / PATCH) as i32;
 /// Tiles are made this much further out than grass is seen, so that they are there first.
 const AHEAD: f32 = PATCH + 10.0;
+/// One who looks from further off than this, in metres, sees what is there: past it the numbers
+/// that squares are counted by would run out.
+pub(super) const FURTHEST: f32 = 1e8;
 /// How many are made at once.
 const MAKING: usize = 12;
 /// How long grass takes to come up where a tile is late, in seconds.
@@ -214,6 +217,7 @@ impl Ring {
         while let Ok(tile) = self.made.try_recv() {
             self.take(eye, tile);
         }
+        let eye = eye.clamp(Vec2::splat(-FURTHEST), Vec2::splat(FURTHEST));
         // What is ahead of one who is fast comes before what is beside them.
         let ahead = eye + self.going(eye) * 0.8;
         let low = ((eye - self.far - AHEAD) / TILE).floor().as_ivec2();

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use glam::{IVec2, Vec2, Vec3};
 
+use super::maps::FURTHEST;
 use crate::{ecs::Entity, noise::smoothstep};
 
 /// How wide a cell is, in metres, and cells along each side of a square.
@@ -149,13 +150,18 @@ impl Trodden {
         }
     }
 
+    /// The square that a place is nearest to the corner of.
+    fn middle(round: Vec2) -> Vec2 {
+        (round.clamp(Vec2::splat(-FURTHEST), Vec2::splat(FURTHEST)) / SQUARE).round()
+    }
+
     /// The lowest square of the card's map round a place.
     fn first(round: Vec2) -> IVec2 {
-        (round / SQUARE).round().as_ivec2() - SQUARES / 2
+        Self::middle(round).as_ivec2() - SQUARES / 2
     }
 
     /// The middle of the card's map round a place, and how far from it the map goes.
     pub(super) fn covers(round: Vec2) -> (Vec2, f32) {
-        ((round / SQUARE).round() * SQUARE, SQUARE * (SQUARES / 2) as f32)
+        (Self::middle(round) * SQUARE, SQUARE * (SQUARES / 2) as f32)
     }
 }

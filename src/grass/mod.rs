@@ -154,7 +154,8 @@ impl Grass {
         }
     }
 
-    /// How far the wind bends it, along X and Z: a third of its height or so in a fresh one.
+    /// How far the wind bends it, along X and Z: a third of its height or so in a fresh one, and
+    /// never so far that its tops would go into the ground.
     fn leans(&self, sky: Option<&Sky>) -> Vec2 {
         let (speed, toward) = match sky.filter(|_| self.wind <= 0.0) {
             Some(sky) => (sky.wind, sky.north + sky.wind_toward),
@@ -163,7 +164,7 @@ impl Grass {
         };
         let speed = if speed.is_finite() { speed.clamp(0.0, 60.0) } else { 0.0 };
         let (sin, cos) = if toward.is_finite() { toward.to_radians().sin_cos() } else { (0.0, 1.0) };
-        Vec2::new(sin, -cos) * (0.342 * (speed / 6.0).powf(0.8)).min(0.95) * self.sway
+        Vec2::new(sin, -cos) * (0.342 * (speed / 6.0).powf(0.8) * self.sway).min(0.95)
     }
 }
 

@@ -228,7 +228,8 @@ fn the_wind_is_the_skys_unless_it_is_set() {
     assert!(Grass::default().leans(None).length() > 0.1, "a light wind with no sky");
     assert_eq!(Grass { sway: 0.0, ..own.clone() }.leans(Some(&sky)), Vec2::ZERO);
     assert_eq!(Grass::default().leans(Some(&Sky { wind: 0.0, ..sky })), Vec2::ZERO, "a still day");
-    assert!(Grass { wind: 60.0, ..own }.leans(None).length() < 1.0);
+    assert!(Grass { wind: 60.0, ..own.clone() }.leans(None).length() < 1.0);
+    assert!(Grass { wind: 60.0, sway: 4.0, ..own }.leans(None).length() < 1.0, "past that its tops would go into the ground");
 }
 
 // ---- What it stands on.
@@ -842,6 +843,15 @@ fn each_grass_rises_in_its_own_time() {
     assert!(flat(-30.0) == 0.0 && flat(30.0) > 0.9, "{} and {}", flat(-30.0), flat(30.0));
 }
 
+#[test]
+fn one_who_looks_from_past_all_reason_does_no_harm() {
+    let mut trodden = Trodden::default();
+    trodden.press(Vec2::ZERO, 0.3, Vec2::X, 1.0);
+    for far in [1e10, -1e10, 1e30] {
+        trodden.show(Vec2::splat(far), &mut Default::default(), |_, _| {});
+    }
+}
+
 /// What the page in `docs/` says it costs: `cargo test --release --lib grass::tests::what_it_costs -- --ignored --nocapture`.
 #[test]
 #[ignore = "measures, and proves nothing"]
@@ -1007,6 +1017,13 @@ fn it_is_drawn_in_its_own_look_or_the_games_and_gone_when_it_is_taken_away() {
     app.world.get_mut::<Grass>(grass).unwrap().thatch = 1.0;
     let under = picture(&mut app, "thatch").0;
     assert!(under > bare + 0.2, "{bare} without it and {under} with it");
+    // With nobody to look, the last picture has none of it.
+    let looks = app.world.storage::<Camera>().unwrap().entities()[0];
+    app.world.get_mut::<Camera>(looks).unwrap().active = false;
+    (0..2).for_each(|_| app.update());
+    let state = self::state(&app, grass);
+    assert_eq!((state.patches, state.blades, state.triangles), (0, 0, 0));
+    app.world.get_mut::<Camera>(looks).unwrap().active = true;
     app.world.despawn(grass);
     let gone = picture(&mut app, "gone").0;
     assert!(gone < 0.01, "{gone}");

@@ -350,10 +350,21 @@ pub(super) fn prepare(world: &mut World) {
         let cameras = world.storage::<Camera>()?;
         cameras.entities().iter().copied().find(|entity| cameras.get(*entity).is_some_and(|camera| camera.active) && !world.has::<ViewTarget>(*entity))
     });
-    if let Some(camera) = camera.filter(|_| frame.has_camera && outside) {
-        gather(world, &mut drawn, camera);
+    match camera.filter(|_| frame.has_camera && outside) {
+        Some(camera) => gather(world, &mut drawn, camera),
+        None => {
+            let all: Vec<Entity> = world.storage::<Works>().map_or(Vec::new(), |all| all.entities().to_vec());
+            all.into_iter().for_each(|entity| tell(world, entity, (0, 0, 0)));
+        }
     }
     world.insert_resource(drawn);
+}
+
+/// What a picture has of one grass: patches, blades and triangles.
+fn tell(world: &mut World, entity: Entity, counts: (u32, u32, u32)) {
+    if let Some(state) = world.get_mut::<GrassState>(entity).filter(|state| (state.patches, state.blades, state.triangles) != counts) {
+        (state.patches, state.blades, state.triangles) = counts;
+    }
 }
 
 fn gather(world: &mut World, drawn: &mut Drawn, camera: Entity) {
@@ -427,9 +438,7 @@ fn gather(world: &mut World, drawn: &mut Drawn, camera: Entity) {
         // Rings of cameras that are gone.
         drawn.rings.retain(|(own, camera), _| *own != entity || works.rings.contains_key(camera));
         world.insert(entity, works);
-        if let Some(state) = world.get_mut::<GrassState>(entity).filter(|state| (state.patches, state.blades, state.triangles) != counts) {
-            (state.patches, state.blades, state.triangles) = counts;
-        }
+        tell(world, entity, counts);
     }
 }
 
