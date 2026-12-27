@@ -112,6 +112,7 @@ struct Drawn {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     trodden: wgpu::Texture,
+    shown: trodden::Shown,
     /// By the game's own shader, or the empty name for none.
     pipelines: HashMap<String, Option<Pipelines>>,
     rings: HashMap<(Entity, Entity), OnCard>,
@@ -212,7 +213,7 @@ impl Drawn {
         let round = wgpu::AddressMode::Repeat;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("grass sampler"), address_mode_u: round, address_mode_v: round, mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let trodden = map(device, "trodden grass", trodden::SQUARES * trodden::CELLS, wgpu::TextureFormat::Rg8Snorm);
-        Self { layout, sampler, trodden, pipelines: HashMap::new(), rings: HashMap::new(), draws: Vec::new() }
+        Self { layout, sampler, trodden, shown: Default::default(), pipelines: HashMap::new(), rings: HashMap::new(), draws: Vec::new() }
     }
 
     fn ring(&self, gpu: &Gpu, side: i32) -> OnCard {
@@ -349,10 +350,21 @@ pub(super) fn prepare(world: &mut World) {
         let cameras = world.storage::<Camera>()?;
         cameras.entities().iter().copied().find(|entity| cameras.get(*entity).is_some_and(|camera| camera.active) && !world.has::<ViewTarget>(*entity))
     });
-    if let Some(camera) = camera.filter(|_| frame.has_camera && outside) {
-        gather(world, &mut drawn, camera);
+    match camera.filter(|_| frame.has_camera && outside) {
+        Some(camera) => gather(world, &mut drawn, camera),
+        None => {
+            let all: Vec<Entity> = world.storage::<Works>().map_or(Vec::new(), |all| all.entities().to_vec());
+            all.into_iter().for_each(|entity| tell(world, entity, (0, 0, 0)));
+        }
     }
     world.insert_resource(drawn);
+}
+
+/// What a picture has of one grass: patches, blades and triangles.
+fn tell(world: &mut World, entity: Entity, counts: (u32, u32, u32)) {
+    if let Some(state) = world.get_mut::<GrassState>(entity).filter(|state| (state.patches, state.blades, state.triangles) != counts) {
+        (state.patches, state.blades, state.triangles) = counts;
+    }
 }
 
 fn gather(world: &mut World, drawn: &mut Drawn, camera: Entity) {
@@ -367,7 +379,7 @@ fn gather(world: &mut World, drawn: &mut Drawn, camera: Entity) {
     if pressed {
         world.resource_scope(|world, trodden: &mut Trodden| {
             let gpu = world.resource::<Gpu>();
-            trodden.show(level, |at, cells| write(gpu, &drawn.trodden, at, trodden::CELLS, 2, bytemuck::cast_slice(cells)));
+            trodden.show(level, &mut drawn.shown, |at, cells| write(gpu, &drawn.trodden, at, trodden::CELLS, 2, bytemuck::cast_slice(cells)));
         });
     }
 
@@ -426,9 +438,7 @@ fn gather(world: &mut World, drawn: &mut Drawn, camera: Entity) {
         // Rings of cameras that are gone.
         drawn.rings.retain(|(own, camera), _| *own != entity || works.rings.contains_key(camera));
         world.insert(entity, works);
-        if let Some(state) = world.get_mut::<GrassState>(entity).filter(|state| (state.patches, state.blades, state.triangles) != counts) {
-            (state.patches, state.blades, state.triangles) = counts;
-        }
+        tell(world, entity, counts);
     }
 }
 

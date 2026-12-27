@@ -51,7 +51,8 @@ commands.spawn((Transform::IDENTITY, Grass::default()));
 
 Colours, height, wind and quality change at once, also while the game is paused. The style, the
 size of the patch and where it is put take the moment that it takes to make the map of the ground
-again, and what is there stays until then.
+again, and what is there stays until then. Seen further off, more of that map is made, and what
+there is of it is kept.
 
 A scene keeps the settings and nothing else.
 
@@ -92,6 +93,7 @@ world.resource_mut::<Trodden>().press(Vec2::new(x, z), 0.8, Vec2::ZERO, 1.0);
 
 which is a place, how wide, which way it lies (none for outward) and how flat. `press_along` does it
 all the way from one place to another. The resource is there while there is grass that can be pressed.
+Where two that can be pressed grow in one place, it is as long flat as the slower has it.
 
 What is trodden is kept everywhere, and seen within 32 m of the camera.
 
@@ -149,8 +151,9 @@ gpu.shaders.add_text("game::frost", "
 ```
 
 `in.info` is how far up the blade the point is (0 to 1), how far across it (-1 to 1), whether it has
-dew, and how far it has gone into the colour of the ground. One that will not compile is said in the
-log, and the grass is drawn as it comes.
+dew, and how far it has gone into the colour of the ground. The module is looked for when grass that
+names it is first drawn, so add it before that. One that is not there or will not compile is said in
+the log once, and the grass is drawn as it comes.
 
 **Blades of your own.** `mira::grass::blade::blade` gives where a blade is rooted and how tall it is
 from its patch and its number, as the card works it out, for a game that puts something at them. A

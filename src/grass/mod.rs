@@ -19,7 +19,7 @@ mod trodden;
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 pub use self::{
     styles::{Growth, GrassStyle, GrassStyles},
@@ -43,7 +43,7 @@ use crate::{
     render::{Camera, Color, Sky, ViewTarget},
     tasks::{Mailbox, TaskPool},
     time::Time,
-    transform::{GlobalTransform, Placing, Transform},
+    transform::{GlobalTransform, Parent, Placing, Transform},
 };
 
 /// Grass. Over land that is worked out ([`Land`](crate::land::Land), or a game's own
@@ -154,7 +154,8 @@ impl Grass {
         }
     }
 
-    /// How far the wind bends it, along X and Z: a third of its height or so in a fresh one.
+    /// How far the wind bends it, along X and Z: a third of its height or so in a fresh one, and
+    /// never so far that its tops would go into the ground.
     fn leans(&self, sky: Option<&Sky>) -> Vec2 {
         let (speed, toward) = match sky.filter(|_| self.wind <= 0.0) {
             Some(sky) => (sky.wind, sky.north + sky.wind_toward),
@@ -163,7 +164,7 @@ impl Grass {
         };
         let speed = if speed.is_finite() { speed.clamp(0.0, 60.0) } else { 0.0 };
         let (sin, cos) = if toward.is_finite() { toward.to_radians().sin_cos() } else { (0.0, 1.0) };
-        Vec2::new(sin, -cos) * (0.342 * (speed / 6.0).powf(0.8)).min(0.95) * self.sway
+        Vec2::new(sin, -cos) * (0.342 * (speed / 6.0).powf(0.8) * self.sway).min(0.95)
     }
 }
 
@@ -271,6 +272,23 @@ fn style_of(world: &mut World, name: &str) -> Arc<dyn GrassStyle> {
     })
 }
 
+/// Where an entity is in the world as of the last frame, or, if it has only just come, as it is
+/// about to be worked out: to the last figure the same, or it would seem to move as it is.
+fn place_of(world: &World, entity: Entity) -> Option<Mat4> {
+    let (mut below, mut over) = (entity, Vec::new());
+    // No deeper than any scene is: one that goes round in a ring must not hang here.
+    let top = loop {
+        if let Some(global) = world.get::<GlobalTransform>(below) {
+            break global.0;
+        }
+        let Some(own) = world.get::<Transform>(below).filter(|_| over.len() < 64) else { break Mat4::IDENTITY };
+        over.push(own.matrix());
+        let Some(parent) = world.get::<Parent>(below) else { break Mat4::IDENTITY };
+        below = parent.0;
+    };
+    (world.has::<GlobalTransform>(entity) || !over.is_empty()).then(|| over.iter().rev().fold(top, |top, own| top * *own))
+}
+
 /// Each thing that is solid, has no body and is not someone walking about, and where it is.
 fn solid<'a>(world: &'a World) -> impl Iterator<Item = (Entity, &'a Shape, Iso)> + 'a {
     let colliders = world.storage::<Collider>();
@@ -278,13 +296,10 @@ fn solid<'a>(world: &'a World) -> impl Iterator<Item = (Entity, &'a Shape, Iso)>
     let there = entities.filter(|entity| !world.has::<RigidBody>(*entity) && !world.has::<CharacterController>(*entity));
     there.flat_map(move |entity| {
         let collider = colliders.and_then(|all| all.get(entity)).filter(|collider| !collider.sensor);
-        let base = match (world.get::<GlobalTransform>(entity), world.get::<Transform>(entity)) {
-            (Some(global), _) => {
-                let (_, rotation, translation) = global.0.to_scale_rotation_translation();
-                Some(Iso::new(translation, rotation))
-            }
-            (None, own) => own.map(|own| Iso::new(own.translation, own.rotation)),
-        };
+        let base = place_of(world, entity).map(|place| {
+            let (_, rotation, translation) = place.to_scale_rotation_translation();
+            Iso::new(translation, rotation)
+        });
         let base = base.filter(|base| base.position.is_finite() && base.rotation.is_finite());
         let shapes = collider.map_or(&[][..], |collider| &collider.shapes);
         base.into_iter().flat_map(move |base| shapes.iter().map(move |(offset, shape)| (entity, shape, base.mul(offset))))
@@ -325,9 +340,12 @@ impl Things {
             if !places.is_empty() {
                 self.number += 1;
                 self.changes.extend(places.iter().map(|bounds| (self.number, Vec2::new(bounds.min.x, bounds.min.z), Vec2::new(bounds.max.x, bounds.max.z))));
-                // One who last asked long ago has all of it made again.
-                let least = self.changes.len().saturating_sub(4096);
-                self.changes.drain(..least);
+                // One who last asked long ago has all of it made again. What changed together is
+                // forgotten together, or it would seem to be known where all of it was.
+                if let Some(last) = self.changes.len().checked_sub(4097) {
+                    let last = self.changes[last].0;
+                    self.changes.retain(|(when, ..)| *when > last);
+                }
             }
             self.settled = settled;
         }
@@ -349,6 +367,10 @@ fn arrive(world: &mut World, entity: Entity) {
         world.insert(entity, Transform::IDENTITY);
     }
     let Some(set) = world.get::<Grass>(entity).map(Grass::sound) else { return };
+    // Whoever puts it down may press it in the same breath.
+    if set.rises > 0.0 {
+        world.init_resource::<Trodden>();
+    }
     world.insert(entity, GrassState::default());
     world.insert(entity, Works { set, soil: None, number: 0, next: Mailbox::default(), asked: None, rings: HashMap::new() });
 }
@@ -394,14 +416,19 @@ impl Works {
     fn follow(&mut self, world: &mut World, entity: Entity, eyes: &[(Entity, Vec3)], things: &Things) {
         let Some(set) = world.get::<Grass>(entity).map(Grass::sound) else { return };
         self.set = set;
-        let at = world.get::<GlobalTransform>(entity).map(|at| at.translation()).or_else(|| world.get::<Transform>(entity).map(|own| own.translation));
+        let at = place_of(world, entity).map(|place| place.w_axis.truncate());
         self.dig(world, at.filter(|at| at.is_finite()).unwrap_or(Vec3::ZERO), things);
 
         let far = self.set.far;
-        self.rings.retain(|camera, ring| eyes.iter().any(|(eye, _)| eye == camera) && ring.is_for(far));
+        // With nobody to look, as until a new camera has its place, what there is stays.
+        let gone: Vec<Entity> = self.rings.keys().copied().filter(|camera| !eyes.is_empty() && !eyes.iter().any(|(eye, _)| eye == camera)).collect();
+        // One who begins to look as another stops may well be near them, and begins with their map.
+        let mut left: Vec<Ring> = gone.iter().filter_map(|camera| self.rings.remove(camera)).collect();
         if let Some(soil) = &self.soil {
             for (camera, at) in eyes {
-                self.rings.entry(*camera).or_insert_with(|| Ring::new(far)).round(Vec2::new(at.x, at.z), soil, self.number);
+                let ring = self.rings.entry(*camera).or_insert_with(|| left.pop().map_or_else(|| Ring::new(far), Ring::handed_on));
+                ring.reach(far);
+                ring.round(Vec2::new(at.x, at.z), soil, self.number);
             }
         }
         self.tell(world, entity);
@@ -430,13 +457,16 @@ impl Works {
         }
         let grounds = world.get_resource::<Grounds>().cloned().unwrap_or_default();
         let (name, across) = (self.set.style.clone(), self.set.across);
-        let same = |asked: &Asked| asked.name == name && asked.at == at && asked.across == across && asked.grounds.same(&grounds);
+        // A game may add a style, or put another in its place, after there is grass that names it.
+        let now = world.get_resource::<GrassStyles>().and_then(|styles| styles.get(&name));
+        let styled = |asked: &Asked| asked.name == name && now.as_ref().is_none_or(|now| std::ptr::addr_eq(Arc::as_ptr(now), Arc::as_ptr(&asked.style)));
+        let same = |asked: &Asked| styled(asked) && asked.at == at && asked.across == across && asked.grounds.same(&grounds);
         let as_it_was = self.asked.as_ref().is_some_and(same);
         if as_it_was && self.asked.as_ref().is_some_and(|asked| asked.things == things.number) {
             return;
         }
         let style = match &self.asked {
-            Some(asked) if asked.name == name => asked.style.clone(),
+            Some(asked) if styled(asked) => asked.style.clone(),
             _ => style_of(world, &name),
         };
         let places = self.asked.as_ref().filter(|_| as_it_was).and_then(|asked| things.since(asked.things));
@@ -481,17 +511,19 @@ impl Works {
 
 /// Whoever and whatever has gone over grass since the last frame, and what has risen since.
 fn tread(world: &mut World, all: &[Entity]) {
-    let soils: Vec<Arc<Soil>> = all.iter().filter_map(|entity| world.get::<Works>(*entity)).filter(|works| works.set.rises > 0.0).filter_map(|works| works.soil.clone()).collect();
-    let rises = all.iter().filter_map(|entity| world.get::<Works>(*entity)).map(|works| works.set.rises).fold(0.0, f32::max);
-    if rises <= 0.0 {
+    let pressed = || all.iter().filter_map(|entity| world.get::<Works>(*entity)).filter(|works| works.set.rises > 0.0);
+    let soils: Vec<(Arc<Soil>, f32)> = pressed().filter_map(|works| Some((works.soil.clone()?, works.set.rises))).collect();
+    let longest = pressed().map(|works| works.set.rises).fold(0.0, f32::max);
+    if longest <= 0.0 {
         world.remove_resource::<Trodden>();
         return;
     }
     let seconds = world.get_resource::<Time>().map_or(0.0, Time::delta_secs);
     let mut trodden = world.remove_resource::<Trodden>().unwrap_or_default();
-    trodden.rise(seconds, rises);
+    // Each rises as the grass does that is there: where there are two, as the slower.
+    trodden.rise(seconds, |low, high| soils.iter().filter(|(soil, _)| soil.may_grow(low, high)).map(|(_, rises)| *rises).reduce(f32::max).unwrap_or(longest));
     if seconds > 0.0 {
-        let on_ground = |at: Vec3| soils.iter().any(|soil| soil.height(Vec2::new(at.x, at.z)).is_some_and(|high| (at.y - high).abs() < 0.3));
+        let on_ground = |at: Vec3| soils.iter().any(|(soil, _)| soil.height(Vec2::new(at.x, at.z)).is_some_and(|high| (at.y - high).abs() < 0.3));
         trodden.follow(world, on_ground);
     }
     world.insert_resource(trodden);

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use glam::{IVec2, Vec2, Vec3};
 
+use super::maps::FURTHEST;
 use crate::{ecs::Entity, noise::smoothstep};
 
 /// How wide a cell is, in metres, and cells along each side of a square.
@@ -33,9 +34,12 @@ pub struct Trodden {
     turn: u32,
     /// Where each foot, wheel and body was a frame ago.
     pub(super) last: HashMap<(Entity, u32), Vec3>,
-    /// What the card has in each place of its map.
-    pub(super) shown: Vec<Option<IVec2>>,
 }
+
+/// What the card has in each place of its map. It is kept with the map itself, as that outlasts
+/// what is trodden.
+#[derive(Default)]
+pub(super) struct Shown(Vec<Option<IVec2>>);
 
 impl Trodden {
     /// Presses the grass down round a place, X and Z, flat in the middle and less toward `wide`
@@ -71,10 +75,11 @@ impl Trodden {
         }
     }
 
-    /// The same all the way from one place to another, as by a wheel.
+    /// The same all the way from one place to another, as by a wheel, for some kilometres at the
+    /// most.
     pub fn press_along(&mut self, from: Vec2, to: Vec2, wide: f32, hard: f32) {
         let way = to - from;
-        let steps = (way.length() / (wide * 0.5).max(CELL)).ceil().clamp(1.0, 256.0);
+        let steps = (way.length() / (wide * 0.5).max(CELL)).ceil().clamp(1.0, 65_536.0);
         for n in 1..=steps as u32 {
             self.press(from + way * (n as f32 / steps), wide, way.normalize_or_zero(), hard);
         }
@@ -91,8 +96,9 @@ impl Trodden {
         self.squares.is_empty()
     }
 
-    /// Time goes by: what is flat has risen after `rises` seconds, and what is less so sooner.
-    pub(super) fn rise(&mut self, seconds: f32, rises: f32) {
+    /// Time goes by: what is flat has risen after as many seconds as `rises` says it takes between
+    /// two corners, and what is less so sooner.
+    pub(super) fn rise(&mut self, seconds: f32, rises: impl Fn(Vec2, Vec2) -> f32) {
         self.turn = self.turn.wrapping_add(1);
         let turn = self.turn;
         self.squares.retain(|at, square| {
@@ -101,7 +107,8 @@ impl Trodden {
             if square.waited <= 0.0 || !its_turn {
                 return true;
             }
-            let less = std::mem::take(&mut square.waited) / rises.max(0.01);
+            let low = at.as_vec2() * SQUARE;
+            let less = std::mem::take(&mut square.waited) / rises(low, low + SQUARE).max(0.01);
             let mut any = false;
             for lies in square.lies.iter_mut() {
                 let flat = lies.length();
@@ -115,14 +122,14 @@ impl Trodden {
 
     /// Brings the card's map up to date round a place: `send` is given where in it a square goes,
     /// in cells, and what is in it, two numbers to a cell.
-    pub(super) fn show(&mut self, round: Vec2, mut send: impl FnMut(IVec2, &[[i8; 2]])) {
-        self.shown.resize((SQUARES * SQUARES) as usize, None);
+    pub(super) fn show(&mut self, round: Vec2, card: &mut Shown, mut send: impl FnMut(IVec2, &[[i8; 2]])) {
+        card.0.resize((SQUARES * SQUARES) as usize, None);
         let first = Self::first(round);
         for z in first.y..first.y + SQUARES {
             for x in first.x..first.x + SQUARES {
                 let at = IVec2::new(x, z);
                 let slot = at.rem_euclid(IVec2::splat(SQUARES));
-                let shown = &mut self.shown[(slot.y * SQUARES + slot.x) as usize];
+                let shown = &mut card.0[(slot.y * SQUARES + slot.x) as usize];
                 let square = self.squares.get_mut(&at);
                 if square.is_none() && shown.is_none() || square.as_ref().is_some_and(|square| !square.changed && *shown == Some(at)) {
                     continue;
@@ -143,13 +150,18 @@ impl Trodden {
         }
     }
 
+    /// The square that a place is nearest to the corner of.
+    fn middle(round: Vec2) -> Vec2 {
+        (round.clamp(Vec2::splat(-FURTHEST), Vec2::splat(FURTHEST)) / SQUARE).round()
+    }
+
     /// The lowest square of the card's map round a place.
     fn first(round: Vec2) -> IVec2 {
-        (round / SQUARE).round().as_ivec2() - SQUARES / 2
+        Self::middle(round).as_ivec2() - SQUARES / 2
     }
 
     /// The middle of the card's map round a place, and how far from it the map goes.
     pub(super) fn covers(round: Vec2) -> (Vec2, f32) {
-        ((round / SQUARE).round() * SQUARE, SQUARE * (SQUARES / 2) as f32)
+        (Self::middle(round) * SQUARE, SQUARE * (SQUARES / 2) as f32)
     }
 }

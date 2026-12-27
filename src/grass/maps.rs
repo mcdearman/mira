@@ -19,6 +19,9 @@ pub(super) const TILE: f32 = SAMPLES as f32 * STEP;
 const PATCHES: i32 = (TILE / PATCH) as i32;
 /// Tiles are made this much further out than grass is seen, so that they are there first.
 const AHEAD: f32 = PATCH + 10.0;
+/// One who looks from further off than this, in metres, sees what is there: past it the numbers
+/// that squares are counted by would run out.
+pub(super) const FURTHEST: f32 = 1e8;
 /// How many are made at once.
 const MAKING: usize = 12;
 /// How long grass takes to come up where a tile is late, in seconds.
@@ -133,12 +136,32 @@ impl Ring {
         Self { side, far, slots: (0..side * side).map(|_| None).collect(), making: HashSet::new(), made: Mailbox::default(), ready: false, last: None, took: (0, 0.0) }
     }
 
-    /// Whether it is for grass seen this far.
-    pub fn is_for(&self, far: f32) -> bool {
-        self.far == far
+    /// For another who looks: what the card has of it is not in their map.
+    pub fn handed_on(mut self) -> Self {
+        self.tiles_mut().for_each(|tile| tile.sent = false);
+        self
     }
 
-    /// Whether all that is wanted has been there, as the ground is now.
+    /// Makes it one for grass seen this far, with what there is of it already.
+    pub fn reach(&mut self, far: f32) {
+        if self.far == far {
+            return;
+        }
+        let new = Self::new(far);
+        let had = std::mem::replace(&mut self.slots, new.slots);
+        (self.side, self.far) = (new.side, new.far);
+        // Of two that would lie in one place the nearer is kept, as when one is made.
+        let eye = self.last.map_or(Vec2::ZERO, |(eye, ..)| eye);
+        for tile in had.into_iter().flatten() {
+            let n = self.number(tile.at);
+            if self.slots[n].as_ref().is_none_or(|other| away(tile.at, eye) < away(other.at, eye)) {
+                self.slots[n] = Some(tile);
+            }
+        }
+    }
+
+    /// Whether all that is wanted has been there, as the ground is now, and all that is seen still
+    /// is.
     pub fn ready(&self) -> bool {
         self.ready
     }
@@ -194,6 +217,7 @@ impl Ring {
         while let Ok(tile) = self.made.try_recv() {
             self.take(eye, tile);
         }
+        let eye = eye.clamp(Vec2::splat(-FURTHEST), Vec2::splat(FURTHEST));
         // What is ahead of one who is fast comes before what is beside them.
         let ahead = eye + self.going(eye) * 0.8;
         let low = ((eye - self.far - AHEAD) / TILE).floor().as_ivec2();
@@ -205,7 +229,8 @@ impl Ring {
             // One that is not there comes before one that is only old.
             .map(|(_, at)| (if self.get(at).is_some() { self.far * 2.0 } else { 0.0 } + away(at, ahead), at))
             .collect();
-        self.ready |= wants.is_empty();
+        let missing = wants.iter().any(|(_, at)| self.get(*at).is_none() && away(*at, eye) < self.far);
+        self.ready = !missing && (self.ready || wants.is_empty());
         wants.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, at) in wants {
             if self.making.len() >= MAKING {

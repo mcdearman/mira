@@ -228,7 +228,8 @@ fn the_wind_is_the_skys_unless_it_is_set() {
     assert!(Grass::default().leans(None).length() > 0.1, "a light wind with no sky");
     assert_eq!(Grass { sway: 0.0, ..own.clone() }.leans(Some(&sky)), Vec2::ZERO);
     assert_eq!(Grass::default().leans(Some(&Sky { wind: 0.0, ..sky })), Vec2::ZERO, "a still day");
-    assert!(Grass { wind: 60.0, ..own }.leans(None).length() < 1.0);
+    assert!(Grass { wind: 60.0, ..own.clone() }.leans(None).length() < 1.0);
+    assert!(Grass { wind: 60.0, sway: 4.0, ..own }.leans(None).length() < 1.0, "past that its tops would go into the ground");
 }
 
 // ---- What it stands on.
@@ -351,6 +352,86 @@ fn one_who_walks_about_is_no_wall_and_what_moves_takes_no_grass_with_it() {
     until(&mut app, "still again", |app| (0..12).any(|z| thick(app, grass, -3.0, 2.0 + z as f32 * 0.5) == 0.0));
 }
 
+/// A thing that has only just come is where it goes on being, to the last figure: one that only
+/// seemed to move would take all the grass with it for a moment.
+#[test]
+fn what_is_there_from_the_first_does_not_seem_to_move() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY.with_rotation(Quat::from_rotation_z(0.2)), Collider::ground()));
+    let house = app.world.spawn(Transform::from_xyz(5.0, 1.0, -3.0).with_rotation(Quat::from_rotation_y(0.7)));
+    let room = app.world.spawn((Transform::from_xyz(1.0, 0.0, 2.0).with_rotation(Quat::from_rotation_x(0.3)), Parent(house)));
+    app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.3).with_rotation(Quat::from_rotation_y(0.4)), Parent(room), Collider::cuboid(Vec3::ONE)));
+    app.world.spawn((Transform::IDENTITY, Grass::default()));
+    app.update();
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_secs_f32(LOOK + 0.02));
+        app.update();
+        let things = app.world.resource::<Things>();
+        assert_eq!((things.settled.len(), things.number), (2, 1));
+    }
+}
+
+#[test]
+fn it_grows_under_a_roof_with_no_thickness_and_not_in_a_pillar_sunk_in_the_ground() {
+    let mut app = app();
+    level(&mut app);
+    let v = Vec3::new;
+    let roof = TriMesh::new(vec![v(-3.0, 0.0, -3.0), v(-3.0, 0.0, 3.0), v(3.0, 0.0, 3.0), v(3.0, 0.0, -3.0)], vec![[0, 1, 2], [0, 2, 3]]);
+    app.world.spawn((Transform::from_xyz(6.0, 3.0, 0.0), Collider::trimesh(roof)));
+    // As much of it below the ground as above.
+    app.world.spawn((Transform::from_xyz(-6.0, 0.0, 0.0), Collider::capsule(12.0, 1.0)));
+    let grass = lawn(&mut app, Grass::default());
+    assert!(thick(&app, grass, 6.0, 1.0) > 0.8, "under the roof");
+    assert_eq!(thick(&app, grass, -6.0, 0.0), 0.0, "in the pillar");
+}
+
+/// Where the ground ends, blades stand on it to its edge and are not drawn down to nowhere.
+#[test]
+fn it_stands_on_the_ground_up_to_where_that_ends() {
+    let mut app = app();
+    app.world.resource_mut::<Grounds>().put("own", Arc::new(Own));
+    camera(&mut app, Vec3::new(90.0, 12.0, 10.0));
+    let grass = app.world.spawn((Transform::from_xyz(0.0, 0.0, 8.0), Grass { far: 30.0, ..Default::default() }));
+    until_ready(&mut app, grass);
+    let edges = (0..200).map(|n| Vec2::from_angle(n as f32 * 0.001 + 0.05) * 99.9);
+    let off = edges.filter_map(|at| on_card(&app, grass, at).filter(|(_, thick)| *thick > 0.05).map(|(high, _)| (high - at.x * 0.1).abs())).fold(0.0, f32::max);
+    assert!(off < 0.2, "{off} m off the ground at its edge");
+}
+
+#[test]
+fn a_patch_wider_than_a_floor_is_looked_for_ends_as_any_other() {
+    let mut app = app();
+    // A long slope, so that whatever is not on it is seen to be off it.
+    app.world.spawn((Transform::IDENTITY.with_rotation(Quat::from_rotation_z(0.2)), Collider::ground()));
+    camera(&mut app, Vec3::new(120.0, 25.0, 0.0));
+    let grass = app.world.spawn((Transform::IDENTITY, Grass { across: 1000.0, far: 40.0, ..Default::default() }));
+    until_ready(&mut app, grass);
+    let mut seen = 0;
+    for n in 0..400 {
+        let at = Vec2::new(100.0 + n as f32 * 0.1, 1.0);
+        let Some((high, _)) = on_card(&app, grass, at).filter(|(_, thick)| *thick > 0.05) else { continue };
+        seen += 1;
+        assert!((high - at.x * 0.2f32.tan()).abs() < 0.3, "at {at} it stands at {high}");
+    }
+    assert!(seen > 200, "{seen}");
+}
+
+#[test]
+fn much_that_is_built_at_once_clears_all_of_its_places() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Land { clearing: 200.0, ..Default::default() }));
+    let grass = lawn(&mut app, Grass { far: 60.0, ..Default::default() });
+    assert!(thick(&app, grass, 0.0, 0.0) > 0.8);
+    // The first of them where one looks, and more than are remembered one by one far off.
+    let first = app.world.spawn((Transform::IDENTITY, Collider::cuboid(Vec3::ONE)));
+    for n in 0..5000 {
+        app.world.spawn((Transform::from_xyz(1000.0 + n as f32 * 3.0, 0.0, 0.0), Collider::cuboid(Vec3::ONE)));
+    }
+    until(&mut app, "looked over", |app| app.world.resource::<Things>().settled.len() == 5001);
+    until_ready(&mut app, grass);
+    assert_eq!(thick(&app, grass, 0.0, 0.0), 0.0, "{first:?} stands there");
+}
+
 /// Ground of a game's own: a meadow as high as it is far east, with a road, a pond, and none at
 /// all beyond a hundred metres.
 struct Own;
@@ -411,6 +492,18 @@ fn a_way_of_growing_of_the_games_own_is_asked() {
     // Another by its name alone; one there is none of is a meadow.
     app.world.get_mut::<Grass>(grass).unwrap().style = "nothing like it".into();
     until(&mut app, "a meadow", |app| thick(app, grass, 3.0, 1.0) > 0.8);
+}
+
+#[test]
+fn a_way_of_growing_may_come_after_the_grass_and_be_put_in_place_of_another() {
+    let mut app = app();
+    level(&mut app);
+    let grass = lawn(&mut app, Grass { style: "late".into(), ..Default::default() });
+    assert!(thick(&app, grass, 1.0, 1.0) > 0.8, "a meadow until then");
+    app.add_grass("late", |place: Vec2, _: &Here| Growth { thick: if place.x > 0.0 { 1.0 } else { 0.0 }, ..Default::default() });
+    until(&mut app, "asked", |app| thick(app, grass, -3.0, 1.0) == 0.0 && thick(app, grass, 3.0, 1.0) > 0.8);
+    app.add_grass("late", |place: Vec2, _: &Here| Growth { thick: if place.x < 0.0 { 1.0 } else { 0.0 }, ..Default::default() });
+    until(&mut app, "asked again", |app| thick(app, grass, 3.0, 1.0) == 0.0 && thick(app, grass, -3.0, 1.0) > 0.8);
 }
 
 #[test]
@@ -503,6 +596,44 @@ fn two_who_look_from_far_apart_both_see_it() {
     app.world.despawn(other);
     app.update();
     assert_eq!(app.world.get::<Works>(grass).unwrap().rings.len(), 1);
+}
+
+#[test]
+fn it_is_not_ready_where_one_is_put_until_it_is_there() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Land::default()));
+    let eye = camera(&mut app, Vec3::ZERO);
+    let grass = app.world.spawn(Grass { far: 40.0, ..Default::default() });
+    until_ready(&mut app, grass);
+    let far = Vec3::new(3000.0, 0.0, 0.0);
+    app.world.get_mut::<Transform>(eye).unwrap().translation = far;
+    // It is known where they are a frame after they are put there.
+    (0..2).for_each(|_| app.update());
+    let there = |app: &App| app.world.get::<Works>(grass).unwrap().rings[&eye].holds(Vec2::new(3000.0, 0.0));
+    assert!(there(&app) || !state(&app, grass).ready, "it says it is there, and it is not");
+    until(&mut app, "ready", |app| state(app, grass).ready);
+    assert!(there(&app));
+}
+
+#[test]
+fn what_is_there_stays_as_it_is_seen_further_off_or_through_another_camera() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Land::default()));
+    let eye = camera(&mut app, Vec3::ZERO);
+    let grass = app.world.spawn(Grass { far: 60.0, ..Default::default() });
+    until_ready(&mut app, grass);
+    let holds = |app: &App| app.world.get::<Works>(grass).unwrap().rings.values().next().is_some_and(|ring| [Vec2::ZERO, Vec2::splat(-24.0), Vec2::new(30.0, 8.0)].iter().all(|at| ring.holds(*at)));
+    assert!(holds(&app));
+    for far in [90.0, 50.0] {
+        app.world.get_mut::<Grass>(grass).unwrap().far = far;
+        app.update();
+        assert!(holds(&app), "gone when it is seen {far} m off");
+        until_ready(&mut app, grass);
+    }
+    app.world.get_mut::<Camera>(eye).unwrap().active = false;
+    let other = camera(&mut app, Vec3::new(2.0, 0.0, 2.0));
+    (0..2).for_each(|_| app.update());
+    assert!(app.world.get::<Works>(grass).unwrap().rings.contains_key(&other) && holds(&app), "gone when another looks");
 }
 
 #[test]
@@ -599,7 +730,7 @@ fn trodden_grass_lies_the_way_one_went_and_rises_again() {
     assert_eq!(trodden.at(Vec2::new(1.0, 0.03)), lies, "a lighter step does not raise it");
     let mut had = lies.length();
     for n in 0..600 {
-        trodden.rise(1.0 / 60.0, 8.0);
+        trodden.rise(1.0 / 60.0, |_, _| 8.0);
         let now = trodden.at(Vec2::new(1.0, 0.03)).length();
         assert!(now <= had && had - now < 0.05, "little by little");
         had = now;
@@ -614,10 +745,10 @@ fn trodden_grass_lies_the_way_one_went_and_rises_again() {
 
 #[test]
 fn the_card_is_given_what_is_trodden_once_and_told_when_it_is_no_more() {
-    let mut trodden = Trodden::default();
-    let show = |trodden: &mut Trodden, round: Vec2| {
+    let (mut trodden, mut card) = (Trodden::default(), trodden::Shown::default());
+    let mut show = |trodden: &mut Trodden, round: Vec2| {
         let mut sent = Vec::new();
-        trodden.show(round, |at, cells| sent.push((at, cells.iter().filter(|cell| **cell != [0, 0]).count())));
+        trodden.show(round, &mut card, |at, cells| sent.push((at, cells.iter().filter(|cell| **cell != [0, 0]).count())));
         sent
     };
     trodden.press(Vec2::new(1.0, 1.0), 0.3, Vec2::X, 1.0);
@@ -630,11 +761,16 @@ fn the_card_is_given_what_is_trodden_once_and_told_when_it_is_no_more() {
     let sent = show(&mut trodden, Vec2::ZERO);
     assert_eq!(sent.len(), 1, "back again: {sent:?}");
     for _ in 0..200 {
-        trodden.rise(0.1, 2.0);
+        trodden.rise(0.1, |_, _| 2.0);
     }
     let sent = show(&mut trodden, Vec2::ZERO);
     assert!(sent.len() == 1 && sent[0].1 == 0, "it has risen: {sent:?}");
     assert_eq!(show(&mut trodden, Vec2::ZERO), []);
+    // The card goes on having what was trodden when all of that is let go of at once.
+    trodden.press(Vec2::new(1.0, 1.0), 0.3, Vec2::X, 1.0);
+    assert_eq!(show(&mut trodden, Vec2::ZERO).len(), 1);
+    let sent = show(&mut Trodden::default(), Vec2::ZERO);
+    assert!(sent.len() == 1 && sent[0].1 == 0, "{sent:?}");
 }
 
 #[test]
@@ -671,6 +807,49 @@ fn who_walks_through_it_and_what_drives_over_it_leave_a_track() {
     app.world.get_mut::<Grass>(grass).unwrap().rises = 0.0;
     (0..3).for_each(|_| app.update());
     assert!(!app.world.contains_resource::<Trodden>());
+}
+
+#[test]
+fn a_long_way_pressed_at_once_is_pressed_all_the_way() {
+    let mut trodden = Trodden::default();
+    trodden.press_along(Vec2::ZERO, Vec2::new(300.0, 0.0), 0.2, 1.0);
+    let bare = (0..3000).filter(|n| trodden.at(Vec2::new(*n as f32 * 0.1, 0.03)).length() < 0.9).count();
+    assert_eq!(bare, 0, "places on the way where it still stands");
+}
+
+#[test]
+fn it_can_be_pressed_as_soon_as_there_is_grass() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Grass::default()));
+    app.world.get_resource_mut::<Trodden>().expect("there while there is grass").press(Vec2::ZERO, 0.8, Vec2::ZERO, 1.0);
+    app.update();
+    assert!(!app.world.resource::<Trodden>().is_empty());
+}
+
+#[test]
+fn each_grass_rises_in_its_own_time() {
+    let mut app = app();
+    level(&mut app);
+    camera(&mut app, Vec3::new(0.0, 1.7, 0.0));
+    let quick = app.world.spawn((Transform::from_xyz(-30.0, 0.0, 0.0), Grass { across: 20.0, rises: 1.0, ..Default::default() }));
+    let slow = app.world.spawn((Transform::from_xyz(30.0, 0.0, 0.0), Grass { across: 20.0, rises: 100.0, ..Default::default() }));
+    until_ready(&mut app, quick);
+    until_ready(&mut app, slow);
+    for x in [-30.0, 30.0] {
+        app.world.resource_mut::<Trodden>().press(Vec2::new(x, 0.0), 0.8, Vec2::X, 1.0);
+    }
+    (0..120).for_each(|_| app.update());
+    let flat = |x: f32| app.world.resource::<Trodden>().at(Vec2::new(x, 0.0)).length();
+    assert!(flat(-30.0) == 0.0 && flat(30.0) > 0.9, "{} and {}", flat(-30.0), flat(30.0));
+}
+
+#[test]
+fn one_who_looks_from_past_all_reason_does_no_harm() {
+    let mut trodden = Trodden::default();
+    trodden.press(Vec2::ZERO, 0.3, Vec2::X, 1.0);
+    for far in [1e10, -1e10, 1e30] {
+        trodden.show(Vec2::splat(far), &mut Default::default(), |_, _| {});
+    }
 }
 
 /// What the page in `docs/` says it costs: `cargo test --release --lib grass::tests::what_it_costs -- --ignored --nocapture`.
@@ -720,7 +899,7 @@ fn what_it_costs() {
         trodden.press_along(Vec2::new(n as f32 * 2.0, 250.0), Vec2::new(n as f32 * 2.0, 500.0), 0.2, 1.0);
     }
     let since = Instant::now();
-    (0..60).for_each(|_| trodden.rise(1.0 / 60.0, 1000.0));
+    (0..60).for_each(|_| trodden.rise(1.0 / 60.0, |_, _| 1000.0));
     println!("500 m of a car's four tracks: {:.3} ms a frame", since.elapsed().as_secs_f32() * 1000.0 / 60.0);
 }
 
@@ -741,6 +920,64 @@ fn picture(app: &mut App, called: &str) -> (f32, f32) {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("no picture was saved");
+}
+
+/// Something to draw with, if only a card of software; a machine without one has nothing to say.
+fn drawing() -> Option<App> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+    let mut app = App::new();
+    app.add_plugins(crate::prelude::DefaultPlugins).add_plugins(PhysicsPlugin);
+    app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 160, 120);
+    // One picture has nothing in it of the one before.
+    app.world.resource_mut::<crate::render::PostProcess>().taa = false;
+    level(&mut app);
+    app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(-0.4, -1.0, -0.5), Vec3::Y), crate::render::DirectionalLight::default()));
+    Some(app)
+}
+
+/// Until what came where one already looked has come up.
+fn grown_up(app: &mut App) {
+    std::thread::sleep(Duration::from_millis(900));
+    app.update();
+}
+
+/// What a game's shader is told of how far up a blade it is holds in short grass and flat too.
+#[test]
+fn a_games_look_knows_the_foot_of_a_blade_in_short_grass() {
+    let Some(mut app) = drawing() else { return };
+    app.world.resource_mut::<Gpu>().shaders.add_text("game::feet", "fn grass(s: Surface, in: Blade) -> Surface {\n    var out = s;\n    out.albedo = vec3<f32>(0.0);\n    out.emissive = vec3<f32>(3.0, 0.0, 0.0) * (1.0 - step(0.6, in.info.x));\n    return out;\n}");
+    app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.8).looking_at(Vec3::ZERO, Vec3::Y), Camera::default()));
+    let grass = app.world.spawn((Transform::IDENTITY, Grass { tall: 0.1, thatch: 0.0, far: 10.0, sway: 0.0, shader: "game::feet".into(), ..Default::default() }));
+    until_ready(&mut app, grass);
+    grown_up(&mut app);
+    let (_, red) = picture(&mut app, "feet");
+    assert!(red > 0.08, "{red}");
+}
+
+/// What was trodden is let go of when nothing can be, and grass that can be again stands upright.
+#[test]
+fn old_tracks_do_not_come_back() {
+    let Some(mut app) = drawing() else { return };
+    // Level with it, so that what stands is seen against the sky.
+    app.world.spawn((Transform::from_xyz(0.0, 0.5, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y), Camera::default()));
+    let grass = app.world.spawn((Transform::IDENTITY, Grass { tall: 0.9, thatch: 0.0, far: 12.0, sway: 0.0, dry: 0.0, rises: 3000.0, green: Color::rgb(0.05, 0.4, 0.03), ground: Color::rgb(0.05, 0.4, 0.03), ..Default::default() }));
+    until_ready(&mut app, grass);
+    grown_up(&mut app);
+    let upright = picture(&mut app, "upright").0;
+    for x in -2..=2 {
+        for z in -2..=2 {
+            app.world.resource_mut::<Trodden>().press(Vec2::new(x as f32, z as f32) * 4.0, 8.0, Vec2::X, 1.0);
+        }
+    }
+    let flat = picture(&mut app, "flat").0;
+    assert!(flat < upright * 0.8, "{upright} upright and {flat} flat");
+    app.world.get_mut::<Grass>(grass).unwrap().rises = 0.0;
+    (0..2).for_each(|_| app.update());
+    app.world.get_mut::<Grass>(grass).unwrap().rises = 3000.0;
+    let again = picture(&mut app, "again").0;
+    assert!((again - upright).abs() < upright * 0.05, "{upright} upright, {flat} flat and {again} when all of it has been let go of");
 }
 
 /// Needs a graphics card, if only one of software; a machine without one has nothing to say.
@@ -780,6 +1017,13 @@ fn it_is_drawn_in_its_own_look_or_the_games_and_gone_when_it_is_taken_away() {
     app.world.get_mut::<Grass>(grass).unwrap().thatch = 1.0;
     let under = picture(&mut app, "thatch").0;
     assert!(under > bare + 0.2, "{bare} without it and {under} with it");
+    // With nobody to look, the last picture has none of it.
+    let looks = app.world.storage::<Camera>().unwrap().entities()[0];
+    app.world.get_mut::<Camera>(looks).unwrap().active = false;
+    (0..2).for_each(|_| app.update());
+    let state = self::state(&app, grass);
+    assert_eq!((state.patches, state.blades, state.triangles), (0, 0, 0));
+    app.world.get_mut::<Camera>(looks).unwrap().active = true;
     app.world.despawn(grass);
     let gone = picture(&mut app, "gone").0;
     assert!(gone < 0.01, "{gone}");
