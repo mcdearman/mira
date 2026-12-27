@@ -483,6 +483,44 @@ fn settings_past_reason_harm_nothing() {
 }
 
 #[test]
+fn what_is_no_number_never_comes_out_as_a_force() {
+    let car = Vehicle::car();
+    let good = Transform::from_xyz(0.0, car.weight_height, 0.0);
+    let body = RigidBody::dynamic().with_mass(car.mass).with_velocity(Vec3::new(1.0, 0.0, -8.0));
+    let still = RigidBody::dynamic().with_mass(car.mass);
+    let controls = VehicleControls { throttle: 1.0, steer: 0.5, ..Default::default() };
+    let odd = |change: &dyn Fn(&mut Stand)| {
+        let mut stands = on_the_plane(&car, &good);
+        change(stands[1].as_mut().unwrap());
+        stands
+    };
+    let nan = f32::NAN;
+    let common = on_the_plane(&car, &good);
+    let turned = Transform { rotation: Quat::from_xyzw(nan, 0.0, 0.0, 1.0), ..good };
+    let steps = [
+        (good, &still, common.clone(), 0.0),
+        (good, &body, common.clone(), nan),
+        (good, &body, common.clone(), -0.01),
+        (turned, &body, common.clone(), 0.01),
+        (good, &body, odd(&|stand| stand.pressed = nan), 0.01),
+        (good, &body, odd(&|stand| stand.pressed = f32::INFINITY), 0.01),
+        (good, &body, odd(&|stand| stand.normal.x = nan), 0.01),
+        (good, &body, odd(&|stand| stand.foot.z = nan), 0.01),
+        (good, &body, odd(&|stand| stand.moving.y = nan), 0.01),
+        (good, &body, odd(&|stand| stand.footing = Footing { grip: nan, sliding: nan, slip: nan, drag: nan }), 0.01),
+    ];
+    for (n, (place, body, stands, dt)) in steps.into_iter().enumerate() {
+        let mut state = VehicleState::default();
+        let (force, torque) = car.forces(&place, body, &stands, &controls, &mut state, dt);
+        assert!(force.is_finite() && torque.is_finite(), "number {n}: {force} {torque}");
+        assert!(state.wheels.len() == 4 && state.steer.is_finite() && state.wheels.iter().all(|wheel| wheel.load.is_finite() && wheel.spin.is_finite()), "number {n} leaves {state:?}");
+        // And the step after it is as any other.
+        let (force, _) = car.forces(&good, &still, &common, &controls, &mut state, 0.01);
+        assert!((force.y / (car.mass * 9.81) - 1.0).abs() < 0.1, "number {n}: held up by {force} afterwards");
+    }
+}
+
+#[test]
 fn settings_changed_while_it_drives_are_taken_up() {
     let mut app = app();
     let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);

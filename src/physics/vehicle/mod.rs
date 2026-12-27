@@ -233,18 +233,20 @@ impl Vehicle {
     /// For a game that would rather find for itself what the wheels stand on, whose ground is no
     /// collider or whose tyres are each their own. Its entity then has no [`Vehicle`] on it, or
     /// it would be driven twice. `stands` has a place for every wheel, and `state` is kept from
-    /// one step to the next.
+    /// one step to the next. A step of no time, or a body whose place or speed is no number, has
+    /// no force on it; a wheel that stands on what is no number is in the air.
     pub fn forces(&self, place: &Transform, body: &RigidBody, stands: &[Option<Stand>], controls: &VehicleControls, state: &mut VehicleState, dt: f32) -> (Vec3, Vec3) {
         let mut set = Set::of(self, GRAVITY);
         if body.mass > 0.0 && body.mass.is_finite() {
             set.mass = body.mass;
         }
-        if !place.translation.is_finite() || !body.linear_velocity.is_finite() || !body.angular_velocity.is_finite() {
+        let wheels = set.count * 2;
+        state.wheels.resize(wheels, WheelState::default());
+        let sound = place.translation.is_finite() && place.rotation.is_normalized() && body.linear_velocity.is_finite() && body.angular_velocity.is_finite();
+        if !sound || !dt.is_finite() || dt <= 0.0 {
             return (Vec3::ZERO, Vec3::ZERO);
         }
-        let wheels = set.count * 2;
-        let all: [Option<Stand>; MOST_AXLES * 2] = std::array::from_fn(|n| stands.get(n).copied().flatten());
-        state.wheels.resize(wheels, WheelState::default());
+        let all: [Option<Stand>; MOST_AXLES * 2] = std::array::from_fn(|n| stands.get(n).copied().flatten().filter(Stand::is_finite));
         forces(place, body, &set, &all[..wheels], &controls.within_reason(), state, dt, |_, _| {})
     }
 }
@@ -656,6 +658,13 @@ pub struct Stand {
     pub footing: Footing,
     /// How fast what it stands on is moving there.
     pub moving: Vec3,
+}
+
+impl Stand {
+    /// Whether it is all numbers. Its footing need not be: that is put within reason.
+    fn is_finite(&self) -> bool {
+        self.pressed.is_finite() && self.normal.is_finite() && self.foot.is_finite() && self.moving.is_finite()
+    }
 }
 
 /// What a wheel stands on that is in the world: which thing, and whether it can be pushed.
