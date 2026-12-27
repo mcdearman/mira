@@ -376,7 +376,9 @@ impl Filled {
         let mut corner = |mesh: &mut Mesh, n: usize| {
             if own[n] == u32::MAX {
                 let mut at = rows.place(n % rows.side, n / rows.side) - edge.middle;
-                let mut deep = self.level - rows.floor[n];
+                // What lies in it is looked for no further down than this says: where nothing is
+                // known of the bottom it is not to be taken for a shallow one.
+                let mut deep = if rows.bottom[n].is_finite() { self.level - rows.floor[n] } else { DEEPEST };
                 if !rows.wet[n] {
                     if let Some(wall) = stopped[n] {
                         at = wall - edge.middle;

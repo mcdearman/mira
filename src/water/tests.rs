@@ -174,7 +174,9 @@ fn taken_away_it_leaves_nothing() {
         let lake = put(&mut app, Vec3::ZERO, Lake::default());
         run(&mut app, 1.0);
         assert!(app.world.entity_count() == there + 4 && app.world.has::<InWater>(crate_));
-        assert!(app.world.resource::<Ripples>().about.is_some());
+        // It may have come to rest already.
+        app.world.get_mut::<RigidBody>(crate_).unwrap().apply_impulse(Vec3::X * 60.0);
+        until(&mut app, "stirred", |app| app.world.resource::<Ripples>().about.is_some());
         // In the middle of being made over, too.
         app.world.get_mut::<Lake>(lake).unwrap().across = 12.0;
         app.update();
@@ -920,4 +922,14 @@ fn what_is_drawn_of_it_comes_back_when_it_is_taken_away_by_itself() {
         run(&mut app, 0.1);
         assert!(solid(&app, 12.4, 0.0) > 0.5);
     }
+}
+
+#[test]
+fn where_no_bottom_is_known_it_does_not_seem_shallow() {
+    // As in a world of blocks, or over a hole that is only seen.
+    let mut app = app();
+    put(&mut app, Vec3::ZERO, Lake { deep: 0.0, ..Lake::pool() });
+    let sheet = sheets(&mut app).remove(0).1;
+    let deep = |corner: &Vertex| corner.color[0];
+    assert!(sheet.vertices.iter().filter(|corner| Vec3::from(corner.position).length() < 8.0).all(|corner| deep(corner) > 20.0), "{}", sheet.vertices.iter().map(deep).fold(0.0, f32::max));
 }
