@@ -19,7 +19,7 @@ mod trodden;
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
 pub use self::{
     styles::{Growth, GrassStyle, GrassStyles},
@@ -43,7 +43,7 @@ use crate::{
     render::{Camera, Color, Sky, ViewTarget},
     tasks::{Mailbox, TaskPool},
     time::Time,
-    transform::{GlobalTransform, Placing, Transform},
+    transform::{GlobalTransform, Parent, Placing, Transform},
 };
 
 /// Grass. Over land that is worked out ([`Land`](crate::land::Land), or a game's own
@@ -271,6 +271,23 @@ fn style_of(world: &mut World, name: &str) -> Arc<dyn GrassStyle> {
     })
 }
 
+/// Where an entity is in the world as of the last frame, or, if it has only just come, as it is
+/// about to be worked out: to the last figure the same, or it would seem to move as it is.
+fn place_of(world: &World, entity: Entity) -> Option<Mat4> {
+    let (mut below, mut over) = (entity, Vec::new());
+    // No deeper than any scene is: one that goes round in a ring must not hang here.
+    let top = loop {
+        if let Some(global) = world.get::<GlobalTransform>(below) {
+            break global.0;
+        }
+        let Some(own) = world.get::<Transform>(below).filter(|_| over.len() < 64) else { break Mat4::IDENTITY };
+        over.push(own.matrix());
+        let Some(parent) = world.get::<Parent>(below) else { break Mat4::IDENTITY };
+        below = parent.0;
+    };
+    (world.has::<GlobalTransform>(entity) || !over.is_empty()).then(|| over.iter().rev().fold(top, |top, own| top * *own))
+}
+
 /// Each thing that is solid, has no body and is not someone walking about, and where it is.
 fn solid<'a>(world: &'a World) -> impl Iterator<Item = (Entity, &'a Shape, Iso)> + 'a {
     let colliders = world.storage::<Collider>();
@@ -278,13 +295,10 @@ fn solid<'a>(world: &'a World) -> impl Iterator<Item = (Entity, &'a Shape, Iso)>
     let there = entities.filter(|entity| !world.has::<RigidBody>(*entity) && !world.has::<CharacterController>(*entity));
     there.flat_map(move |entity| {
         let collider = colliders.and_then(|all| all.get(entity)).filter(|collider| !collider.sensor);
-        let base = match (world.get::<GlobalTransform>(entity), world.get::<Transform>(entity)) {
-            (Some(global), _) => {
-                let (_, rotation, translation) = global.0.to_scale_rotation_translation();
-                Some(Iso::new(translation, rotation))
-            }
-            (None, own) => own.map(|own| Iso::new(own.translation, own.rotation)),
-        };
+        let base = place_of(world, entity).map(|place| {
+            let (_, rotation, translation) = place.to_scale_rotation_translation();
+            Iso::new(translation, rotation)
+        });
         let base = base.filter(|base| base.position.is_finite() && base.rotation.is_finite());
         let shapes = collider.map_or(&[][..], |collider| &collider.shapes);
         base.into_iter().flat_map(move |base| shapes.iter().map(move |(offset, shape)| (entity, shape, base.mul(offset))))
@@ -398,7 +412,7 @@ impl Works {
     fn follow(&mut self, world: &mut World, entity: Entity, eyes: &[(Entity, Vec3)], things: &Things) {
         let Some(set) = world.get::<Grass>(entity).map(Grass::sound) else { return };
         self.set = set;
-        let at = world.get::<GlobalTransform>(entity).map(|at| at.translation()).or_else(|| world.get::<Transform>(entity).map(|own| own.translation));
+        let at = place_of(world, entity).map(|place| place.w_axis.truncate());
         self.dig(world, at.filter(|at| at.is_finite()).unwrap_or(Vec3::ZERO), things);
 
         let far = self.set.far;

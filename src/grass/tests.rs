@@ -351,6 +351,25 @@ fn one_who_walks_about_is_no_wall_and_what_moves_takes_no_grass_with_it() {
     until(&mut app, "still again", |app| (0..12).any(|z| thick(app, grass, -3.0, 2.0 + z as f32 * 0.5) == 0.0));
 }
 
+/// A thing that has only just come is where it goes on being, to the last figure: one that only
+/// seemed to move would take all the grass with it for a moment.
+#[test]
+fn what_is_there_from_the_first_does_not_seem_to_move() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY.with_rotation(Quat::from_rotation_z(0.2)), Collider::ground()));
+    let house = app.world.spawn(Transform::from_xyz(5.0, 1.0, -3.0).with_rotation(Quat::from_rotation_y(0.7)));
+    let room = app.world.spawn((Transform::from_xyz(1.0, 0.0, 2.0).with_rotation(Quat::from_rotation_x(0.3)), Parent(house)));
+    app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.3).with_rotation(Quat::from_rotation_y(0.4)), Parent(room), Collider::cuboid(Vec3::ONE)));
+    app.world.spawn((Transform::IDENTITY, Grass::default()));
+    app.update();
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_secs_f32(LOOK + 0.02));
+        app.update();
+        let things = app.world.resource::<Things>();
+        assert_eq!((things.settled.len(), things.number), (2, 1));
+    }
+}
+
 /// Ground of a game's own: a meadow as high as it is far east, with a road, a pond, and none at
 /// all beyond a hundred metres.
 struct Own;
