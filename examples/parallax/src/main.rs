@@ -132,8 +132,12 @@ fn main() -> anyhow::Result<()> {
     app.run()
 }
 
+fn all_shaders() -> impl Iterator<Item = (&'static str, &'static str)> {
+    hall::SHADERS.into_iter().chain(worlds::SHADERS).chain(traveller::SHADERS).chain(mask::SHADERS)
+}
+
 fn shaders(mut gpu: ResMut<Gpu>) {
-    for (name, text) in hall::SHADERS.into_iter().chain(worlds::SHADERS).chain(traveller::SHADERS).chain(mask::SHADERS) {
+    for (name, text) in all_shaders() {
         gpu.shaders.add_text(name, text);
     }
 }
@@ -159,5 +163,29 @@ fn window(window: Res<Window>, keys: Res<ButtonInput<KeyCode>>, buttons: Res<But
     }
     if keys.just_pressed(KeyCode::F2) {
         shot.request(format!("parallax-{}.png", time.frame_count()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mira::render::ShaderLibrary;
+    use wgpu::naga::{front::wgsl::parse_str, valid::{Capabilities, ValidationFlags, Validator}};
+
+    /// One that isn't is drawn as something plain, with no more than a line in the log. A name that
+    /// the engine comes to use for a function of its own is enough.
+    #[test]
+    fn every_shader_goes_together_with_the_engines() {
+        let mut library = ShaderLibrary::engine();
+        for (name, text) in super::all_shaders() {
+            library.add_text(name, text);
+        }
+        for (name, _) in super::all_shaders() {
+            let source = format!("{}\n#import {name}\n", include_str!("../../../src/render/mesh.wgsl"));
+            let whole = library.compose(&source, &["SURFACE"]).unwrap_or_else(|mistake| panic!("{name}: {mistake}"));
+            let module = parse_str(&whole).unwrap_or_else(|wrong| panic!("{name}:\n{}", wrong.emit_to_string(&whole)));
+            if let Err(wrong) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
+                panic!("{name}:\n{}", wrong.emit_to_string(&whole));
+            }
+        }
     }
 }
