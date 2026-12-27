@@ -471,6 +471,118 @@ fn lands() -> Sound {
     finished(mixed(&out, 0.08, 1.0, 0.5), 0.6)
 }
 
+/// Bubbles that come up in water: each rings at a note of its own, higher the smaller it is, that
+/// dies away and rises a little as it nears the top. `spread` says when, from 0 to 1, by a
+/// number from 0 to 1.
+fn bubbles(out: &mut [f32], dice: &mut Dice, count: usize, (low, high): (f32, f32), loud: f32, spread: impl Fn(f32) -> f32) {
+    let n = out.len() as f32;
+    for _ in 0..count {
+        let at = (spread(dice.unit()).clamp(0.0, 1.0) * n) as usize;
+        // Many small ones and few large.
+        let hertz = low * (high / low).powf(dice.unit().powf(0.7));
+        let long = 0.013 * (1400.0 / hertz).powf(0.8).clamp(0.25, 5.0);
+        let much = loud * dice.unit().powi(3) * (900.0 / hertz).powf(0.35).min(2.0);
+        let rises = dice.between(1.5, 9.0);
+        let mut phase = 0.0f32;
+        for k in 0..seconds(long * 5.0) {
+            let Some(o) = out.get_mut(at + k) else { break };
+            let t = k as f32 / RATE as f32;
+            phase += TAU * hertz * (1.0 + t * rises) / RATE as f32;
+            *o += phase.sin() * much * (-t / long).exp() * (k as f32 / 24.0).min(1.0);
+        }
+    }
+}
+
+/// A leg put down in water and drawn through it: a soft slap, the slosh that follows, and what
+/// runs back.
+fn wade(kind: u32) -> Sound {
+    let mut dice = Dice::new(600 + kind * 17);
+    let n = seconds(0.95);
+    let mut out = vec![0.0f32; n];
+    let (mut a, mut b, mut c) = (Band::default(), Band::default(), Low::default());
+    let (pushes, tone) = (dice.between(0.13, 0.2), dice.between(0.85, 1.15));
+    for (i, o) in out.iter_mut().enumerate() {
+        let t = i as f32 / RATE as f32;
+        let w = white(&mut dice);
+        let slap = c.pass(w, 520.0) * 3.0 * smoothstep(0.0, 0.004, t) * (-t / 0.028).exp();
+        // The slosh swells as the shin pushes on, and its pitch goes up and falls back.
+        let e = smoothstep(0.02, pushes, t) * (-(t - pushes).max(0.0) / 0.2).exp();
+        let slosh = a.pass(w, (480.0 + 900.0 * e) * tone, 0.75) * 0.75 * e + b.pass(w, 3100.0 * tone, 1.5) * 0.13 * e;
+        *o = slap + slosh;
+    }
+    bubbles(&mut out, &mut dice, 130, (420.0, 3800.0), 0.7, |u| 0.03 + 0.8 * u.powf(1.5));
+    out.iter_mut().enumerate().for_each(|(i, o)| *o *= smoothstep(1.0, 0.7, i as f32 / n as f32));
+    single(out, 0.5)
+}
+
+/// A body falling in: the slap, the hollow that closes over it with a deep note, and the crown of
+/// drops coming down again.
+fn splash() -> Sound {
+    let n = seconds(2.3);
+    let pair = [0u32, 1].map(|ear| {
+        // What is heard by both ears, and what by each.
+        let mut both = Dice::new(640);
+        let mut dice = Dice::new(641 + ear);
+        let mut out = vec![0.0f32; n];
+        let (mut a, mut b, mut c, mut d) = (Band::default(), Band::default(), Low::default(), Low::default());
+        for (i, o) in out.iter_mut().enumerate() {
+            let t = i as f32 / RATE as f32;
+            let (w, own) = (white(&mut both), white(&mut dice));
+            let slap = (c.pass(w, 900.0) * 3.2 + d.pass(w, 170.0) * 6.0) * smoothstep(0.0, 0.003, t) * (-t / 0.045).exp();
+            let since = (t - 0.11).max(0.0);
+            let closes = (TAU * (74.0 * since + 60.0 * since * since)).sin() * smoothstep(0.0, 0.03, since) * (-since / 0.12).exp() * 1.5;
+            let rush = a.pass(own, 1500.0 - 700.0 * smoothstep(0.0, 0.7, t), 1.1) * 1.1 * smoothstep(0.0, 0.05, t) * (-t / 0.26).exp();
+            // The drops fall back over most of a second.
+            let falls = smoothstep(0.2, 0.55, t) * smoothstep(1.7, 0.7, t);
+            *o = slap + closes + rush + b.pass(own, 3600.0, 1.5) * 0.16 * falls;
+        }
+        bubbles(&mut out, &mut dice, 420, (180.0, 1500.0), 0.8, |u| 0.05 + 0.4 * u.powf(1.3));
+        bubbles(&mut out, &mut dice, 520, (900.0, 5200.0), 0.55, |u| 0.12 + 0.62 * u.powf(0.8));
+        out.iter_mut().enumerate().for_each(|(i, o)| *o *= smoothstep(1.0, 0.65, i as f32 / n as f32));
+        out
+    });
+    finished(pair, 0.8)
+}
+
+/// A stroke: water drawn past the hands, with hardly an edge to it, and a few bubbles.
+fn stroke(kind: u32) -> Sound {
+    let mut dice = Dice::new(660 + kind * 11);
+    let n = seconds(1.0);
+    let mut out = vec![0.0f32; n];
+    let (mut a, mut b) = (Band::default(), Band::default());
+    let middle = dice.between(0.24, 0.34);
+    for (i, o) in out.iter_mut().enumerate() {
+        let t = i as f32 / RATE as f32;
+        let w = white(&mut dice);
+        let e = (-((t - middle) / 0.15).powi(2)).exp();
+        *o = a.pass(w, 330.0 + 520.0 * e, 0.9) * 0.9 * e + b.pass(w, 2300.0, 1.5) * 0.1 * e * e;
+    }
+    bubbles(&mut out, &mut dice, 90, (240.0, 2300.0), 0.7, |u| 0.2 + 0.6 * u);
+    out.iter_mut().enumerate().for_each(|(i, o)| *o *= smoothstep(1.0, 0.7, i as f32 / n as f32));
+    single(out, 0.45)
+}
+
+/// The jets on water, going steadily: a broad seething roar that gulps.
+fn gush() -> Sound {
+    let (n, over) = (seconds(5.0), seconds(0.6));
+    let pair = [0u32, 1].map(|ear| {
+        let mut dice = Dice::new(680 + ear);
+        let mut shared = Dice::new(690);
+        let gulps = wander(&mut shared, n, 38);
+        let (mut a, mut b, mut c) = (Band::default(), Band::default(), Low::default());
+        let mut samples: Vec<f32> = (0..n + over)
+            .map(|i| {
+                let w = white(&mut dice);
+                let g = gulps(i);
+                (a.pass(w, 760.0 + 240.0 * g, 1.3) * 0.8 + b.pass(w, 3300.0, 1.4) * 0.42 + c.pass(w, 150.0) * 3.0 * (0.6 + 0.4 * g)) * (0.85 + 0.25 * g)
+            })
+            .collect();
+        bubbles(&mut samples, &mut dice, 2600, (260.0, 2600.0), 0.8, |u| u);
+        seamless(samples, over)
+    });
+    finished(pair, 0.6)
+}
+
 /// The ship under way: glass bowls that are bowed, each begun before the last has died, over
 /// a rush of air that rises and falls once; then a great weight set down softly.
 pub fn voyage() -> Sound {
@@ -551,6 +663,16 @@ pub fn voyage() -> Sound {
 }
 
 /// All of them, made at once.
+/// How long before it sets down the ship is heard coming.
+pub const COMES: f32 = 3.2;
+
+fn comes(voyage: &Sound) -> Sound {
+    let ears = voyage.channels as usize;
+    let from = seconds(LANDS - COMES) * ears;
+    let samples = voyage.samples[from..].iter().enumerate().map(|(i, x)| x * smoothstep(0.0, 1.8, (i / ears) as f32 / RATE as f32)).collect();
+    Sound::new(voyage.rate, voyage.channels, samples)
+}
+
 pub struct Sounds {
     pub wind: Sound,
     pub howl: Sound,
@@ -558,6 +680,8 @@ pub struct Sounds {
     pub birds: Sound,
     pub hum: Sound,
     pub voyage: Sound,
+    /// The end of it, as heard by one the ship comes to.
+    pub comes: Sound,
     pub opens: Sound,
     pub shuts: Sound,
     pub click: Sound,
@@ -565,6 +689,11 @@ pub struct Sounds {
     pub rush: Sound,
     pub lights: Sound,
     pub lands: Sound,
+    /// A leg through water, a body into it, a swimmer's strokes, and the jets on it.
+    pub wades: Vec<Sound>,
+    pub splash: Sound,
+    pub strokes: Vec<Sound>,
+    pub gush: Sound,
     steps: Vec<Sound>,
 }
 
@@ -572,11 +701,13 @@ const GROUNDS: [Underfoot; 5] = [Underfoot::Grass, Underfoot::Stone, Underfoot::
 
 impl Sounds {
     pub fn make() -> Self {
-        let makers: [fn() -> Sound; 13] = [voyage, wind, howl, water, birds, hum, || door(false), || door(true), click, jets, rush, lights, lands];
+        let makers: [fn() -> Sound; 15] = [voyage, wind, howl, water, birds, hum, || door(false), || door(true), click, jets, rush, lights, lands, splash, gush];
         let mut made = on_every_core(makers.len(), |i| makers[i]()).into_iter();
         let mut next = || made.next().unwrap();
+        let voyage = next();
         Self {
-            voyage: next(),
+            comes: comes(&voyage),
+            voyage,
             wind: next(),
             howl: next(),
             water: next(),
@@ -589,6 +720,10 @@ impl Sounds {
             rush: next(),
             lights: next(),
             lands: next(),
+            splash: next(),
+            gush: next(),
+            wades: on_every_core(4, |i| wade(i as u32)),
+            strokes: on_every_core(3, |i| stroke(i as u32)),
             steps: on_every_core(GROUNDS.len() * 4, |i| step(GROUNDS[i / 4], i as u32 % 4)),
         }
     }
@@ -626,12 +761,12 @@ mod tests {
     #[test]
     fn nothing_clips_and_nothing_is_silent() {
         let s = Sounds::make();
-        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("birds", &s.birds), ("hum", &s.hum), ("voyage", &s.voyage), ("opens", &s.opens), ("shuts", &s.shuts), ("click", &s.click), ("jets", &s.jets), ("rush", &s.rush), ("lights", &s.lights), ("lands", &s.lands)].into_iter().chain(s.steps.iter().map(|x| ("a step", x))) {
+        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("birds", &s.birds), ("hum", &s.hum), ("voyage", &s.voyage), ("opens", &s.opens), ("shuts", &s.shuts), ("click", &s.click), ("jets", &s.jets), ("rush", &s.rush), ("lights", &s.lights), ("lands", &s.lands), ("splash", &s.splash), ("gush", &s.gush)].into_iter().chain(s.steps.iter().map(|x| ("a step", x))).chain(s.wades.iter().map(|x| ("wading", x))).chain(s.strokes.iter().map(|x| ("a stroke", x))) {
             let peak = sound.samples.iter().fold(0.0f32, |a, b| a.max(b.abs()));
             assert!(sound.samples.iter().all(|x| x.is_finite()) && (0.05..0.95).contains(&peak), "{name}: {peak}");
         }
         // What goes round has no click where it does.
-        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("hum", &s.hum), ("jets", &s.jets), ("rush", &s.rush)] {
+        for (name, sound) in [("wind", &s.wind), ("howl", &s.howl), ("water", &s.water), ("hum", &s.hum), ("jets", &s.jets), ("rush", &s.rush), ("gush", &s.gush)] {
             let n = sound.samples.len();
             let most = (2..n).map(|i| (sound.samples[i] - sound.samples[i - 2]).abs()).fold(0.0, f32::max);
             assert!((sound.samples[0] - sound.samples[n - 2]).abs() <= most * 1.05, "{name} clicks at its seam");

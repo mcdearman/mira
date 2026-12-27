@@ -8,6 +8,7 @@ use mira::glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 
 use crate::{
     gait::Gait,
+    swim,
     noise::{lerp, smoothstep},
     shapes::{PI, TAU},
 };
@@ -139,6 +140,8 @@ pub struct Wish {
     pub leap: bool,
     /// While the pack is lit: up, or down. In a jump, holding up lights it.
     pub rise: f32,
+    /// To fly in at a door, however low that takes one.
+    pub in_at: bool,
 }
 
 /// The place one moves in.
@@ -152,6 +155,8 @@ pub struct Ground<'a> {
     pub clear: &'a dyn Fn(Vec3) -> f32,
     /// On a stair, the middle of the tread that is there and how far apart treads are.
     pub tread: &'a dyn Fn(Vec2, f32) -> Option<(Vec2, f32)>,
+    /// How high the water stands at a place, if there is any about.
+    pub water: &'a dyn Fn(Vec2) -> Option<f32>,
 }
 
 /// On the feet, or not.
@@ -162,6 +167,8 @@ pub enum Way {
     Aloft(f32),
     /// On the pack.
     Flying(f32),
+    /// Out of one's depth.
+    Swimming(f32),
 }
 
 /// Something of the pose that is carried over from one way of moving to the next.
@@ -183,6 +190,8 @@ struct Stance {
     ankles: [Vec3; 2],
     soles: [Quat; 2],
     toes: [f32; 2],
+    /// Where the wrists are from the shoulders, by the chest's own ways, while one swims.
+    wrists: Option<[Vec3; 2]>,
 }
 
 /// How the traveller stands and moves.
@@ -224,6 +233,9 @@ pub struct Traveller {
     pub pack: f32,
     pub thrust: f32,
     vector: [Sprung; 2],
+    /// How long they have been in a hurry on the pack, and whether they mean to come down.
+    haste: f32,
+    sets_down: bool,
     /// How far each foot in the air is behind where its swing would have it.
     short: [Option<Vec2>; 2],
     carried: Option<Carried>,
@@ -235,6 +247,15 @@ pub struct Traveller {
     /// The way they look, over the way they face: aside and up.
     pub gaze: Vec2,
     looking: [Sprung; 2],
+    /// How deep the water is that they stand in, over the soles of their feet; and how high it is.
+    pub deep: f32,
+    pub level: Option<f32>,
+    /// How far through a stroke, and how much one is swimming: 0 on land to 1.
+    pub stroke: f32,
+    swims: f32,
+    wrists: Option<[Vec3; 2]>,
+    /// How fast they were going down as they struck the water, until someone asks.
+    pub struck: Option<f32>,
 }
 
 pub const WALK: f32 = 1.55;
@@ -242,11 +263,18 @@ pub const RUN: f32 = 4.4;
 /// On the pack, going gently and going fast, and how fast it climbs.
 pub const CRUISE: f32 = 8.0;
 pub const DASH: f32 = 16.0;
+/// And as fast as the pack ever goes, high up and given time.
+pub const FASTEST: f32 = 120.0;
 pub const RISE: f32 = 5.5;
 const GRAVITY: f32 = 9.81;
-/// How far from the ship the country goes that one may be in, and how high the pack climbs.
-pub const FAR: f32 = 105.0;
-pub const HIGH: f32 = 70.0;
+/// Swimming, gently and hard.
+pub const SWIM: f32 = 0.85;
+pub const CRAWL: f32 = 1.35;
+/// How deep the water is in which one no longer stands; where one stands again; and how far one's
+/// feet would be under the water if one stood in it as high as one floats.
+const AFLOAT: f32 = 1.34;
+const AGROUND: f32 = 1.2;
+pub const FLOATS: f32 = 1.3;
 /// How high a step is taken without a jump.
 pub const STEP: f32 = 0.45;
 
@@ -283,6 +311,20 @@ fn bend(root: Vec3, end: Vec3, a: f32, b: f32, pole: Vec3) -> (Vec3, Vec3) {
 fn dying(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// How much of a body is before the water it goes through, in metres across, over the density of
+/// water and half its weight: what drag takes, for each metre it is deep.
+const FRONT: f32 = 0.3 * 1000.0 * 0.5 / 85.0;
+
+/// What is left of a pace one would have on land, in water so deep: drag takes the cube of the
+/// speed, and people have some eighty watts to spare for it at a walk, and at the most four hundred.
+fn wades(speed: f32, deep: f32, run: bool) -> f32 {
+    if deep < 0.02 || speed < 0.05 {
+        return 1.0;
+    }
+    let most = (if run { 380.0f32 } else { 80.0 } / (0.5 * 1000.0 * 0.3 * deep.min(1.4))).cbrt();
+    (1.0 + (speed / most).powi(3)).powf(-1.0 / 3.0)
 }
 
 fn level(p: Vec3) -> Vec2 {
@@ -325,6 +367,8 @@ impl Traveller {
             pack: 0.0,
             thrust: 0.0,
             vector: Default::default(),
+            haste: 0.0,
+            sets_down: false,
             short: [None; 2],
             carried: None,
             changed: None,
@@ -333,6 +377,12 @@ impl Traveller {
             reached: [(at, 0.0); 2],
             gaze: Vec2::ZERO,
             looking: Default::default(),
+            deep: 0.0,
+            level: None,
+            stroke: 0.0,
+            swims: 0.0,
+            wrists: None,
+            struck: None,
         }
     }
 
@@ -340,8 +390,38 @@ impl Traveller {
         matches!(self.way, Way::Flying(_))
     }
 
+    /// The scene has been moved under them, and they with it: every place they know of is where
+    /// it was on the ground, and they face and go the same way over it.
+    pub fn shift(&mut self, by: Mat4) {
+        let ahead = by.transform_vector3(Vec3::Z);
+        let turn = ahead.x.atan2(ahead.z);
+        let place = |p: &mut Vec3| *p = by.transform_point3(*p);
+        let way = |v: &mut Vec2| {
+            let w = by.transform_vector3(Vec3::new(v.x, 0.0, v.y));
+            *v = Vec2::new(w.x, w.z);
+        };
+        place(&mut self.at);
+        way(&mut self.velocity);
+        way(&mut self.push);
+        self.facing = turn_between(0.0, self.facing + turn);
+        self.meant = turn_between(0.0, self.meant + turn);
+        for foot in &mut self.feet {
+            place(&mut foot.at);
+            place(&mut foot.from);
+            foot.way += turn;
+            foot.from_way += turn;
+        }
+        self.reach.iter_mut().flatten().for_each(place);
+        self.reached.iter_mut().for_each(|(p, _)| place(p));
+        self.short.iter_mut().flatten().for_each(way);
+    }
+
     pub fn afoot(&self) -> bool {
         self.way == Way::Afoot
+    }
+
+    pub fn swimming(&self) -> bool {
+        matches!(self.way, Way::Swimming(_))
     }
 
     /// To their left, level.
@@ -360,17 +440,29 @@ impl Traveller {
             return vec![];
         }
         // In short steps where frames are long, so that a jump is as high however few there are.
-        let parts = (dt * 45.0).ceil().max(1.0) as usize;
+        // And no step so long that a wall could be in the middle of it.
+        let parts = (dt * 45.0).max(dt * self.velocity.length() / 0.9).ceil().max(1.0) as usize;
         if parts > 1 {
             return (0..parts).flat_map(|i| self.step(dt / parts as f32, Wish { leap: wish.leap && i == 0, ..wish }, ground)).collect();
         }
         self.clock += dt;
         let was = self.velocity;
+        self.level = (ground.water)(level(self.at));
+        self.deep = self.level.map_or(0.0, |water| (water - self.at.y).max(0.0));
+        let above = self.at.y;
         let mut falls = match self.way {
             Way::Afoot => self.on_foot(dt, &wish, ground),
             Way::Aloft(t) => self.in_the_air(dt, t, &wish, ground),
             Way::Flying(t) => self.on_the_pack(dt, t, &wish, ground),
+            Way::Swimming(t) => self.in_the_water(dt, t, &wish, ground),
         };
+        // Through the surface, from above.
+        if let Some(water) = self.level.filter(|water| above > *water && self.at.y <= *water) {
+            let floor = (ground.floor)(level(self.at), self.at.y);
+            if self.climb < -0.8 && water - floor > 0.05 || falls.iter().any(|f| f.landing) {
+                self.struck = Some((above - self.at.y) / dt);
+            }
+        }
         let push = (self.velocity - was) / dt;
         self.push += (push - self.push) * (1.0 - (-16.0 * dt).exp());
         self.settle(dt, &wish);
@@ -412,6 +504,9 @@ impl Traveller {
         let slower = 1.0 / (1.0 + if self.slope > 0.0 { 2.0 * self.slope } else { -1.1 * self.slope });
 
         let mut want = wish.go.clamp_length_max(1.0) * if wish.run { RUN } else { WALK } * slower;
+        // Water is pushed aside: what one can give is soon used up, the sooner the deeper it is.
+        let deep = self.deep;
+        want *= wades(want.length(), deep, wish.run);
         // One who means to go the other way brakes first, and one who turns sharply slows.
         if speed > 1.8 && want != Vec2::ZERO {
             let along = want.normalize().dot(self.velocity / speed);
@@ -430,6 +525,8 @@ impl Traveller {
         let need = (want - self.velocity) * if gives { 9.0 } else { 6.5 };
         let hardest = if gives { lerp(5.5, 8.5, smoothstep(1.5, 3.5, speed)) } else { 6.0 };
         self.velocity += need.clamp_length_max(hardest) * dt;
+        // And it holds back whoever comes into it faster than that.
+        self.velocity /= 1.0 + self.velocity.length() * FRONT * deep.min(1.4) * dt * 3.0;
         if wish.go == Vec2::ZERO && self.velocity.length() < 0.06 {
             self.velocity = Vec2::ZERO;
         }
@@ -462,7 +559,17 @@ impl Traveller {
         self.face(dt, wish.go, speed);
         self.going += (smoothstep(0.08, 0.75, speed) - self.going) * (1.0 - (-10.0 * dt).exp());
         let much = if stair { 1.0 } else { 0.55 };
-        self.gait = Gait::new(speed, smoothstep(0.18, 0.5, self.slope) * much, smoothstep(0.18, 0.5, -self.slope) * much);
+        // In shallow water the feet are lifted clear of it; in deeper it is not worth it.
+        let clears = 0.5 * smoothstep(0.05, 0.26, deep) * smoothstep(0.8, 0.45, deep);
+        self.gait = Gait::new(speed, (smoothstep(0.18, 0.5, self.slope) * much).max(clears), smoothstep(0.18, 0.5, -self.slope) * much);
+        if deep > AFLOAT && self.level.is_some_and(|water| water - under > AFLOAT) {
+            // The ground is gone from under the feet.
+            self.climb = 0.0;
+            self.crouch = None;
+            self.stroke = 0.0;
+            self.change(Way::Swimming(0.0), 0.7);
+            return vec![];
+        }
 
         let mut falls = self.walk(dt, speed, went, ground);
         // A jump: down on the knees first, and longer from a stand.
@@ -475,7 +582,7 @@ impl Traveller {
                 self.crouch = Some(t + dt);
             } else {
                 self.crouch = None;
-                self.climb = lerp(3.45, 3.15, smoothstep(1.0, 3.5, speed));
+                self.climb = lerp(3.45, 3.15, smoothstep(1.0, 3.5, speed)) * (1.0 - 0.45 * smoothstep(0.2, 1.1, deep));
                 self.leads = (speed > 1.0).then_some(if self.phase < 0.5 { 0 } else { 1 });
                 self.dip.v = 2.2;
                 falls.push(Footfall { at: self.at, hard: 0.5, left: true, landing: false });
@@ -511,6 +618,7 @@ impl Traveller {
             self.change(Way::Flying(0.0), 0.35);
         }
         self.climb = (self.climb - GRAVITY * dt).max(-22.0);
+        self.sinks(dt);
         // There is little to push against.
         let want = wish.go.clamp_length_max(1.0) * if wish.run { RUN } else { WALK };
         if wish.go != Vec2::ZERO {
@@ -522,13 +630,19 @@ impl Traveller {
 
     fn on_the_pack(&mut self, dt: f32, t: f32, wish: &Wish, ground: &Ground) -> Vec<Footfall> {
         self.way = Way::Flying(t + dt);
+        self.sets_down = wish.rise < 0.0 || wish.go.length() < 0.1;
         let lit = smoothstep(0.0, 0.25, t);
-        let height = self.at.y - (ground.floor)(level(self.at), self.at.y);
-        let fast = if wish.run { DASH } else { CRUISE };
+        let floor = (ground.floor)(level(self.at), self.at.y);
+        // Over water it is the water one is near.
+        let height = (self.at.y - self.level.map_or(floor, |water| water.max(floor))).max(0.0);
+        // Held to it, and with room beneath, the pack goes faster and faster.
+        self.haste = if wish.run && wish.go.length() > 0.5 && !wish.in_at { self.haste + dt } else { (self.haste - dt * 3.0).max(0.0) };
+        let more = (4.0 * (self.haste - 2.0).max(0.0).powf(1.5)).min((height - 5.0).max(0.0) * 1.3).min(FASTEST - DASH);
+        let fast = if wish.run { DASH + more } else { CRUISE };
         // Near a floor one goes gently.
         let want = wish.go.clamp_length_max(1.0) * fast * lerp(0.55, 1.0, smoothstep(0.3, 3.0, height));
         let gives = want.dot(self.velocity) < self.velocity.length_squared();
-        self.velocity += ((want - self.velocity) * if gives { 1.5 } else { 1.9 }).clamp_length_max(13.0) * dt;
+        self.velocity += ((want - self.velocity) * if gives { 1.5 } else { 1.9 }).clamp_length_max(13.0 + 0.3 * self.velocity.length()) * dt;
         // It hangs in the air, never quite still.
         let hangs = 0.16 * (self.clock * 1.9).sin() + 0.07 * (self.clock * 4.3).sin();
         let mut up = wish.rise * RISE * if wish.run { 1.5 } else { 1.0 } + hangs * (1.0 - wish.rise.abs());
@@ -536,12 +650,22 @@ impl Traveller {
             // Down gently at the last.
             up *= lerp(0.24, 1.0, smoothstep(0.2, 3.5, height));
         }
+        // Over land that rises before one, one rises too, unless one means to come down.
+        if !self.sets_down && !wish.in_at {
+            let over = [0.25f32, 0.6].map(|t| {
+                let ahead = level(self.at) + self.velocity * t;
+                let land = (ground.floor)(ahead, self.at.y).max((ground.water)(ahead).unwrap_or(f32::MIN));
+                (land + 1.3 - self.at.y - self.climb * 0.1) / t
+            });
+            up = up.max(over[0].max(over[1]).min(26.0));
+        }
         // Lit in a jump, it carries on upward.
         if t < 0.5 && wish.rise >= 0.0 {
             up = up.max(2.4);
         }
         let was = self.climb;
-        self.climb += ((up - self.climb) * 3.4).clamp(-GRAVITY, 14.0) * lit * dt - GRAVITY * (1.0 - lit) * dt;
+        self.climb += ((up - self.climb) * 3.4).clamp(-GRAVITY, 14.0 + 1.2 * self.velocity.length()) * lit * dt - GRAVITY * (1.0 - lit) * dt;
+        self.sinks(dt);
         let lifts = ((self.climb - was) / dt + GRAVITY) / GRAVITY;
         let burns = (0.42 * lifts + 0.012 * self.velocity.length() + 0.09 * wish.rise.max(0.0)).clamp(0.12, 1.0) * lit.max(0.35);
         self.thrust += (burns - self.thrust) * (1.0 - (-12.0 * dt).exp());
@@ -581,9 +705,23 @@ impl Traveller {
         }
         self.at = next;
         let floor = (ground.floor)(level(next), from.y.max(next.y));
-        if self.at.y > floor || self.climb > 0.05 {
+        // Deep enough in, and the water bears one up.
+        if let Some(water) = (ground.water)(level(next)) {
+            let under = water - self.at.y;
+            if water - floor > AFLOAT && under > 0.75 && self.climb < 0.3 && !matches!(self.way, Way::Flying(t) if t < 1.0) {
+                self.crouch = None;
+                self.leads = None;
+                self.stroke = 0.0;
+                self.change(Way::Swimming(0.0), 0.45);
+                return vec![];
+            }
+        }
+        // Skimming the ground on the way somewhere is not landing.
+        let skims = matches!(self.way, Way::Flying(_)) && !self.sets_down;
+        if self.at.y > floor || self.climb > 0.05 || skims {
             if self.at.y < floor {
                 self.at.y = floor;
+                self.climb = if skims { self.climb.max(1.2) } else { self.climb };
             }
             return vec![];
         }
@@ -596,7 +734,76 @@ impl Traveller {
         if speed > RUN * 1.25 {
             self.velocity *= RUN * 1.25 / speed;
         }
-        // The feet stay where they came down, and a run goes on from the leading one.
+        self.plant(ground, speed);
+        self.change(Way::Afoot, 0.16);
+        vec![Footfall { at: self.at, hard: (0.45 + hit * 0.14).min(1.6), left: true, landing: true }]
+    }
+
+    /// What water does to one who falls into it, or goes through it: by how much of them is in.
+    fn sinks(&mut self, dt: f32) {
+        let within = (self.deep / 1.5).min(1.0);
+        if within > 0.0 {
+            self.climb = (self.climb + GRAVITY * within * dt) / (1.0 + self.climb.abs() * 1.7 * within * dt);
+            self.velocity /= 1.0 + self.velocity.length() * 1.1 * within * dt;
+        }
+    }
+
+    /// Swims, or keeps up where they are.
+    fn in_the_water(&mut self, dt: f32, t: f32, wish: &Wish, ground: &Ground) -> Vec<Footfall> {
+        self.way = Way::Swimming(t + dt);
+        let here = level(self.at);
+        let floor = (ground.floor)(here, self.at.y);
+        let Some(water) = self.level else {
+            self.change(Way::Aloft(0.3), 0.3);
+            return vec![];
+        };
+        if water - floor < AGROUND {
+            // The feet have found the ground: one stands up where one is, and nothing leaps.
+            let up = floor - self.at.y;
+            self.at.y = floor;
+            if let Some(last) = &mut self.last {
+                last.hips.y -= up;
+                last.ankles.iter_mut().for_each(|ankle| ankle.y -= up);
+            }
+            self.climb = 0.0;
+            self.plant(ground, self.velocity.length());
+            self.change(Way::Afoot, 0.7);
+            return vec![Footfall { at: self.at, hard: 0.2, left: true, landing: false }];
+        }
+        if (wish.leap || wish.rise > 0.5) && t > 0.5 {
+            // The pack takes one out of it.
+            self.climb = self.climb.max(1.2);
+            self.change(Way::Flying(0.0), 0.5);
+            return vec![];
+        }
+        let speed = self.velocity.length();
+        let going = smoothstep(0.1, 0.5, speed);
+        self.stroke += dt * lerp(0.95, swim::often(speed), going);
+        // Each stroke drives one on, and between them one glides.
+        let want = wish.go.clamp_length_max(1.0) * if wish.run { CRAWL } else { SWIM } * lerp(1.0, 0.72 + 0.28 * swim::drives(self.stroke), going);
+        let gives = want.dot(self.velocity) < self.velocity.length_squared();
+        self.velocity += ((want - self.velocity) * if gives { 1.3 } else { 2.2 }).clamp_length_max(1.7) * dt;
+        self.velocity /= 1.0 + speed * 0.12 * dt;
+        let height = self.at.y;
+        let next = self.slide(here + self.velocity * dt, &|p| (ground.free)(p, height));
+        let went = (next - here) / dt;
+        self.velocity = self.velocity.clamp_length_max(went.length() + 0.2);
+        // Borne up, and a little past, and back.
+        let to = water - FLOATS + 0.012 * (TAU * self.stroke).sin();
+        self.climb += (to - self.at.y) * 10.0 * dt;
+        self.climb /= 1.0 + (2.3 + 1.6 * self.climb.abs()) * dt;
+        self.at = Vec3::new(next.x, (self.at.y + self.climb * dt).max(floor), next.y);
+        self.meant = if wish.go.length() > 0.1 { wish.go.x.atan2(wish.go.y) } else { self.meant };
+        let left = turn_between(self.facing, self.meant);
+        self.turning += (left * 9.0 - 2.0 * 3.0 * self.turning) * dt.min(0.05);
+        self.turning = self.turning.clamp(-1.9, 1.9);
+        self.facing = turn_between(0.0, self.facing + self.turning * dt);
+        self.going = 0.0;
+        vec![]
+    }
+
+    /// The feet are put down as they come, and a run goes on from the leading one.
+    fn plant(&mut self, ground: &Ground, speed: f32) {
         let down = self.last;
         let turn = Quat::from_rotation_y(self.facing);
         for k in 0..2 {
@@ -614,8 +821,6 @@ impl Traveller {
         self.phase = if self.leads == Some(0) { 0.5 } else { 0.0 } + 0.02;
         self.going = smoothstep(0.08, 0.75, speed);
         self.leads = None;
-        self.change(Way::Afoot, 0.16);
-        vec![Footfall { at: self.at, hard: (0.45 + hit * 0.14).min(1.6), left: true, landing: true }]
     }
 
     /// What hangs and follows.
@@ -630,17 +835,19 @@ impl Traveller {
             Way::Afoot => (
                 Vec2::new(
                     ((push.x * 0.4 + turned) / GRAVITY).atan() * 0.62,
-                    (push.y / GRAVITY).atan() * 0.62 + speed * 0.014 + run * 0.06 + self.slope.max(0.0) * 0.26 + self.slope.min(0.0) * 0.08 + if self.crouch.is_some() { 0.24 } else { 0.0 },
+                    (push.y / GRAVITY).atan() * 0.62 + speed * 0.014 + run * 0.06 + self.slope.max(0.0) * 0.26 + smoothstep(0.25, 1.1, self.deep) * speed.min(1.4) * 0.2 + self.slope.min(0.0) * 0.08 + if self.crouch.is_some() { 0.24 } else { 0.0 },
                 ),
                 10.0,
             ),
+            // Upright as long as one stays, and laid out along the water as one goes.
+            Way::Swimming(_) => (Vec2::new(turned * 0.12, lerp(0.14, 1.2, smoothstep(0.12, 0.6, speed)) - 0.1 * swim::rises(self.stroke) * smoothstep(0.2, 0.6, speed)), 3.6),
             Way::Aloft(_) => (Vec2::new(0.0, 0.1 + 0.03 * speed - 0.02 * self.climb.min(0.0)), 8.0),
             Way::Flying(_) => {
                 let v = Vec2::new(self.velocity.dot(left), self.velocity.dot(ahead));
                 (Vec2::new(v.x * 0.045 + push.x * 0.032 + turned * 0.03, v.y * 0.042 + push.y * 0.034 + 0.05), 5.5)
             }
         };
-        let most = if self.flying() { Vec2::new(0.75, 1.0) } else { Vec2::new(0.34, 0.42) };
+        let most = if self.swimming() { Vec2::new(0.5, 1.8) } else if self.flying() { Vec2::new(0.75, 1.0) } else { Vec2::new(0.34, 0.42) };
         let want = want.clamp(-most * if self.flying() { 0.7 } else { 0.75 }, most);
         self.lean[0].go(want.x, quick, 0.85, dt);
         self.lean[1].go(want.y, quick, 0.85, dt);
@@ -707,7 +914,11 @@ impl Traveller {
                     let out = lerp(0.17, 0.13, go) + 0.05 * run + deep * 0.35 + (1.0 - go) * 0.012 * (self.clock * 0.7 + side).sin();
                     // Back before a jump, forward to balance after a fall.
                     let back = if self.crouch.is_some() { -0.75 } else { deep * 0.5 };
-                    ([forward + back, out, elbow + deep * 0.5], 21.0, 0.72)
+                    // In deep water the arms are held up out of it, and out for balance.
+                    let up = smoothstep(0.62, 1.05, self.deep);
+                    let sways = 0.12 * own * go;
+                    let (quick, holds) = (lerp(21.0, 9.0, up), lerp(0.72, 0.95, up));
+                    ([lerp(forward + back, 0.62 + sways, up), lerp(out, 0.62, up), lerp(elbow + deep * 0.5, 1.15 - sways, up)], quick, holds)
                 }
                 Way::Aloft(t) => {
                     let up = smoothstep(-2.5, 2.5, self.climb);
@@ -719,6 +930,7 @@ impl Traveller {
                     ([lerp(0.35, 0.95, up) + first * 0.7, lerp(0.85, 0.45, up) + 0.05 * (t * 9.0 + side).sin(), lerp(0.6, 0.8, up)], 13.0, 0.7)
                 }
                 Way::Flying(_) => ([0.35 + wish.rise * 0.05, 0.32, 1.0], 9.0, 0.8),
+                Way::Swimming(_) => ([0.5, 0.5, 0.8], 7.0, 0.9),
             };
             for (s, to) in self.arms[k].iter_mut().zip(to) {
                 s.go(to, quick, holds, dt);
@@ -916,8 +1128,11 @@ impl Traveller {
             let blown = 0.03 * (self.clock * 1.7 + k as f32 * 1.9).sin() + 0.02 * (self.clock * 4.1 + k as f32).sin() * (1.0 + speed.min(6.0));
             let thigh = if self.afoot() { self.gait.leg(self.phase + leg as f32 * 0.5).thigh * self.going } else { self.legs[leg][0].x };
             let air = if self.afoot() { 0.0 } else { (-self.climb * 0.07).clamp(-0.12, 0.8) };
-            let rest = if k < 2 { (thigh * lerp(0.75, 0.5, run)).max(-0.06) + (-self.dip.x * 1.6).max(0.0) + air } else { (thigh * 0.55).min(0.0) - air } - if self.afoot() { if k < 2 { 0.0 } else { speed * 0.045 + run * 0.1 } } else { (speed * 0.045).min(0.7) * if k < 2 { 0.35 } else { 1.0 } } + blown * if self.flying() { 1.8 } else { 1.0 };
-            self.skirts[k].go(rest.clamp(-1.0, 1.15), 12.2, 0.53, dt);
+            // Water lifts them, and they follow slowly.
+            let floats = if self.swimming() { 0.3 } else { 0.5 * smoothstep(0.5, 0.95, self.deep) };
+            let rest = if k < 2 { floats } else { -floats } + if k < 2 { (thigh * lerp(0.75, 0.5, run)).max(-0.06) + (-self.dip.x * 1.6).max(0.0) + air } else { (thigh * 0.55).min(0.0) - air } - if self.afoot() { if k < 2 { 0.0 } else { speed * 0.045 + run * 0.1 } } else { (speed * 0.045).min(0.7) * if k < 2 { 0.35 } else { 1.0 } } + blown * if self.flying() { 1.8 } else { 1.0 };
+            let slow = smoothstep(0.5, 0.8, self.deep);
+            self.skirts[k].go(rest.clamp(-1.0, 1.15), lerp(12.2, 4.0, slow), lerp(0.53, 0.9, slow), dt);
         }
     }
 
@@ -1071,7 +1286,7 @@ impl Traveller {
         self.short = foot_short;
         let ankles = [0, 1].map(|k| stands(feet[k].0, self.at));
         let soles = [0, 1].map(|k| home * feet[k].1);
-        Stance { hips, turn: hip_turn, ankles, soles, toes }
+        Stance { hips, turn: hip_turn, ankles, soles, toes, wrists: None }
     }
 
     /// The hips and the feet with nothing under them.
@@ -1080,7 +1295,7 @@ impl Traveller {
         let (aside, ahead) = (self.lean[0].x, self.lean[1].x);
         let hips = Vec3::new(0.0, j[HIPS].y + self.dip.x * 0.5, 0.0);
         let turn = Quat::from_rotation_x(ahead) * Quat::from_rotation_z(-aside);
-        let mut stance = Stance { hips, turn, ankles: [Vec3::ZERO; 2], soles: [Quat::IDENTITY; 2], toes: [0.0; 2] };
+        let mut stance = Stance { hips, turn, ankles: [Vec3::ZERO; 2], soles: [Quat::IDENTITY; 2], toes: [0.0; 2], wrists: None };
         // The body turns about its middle and not its feet.
         stance.hips += Vec3::Y * 0.12 - turn * Vec3::Y * 0.12;
         let floats = self.flying();
@@ -1100,11 +1315,42 @@ impl Traveller {
         stance
     }
 
+    /// The body in the water, hung from its shoulders, which are just under it.
+    fn afloat(&mut self) -> Stance {
+        let j = joints();
+        let (aside, ahead) = (self.lean[0].x, self.lean[1].x);
+        let along = smoothstep(0.3, 1.0, ahead);
+        let turn = Quat::from_rotation_x(ahead) * Quat::from_rotation_z(-aside);
+        let shoulders = Vec3::new(0.0, FLOATS - 0.055 + 0.045 * swim::rises(self.stroke) * along, 0.2 * along);
+        let hips = shoulders - turn * Vec3::Y * (j[ARM[0]].y - j[HIPS].y);
+        let mut stance = Stance { hips, turn, ankles: [Vec3::ZERO; 2], soles: [Quat::IDENTITY; 2], toes: [0.0; 2], wrists: None };
+        let stroke = swim::breast(self.stroke);
+        let mut wrists = [Vec3::ZERO; 2];
+        for k in 0..2 {
+            let side = if k == 0 { 1.0 } else { -1.0 };
+            let tread = swim::tread(self.stroke, k);
+            let out = Vec3::new(side, 1.0, 1.0);
+            let leg = tread.ankle.lerp(stroke.ankle, along) * out;
+            stance.ankles[k] = hips + turn * (j[LEG[k]] - j[HIPS] + leg);
+            wrists[k] = tread.wrist.lerp(stroke.wrist, along) * out;
+            let points = lerp(tread.points, stroke.points, along);
+            // The sole follows the shin, which leans as the ankle is behind the knee or before it.
+            let shin = (-leg.z * 0.9).atan2(-leg.y) * 1.2;
+            stance.soles[k] = turn * Quat::from_rotation_y(side * (0.25 + 1.6 * (leg.x.abs() - 0.1).max(0.0))) * Quat::from_rotation_x(shin + points);
+        }
+        stance.wrists = Some(wrists);
+        stance
+    }
+
     /// Every bone, from where it was made to where it is, about the traveller's place.
     pub fn pose(&mut self, dt: f32) -> Vec<Mat4> {
         let j = joints();
         let home = Quat::from_rotation_y(-self.facing);
-        let mut stance = if self.afoot() { self.planted(dt) } else { self.hanging() };
+        let mut stance = if self.afoot() { self.planted(dt) } else if self.swimming() { self.afloat() } else { self.hanging() };
+        self.swims += (if self.swimming() { 1.0 } else { 0.0 } - self.swims) * (1.0 - (-5.0 * dt).exp());
+        if stance.wrists.is_some() {
+            self.wrists = stance.wrists;
+        }
         if let (Some(long), Some(last)) = (self.changed.take(), self.last) {
             self.carried = Some(Carried {
                 hips: last.hips - stance.hips,
@@ -1163,7 +1409,7 @@ impl Traveller {
         hang(CHEST, HEAD, &mut place, &turn);
         // The head keeps level, and looks where they look.
         let level = Quat::from_rotation_y(self.looking[0].x * 0.85 + self.twist.x * 0.5 * up) * Quat::from_rotation_x(-self.looking[1].x * 0.8 + run * 0.05 + 0.03 + ahead * 0.12) * Quat::from_rotation_z(-aside * 0.25 + 0.012 * go * wave(1.0, 0.1));
-        turn[HEAD] = upper.slerp(level, if self.afoot() { 0.88 } else { 0.7 });
+        turn[HEAD] = upper.slerp(level, lerp(if self.afoot() { 0.88 } else { 0.7 }, 0.93, self.swims));
 
         for k in 0..2 {
             let side = if k == 0 { 1.0 } else { -1.0 };
@@ -1198,6 +1444,13 @@ impl Traveller {
             let lower = (down * flex.cos() - back * flex.sin() - steady * Vec3::X * side * flex.sin() * across).normalize();
             let mut elbow = place[upper_arm] + down * UPPER;
             let mut wrist = elbow + lower * FORE;
+            if let Some(wrists) = self.wrists.filter(|_| self.swims > 0.01) {
+                let ease = smoothstep(0.0, 1.0, self.swims);
+                // They keep to the water whatever the chest does.
+                let along = Quat::from_rotation_x(ahead * 1.26);
+                let target = place[upper_arm] + along * wrists[k];
+                (elbow, wrist) = bend(place[upper_arm], wrist.lerp(target, ease), UPPER, FORE, back.lerp(along * Vec3::new(side * 0.8, -0.45, -0.3), ease));
+            }
             let (to, much) = self.reached[k];
             if much > 0.001 {
                 let ease = much * much * (3.0 - 2.0 * much);
@@ -1284,7 +1537,7 @@ impl Traveller {
 mod tests {
     use super::*;
 
-    const LEVEL: Ground = Ground { floor: &|_, _| 0.0, free: &|_, _| 9.0, clear: &|_| 9.0, tread: &|_, _| None };
+    const LEVEL: Ground = Ground { floor: &|_, _| 0.0, free: &|_, _| 9.0, clear: &|_| 9.0, tread: &|_, _| None, water: &|_| None };
     const DT: f32 = 1.0 / 60.0;
 
     fn ahead(run: bool) -> Wish {
@@ -1500,6 +1753,46 @@ mod tests {
         assert!(t.at.z < 6.05 && t.at.y > 3.0, "{}", t.tell());
     }
 
+    /// At full speed over rolling country one goes on evenly, however many frames there are: up
+    /// and over what rises, never set down by it, and never stopped or thrown back.
+    #[test]
+    fn full_speed_over_hills_is_even() {
+        let high = |z: f32| 9.0 * (z * 0.045).sin() + 2.0 * (z * 0.21).sin();
+        let floor = |p: Vec2, _: f32| high(p.y);
+        // The land is a wall to one who would be in it.
+        let clear = |m: Vec3| (m.y - 0.95 + STEP - high(m.z)) * 0.7;
+        let hills = Ground { floor: &floor, clear: &clear, ..LEVEL };
+        for frames in [[60.0f32, 60.0], [25.0, 25.0], [12.0, 12.0], [40.0, 11.0]] {
+            let mut t = Traveller::new(Vec3::ZERO, 0.0);
+            let mut slowest = f32::MAX;
+            let mut clock = 0.0;
+            for k in 0..(40.0 * (frames[0] + frames[1]) * 0.5) as usize {
+                let dt = 1.0 / frames[k % 2];
+                clock += dt;
+                let was = t.at;
+                t.step(dt, Wish { leap: k == 0, rise: if clock < 1.2 { 1.0 } else { 0.0 }, ..ahead(true) }, &hills);
+                if clock > 6.0 {
+                    slowest = slowest.min((t.at.z - was.z) / dt);
+                    assert!(t.flying(), "set down after {clock} s: {}", t.tell());
+                    assert!(t.at.y >= high(t.at.z) - 0.02, "in the ground: {}", t.tell());
+                    assert!((t.at.y - was.y).abs() < 40.0 * dt, "it leaps: {} to {}", was.y, t.at.y);
+                }
+            }
+            assert!(slowest > 7.0, "slowed to {slowest} at {frames:?} frames a second");
+        }
+    }
+
+    /// High up, and given time, the pack goes far faster than near the ground.
+    #[test]
+    fn the_pack_goes_faster_and_faster() {
+        let mut t = Traveller::new(Vec3::ZERO, 0.0);
+        go(&mut t, Wish { leap: true, rise: 1.0, ..Default::default() }, &LEVEL, 3.0);
+        go(&mut t, Wish { rise: 1.0, ..ahead(true) }, &LEVEL, 16.0);
+        assert!(t.velocity.length() > 80.0 && t.velocity.length() < FASTEST + 1.0, "{}", t.velocity);
+        go(&mut t, Wish::default(), &LEVEL, 8.0);
+        assert!(t.velocity.length() < 1.0, "it stops: {}", t.velocity);
+    }
+
     /// Up a stair each foot comes down on a tread, one after the other, and stays above it.
     #[test]
     fn feet_go_from_tread_to_tread() {
@@ -1537,5 +1830,97 @@ mod tests {
                 assert!((pair[1] - pair[0] - GOING).abs() < 0.12, "down {down}: a step of {}: {on:?}", pair[1] - pair[0]);
             }
         }
+    }
+
+    /// A shore that goes down along z, one in ten, to three metres under the water.
+    const SHORE: Ground = Ground { floor: &|p, _| (-p.y * 0.1).clamp(-3.0, 0.0), water: &|_| Some(0.0), ..LEVEL };
+
+    #[test]
+    fn water_slows_a_walk_the_more_the_deeper_it_is() {
+        for run in [false, true] {
+            let mut last = 9.0;
+            for deep in [0.0, 0.15, 0.45, 0.8, 1.2] {
+                let pool = Ground { floor: &|_, _| 0.0, water: &|_| Some(deep), ..LEVEL };
+                let mut t = Traveller::new(Vec3::ZERO, 0.0);
+                go(&mut t, ahead(run), &pool, 4.0);
+                let speed = t.velocity.length();
+                println!("{deep} m deep: {speed:.2} m/s");
+                assert!(speed < last, "{speed} at {deep}");
+                assert!(t.afoot() && speed > 0.45);
+                last = speed;
+            }
+            assert!(last < if run { 1.6 } else { 0.95 }, "{last}");
+        }
+    }
+
+    #[test]
+    fn one_wades_in_and_swims_and_comes_out_again() {
+        let mut t = Traveller::new(Vec3::ZERO, 0.0);
+        let mut was: Option<Vec<Vec3>> = None;
+        let mut worst: f32 = 0.0;
+        let mut check = |poses: &[Vec<Mat4>], ts: &[Vec3], facing: f32| {
+            for (pose, at) in poses.iter().zip(ts) {
+                let turn = Quat::from_rotation_y(facing);
+                let now: Vec<Vec3> = (0..FLAME).map(|b| *at + turn * pose[b].transform_point3(joints()[b])).collect();
+                if let Some(was) = &was {
+                    worst = worst.max(now.iter().zip(was).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max));
+                }
+                was = Some(now);
+            }
+        };
+        let (mut swam, mut deepest) = (false, 0.0f32);
+        for i in 0..(34.0 / DT) as usize {
+            t.step(DT, ahead(false), &SHORE);
+            let pose = t.pose(DT);
+            check(std::slice::from_ref(&pose), &[t.at], t.facing);
+            swam |= t.swimming();
+            deepest = deepest.max(-t.at.y);
+            if t.swimming() && i as f32 * DT > 28.0 {
+                // The head is out of the water, and the body lies along it.
+                assert!(t.eyes(&pose).y > 0.02 && t.eyes(&pose).y < 0.4, "{}", t.eyes(&pose));
+                let (hips, neck) = (joint(&t, &pose, HIPS), joint(&t, &pose, HEAD));
+                assert!((neck.y - hips.y).abs() < 0.42 && hips.y < 0.0, "{hips} {neck}");
+                let hands = [0, 1].map(|k| joint(&t, &pose, ARM[k] + 2).y);
+                assert!(hands.iter().all(|y| (-0.6..0.04).contains(y)), "the hands stay in the water: {hands:?} at {}", t.stroke);
+            }
+        }
+        assert!(swam && t.swimming() && t.at.z > 14.0, "{}", t.tell());
+        assert!(deepest < 1.6);
+        let speed = t.velocity.length();
+        assert!((0.5..1.1).contains(&speed), "{speed}");
+        // A hand goes some two metres a second in a stroke: nothing goes further in a moment.
+        assert!(worst < 5.5 * DT, "something leaps {worst} m in a moment");
+        // Staying where they are, they come upright.
+        let (poses, _) = go(&mut t, Wish::default(), &SHORE, 5.0);
+        let (hips, neck) = (joint(&t, poses.last().unwrap(), HIPS), joint(&t, poses.last().unwrap(), HEAD));
+        let shoulder = joint(&t, poses.last().unwrap(), ARM[0]).y;
+        assert!((-0.14..0.0).contains(&shoulder), "just under the water: {shoulder}, {}", t.tell());
+        assert!(t.velocity.length() < 0.15 && neck.y - hips.y > 0.45, "{hips} {neck}");
+        // And back to the land.
+        go(&mut t, Wish { go: Vec2::NEG_Y, run: true, ..Default::default() }, &SHORE, 26.0);
+        assert!(t.afoot() && t.at.z < 6.0, "{}", t.tell());
+    }
+
+    #[test]
+    fn one_who_falls_in_comes_up_and_floats() {
+        let deep = Ground { floor: &|_, _| -4.0, water: &|_| Some(0.0), ..LEVEL };
+        let mut t = Traveller::new(Vec3::new(0.0, 4.0, 0.0), 0.0);
+        t.way = Way::Aloft(0.5);
+        let mut lowest = 0.0f32;
+        let mut struck = None;
+        for _ in 0..(6.0 / DT) as usize {
+            t.step(DT, Wish::default(), &deep);
+            t.pose(DT);
+            lowest = lowest.min(t.at.y);
+            struck = struck.or(t.struck.take());
+        }
+        assert!(struck.is_some_and(|v| (7.0..10.0).contains(&v)), "they struck it at {struck:?}");
+        assert!(t.swimming() && (-3.2..-1.5).contains(&lowest), "down to {lowest}");
+        assert!((t.at.y + FLOATS).abs() < 0.04, "{}", t.tell());
+        // The pack takes them out.
+        for i in 0..(2.0 / DT) as usize {
+            t.step(DT, Wish { leap: i == 0, rise: 1.0, ..Default::default() }, &deep);
+        }
+        assert!(t.flying() && t.at.y > 1.0, "{}", t.tell());
     }
 }

@@ -244,7 +244,8 @@ What a frame costs, and how to measure it: [docs/PERFORMANCE.md](docs/PERFORMANC
 The sun, and lamps by the thousand: [docs/LIGHTS.md](docs/LIGHTS.md). Rooms bigger than what
 they stand in, clear glass, and light in them without ray tracing: [docs/ROOMS.md](docs/ROOMS.md).
 
-Smoke, dust, spray and flashes: [docs/PARTICLES.md](docs/PARTICLES.md).
+Smoke, dust, spray and flashes: [docs/PARTICLES.md](docs/PARTICLES.md). Pools, lakes and seas, and
+what wades in them: [docs/WATER.md](docs/WATER.md).
 
 Sound, heard from where it is, and music: [docs/AUDIO.md](docs/AUDIO.md).
 

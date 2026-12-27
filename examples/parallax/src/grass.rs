@@ -2,13 +2,18 @@
 //! of its patch and number, the heights of the land, and a map of how it grows there.
 
 use mira::{
-    glam::{Mat4, Vec2, Vec3, Vec4},
+    glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4},
     prelude::*,
     render::{main_depth_state, main_multisample, DrawFunctions, Gpu, Passage, Porthole, RenderFrame, Space, ViewBinding, HDR_FORMAT},
 };
 use wgpu::util::DeviceExt;
 
-use crate::noise::on_every_core;
+use crate::{
+    case,
+    globe::{Frame, Spot},
+    land::{Land, Stand, HOME, RING},
+    noise::{lerp, rolling, smoothstep},
+};
 
 const PATCH: f32 = 4.0;
 const BLADES: u32 = 6000;
@@ -17,8 +22,8 @@ const FULL: f32 = 8.0;
 const REACH: f32 = 72.0;
 const MOST: usize = 1024;
 /// The maps' side, in samples, and metres between them.
-const SIDE: u32 = 512;
-const STEP: f32 = 0.45;
+const SIDE: u32 = 256;
+const STEP: f32 = 0.9;
 
 /// How the grass of a place looks.
 #[derive(Clone, Copy, Debug)]
@@ -35,25 +40,77 @@ impl MeadowSpec {
     }
 }
 
-/// The grass of a place, before it is on the card.
+/// The grass about a place, before it is on the card.
+#[derive(Clone)]
 pub struct Meadow {
     spec: MeadowSpec,
+    /// The middle of it, in the scene.
+    middle: Vec2,
+    /// How far the scene's nought has gone along with the traveller: the blades are numbered
+    /// from where it was at first, and so are the same ones after.
+    gone: Vec2,
     heights: Vec<f32>,
     cover: Vec<u8>,
 }
 
 impl Meadow {
-    /// `cover` gives, each from 0 to 1, how thick it grows, how dry it is, how tall, and how
-    /// lush: how bright its green.
-    pub fn new(spec: MeadowSpec, height: impl Fn(Vec2) -> f32 + Sync, cover: impl Fn(Vec2) -> [f32; 4] + Sync) -> Self {
-        let at = |i: usize| Vec2::new((i as u32 % SIDE) as f32, (i as u32 / SIDE) as f32) * STEP - (SIDE - 1) as f32 * STEP * 0.5;
+    /// What grows about a place in a frame.
+    pub fn about(land: &Land, frame: &Frame, middle: Vec2, gone: Vec2) -> Self {
         let count = (SIDE * SIDE) as usize;
-        Self {
-            spec,
-            heights: on_every_core(count, |i| height(at(i))),
-            cover: on_every_core(count, |i| cover(at(i)).map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).concat(),
-        }
+        let first = middle - (SIDE - 1) as f32 * STEP * 0.5;
+        let (mut heights, mut cover) = (vec![0.0; count], vec![[0u8; 4]; count]);
+        // In four parts at once: it is some seconds of work for one.
+        let part = count.div_ceil(4);
+        std::thread::scope(|scope| {
+            for (n, (heights, cover)) in heights.chunks_mut(part).zip(cover.chunks_mut(part)).enumerate() {
+                scope.spawn(move || {
+                    for (k, (height, cover)) in heights.iter_mut().zip(cover).enumerate() {
+                        let i = (n * part + k) as u32;
+                        let p = first + Vec2::new((i % SIDE) as f32, (i / SIDE) as f32) * STEP;
+                        let (spot, level) = frame.over(&land.globe, p);
+                        let stand = land.stand(spot, STEP * 0.4);
+                        *height = (stand.high as f64 - level) as f32;
+                        *cover = grows(land, spot, &stand).map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                    }
+                });
+            }
+        });
+        let cover = cover.into_flattened();
+        Self { spec: MeadowSpec::downs(), middle, gone, heights, cover }
     }
+}
+
+/// How thick the grass grows at a spot, how dry it is, how tall, and how lush: how bright its
+/// green; each from 0 to 1.
+fn grows(land: &Land, spot: Spot, stand: &Stand) -> [f32; 4] {
+    let at = spot.at;
+    let n = |size: f32, octaves: u32, seed: u32| rolling(at, size, octaves, 0.5, 0.0, seed);
+    let drift = n(14.0, 3, 5) * 0.5 + 0.5;
+    // Not on rock, nor by the sea, and shorter where the wind is.
+    let ground = smoothstep(0.45, 0.2, stand.rock) * stand.water.map_or(1.0, |water| smoothstep(0.6, 2.5, stand.high - water)) * smoothstep(900.0, 500.0, stand.high);
+    let [dry, cold] = land.climate(spot);
+    let ground = ground * (1.0 - smoothstep(0.35, 0.8, dry)) * (1.0 - smoothstep(0.1, 0.5, cold));
+    let mut out = [0.97 * ground, 0.1 + drift * 0.25, (0.35 + drift * 0.65) * lerp(1.0, 0.45, smoothstep(120.0, 500.0, stand.high)), 0.5 + 0.5 * (n(9.0, 2, 6) * 0.9 + n(2.0, 2, 8) * 0.5)];
+    if spot.side == HOME.side && at.length_squared() < 10_000.0 {
+        let p = at.as_vec2();
+        let r = (p - RING).length();
+        // Trodden short between the ship and the stones, and round the ring.
+        let path = smoothstep(2.6, 0.7, (p.x - (p.y * 0.21).sin() * 0.7).abs()) * smoothstep(24.0, 18.0, p.y) * smoothstep(-0.5, 1.0, p.y);
+        let within = smoothstep(17.5, 14.5, r) * 0.6;
+        let short = path.max(within);
+        out[0] -= path * 0.25;
+        out[1] += short * 0.25;
+        out[2] = lerp(out[2], 0.1, short);
+    }
+    // None grows under the ship.
+    let (ship, heading) = land.pad.map_or((HOME, 0.0), |pad| (pad.spot, pad.heading));
+    if land.globe.apart(ship, spot) < 6.0 {
+        let q = land.globe.way(spot) - land.globe.way(ship);
+        let (x, y) = Frame::standing(&land.globe, ship, 0.0, heading as f64).turn.transpose().mul_vec3(q * land.globe.radius).xz().as_vec2().into();
+        let edge = (Vec2::new(x, y) - Vec2::new(0.0, -case::DEPTH * 0.5)).abs() - Vec2::new(case::WIDTH, case::DEPTH) * 0.5 - Vec2::splat(0.25);
+        out[0] *= smoothstep(0.0, 0.35, edge.x.max(edge.y));
+    }
+    out
 }
 
 #[repr(C)]
@@ -75,6 +132,8 @@ struct Grass {
     params: wgpu::Buffer,
     sampler: wgpu::Sampler,
     grown: Option<wgpu::BindGroup>,
+    /// What is grown.
+    meadow: Option<Meadow>,
     /// For each patch: which it is, how many blades, and how many corners each has.
     draws: Vec<(u32, u32, u32)>,
 }
@@ -96,6 +155,20 @@ pub fn plugin(app: &mut App) {
     app.world.resource_mut::<DrawFunctions>().0.push(draw);
 }
 
+/// Moves what is grown with a scene that is moved by whole steps of the grass and hardly turned. If
+/// it is turned, nothing grows until something new does.
+pub fn carry(world: &mut World, by: Mat4, gone: Vec2) {
+    let Some(meadow) = world.get_resource_mut::<Grass>().and_then(|grass| grass.meadow.take()) else { return };
+    let ahead = by.transform_vector3(Vec3::Z);
+    let moved = (ahead.x.abs() < 0.01 && ahead.z > 0.0).then(|| {
+        let first = meadow.middle - (SIDE - 1) as f32 * STEP * 0.5;
+        let heights = meadow.heights.iter().enumerate().map(|(i, high)| by.transform_point3(Vec3::new(first.x + (i as u32 % SIDE) as f32 * STEP, *high, first.y + (i as u32 / SIDE) as f32 * STEP)).y).collect();
+        let middle = by.transform_point3(Vec3::new(meadow.middle.x, 0.0, meadow.middle.y));
+        Meadow { middle: (Vec2::new(middle.x, middle.z) / PATCH).round() * PATCH, gone, heights, ..meadow }
+    });
+    grow(world, moved);
+}
+
 /// Grows a meadow in place of the last, or none.
 pub fn grow(world: &mut World, meadow: Option<Meadow>) {
     if !world.contains_resource::<Grass>() {
@@ -107,7 +180,7 @@ pub fn grow(world: &mut World, meadow: Option<Meadow>) {
     }
     let gpu = world.resource::<Gpu>();
     let grass = world.resource::<Grass>();
-    let grown = meadow.map(|meadow| {
+    let grown = meadow.as_ref().map(|meadow| {
         let device = &gpu.device;
         let picture = |label, format, data: &[u8]| {
             let size = wgpu::Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 };
@@ -121,9 +194,9 @@ pub fn grow(world: &mut World, meadow: Option<Meadow>) {
         };
         let heights = picture("grass heights", wgpu::TextureFormat::R32Float, bytemuck::cast_slice(&meadow.heights));
         let cover = picture("grass cover", wgpu::TextureFormat::Rgba8Unorm, &meadow.cover);
-        let first = -((SIDE - 1) as f32) * STEP * 0.5;
+        let first = meadow.middle - (SIDE - 1) as f32 * STEP * 0.5;
         let s = meadow.spec;
-        let params = Params { grid: [PATCH, BLADES as f32, STEP, SIDE as f32], extent: [first, first, REACH * 0.72, REACH], wind: [s.wind.x, s.wind.y, s.tall, 0.0], green: s.green.extend(0.0).to_array(), dry: s.dry.extend(0.0).to_array() };
+        let params = Params { grid: [PATCH, BLADES as f32, STEP, SIDE as f32], extent: [first.x, first.y, REACH * 0.72, REACH], wind: [s.wind.x, s.wind.y, s.tall, 0.0], green: s.green.extend(meadow.gone.x).to_array(), dry: s.dry.extend(meadow.gone.y).to_array() };
         gpu.queue.write_buffer(&grass.params, 0, bytemuck::bytes_of(&params));
         fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource }
@@ -142,6 +215,7 @@ pub fn grow(world: &mut World, meadow: Option<Meadow>) {
     });
     let grass = world.resource_mut::<Grass>();
     grass.grown = grown;
+    grass.meadow = meadow;
     grass.draws.clear();
 }
 
@@ -183,6 +257,7 @@ fn build(world: &World) -> Grass {
         pipeline,
         layout,
         grown: None,
+        meadow: None,
         draws: vec![],
     }
 }
@@ -223,9 +298,8 @@ fn through_the_window(window: &Porthole, eye: Vec3) -> Vec<Vec4> {
 fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>, passage: Option<Res<Passage>>) {
     let Some(mut grass) = grass else { return };
     grass.draws.clear();
-    if grass.grown.is_none() {
-        return;
-    }
+    let grass = &mut *grass;
+    let Some(meadow) = grass.meadow.as_ref().filter(|_| grass.grown.is_some()) else { return };
     let eye = frame.camera_position;
     let m: Mat4 = frame.view_proj;
     let (x, y, z, w) = (m.row(0), m.row(1), m.row(2), m.row(3));
@@ -246,11 +320,16 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>,
             let corner = (origin + Vec2::new(i as f32, j as f32)) * PATCH;
             let middle = corner + PATCH * 0.5;
             let away = (middle.distance(level) - PATCH * 0.7).max(0.0);
-            if away > REACH || corner.abs().max_element() > edge {
+            if away > REACH || (corner - meadow.middle).abs().max_element() > edge {
                 continue;
             }
-            // The land is within a few metres of level where grass grows.
-            let within = |planes: &[Vec4]| planes.iter().all(|p| p.truncate().dot(Vec3::new(middle.x, eye.y.clamp(-2.0, 1.0), middle.y)) + p.w > -(PATCH * 0.75 + 2.5));
+            let cell = ((middle - meadow.middle) / STEP + (SIDE - 1) as f32 * 0.5).as_uvec2();
+            let high = meadow.heights[(cell.y * SIDE + cell.x) as usize];
+            let away = away.hypot(eye.y - high);
+            if away > REACH {
+                continue;
+            }
+            let within = |planes: &[Vec4]| planes.iter().all(|p| p.truncate().dot(Vec3::new(middle.x, high, middle.y)) + p.w > -(PATCH * 0.75 + 2.0));
             if !within(&planes) || !ways.iter().any(|way| within(way)) {
                 continue;
             }
