@@ -1,4 +1,4 @@
-# Only on this branch, which is thrown away: which of the tests that draw brings Windows down.
+# Only on this branch, which is thrown away: do the tests that draw still bring Windows down?
 name: windows-look
 on:
   push:
@@ -6,20 +6,20 @@ on:
 jobs:
   look:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [e20ed836f676ffa2190cb236084be99f7e4776ac, claude/windows-look]
     steps:
     - uses: actions/checkout@v4
+      with: { ref: "${{ matrix.ref }}" }
     - name: Rust
       run: rustup update stable && rustup default stable
     - uses: Swatinem/rust-cache@v2
       with: { shared-key: windows-look }
     - name: Build
       run: cargo test -p mira --lib --no-run
-    - name: One at a time
+    - name: Again and again
       shell: bash
       run: |
-        export RUST_LOG=warn,wgpu_hal=error
-        for t in render::tests::a_game_with_no_camera render::surfaces::tests::how_a_meshs grass::tests::a_games_look grass::tests::old_tracks grass::tests::it_is_drawn; do
-          echo "=== $t"; timeout 240 cargo test -p mira --lib -- $t --nocapture 2>&1 | tail -25 || true
-        done
-        for n in 1 2 3; do echo "=== two at once, $n"; timeout 300 cargo test -p mira --lib -- render::surfaces::tests::how_a_meshs render::tests::a_game_with_no_camera --nocapture 2>&1 | tail -12 || true; done
-        echo "=== all three of grass"; timeout 300 cargo test -p mira --lib -- grass::tests::a_games_look grass::tests::old_tracks grass::tests::it_is_drawn --nocapture 2>&1 | tail -25 || true
+        for n in 1 2 3 4 5 6; do echo "=== $n"; timeout 400 cargo test -p mira --lib -- grass:: render:: 2>&1 | grep -E "test result|exit code|FAILED" || true; done
