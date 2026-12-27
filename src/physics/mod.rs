@@ -19,6 +19,7 @@ pub mod fluid;
 pub mod vehicle;
 pub mod walker;
 mod query;
+pub(crate) mod things;
 mod shape;
 #[cfg(test)]
 mod field_tests;
@@ -161,6 +162,12 @@ impl RigidBody {
     pub fn apply_impulse(&mut self, impulse: Vec3) {
         self.impulse += impulse;
         self.wake();
+    }
+
+    /// A force and a turning that are there all the while, as water's are: it may still come to rest.
+    pub(crate) fn bear(&mut self, force: Vec3, torque: Vec3) {
+        self.force += force;
+        self.torque += torque;
     }
 
     pub fn wake(&mut self) {
@@ -479,7 +486,7 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Collider>()
             .register_type::<Joint>()
             .register_type::<CharacterController>();
-        app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin).add_plugins(crate::grass::GrassPlugin);
+        app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin).add_plugins(crate::grass::GrassPlugin).add_plugins(crate::water::WaterPlugin);
         app.init_resource::<PhysicsDebug>()
             .register_resource_type::<PhysicsDebug>()
             .init_resource::<PhysicsSettings>()
@@ -487,7 +494,7 @@ impl Plugin for PhysicsPlugin {
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
-                (vehicle::drive, step, publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
+                (vehicle::drive, crate::water::bear, step, publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
             )
             .add_systems(Stage::PostUpdate, (fluid::update_fluid_meshes, debug::draw));
     }

@@ -435,6 +435,23 @@ fn propagate_transforms(
     }
 }
 
+/// Where an entity is in the world as of the last frame, or, if it has only just come, as it is
+/// about to be worked out: to the last figure the same, or it would seem to move as it is.
+pub(crate) fn place_of(world: &World, entity: Entity) -> Option<Mat4> {
+    let (mut below, mut over) = (entity, Vec::new());
+    // No deeper than any scene is: one that goes round in a ring must not hang here.
+    let top = loop {
+        if let Some(global) = world.get::<GlobalTransform>(below) {
+            break global.0;
+        }
+        let Some(own) = world.get::<Transform>(below).filter(|_| over.len() < 64) else { break Mat4::IDENTITY };
+        over.push(own.matrix());
+        let Some(parent) = world.get::<Parent>(below) else { break Mat4::IDENTITY };
+        below = parent.0;
+    };
+    (world.has::<GlobalTransform>(entity) || !over.is_empty()).then(|| over.iter().rev().fold(top, |top, own| top * *own))
+}
+
 /// What puts the parts of things in their places each frame (a vehicle its wheels) just before
 /// it is worked out where everything is. They are run from here, and not as systems that must
 /// come first: those would hold that back, and what reads it, until after what other plugins

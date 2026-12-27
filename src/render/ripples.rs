@@ -100,6 +100,20 @@ impl Ripples {
         }
     }
 
+    /// Where the water has been touched so far in this frame, how wide and how deep, and where
+    /// something has struck it.
+    #[cfg(test)]
+    pub(crate) fn told(&self) -> (Vec<(Vec3, f32, f32, Vec3)>, Vec<Vec3>) {
+        (self.pushes.iter().filter(|push| push.deep > 0.0).map(|push| (push.at, push.radius, push.deep, push.velocity)).collect(), self.splashes.iter().map(|splash| splash.at).collect())
+    }
+
+    /// As drawing them does.
+    #[cfg(test)]
+    pub(crate) fn forget(&mut self) {
+        self.pushes.clear();
+        self.splashes.clear();
+    }
+
     fn take(&mut self, push: Push) {
         let sound = push.at.is_finite() && push.velocity.is_finite() && [push.radius, push.deep, push.press, push.foam, push.hollow].iter().all(|v| v.is_finite());
         if sound && push.radius > 0.0 && self.pushes.len() < MOST {

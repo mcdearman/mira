@@ -12,6 +12,7 @@ use crate::{
     ecs::{Component, Entity, Query, Res, With},
     time::FixedTime,
     transform::{GlobalTransform, Parent, Placed, Transform, Within},
+    water::{wades, InWater, FLOATS},
 };
 
 /// The most cells of a grid of blocks a moving shape looks at, at once.
@@ -208,6 +209,27 @@ impl PhysicsWorld {
     }
 }
 
+/// How fast one who is in deep water climbs out of it, in metres a second.
+const CLIMBS: f32 = 1.7;
+
+/// One who floats or stands deep in water, and goes against a side that is no more than a step over
+/// it, comes up it: there is no other way out of a pool with walls.
+#[allow(clippy::too_many_arguments)]
+fn climb_out(world: &PhysicsWorld, entity: Entity, was: Vec3, at: Vec3, c: &mut CharacterController, level: f32, dt: f32, solid: &dyn Fn(IVec3) -> bool) {
+    let wish = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z);
+    let went = Vec3::new(at.x - was.x, 0.0, at.z - was.z);
+    let speed = wish.length().min(wades(0.5, c.height));
+    if speed < 0.1 || !speed.is_finite() || went.dot(wish / wish.length()) > speed * dt * 0.35 {
+        return;
+    }
+    let over = Iso::new(at.with_y((level + c.step_height + c.height * 0.5).max(at.y)), Quat::IDENTITY);
+    let way = wish / wish.length() * (c.radius * 0.5 + 0.05);
+    let (there, _) = world.slide_among(&c.shape(), over, way, Some(entity), |_| false, solid);
+    if (there - over.position).dot(way) > way.length_squared() * 0.8 && (there.y - over.position.y).abs() < 0.05 {
+        c.vertical_velocity = c.vertical_velocity.max(CLIMBS);
+    }
+}
+
 /// A walking body: a kinematic capsule the game steers by setting `desired_velocity` (the
 /// horizontal part is used). It falls, stands on the ground, walks up steps and gentle slopes,
 /// and slides along walls. Its entity's place is the capsule's centre, and which way is up is the
@@ -269,7 +291,7 @@ pub(super) fn move_characters(
     (voxels, blocks, voxel_settings): Voxels,
     viewers: Query<&GlobalTransform, With<crate::voxel::ChunkViewer>>,
     placed: Placed,
-    mut characters: Query<(Entity, &mut Transform, &mut CharacterController, Option<&Parent>)>,
+    mut characters: Query<(Entity, &mut Transform, &mut CharacterController, Option<&Parent>, Option<&InWater>)>,
 ) {
     let dt = fixed.timestep_secs();
     // A voxel world's blocks are met as boxes: those loaded. A character near space that the
@@ -293,7 +315,7 @@ pub(super) fn move_characters(
         })))
     };
     let gravity = super::PhysicsSettings::of(settings.as_deref()).gravity;
-    let walk = |entity: Entity, at: &mut Vec3, c: &mut CharacterController| {
+    let walk = |entity: Entity, at: &mut Vec3, c: &mut CharacterController, water: Option<&InWater>| {
         let shape = c.shape();
         // As far as it could go this step, and a block more.
         let reach = (c.desired_velocity.length() + c.vertical_velocity.abs() + c.jump_speed) * dt + c.step_height + 1.0;
@@ -316,7 +338,15 @@ pub(super) fn move_characters(
         c.jump = false;
         // As fast as anything falls through air: falling longer is no faster.
         c.vertical_velocity = (c.vertical_velocity + gravity.y * dt).max(-MAX_FALL_SPEED);
-        let horizontal = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z) * dt;
+        let mut horizontal = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z) * dt;
+        // How far in the water it is, as a part of its height: as much of its weight is borne, all
+        // of it where it floats, and it is held back both up and down and the way it goes.
+        let part = water.map_or(0.0, |water| ((water.level - at.y) / c.height + 0.5).clamp(0.0, 1.0));
+        if part > 0.0 {
+            c.vertical_velocity -= gravity.y * dt * part / FLOATS;
+            c.vertical_velocity /= 1.0 + part * (1.6 + 1.2 * c.vertical_velocity.abs()) * dt;
+            horizontal = horizontal.clamp_length_max(wades(part, c.height) * dt);
+        }
         // In the very place of another there is no way out from between them: a hair aside there
         // is, and each goes its own way there.
         if world.colliders.iter().any(|other| other.entity != entity && !other.sensor && in_place_of(other, *at, c.height)) {
@@ -389,11 +419,16 @@ pub(super) fn move_characters(
         }
     };
     // Where they are in the world, whatever they are under there.
-    for (entity, mut transform, mut c, parent) in &mut characters {
+    for (entity, mut transform, mut c, parent, water) in &mut characters {
         let Some(within) = Within::of(parent, &placed) else { continue };
         let was = within.out(transform.translation);
         let mut at = was;
-        walk(entity, &mut at, &mut c);
+        walk(entity, &mut at, &mut c, water);
+        // From where it floats or stands deep, or on its way up already.
+        let deep = |water: &InWater| water.level - at.y > 0.0 || !c.grounded && c.vertical_velocity > 0.0;
+        if let Some(water) = water.filter(|water| at.is_finite() && deep(water)) {
+            climb_out(&world, entity, was, at, &mut c, water.level, dt, &solid);
+        }
         if at != was {
             transform.translation = within.back(at);
         }
