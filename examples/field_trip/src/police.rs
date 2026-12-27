@@ -185,12 +185,14 @@ pub fn think(
     mut chase: ResMut<Chase>,
     mut solids: ResMut<Solids>,
     mut happened: ResMut<Happened>,
-    bus: Query<(&Transform, &RigidBody), (With<Bus>, Without<Cop>)>,
+    bus: Query<(&Transform, &RigidBody, &Vehicle), (With<Bus>, Without<Cop>)>,
     strips: Query<&Strip>,
     mut cops: Query<(&Transform, &mut RigidBody, &mut Vehicle, &mut Cop)>,
 ) {
     let dt = fixed.timestep_secs();
-    let Some((transform, body)) = bus.iter().next() else { return };
+    let Some((transform, body, driven)) = bus.iter().next() else { return };
+    // Ten tonnes that mean to go: whoever is in the way is pushed, and does not dig in.
+    let pushing = driven.input.throttle.abs() > 0.3 && driven.engine > 0.0;
     let ahead = flat(transform.forward()).normalize_or(Vec2::NEG_Y);
     let quarry = Quarry { at: flat(transform.translation), v: flat(body.linear_velocity), ahead, right: Vec2::new(-ahead.y, ahead.x), speed: flat(body.linear_velocity).dot(ahead) };
     let ended = chase.over.is_some();
@@ -253,7 +255,9 @@ pub fn think(
         match cop.job {
             Job::Follow | Job::BackOff | Job::Park => {
                 let spots = if slow && cop.job == Job::Follow { &ROUND } else { &PACK };
-                let (right, back) = spots[cop.place % spots.len()];
+                // The first few leave the way ahead of it open.
+                let place_of = if chase.stage == 1 && slow { [3, 4, 5, 7][cop.place % 4] } else { cop.place % spots.len() };
+                let (right, back) = spots[place_of];
                 let back = back + if cop.job == Job::BackOff { 10.0 } else { 0.0 };
                 goal = place(right, back) + quarry.v * 0.45;
                 let short = (goal - at).dot(quarry.ahead);
@@ -403,7 +407,7 @@ pub fn think(
             throttle = throttle.min(0.2);
             steer *= 0.4;
         }
-        vehicle.input = Input { throttle, steer, handbrake: wants < 0.5 && speed.abs() < 0.8, boost: false };
+        vehicle.input = Input { throttle, steer, handbrake: wants < 0.5 && speed.abs() < 0.8 && !(pushing && off.length() < 11.0), boost: false };
     }
 }
 
@@ -872,6 +876,89 @@ pub mod tests {
 
         pub fn count(&self, which: impl Fn(&Event) -> bool) -> usize {
             self.told.iter().filter(|(_, event)| which(event)).count()
+        }
+    }
+
+    /// Someone at the keys, not a pilot who feels the bus go: W is held, the wheel is hard over
+    /// or straight, what they see is a fifth of a second old, and a blow is met with a swerve.
+    #[derive(Default)]
+    pub struct Hands {
+        next: f32,
+        keys: Input,
+        swerve: f32,
+        away: f32,
+        still: f32,
+        back: f32,
+    }
+
+    impl Hands {
+        /// What is pressed now. `way` is where they mean to go.
+        pub fn press(&mut self, world: &mut World, way: Way) {
+            let dt = 1.0 / 60.0;
+            let time = world.resource::<Chase>().time;
+            let hurt = world.resource::<Chase>().hurt;
+            let bus = world.query_filtered::<Entity, With<Bus>>().iter().next().unwrap();
+            let (at, body) = (*world.get::<Transform>(bus).unwrap(), world.get::<RigidBody>(bus).unwrap().clone());
+            let speed = body.linear_velocity.length();
+            self.next -= dt;
+            self.swerve -= dt;
+            self.still = if speed < 1.5 { self.still + dt } else { 0.0 };
+            self.back -= dt;
+            if self.still > 1.6 {
+                (self.still, self.back) = (0.0, 1.8);
+            }
+            if hurt > 0.35 && self.swerve <= -1.5 {
+                // Away from whoever is nearest.
+                let near = world.query::<(&Transform, &Cop)>().iter().map(|(t, _)| t.translation - at.translation).min_by(|a, b| a.length().total_cmp(&b.length()));
+                self.away = near.map_or(1.0, |to| -to.dot(at.right()).signum());
+                self.swerve = 0.7;
+            }
+            if self.next <= 0.0 {
+                self.next = 0.2;
+                let flat = at.with_rotation(Quat::from_rotation_y(-vehicle::heading(at.rotation)));
+                let mut calm = body.clone();
+                calm.angular_velocity = Vec3::ZERO;
+                let means = crate::pilot::decide(Pilot { way, pace: 60.0 }, time, &flat, &calm, None, 0.0).steer;
+                self.keys = Input { throttle: 1.0, steer: if means.abs() > 0.3 { means.signum() } else { 0.0 }, ..Default::default() };
+            }
+            let mut keys = self.keys;
+            if self.swerve > 0.0 {
+                keys.steer = self.away;
+            }
+            if self.back > 0.0 {
+                (keys.throttle, keys.steer) = (-1.0, -keys.steer);
+            }
+            world.get_mut::<Vehicle>(bus).unwrap().input = keys;
+            // It takes them a moment to see that it is down, or that it is not going anywhere.
+            let chase = world.resource_mut::<Chase>();
+            chase.heave.asked = std::env::var("NOHEAVE").is_err() && (chase.rolled > 0.15 || chase.boxed > 0.2);
+        }
+    }
+
+    /// Not a test: how runs end for someone at the keys, over many chases.
+    /// `cargo test --release -p field_trip -- --ignored --nocapture how_people_fare`
+    #[test]
+    #[ignore]
+    fn how_people_fare() {
+        let seeds: u32 = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
+        for (name, way) in [("fields", Way::Fields), ("roads", Way::Road)] {
+            let all: Vec<(Chase, usize, usize)> = std::thread::scope(|scope| {
+                let some: Vec<_> = (0..4).map(|part| scope.spawn(move || (0..seeds).filter(|n| n % 4 == part).map(|n| {
+                    let mut sim = Sim::new(n * 2 + 1);
+                    let mut hands = Hands::default();
+                    sim.run(300.0, |world| if world.resource::<Chase>().over.is_none() { hands.press(world, way) });
+                    let (up, out) = (sim.count(|e| matches!(e, Event::Heaved { up: true, .. })), sim.count(|e| matches!(e, Event::Heaved { up: false, .. })));
+                    (sim.chase().clone(), up, out)
+                }).collect::<Vec<_>>())).collect();
+                some.into_iter().flat_map(|part| part.join().unwrap()).collect()
+            });
+            let mut times: Vec<f32> = all.iter().map(|run| run.0.time).collect();
+            times.sort_by(f32::total_cmp);
+            let ended = |which: Option<hud::Ending>| all.iter().filter(|run| run.0.over == which).count();
+            let mean = |of: fn(&(Chase, usize, usize)) -> f32| all.iter().map(of).sum::<f32>() / all.len() as f32;
+            println!("{name}: rolled back up {:.1} times and out {:.1} times a run, {:.0} points, {:.0} m", mean(|r| r.1 as f32), mean(|r| r.2 as f32), mean(|r| r.0.score), mean(|r| r.0.distance));
+            println!("{name}: mean {:.0} s, middle {:.0} s, from {:.0} to {:.0}; rolled {}, boxed in {}, engine out {}, still going {}", times.iter().sum::<f32>() / times.len() as f32, times[times.len() / 2], times[0], times[times.len() - 1], ended(Some(hud::Ending::Rolled)), ended(Some(hud::Ending::BoxedIn)), ended(Some(hud::Ending::EngineOut)), ended(None));
+            println!("  {}", all.iter().map(|(chase, ..)| format!("{:.0}{}", chase.time, match chase.over { Some(hud::Ending::Rolled) => "R", Some(hud::Ending::BoxedIn) => "B", Some(_) => "E", None => "-" })).collect::<Vec<_>>().join(" "));
         }
     }
 

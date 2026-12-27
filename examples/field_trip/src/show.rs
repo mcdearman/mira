@@ -595,6 +595,10 @@ fn happen(world: &mut World) {
                 sound(world, Shot::Held, at, 0.9);
                 puffs(world, |dust, particles| dust.spark(particles, at + Vec3::Y * 0.1, Vec3::Y * 1.5, 26));
             }
+            Event::Heaved { at, up } => {
+                sound(world, Shot::Thrown, at, 0.9);
+                sound(world, Shot::Landing, at, if up { 0.8 } else { 0.5 });
+            }
             Event::Thrown { at, way } => {
                 sound(world, Shot::Thrown, at, 1.0);
                 sound(world, Shot::HeavyCrash, at, 0.6);

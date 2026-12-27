@@ -1,7 +1,7 @@
 # Field Trip
 
 A demo game. You have a school bus with a very large flag on it, and every police car in the
-county behind you. The bus weighs ten tonnes, turns when it feels like it, and falls over.
+county behind you. The bus weighs ten tonnes, turns when it feels like it, and falls over if it is given cause.
 
 ```sh
 cargo run --release -p field_trip
@@ -21,6 +21,7 @@ it. Windows has not seen it before and may say so: More info, Run anyway.
 | A D, left right | left stick | steer |
 | Space | A | handbrake |
 | Shift | B | nitro, once you have some |
+| E | left bumper | get unstuck: back on its wheels when it is down, out from among the police when it is stopped |
 | H | X | horn |
 | B | RB | look behind |
 | C | Y | from behind the bus, or from the helicopter |
@@ -40,6 +41,12 @@ Trouble grows with time, and faster for each car you wreck.
 | SWAT | 190 s | armoured trucks with a gun on the roof. A red line shows where it points for a second before it fires |
 
 It ends when the bus lies down and stays there, when it is boxed in, or when its engine dies.
+
+E is the way out of the first two. A bus on its side or its roof rolls back up, and one that has
+been stopped throws the cars round it aside and leaves, ahead, or backwards while you brake. It
+takes seven seconds to be ready again, and two more each time, so it is not to be leaned on. Six
+seconds on its side is the end; so is being held for seven to fourteen, by how many are holding.
+
 Points are for time, distance, wrecks, driving on two wheels, getting past spikes, and what you
 take from under their noses.
 
@@ -88,6 +95,10 @@ There is not one picture, model or recording in `examples/field_trip`.
   picture, and a test holds the two together.
 - **The police** (`police.rs`, `chase.rs`): each car picks a place about the bus, looks where
   it will be, steers round trees and one another, and takes its turn to ram.
+- **Getting unstuck** (`heave.rs`): what E does, and a steady hand that takes out a little of
+  every lean. A turn of the wheel alone no longer puts the bus over; a good ram at speed, or two
+  hard turns one after the other, still may. A test drives as someone at the keys would, with the
+  wheel hard over or straight and everything seen a fifth of a second late.
 - **What they guard** (`powers.rs`): the rings, the lanes through them, and what each thing
   does to the bus. A test drives whole chases that go for every one, and most must still be
   caught.
@@ -98,7 +109,7 @@ There is not one picture, model or recording in `examples/field_trip`.
 
 ```sh
 field_trip tour <folder> [scene]    # pictures: field, air, road, spikes, ram, flip, swat,
-                                    # nitro, tyres, blade, guarded
+                                    # boxed, nitro, tyres, blade, guarded
 field_trip film <folder> <scene>    # every frame of one, thirty a second
 field_trip bench [scene]            # frame rates, with no wait for the screen
 ```

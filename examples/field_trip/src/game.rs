@@ -19,6 +19,7 @@ use mira::{
 use crate::{
     camera::{self, Rig},
     chase::{self, Bus, Chase, STAGES},
+    heave,
     hud::{Readout, Screen},
     land::{self, Ground},
     pilot::{Pilot, Way},
@@ -109,6 +110,7 @@ pub fn bind(mut actions: ResMut<Actions>) {
     actions.bind_stick("gas", PadAxis::RightPull).bind_stick("brake", PadAxis::LeftPull);
     actions.bind("handbrake", KeyCode::Space).bind("handbrake", PadButton::South);
     actions.bind("boost", KeyCode::ShiftLeft).bind("boost", KeyCode::ShiftRight).bind("boost", PadButton::East);
+    actions.bind("heave", KeyCode::KeyE).bind("heave", PadButton::LeftBumper);
     actions.bind("camera", KeyCode::KeyC).bind("camera", PadButton::North);
     actions.bind("horn", KeyCode::KeyH).bind("horn", PadButton::West);
     actions.bind("behind", KeyCode::KeyB).bind("behind", PadButton::RightBumper);
@@ -200,7 +202,7 @@ fn step(world: &mut World, game: &mut Game) {
     let did = |name: &str| actions.just_pressed(name);
     let (mut pause, again, enter, view, figures) = (did("pause"), did("again"), did("begin"), did("camera"), did("figures"));
     let (steer, gas, brake, go) = (actions.value("steer"), actions.value("gas"), actions.value("brake"), actions.value("go"));
-    let (handbrake, behind, boost) = (actions.pressed("handbrake"), actions.pressed("behind"), actions.pressed("boost"));
+    let (handbrake, behind, boost, heave) = (actions.pressed("handbrake"), actions.pressed("behind"), actions.pressed("boost"), actions.just_pressed("heave"));
     let escape = world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Escape);
     let away = world.resource::<Away>().0;
     game.figures ^= figures;
@@ -232,6 +234,7 @@ fn step(world: &mut World, game: &mut Game) {
             for mut vehicle in world.query_filtered::<&mut Vehicle, With<Bus>>().iter_mut() {
                 vehicle.input = Input { throttle, steer, handbrake, boost };
             }
+            world.resource_mut::<Chase>().heave.asked |= heave;
             game.hint = (game.hint - real / 14.0).max(0.0);
             if again {
                 begin(world, game, Mode::Playing);
@@ -371,12 +374,14 @@ pub fn report(world: &mut World) {
     let mut sirens = Vec::new();
     let mut ram = None;
     let mut laser = false;
+    let mut near = 0;
     for (t, body, cop) in world.query::<(&Transform, &RigidBody, &Cop)>().iter() {
         let place = beside(Vec2::new(t.translation.x, t.translation.z));
         if cop.wrecked.is_some() {
             continue;
         }
         police.push((place, cop.kind));
+        near += (t.translation.distance(at.translation) < 12.0) as usize;
         if matches!(cop.job, Job::Warn | Job::Strike) {
             // From where it is seen: looking back, what is behind is up the screen.
             ram = Some(place.x.atan2(-place.y) + if looking_back { std::f32::consts::PI } else { 0.0 });
@@ -441,6 +446,7 @@ pub fn report(world: &mut World) {
         tips_at: 0.62,
         boxed: chase.boxed,
         rolled: chase.rolled,
+        heave: heave::of_use(lean(at.rotation), speed, near).filter(|of| chase.on && chase.over.is_none() && chase.heave.doing.is_none() && (*of == heave::Use::Up || chase.boxed > 0.05)).map(|of| (of, chase.heave.rest)),
         messages: chase.messages.clone(),
         banner: chase.banner.map(|(stage, age)| (STAGES[stage as usize - 1].0.into(), STAGES[stage as usize - 1].1.into(), age)),
         spikes_ahead,
