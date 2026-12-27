@@ -140,15 +140,8 @@ fn rgb(r: f32, g: f32, b: f32) -> Vec3 {
     Vec3::new(r, g, b)
 }
 
-/// Fine straight scratches lying about one way, 0 to 1: `turns` are how far along and across
-/// the picture a scratch goes, whole numbers so that it tiles.
-fn scratches(p: Vec2, along: Vec2, fine: f32, seed: u32) -> f32 {
-    let across = Vec2::new(-along.y, along.x);
-    let q = Vec2::new(p.dot(along), p.dot(across) * fine);
-    let line = gradient2(Vec2::new(q.x * 2.0, q.y), 0, seed).abs();
-    let there = smoothstep(0.1, 0.45, fractal2(p * 5.0, 5, 3, 0.5, seed + 9));
-    (1.0 - smoothstep(0.0, 0.05, line)) * there
-}
+mod wear;
+use wear::scratches;
 
 /// The hull's plating: pale fired clay in panels, each a little its own shade, with a groove
 /// between them, a bolt at each corner, and hairline crazing under the glaze.
@@ -172,14 +165,16 @@ pub fn plating(size: u32) -> Maps {
         let (near, next, _) = cells2(p * 22.0, 22, 12);
         let crazing = (1.0 - smoothstep(0.0, 0.035, next - near)) * smoothstep(0.0, 0.35, fractal2(p * 4.0, 4, 3, 0.5, 13));
         let grime = smoothstep(0.02, 0.0, edge - 0.012 * (fractal2(p * 12.0, 12, 3, 0.5, 14) + 0.6)) + smoothstep(0.15, 0.6, fractal2(p * Vec2::new(10.0, 2.0), 2, 4, 0.55, 15)) * 0.25;
+        let chip = wear::chips(edge, corner.length(), grain, crazing);
         let clay = rgb(0.6, 0.6, 0.585) * (0.93 + own * 0.1) * (1.0 + grain * 0.06);
         let mut color = clay.lerp(rgb(0.23, 0.19, 0.15), (grime * 0.55 + crazing * 0.4).clamp(0.0, 0.85));
         color = color.lerp(rgb(0.03, 0.028, 0.026), groove * 0.9);
+        color = color.lerp(rgb(0.18, 0.121, 0.084), chip);
         color = color.lerp(rgb(0.72, 0.5, 0.26), bolt);
         Texel {
             color,
-            height: (0.55 + pillow * 0.25 + grain * 0.02 - groove * 0.5 + bolt * 0.18 - slot * 0.2 - crazing * 0.03).clamp(0.0, 1.0),
-            rough: lerp(0.34 + grain * 0.08 + grime * 0.35, 0.3, bolt).clamp(0.12, 0.95),
+            height: (0.55 + pillow * 0.25 + grain * 0.02 - groove * 0.5 + bolt * 0.18 - slot * 0.2 - crazing * 0.03 - chip * 0.11).clamp(0.0, 1.0),
+            rough: lerp(0.34 + grain * 0.08 + grime * 0.35 + chip * 0.36, 0.3, bolt).clamp(0.12, 0.95),
             metal: bolt,
         }
     })
@@ -193,13 +188,13 @@ pub fn bronze(size: u32) -> Maps {
         let blot = fractal2(p * 5.0, 5, 5, 0.55, 22);
         let pits = cells2(p * 60.0, 60, 23);
         let pit = (1.0 - smoothstep(0.05, 0.22, pits.0)) * smoothstep(0.15, 0.5, fractal2(p * 7.0, 7, 3, 0.5, 24));
-        let green = smoothstep(0.3, 0.62, blot + pit * 0.25 + fractal2(p * 26.0, 26, 3, 0.5, 25) * 0.18);
+        let green = smoothstep(0.27, 0.56, blot + pit * 0.43 + fractal2(p * 26.0, 26, 3, 0.5, 25) * 0.38);
         let scratch = scratches(p * 6.0, Vec2::new(0.8, 0.6), 26.0, 26).max(scratches(p * 6.0, Vec2::new(-0.28, 0.96), 30.0, 27));
         let rubbed = rgb(0.8, 0.62, 0.4);
         let brown = rgb(0.36, 0.25, 0.155);
         let worn = smoothstep(-0.35, 0.3, blot + brushed * 0.25);
         let mut color = rubbed.lerp(brown, worn * 0.75).lerp(rubbed * 1.05, scratch * 0.7);
-        color = color.lerp(rgb(0.19, 0.36, 0.29), green * 0.8);
+        color = color.lerp(rgb(0.054, 0.21, 0.165) * (1.0 + brushed * 0.5), green * 0.72);
         Texel {
             color,
             height: (0.6 + brushed * 0.018 - pit * 0.4 - scratch * 0.2 + green * 0.12).clamp(0.0, 1.0),
@@ -222,14 +217,16 @@ pub fn slate(size: u32) -> Maps {
         let fleck = cells2(p * 90.0, 90, 33);
         let glint = if unit(fleck.2) > 0.86 { 1.0 - smoothstep(0.1, 0.25, fleck.0) } else { 0.0 };
         let scuff = scratches(p * 8.0, Vec2::new(0.96, 0.28), 30.0, 34) * 0.6 + scratches(p * 8.0, Vec2::new(0.4, -0.92), 34.0, 35) * 0.6;
+        let traffic = smoothstep(0.015, 0.17, edge);
+        let scuff = scuff * traffic;
         let polish = smoothstep(-0.4, 0.4, fractal2(p * 2.0, 2, 4, 0.5, 36));
-        let mut color = rgb(0.05, 0.054, 0.06) * (0.8 + own * 0.35 + cloud * 0.3);
+        let mut color = rgb(0.05, 0.054, 0.06) * (0.8 + own * 0.35 + cloud * 0.3 + scuff * 0.45);
         color += rgb(0.16, 0.165, 0.17) * (smoothstep(0.62, 0.95, vein) * 0.35 + glint * 0.3);
         color = color.lerp(rgb(0.015, 0.014, 0.013), joint * 0.8);
         Texel {
             color,
             height: (0.8 + cloud * 0.03 - joint * 0.7 - scuff * 0.04).clamp(0.0, 1.0),
-            rough: (0.1 + polish * 0.14 + cloud.abs() * 0.05 + scuff * 0.18 + joint * 0.6).clamp(0.05, 0.95),
+            rough: (0.11 + (1.0 - traffic) * 0.18 + polish * 0.15 + cloud.abs() * 0.05 + scuff * 0.18 + joint * 0.6).clamp(0.05, 0.95),
             metal: 0.0,
         }
     })
@@ -238,12 +235,11 @@ pub fn slate(size: u32) -> Maps {
 /// Oiled dark wood, for the table and the handrails.
 pub fn walnut(size: u32) -> Maps {
     Maps::make(size, 1.0, 0.0008, |p| {
-        let bend = fractal2(p * Vec2::new(2.0, 2.0), 2, 3, 0.5, 41) * 0.2;
-        let ring = ((p.y + bend) * 9.0 * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-        let grain = fractal2(Vec2::new(p.x * 6.0, p.y * 160.0), 2, 3, 0.6, 42);
-        let pore = smoothstep(0.35, 0.6, fractal2(Vec2::new(p.x * 14.0, p.y * 220.0), 2, 2, 0.5, 43));
-        let color = rgb(0.155, 0.084, 0.046).lerp(rgb(0.066, 0.035, 0.021), ring * 0.28 + grain * 0.4 + 0.15).lerp(rgb(0.02, 0.01, 0.006), pore * 0.7);
-        Texel { color: color.max(Vec3::splat(0.004)), height: (0.7 + grain * 0.12 - pore * 0.5).clamp(0.0, 1.0), rough: (0.3 + grain * 0.08 + pore * 0.3).clamp(0.15, 0.9), metal: 0.0 }
+        let (q, ring) = wear::figure(p);
+        let grain = fractal2(Vec2::new(p.x * 6.0, q * 156.0), 6, 3, 0.6, 42);
+        let pore = smoothstep(0.21, 0.51, fractal2(Vec2::new(p.x * 14.0, q * 224.0), 14, 2, 0.5, 43));
+        let color = rgb(0.155, 0.084, 0.046).lerp(rgb(0.066, 0.035, 0.021), ring * 0.54 + grain * 0.4 + 0.1).lerp(rgb(0.02, 0.01, 0.006), pore * 0.7);
+        Texel { color: color.max(Vec3::splat(0.004)), height: (0.7 + grain * 0.12 - ring * 0.064 - pore * 0.5).clamp(0.0, 1.0), rough: (0.3 + grain * 0.08 + pore * 0.3).clamp(0.15, 0.9), metal: 0.0 }
     })
 }
 

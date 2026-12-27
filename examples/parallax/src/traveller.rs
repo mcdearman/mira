@@ -19,6 +19,8 @@ use crate::{
 
 // ---- Solids ---------------------------------------------------------------------------------
 
+mod drape;
+
 fn capsule(p: Vec3, a: Vec3, b: Vec3, ra: f32, rb: f32) -> f32 {
     let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
     p.distance(a.lerp(b, t)) - lerp(ra, rb, t)
@@ -57,7 +59,7 @@ fn creases(p: Vec3, j: &[Vec3; BONES]) -> f32 {
 fn coat(p: Vec3, j: &[Vec3; BONES]) -> f32 {
     let body = join(egg(p, Vec3::new(0.0, 1.31, -0.012), Vec3::new(0.205, 0.225, 0.142)), egg(p, Vec3::new(0.0, 1.08, -0.005), Vec3::new(0.172, 0.2, 0.135)), 0.09);
     let shoulders = capsule(p, Vec3::new(-0.15, 1.445, -0.02), Vec3::new(0.15, 1.445, -0.02), 0.082, 0.082);
-    let mut d = join(body, shoulders, 0.07);
+    let mut d = join(body, shoulders, 0.07) - drape::waist(p);
     for k in 0..2 {
         let (a, b, c) = (j[ARM[k]], j[ARM[k] + 1], j[ARM[k] + 2]);
         let cuff = b.lerp(c, 0.93);
@@ -65,12 +67,13 @@ fn coat(p: Vec3, j: &[Vec3; BONES]) -> f32 {
         d = join(d, capsule(p, b, cuff, 0.056, 0.05), 0.02);
         // A turned-back cuff.
         d = join(d, capsule(p, b.lerp(c, 0.72), cuff, 0.054, 0.056), 0.006);
+        d -= drape::sleeve(p - b, (c - a).normalize_or(Vec3::NEG_Y));
     }
     // Skirts: a bell, open down the front.
     let t = ((1.04 - p.y) / 0.47).clamp(0.0, 1.0);
     let angle = p.x.atan2(p.z);
     let flare = Vec2::new(lerp(0.165, 0.262, t.powf(0.8)), lerp(0.13, 0.225, t.powf(0.8)));
-    let fold = 1.0 + t * (0.055 * (angle * 7.0 + 0.6).sin() + 0.03 * (angle * 13.0).sin());
+    let fold = drape::pleats(angle, t);
     let round = (Vec2::new(p.x, p.z) / (flare * fold)).length();
     let wall = (round - 1.0) * flare.min_element();
     let mut bell = (wall.abs() - 0.0105).max(p.y - 1.06).max(0.57 + 0.012 * (angle * 7.0).sin() - p.y);

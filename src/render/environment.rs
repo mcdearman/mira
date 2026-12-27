@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::Context;
-use glam::{Quat, Vec2, Vec3, Vec4};
+use glam::{Mat3, Quat, Vec2, Vec3, Vec4};
 use half::f16;
 
 /// Cut-out radius around the sun, in radians. The visible disk is 0.27°; the extra takes the
@@ -131,6 +131,32 @@ fn sh_basis(d: Vec3) -> [f32; 9] {
 }
 
 impl Environment {
+    /// Turns the sky about the way up by so many radians, its sun and its light with it: for a
+    /// scene that is itself turned under it.
+    pub fn turn(&mut self, by: f32) {
+        let by_y = Quat::from_rotation_y(by);
+        self.rotation = (self.rotation + by).rem_euclid(TAU);
+        self.sun_direction = by_y * self.sun_direction;
+        self.follows = self.follows.map(|sun| by_y * sun);
+        // The light is a constant, a direction, and a square form that turns as one does.
+        const A: f32 = 0.546_274;
+        const B: f32 = 0.315_392;
+        let turn = Mat3::from_quat(by_y);
+        let s = self.sh;
+        let mut new = s;
+        for k in 0..3 {
+            let v = turn * Vec3::new(s[3][k], s[1][k], s[2][k]);
+            (new[3][k], new[1][k], new[2][k]) = (v.x, v.y, v.z);
+            let (xy, yz, xz) = (A * s[4][k], A * s[5][k], A * s[7][k]);
+            let (xx, yy, zz) = (A * s[8][k] - B * s[6][k], -A * s[8][k] - B * s[6][k], 2.0 * B * s[6][k]);
+            let m = turn * Mat3::from_cols(Vec3::new(xx, xy, xz), Vec3::new(xy, yy, yz), Vec3::new(xz, yz, zz)) * turn.transpose();
+            (new[4][k], new[5][k], new[7][k]) = (m.y_axis.x / A, m.z_axis.y / A, m.z_axis.x / A);
+            new[6][k] = m.z_axis.z / (2.0 * B);
+            new[8][k] = (m.x_axis.x - m.y_axis.y) / (2.0 * A);
+        }
+        self.sh = new;
+    }
+
     /// Loads a Radiance `.hdr` sky. `rotation` turns it about the vertical axis so its sun can
     /// be placed where the scene wants it.
     pub fn from_hdr(bytes: &[u8], rotation: f32) -> anyhow::Result<Self> {
@@ -478,5 +504,28 @@ mod tests {
         assert_eq!((sky.sun_illuminance, sky.sun_radius), (Vec3::splat(2.0), 0.1));
         assert_eq!((sky.mips[0].2[5][3].to_f32(), sky.mips[0].2[6][3].to_f32()), (0.25, 1.0));
         assert!((sky.sh[0].z * 0.282_095 - 0.4).abs() < 0.01, "an even sky lights evenly");
+    }
+
+    /// A sky that has been turned lights as the same sky painted that way round would.
+    #[test]
+    fn a_turned_sky_lights_from_where_it_now_is() {
+        let sky = |sun: Vec3| {
+            let (w, h) = (64u32, 32u32);
+            let pixels: Vec<Vec4> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| uv_to_direction(Vec2::new((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32))))
+                .map(|d| (Vec3::new(0.2, 0.3, 0.5) + Vec3::new(1.0, 0.8, 0.6) * d.dot(sun).max(0.0).powi(3)).extend(1.0))
+                .collect();
+            Environment::painted(w, h, &pixels, sun, Vec3::ONE, 0.005)
+        };
+        let sun = Vec3::new(0.3, 0.4, 0.8).normalize();
+        for by in [0.4f32, -1.3, 2.6] {
+            let mut turned = sky(sun);
+            turned.turn(by);
+            let made = sky(Quat::from_rotation_y(by) * sun);
+            assert!(turned.sun_direction.distance(made.sun_direction) < 1e-4);
+            for (a, b) in turned.sh.iter().zip(&made.sh) {
+                assert!(a.distance(*b) < 0.02, "{a} {b}");
+            }
+        }
     }
 }

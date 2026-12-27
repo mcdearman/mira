@@ -160,7 +160,10 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // loosely while the picture stands still, so that a line thinner than a point, which one
     // frame hits and the next misses, is not thrown away each time it is missed.
     let speed = length(motion / taa.params.zw);
-    let still = 1.0 - smoothstep(0.02, 1.5, speed);
+    // Water near by, whose ripples go over it while it stays where it is, says so by an alpha of up
+    // to 2 (see water.wgsl): frames blended for long would wipe its ripples out.
+    let runs = saturate(textureLoad(current, p, 0).a - 1.0);
+    let still = (1.0 - smoothstep(0.02, 1.5, speed)) * (1.0 - runs);
     let loose = mix(1.25, 2.6, still);
     mean /= 9.0;
     let sigma = sqrt(max(square / 9.0 - mean * mean, vec3<f32>(0.0)));
@@ -171,7 +174,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Take more of this frame when the camera moves fast, where the history is least reliable,
     // and less of it where none of its points fell near this pixel.
-    let weight = mix(taa.params.y, 0.3, saturate(speed / 30.0)) * mix(0.3, 1.0, closest);
+    let weight = mix(mix(taa.params.y, 0.3, saturate(speed / 30.0)), 0.38, runs) * mix(0.3, 1.0, closest);
     let blended = mix(old, center, weight);
     return vec4<f32>(unsquash(from_ycocg(blended)), 1.0);
 }

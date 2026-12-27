@@ -86,6 +86,7 @@ struct ViewUniform {
     room_size: [f32; 4],
     previous: [[f32; 4]; 4],
     screen: [f32; 4],
+    game: [[f32; 4]; 8],
 }
 
 /// Textures the lighting reads that some games have and others don't, each a single empty
@@ -420,6 +421,7 @@ impl ViewBinding {
             *dst = v4(src, 0.0);
         }
         sh[0][3] = frame.sun_radius;
+        sh[1][3] = if frame.planet_radius > 0.0 { 0.5 / frame.planet_radius } else { 0.0 };
         let cascades = &frame.cascades;
         // The size the scene is drawn at: what a fragment's place in the picture is counted in.
         let (w, h) = (frame.scene_size.0.max(1) as f32, frame.scene_size.1.max(1) as f32);
@@ -464,6 +466,7 @@ impl ViewBinding {
             room_size: probes[3],
             previous: frame.previous_view_proj.to_cols_array_2d(),
             screen: if frame.traces_now { frame.screen } else { [0.0; 4] },
+            game: frame.game.map(|v| v.to_array()),
         };
         gpu.queue
             .write_buffer(&self.buffer, 0, bytemuck::bytes_of(&view));

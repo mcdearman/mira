@@ -54,6 +54,8 @@ struct View {
     // Tracing against the last frame's picture (see screen_trace.rs), each from 0 for none:
     // x: occlusion, y: contact shadows, z: reflections, w: light bounced
     screen: vec4<f32>,
+    // Numbers of the game's own (see shift.rs)
+    game: array<vec4<f32>, 8>,
 };
 
 // A storage buffer rather than a uniform: the same group may hold a texture binding array.
@@ -387,10 +389,13 @@ struct Surface {
     geometric: vec3<f32>,
     // How much of the sun reaches past the surface's own relief (parallax shadows).
     sun_occlusion: f32,
+    // How much of the way from the eye to it is hazed: less where the ground a shader is given
+    // lies deeper than what it shows, such as a sea.
+    hazed: f32,
 };
 
 fn default_surface(albedo: vec3<f32>, normal: vec3<f32>) -> Surface {
-    return Surface(albedo, normal, 0.8, 0.0, 1.0, 0.0, vec3<f32>(0.0), false, 0.0, normal, 1.0);
+    return Surface(albedo, normal, 0.8, 0.0, 1.0, 0.0, vec3<f32>(0.0), false, 0.0, normal, 1.0, 1.0);
 }
 
 fn d_ggx(n_dot_h: f32, a: f32) -> f32 {
@@ -659,13 +664,20 @@ fn apply_haze(color: vec3<f32>, world_position: vec3<f32>) -> vec3<f32> {
     // Only the part of the ray beyond the haze's start passes through any.
     let distance = max(full_distance - view.ambient.w, 0.0);
     let density = view.fog.x;
+    if density <= 0.0 {
+        return color;
+    }
     let falloff = view.fog.y;
     let height = view.camera_position.y - view.fog.z;
-    let dy = dir.y * distance * falloff;
+    // How much higher over the ground the far end is: on a planet the ground falls away.
+    let dy = (dir.y * distance + distance * distance * view.sh[1].w) * falloff;
     // Integral of density along the ray through an exponential atmosphere.
-    var optical = density * exp(-height * falloff) * distance;
+    // One exponential at each end of it: worked out apart, the first is nothing and the second without
+    // end when one looks down from far above the haze, and the product is not a number.
+    let at_eye = exp(min(-height * falloff, 60.0));
+    var optical = density * at_eye * distance;
     if abs(dy) > 1e-4 {
-        optical *= (1.0 - exp(-dy)) / dy;
+        optical = density * distance * (at_eye - exp(min(-height * falloff - dy, 60.0))) / dy;
     }
     let extinction = 1.0 - exp(-optical);
     let horizon_dir = normalize(vec3<f32>(dir.x, max(dir.y, 0.03), dir.z));

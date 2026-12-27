@@ -54,7 +54,8 @@ fn vs_main(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance
     let to_patch = u32(params.grid.y);
     let place = patches[instance / to_patch];
     let blade = instance % to_patch;
-    let own = u32(place.x * 8.0 + 65536.0) * 104729u + u32(place.y * 8.0 + 65536.0) * 7919u;
+    let which = vec2<i32>(round((place.xy + vec2<f32>(params.green.w, params.dry.w)) / params.grid.x));
+    let own = bitcast<u32>(which.x) * 104729u + bitcast<u32>(which.y) * 7919u;
     let seed = own + blade * 131u;
     let r1 = roll(seed);
     let r2 = roll(seed + 1u);
@@ -69,7 +70,7 @@ fn vs_main(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance
 
     let uv = (root - params.extent.xy) / (params.grid.z * (params.grid.w - 1.0));
     let grows = textureSampleLevel(cover, cover_sampler, uv, 0.0);
-    let away = distance(root, view.camera_position.xz);
+    let away = distance(vec3<f32>(root.x, ground_height(root), root.y), view.camera_position.xyz);
     let there = 1.0 - smoothstep(params.extent.z, params.extent.w, away);
     if r3 > grows.r || there <= 0.0 {
         return none();

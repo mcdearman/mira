@@ -158,7 +158,7 @@ pub(crate) fn keep_depth(world: &mut World, cx: &mut PassContext) {
     let size = world.resource::<RenderFrame>().scene_size;
     // What binds the kept texture is bound while the pass that writes it runs, so the view
     // is bound without it there: see `ViewBinding::plain`.
-    let depth = cx.view(slots::DEPTH).clone();
+    let depth = cx.get_view(slots::BENEATH).unwrap_or_else(|| cx.view(slots::DEPTH)).clone();
     world.resource_scope(|world, tracer: &mut ScreenTracer| {
         tracer.keep(world.resource::<Gpu>(), &mut cx.encoder, &world.resource::<ViewBinding>().plain, &depth, size);
     });

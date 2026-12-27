@@ -157,6 +157,11 @@ impl Taa {
     }
 
     /// Blends this frame into the history and returns the result, which post-processing reads.
+    /// Everything that was drawn has since been moved, all at once: `back` undoes it.
+    pub(crate) fn shift(&mut self, back: Mat4) {
+        self.previous_view_proj *= back;
+    }
+
     /// `view_proj` is this frame's camera without the jitter, and `nudge` the jitter.
     pub(crate) fn resolve<'a>(&'a mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, (view_proj, nudge): (Mat4, Vec2), of: Drawn<'_>) -> &'a wgpu::TextureView {
         let Drawn { hdr, depth, motion, moving } = of;

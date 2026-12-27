@@ -772,6 +772,12 @@ impl MeshRenderer {
         self.meshes.get(&mesh).map(|m| &m.indices)
     }
 
+    /// Has an image show a picture that is on the card already, in place of its own.
+    pub(crate) fn show(&mut self, image: u32, picture: wgpu::TextureView) {
+        self.images.insert(image, picture);
+        self.materials.retain(|set, _| ![set.base_color, set.normal, set.metallic_roughness, set.height].contains(&image));
+    }
+
     /// The uploaded texture for an image.
     pub(crate) fn image_view(&self, image: u32) -> Option<&wgpu::TextureView> {
         self.images.get(&image)
