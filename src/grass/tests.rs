@@ -553,6 +553,44 @@ fn two_who_look_from_far_apart_both_see_it() {
 }
 
 #[test]
+fn it_is_not_ready_where_one_is_put_until_it_is_there() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Land::default()));
+    let eye = camera(&mut app, Vec3::ZERO);
+    let grass = app.world.spawn(Grass { far: 40.0, ..Default::default() });
+    until_ready(&mut app, grass);
+    let far = Vec3::new(3000.0, 0.0, 0.0);
+    app.world.get_mut::<Transform>(eye).unwrap().translation = far;
+    // It is known where they are a frame after they are put there.
+    (0..2).for_each(|_| app.update());
+    let there = |app: &App| app.world.get::<Works>(grass).unwrap().rings[&eye].holds(Vec2::new(3000.0, 0.0));
+    assert!(there(&app) || !state(&app, grass).ready, "it says it is there, and it is not");
+    until(&mut app, "ready", |app| state(app, grass).ready);
+    assert!(there(&app));
+}
+
+#[test]
+fn what_is_there_stays_as_it_is_seen_further_off_or_through_another_camera() {
+    let mut app = app();
+    app.world.spawn((Transform::IDENTITY, Land::default()));
+    let eye = camera(&mut app, Vec3::ZERO);
+    let grass = app.world.spawn(Grass { far: 60.0, ..Default::default() });
+    until_ready(&mut app, grass);
+    let holds = |app: &App| app.world.get::<Works>(grass).unwrap().rings.values().next().is_some_and(|ring| [Vec2::ZERO, Vec2::splat(-24.0), Vec2::new(30.0, 8.0)].iter().all(|at| ring.holds(*at)));
+    assert!(holds(&app));
+    for far in [90.0, 50.0] {
+        app.world.get_mut::<Grass>(grass).unwrap().far = far;
+        app.update();
+        assert!(holds(&app), "gone when it is seen {far} m off");
+        until_ready(&mut app, grass);
+    }
+    app.world.get_mut::<Camera>(eye).unwrap().active = false;
+    let other = camera(&mut app, Vec3::new(2.0, 0.0, 2.0));
+    (0..2).for_each(|_| app.update());
+    assert!(app.world.get::<Works>(grass).unwrap().rings.contains_key(&other) && holds(&app), "gone when another looks");
+}
+
+#[test]
 fn it_may_be_changed_while_the_game_stands_still() {
     let mut app = app();
     level(&mut app);

@@ -419,10 +419,15 @@ impl Works {
         self.dig(world, at.filter(|at| at.is_finite()).unwrap_or(Vec3::ZERO), things);
 
         let far = self.set.far;
-        self.rings.retain(|camera, ring| eyes.iter().any(|(eye, _)| eye == camera) && ring.is_for(far));
+        // With nobody to look, as until a new camera has its place, what there is stays.
+        let gone: Vec<Entity> = self.rings.keys().copied().filter(|camera| !eyes.is_empty() && !eyes.iter().any(|(eye, _)| eye == camera)).collect();
+        // One who begins to look as another stops may well be near them, and begins with their map.
+        let mut left: Vec<Ring> = gone.iter().filter_map(|camera| self.rings.remove(camera)).collect();
         if let Some(soil) = &self.soil {
             for (camera, at) in eyes {
-                self.rings.entry(*camera).or_insert_with(|| Ring::new(far)).round(Vec2::new(at.x, at.z), soil, self.number);
+                let ring = self.rings.entry(*camera).or_insert_with(|| left.pop().map_or_else(|| Ring::new(far), Ring::handed_on));
+                ring.reach(far);
+                ring.round(Vec2::new(at.x, at.z), soil, self.number);
             }
         }
         self.tell(world, entity);

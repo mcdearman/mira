@@ -51,7 +51,8 @@ commands.spawn((Transform::IDENTITY, Grass::default()));
 
 Colours, height, wind and quality change at once, also while the game is paused. The style, the
 size of the patch and where it is put take the moment that it takes to make the map of the ground
-again, and what is there stays until then.
+again, and what is there stays until then. Seen further off, more of that map is made, and what
+there is of it is kept.
 
 A scene keeps the settings and nothing else.
 

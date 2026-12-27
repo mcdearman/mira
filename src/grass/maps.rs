@@ -133,12 +133,32 @@ impl Ring {
         Self { side, far, slots: (0..side * side).map(|_| None).collect(), making: HashSet::new(), made: Mailbox::default(), ready: false, last: None, took: (0, 0.0) }
     }
 
-    /// Whether it is for grass seen this far.
-    pub fn is_for(&self, far: f32) -> bool {
-        self.far == far
+    /// For another who looks: what the card has of it is not in their map.
+    pub fn handed_on(mut self) -> Self {
+        self.tiles_mut().for_each(|tile| tile.sent = false);
+        self
     }
 
-    /// Whether all that is wanted has been there, as the ground is now.
+    /// Makes it one for grass seen this far, with what there is of it already.
+    pub fn reach(&mut self, far: f32) {
+        if self.far == far {
+            return;
+        }
+        let new = Self::new(far);
+        let had = std::mem::replace(&mut self.slots, new.slots);
+        (self.side, self.far) = (new.side, new.far);
+        // Of two that would lie in one place the nearer is kept, as when one is made.
+        let eye = self.last.map_or(Vec2::ZERO, |(eye, ..)| eye);
+        for tile in had.into_iter().flatten() {
+            let n = self.number(tile.at);
+            if self.slots[n].as_ref().is_none_or(|other| away(tile.at, eye) < away(other.at, eye)) {
+                self.slots[n] = Some(tile);
+            }
+        }
+    }
+
+    /// Whether all that is wanted has been there, as the ground is now, and all that is seen still
+    /// is.
     pub fn ready(&self) -> bool {
         self.ready
     }
@@ -205,7 +225,8 @@ impl Ring {
             // One that is not there comes before one that is only old.
             .map(|(_, at)| (if self.get(at).is_some() { self.far * 2.0 } else { 0.0 } + away(at, ahead), at))
             .collect();
-        self.ready |= wants.is_empty();
+        let missing = wants.iter().any(|(_, at)| self.get(*at).is_none() && away(*at, eye) < self.far);
+        self.ready = !missing && (self.ready || wants.is_empty());
         wants.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, at) in wants {
             if self.making.len() >= MAKING {
