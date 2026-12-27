@@ -451,13 +451,16 @@ impl Works {
         }
         let grounds = world.get_resource::<Grounds>().cloned().unwrap_or_default();
         let (name, across) = (self.set.style.clone(), self.set.across);
-        let same = |asked: &Asked| asked.name == name && asked.at == at && asked.across == across && asked.grounds.same(&grounds);
+        // A game may add a style, or put another in its place, after there is grass that names it.
+        let now = world.get_resource::<GrassStyles>().and_then(|styles| styles.get(&name));
+        let styled = |asked: &Asked| asked.name == name && now.as_ref().is_none_or(|now| std::ptr::addr_eq(Arc::as_ptr(now), Arc::as_ptr(&asked.style)));
+        let same = |asked: &Asked| styled(asked) && asked.at == at && asked.across == across && asked.grounds.same(&grounds);
         let as_it_was = self.asked.as_ref().is_some_and(same);
         if as_it_was && self.asked.as_ref().is_some_and(|asked| asked.things == things.number) {
             return;
         }
         let style = match &self.asked {
-            Some(asked) if asked.name == name => asked.style.clone(),
+            Some(asked) if styled(asked) => asked.style.clone(),
             _ => style_of(world, &name),
         };
         let places = self.asked.as_ref().filter(|_| as_it_was).and_then(|asked| things.since(asked.things));

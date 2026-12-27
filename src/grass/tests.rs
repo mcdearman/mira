@@ -449,6 +449,18 @@ fn a_way_of_growing_of_the_games_own_is_asked() {
 }
 
 #[test]
+fn a_way_of_growing_may_come_after_the_grass_and_be_put_in_place_of_another() {
+    let mut app = app();
+    level(&mut app);
+    let grass = lawn(&mut app, Grass { style: "late".into(), ..Default::default() });
+    assert!(thick(&app, grass, 1.0, 1.0) > 0.8, "a meadow until then");
+    app.add_grass("late", |place: Vec2, _: &Here| Growth { thick: if place.x > 0.0 { 1.0 } else { 0.0 }, ..Default::default() });
+    until(&mut app, "asked", |app| thick(app, grass, -3.0, 1.0) == 0.0 && thick(app, grass, 3.0, 1.0) > 0.8);
+    app.add_grass("late", |place: Vec2, _: &Here| Growth { thick: if place.x < 0.0 { 1.0 } else { 0.0 }, ..Default::default() });
+    until(&mut app, "asked again", |app| thick(app, grass, 3.0, 1.0) == 0.0 && thick(app, grass, -3.0, 1.0) > 0.8);
+}
+
+#[test]
 fn a_way_of_growing_that_fails_leaves_the_ground_bare_and_the_game_going() {
     let mut app = app();
     level(&mut app);
