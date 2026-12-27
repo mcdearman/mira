@@ -36,9 +36,8 @@ fn wall(p: Vec2, inside: f32, into: Vec2, high: f32, seed: u32) -> Crag {
     // are made of. A block is in or out as a whole, so the wall's plan is broken straight.
     let turn = Vec2::from_angle(0.5 + unit(seed.wrapping_mul(977)) * 0.8);
     let block = |size: Vec2, spread: f32, k: u32| {
-        let q = turn.rotate(p) / size;
-        let (site, gap, own) = nearest2(q, seed + k);
-        let to = Vec2::new(turn.x, -turn.y).rotate((site - q) * size);
+        let (to, gap, own) = nearest2(turn.rotate(p) / size, seed + k);
+        let to = Vec2::new(turn.x, -turn.y).rotate(to * size);
         (into.dot(to) + (unit(own) - 0.5) * spread, gap * size.min_element())
     };
     let (great, _) = block(Vec2::new(58.0, 41.0), 14.0, 61);
@@ -96,10 +95,9 @@ pub(super) fn mesas(p: Vec2, high: f32, shape: impl Fn(Vec2) -> f32, clear: f32,
 pub(super) fn blocky(p: Vec2, seed: u32) -> f32 {
     let bent = p + Vec2::new(fractal2(p / 23.0, 0, 3, 0.5, seed), fractal2(p / 23.0, 0, 3, 0.5, seed + 1)) * 7.0;
     [(31.0, 11.0), (12.0, 5.0), (4.7, 1.9)].iter().enumerate().map(|(k, &(size, high))| {
-        let q = bent / size;
-        let (site, gap, own) = nearest2(q, seed + 2 + k as u32);
+        let (to, gap, own) = nearest2(bent / size, seed + 2 + k as u32);
         let tip = Vec2::new(unit(own.wrapping_mul(0x9e37_79b1)) - 0.5, unit(own.wrapping_mul(0x85eb_ca77)) - 0.5);
-        ((unit(own) - 0.5) + (q - site).dot(tip) * 1.2 - (1.0 - smoothstep(0.0, 0.12, gap)) * 0.3) * high
+        ((unit(own) - 0.5) + -to.dot(tip) * 1.2 - (1.0 - smoothstep(0.0, 0.12, gap)) * 0.3) * high
     }).sum()
 }
 

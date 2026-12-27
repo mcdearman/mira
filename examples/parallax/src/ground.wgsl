@@ -374,7 +374,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             let air = air_along(view.camera_position.xyz, toward, away);
             // Lower down the haze is before it instead.
             light = light * mix(vec3<f32>(1.0), air.clear, above) + air.light * above;
-            light = clouds_before(light, view.camera_position.xyz, toward, away);
+            light = weather_before(light, view.camera_position.xyz, toward, away);
         }
         // The seas are all worked out here, and the land by how high one is.
         let much = select(above, 1.0, sea > 0.0);

@@ -1,8 +1,15 @@
 //! Every material in the demo, made once at the start on every core.
 
-use mira::{glam::Vec3, prelude::*, render::Mesh};
+use mira::{
+    glam::Vec3,
+    prelude::*,
+    render::{
+        surfaces::{stone, stuff, Maps, Pictures},
+        Mesh,
+    },
+};
 
-use crate::textures::{self, Maps, Pictures};
+use crate::textures;
 
 /// A material and how many metres its pictures cover.
 #[derive(Clone, Copy)]
@@ -94,13 +101,13 @@ impl RawStuffs {
     pub fn make(size: u32) -> Self {
         let makers: [(fn(u32) -> Maps, u32); 8] = [
             (textures::plating, size * 2),
-            (textures::bronze, size),
-            (textures::slate, size),
-            (textures::walnut, size),
-            (textures::limestone, size),
-            (textures::sawn, size),
-            (textures::canvas, size / 2),
-            (textures::leather, size / 2),
+            (|size| stuff::bronze(size, 0), size),
+            (|size| stone::slate(size, 0), size),
+            (|size| stuff::walnut(size, 0), size),
+            (|size| stone::limestone(size, 0), size),
+            (|size| stone::sawn(size, 0), size),
+            (|size| stuff::canvas(size, 0), size / 2),
+            (|size| stuff::leather(size, 0), size / 2),
         ];
         Self(
             makers

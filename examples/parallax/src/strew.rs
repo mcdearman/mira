@@ -90,7 +90,7 @@ pub fn strewn(land: &Land, kind: usize, key: Key) -> Vec<Lies> {
     let heaps = land.choice.world != 0 || kind > 0;
     for i in 0..tries {
         let q = DVec2::new(dice.unit() as f64, dice.unit() as f64);
-        let (much, of, a, b, turn, sinks, flat) = (dice.unit(), dice.next() as usize % STONES, dice.between(-0.4, 0.4), dice.between(-0.4, 0.4), dice.unit() * TAU, dice.between(-0.02, 0.24), dice.between(0.6, 1.0));
+        let (much, of, a, b, turn, sinks, flat) = (dice.unit(), dice.roll() as usize % STONES, dice.between(-0.4, 0.4), dice.between(-0.4, 0.4), dice.unit() * TAU, dice.between(-0.02, 0.24), dice.between(0.6, 1.0));
         let only_fallen = i < fallen;
         if (only_fallen && !heaps) || (!only_fallen && dice.unit() > often) {
             continue;
@@ -141,7 +141,7 @@ pub fn strewn(land: &Land, kind: usize, key: Key) -> Vec<Lies> {
             }
             for k in 0..4 {
                 let spot = Spot::new(key.side, middle + Vec2::from_angle(dice.unit() * TAU).as_dvec2() * (k as f64 * 0.8));
-                let (tall, lean, turn, of) = (dice.between(1.2, 4.8) / (1.0 + k as f32 * 0.5), dice.between(0.05, 0.6), dice.unit() * TAU, dice.next() as usize % SHARDS);
+                let (tall, lean, turn, of) = (dice.between(1.2, 4.8) / (1.0 + k as f32 * 0.5), dice.between(0.05, 0.6), dice.unit() * TAU, dice.roll() as usize % SHARDS);
                 let high = land.height(spot, 0.6);
                 // The plain's ice, not the mountains'.
                 let steep = |by: DVec2| (land.height(Spot::new(spot.side, spot.at + by), 0.6) - high).abs();
@@ -203,7 +203,7 @@ pub fn uprights(ground: u32) -> [Upright; UPRIGHTS] {
     let mut dice = Dice::new(ground + 95);
     std::array::from_fn(|i| {
         let size = Vec3::new(dice.between(1.5, 1.95), dice.between(3.3, 4.1), dice.between(0.85, 1.1));
-        let (lean, turn, seed) = (dice.between(-0.045, 0.045), dice.between(-0.07, 0.07), dice.next());
+        let (lean, turn, seed) = (dice.between(-0.045, 0.045), dice.between(-0.07, 0.07), dice.roll());
         Upright { size, lean, turn, seed, gone: dice.unit(), capped: !matches!(i, 3 | 4 | 9 | 10 | 14 | 17) && dice.unit() > 0.12 }
     })
 }
@@ -334,7 +334,7 @@ mod tests {
                 let (mut found, mut asked) = (0, 0);
                 for _ in 0..60 {
                     let half = land.globe.half();
-                    let spot = Spot::new((dice.next() % 6) as u8, DVec2::new(dice.unit() as f64 - 0.5, dice.unit() as f64 - 0.5) * 2.0 * half);
+                    let spot = Spot::new((dice.roll() % 6) as u8, DVec2::new(dice.unit() as f64 - 0.5, dice.unit() as f64 - 0.5) * 2.0 * half);
                     // Not from the middle of a sea.
                     let stand = land.stand(spot, 1.0);
                     if stand.water.is_some_and(|water| water > stand.high - 0.3) {

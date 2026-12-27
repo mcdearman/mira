@@ -93,6 +93,9 @@ saved.
   so paint it on a thread of its own. The same settings give the same picture. A photograph is
   `Environment::from_hdr`. Both are for a scene with no `mira.Sky`, which would be shown in
   their place; and the sun to go with them is `Environment::sun_light`.
+- **The sky seen from elsewhere on a planet**, or from over it: `SkySpec::with_sun` is the same sky
+  with its sun in another place, and stars where that is down; `space_light` is what lights a ship high over that
+  planet, which is dark but for the sun and the lit world below.
 - **What the clouds are made of** is in [`src/noise.rs`](NOISE.md).
 
 ## How it is shown, and what it costs

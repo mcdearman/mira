@@ -234,14 +234,17 @@ pub fn slate(size: u32, seed: u32) -> Maps {
         let fleck = cells2(p * 90.0, 90, seed + 33);
         let glint = if unit(fleck.2) > 0.86 { 1.0 - smoothstep(0.1, 0.25, fleck.0) } else { 0.0 };
         let scuff = scratches(p * 8.0, Vec2::new(0.96, 0.28), 30.0, seed + 34) * 0.6 + scratches(p * 8.0, Vec2::new(0.4, -0.92), 34.0, seed + 35) * 0.6;
+        // Feet keep to the middle of a slab.
+        let traffic = smoothstep(0.015, 0.17, edge);
+        let scuff = scuff * traffic;
         let polish = smoothstep(-0.4, 0.4, fractal2(p * 2.0, 2, 4, 0.5, seed + 36));
-        let mut color = rgb(0.05, 0.054, 0.06) * (0.8 + own * 0.35 + cloud * 0.3);
+        let mut color = rgb(0.05, 0.054, 0.06) * (0.8 + own * 0.35 + cloud * 0.3 + scuff * 0.45);
         color += rgb(0.16, 0.165, 0.17) * (smoothstep(0.62, 0.95, vein) * 0.35 + glint * 0.3);
         color = color.lerp(rgb(0.015, 0.014, 0.013), joint * 0.8);
         Texel {
             color,
             height: (0.8 + cloud * 0.03 - joint * 0.7 - scuff * 0.04).clamp(0.0, 1.0),
-            rough: (0.1 + polish * 0.14 + cloud.abs() * 0.05 + scuff * 0.18 + joint * 0.6).clamp(0.05, 0.95),
+            rough: (0.11 + (1.0 - traffic) * 0.18 + polish * 0.15 + cloud.abs() * 0.05 + scuff * 0.18 + joint * 0.6).clamp(0.05, 0.95),
             metal: 0.0,
         }
     })

@@ -511,7 +511,7 @@ mod tests {
             for cell in [2.0f32, 16.0, 128.0, 1024.0] {
                 let mut worst = 0.0f32;
                 for _ in 0..200 {
-                    let spot = Spot::new((dice.next() % 6) as u8, DVec2::new(dice.unit() as f64 - 0.5, dice.unit() as f64 - 0.5) * 2.0 * half);
+                    let spot = Spot::new((dice.roll() % 6) as u8, DVec2::new(dice.unit() as f64 - 0.5, dice.unit() as f64 - 0.5) * 2.0 * half);
                     worst = worst.max((land.height(spot, cell) - land.height(spot, 0.0)).abs());
                 }
                 assert!(worst < 6.0 + cell * 2.6, "{:?} {cell} m apart: {worst} m out", land.choice);
@@ -526,7 +526,7 @@ mod tests {
             let mut dice = Dice::new(9);
             for _ in 0..3000 {
                 let half = land.globe.half();
-                let spot = Spot::new((dice.next() % 6) as u8, DVec2::new(dice.unit() as f64 - 0.5, dice.unit() as f64 - 0.5) * 2.0 * half);
+                let spot = Spot::new((dice.roll() % 6) as u8, DVec2::new(dice.unit() as f64 - 0.5, dice.unit() as f64 - 0.5) * 2.0 * half);
                 let stand = land.stand(spot, 4.0);
                 wet += stand.water.is_some_and(|water| water > stand.high) as u32;
                 (high, low) = (high.max(stand.high), low.min(stand.high));

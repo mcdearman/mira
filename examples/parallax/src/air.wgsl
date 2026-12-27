@@ -140,7 +140,7 @@ fn air_along(from_eye: vec3<f32>, d: vec3<f32>, far: f32) -> Air {
 }
 
 // Whitens what is seen past clouds: `ends` is how far off that is.
-fn clouds_before(seen: vec3<f32>, from_eye: vec3<f32>, d: vec3<f32>, ends: f32) -> vec3<f32> {
+fn weather_before(seen: vec3<f32>, from_eye: vec3<f32>, d: vec3<f32>, ends: f32) -> vec3<f32> {
     let o = from_eye - view.game[0].xyz;
     let much = smoothstep(9000.0, 45000.0, length(o) - view.game[0].w);
     if much <= 0.0 || view.game[5].y <= 0.0 {
