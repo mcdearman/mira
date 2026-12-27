@@ -80,7 +80,7 @@ There is not one picture, model or recording in `examples/parallax`.
 - **Space** (`flight.rs`, `heavens.wgsl`, `air.wgsl`): the planet seen from above is the same land as the
   one walked on, in larger pieces. Its seas, weather and air are worked out for each point of the picture
   once one is a kilometre or more up, where they take over from the haze and the painted sky.
-- **Skies** (`sky.rs`): light scattered in air and dust, clouds lit by their sun, stars, a
+- **Skies** (`worlds.rs`, painted by the engine's `SkySpec`, [SKY.md](SKY.md)): light scattered in air and dust, clouds lit by their sun, stars, a
   ringed neighbour. The land and the glass are lit by the same picture.
 - **The traveller** (`traveller.rs`): one skin drawn over a solid, with 28 bones, the pack's
   among them.

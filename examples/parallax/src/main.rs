@@ -29,7 +29,6 @@ mod mask;
 mod motion;
 mod pieces;
 mod shapes;
-mod sky;
 mod sound;
 mod study;
 mod strew;

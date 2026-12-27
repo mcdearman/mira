@@ -6,7 +6,7 @@ use mira::{
     prelude::*,
     render::{
         surfaces::{self, Maps},
-        LodLevel, Lods, Mesh, Water, Waves,
+        Clouds, LodLevel, Lods, Mesh, Neighbour, SkySpec, Water, Waves,
     },
 };
 
@@ -18,7 +18,6 @@ use crate::{
     noise::{lerp, Dice},
     pieces::period,
     shapes::{stone, turned, vertex, TAU},
-    sky::{Clouds, Neighbour, SkySpec},
     strew,
 };
 
