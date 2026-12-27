@@ -920,7 +920,9 @@ fn forces(transform: &Transform, body: &RigidBody, set: &Set, stands: &[Option<S
         let load = loads[n];
         let Some(spot) = stands[n].filter(|_| load > 0.0) else {
             // In the air it spins up, or stops.
-            let wants = if locked || brake > 0.5 { 0.0 } else if axle.drives && throttle != 0.0 { 60.0 * throttle } else { wheel.spin };
+            let gives = if throttle > 0.0 { set.pull.min(set.power) } else { set.pull };
+            let races = if gives > 0.0 { 60.0 * throttle } else { 0.0 };
+            let wants = if locked || brake > 0.5 { 0.0 } else if axle.drives && throttle != 0.0 { races } else { wheel.spin };
             wheel.spin += (wants - wheel.spin) * (dt * 5.0).min(1.0);
             wheel.turned = (wheel.turned + wheel.spin * dt) % std::f32::consts::TAU;
             wheel.slide = 0.0;

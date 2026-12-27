@@ -534,6 +534,19 @@ fn a_vehicle_with_more_axles_than_it_may_have_can_be_asked_for_every_wheel() {
 }
 
 #[test]
+fn an_engine_that_gives_nothing_turns_no_wheel_in_the_air() {
+    let spin = |power: f32, pull: f32| {
+        let mut app = app_at(60.0);
+        let car = put(&mut app, Vehicle { power, pull, ..Vehicle::car() }, Vec3::Y * 500.0);
+        run(&mut app, 2.0, |world, _| ask(world, car, 1.0, 0.0));
+        app.world.get::<VehicleState>(car).unwrap().wheels[2].spin
+    };
+    let car = Vehicle::car();
+    assert!(spin(car.power, car.pull) > 30.0);
+    assert_eq!((spin(0.0, car.pull), spin(car.power, 0.0)), (0.0, 0.0));
+}
+
+#[test]
 fn settings_changed_while_it_drives_are_taken_up() {
     let mut app = app();
     let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);
