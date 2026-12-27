@@ -28,7 +28,6 @@ mod land;
 mod lith;
 mod mask;
 mod motion;
-mod noise;
 mod pieces;
 mod shapes;
 mod sky;
@@ -46,6 +45,7 @@ mod worlds;
 use std::time::Duration;
 
 use mira::{
+    noise,
     prelude::*,
     render::{Gpu, Multisampling, RayTracingSettings, ScreenTracing, Screenshot},
 };
@@ -53,6 +53,8 @@ use mira_ui::UiPlugin;
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Nothing is shown until what is being made is there.
+    noise::leave_cores(0);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let word = |i: usize| args.get(i).map(String::as_str);
     let mut choice = worlds::Choice { world: 0, late: false, seed: 7 };

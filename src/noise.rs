@@ -4,6 +4,8 @@
 //!
 //! See `docs/NOISE.md`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use glam::{DVec2, DVec3, IVec2, IVec3, Vec2, Vec3};
 
 /// Mixes the bits of a number until nothing of it can be told.
@@ -305,12 +307,27 @@ pub fn rolling(p: DVec2, size: f32, octaves: u32, gain: f32, cell: f32, seed: u3
     sum / all
 }
 
+/// How many cores [`on_every_core`] leaves alone.
+static LEFT: AtomicUsize = AtomicUsize::new(1);
+
+/// Says how many cores [`on_every_core`] leaves for the game's own frame, in the whole game and
+/// from then on: one, until something else is said. A game that makes everything before it shows
+/// anything has no frame to leave one for, and is ready sooner with 0.
+pub fn leave_cores(count: usize) {
+    LEFT.store(count, Ordering::Relaxed);
+}
+
+/// How many threads share out work on so many cores, of which some are left.
+fn hands(cores: usize, left: usize) -> usize {
+    cores.saturating_sub(left).max(1)
+}
+
 /// Works something out for each number up to `count`, on every core but one, which is left for
-/// the game's own frame, and gives the answers in order. Not for the main thread of a game that
-/// is being played: it comes back when all of it is done.
+/// the game's own frame ([`leave_cores`] says otherwise), and gives the answers in order. Not for
+/// the main thread of a game that is being played: it comes back when all of it is done.
 pub fn on_every_core<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1);
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = hands(std::thread::available_parallelism().map_or(4, |n| n.get()), LEFT.load(Ordering::Relaxed));
+    let next = AtomicUsize::new(0);
     let piece = count.div_ceil(threads * 8).max(1);
     let mut done: Vec<(usize, Vec<T>)> = std::thread::scope(|scope| {
         let hands: Vec<_> = (0..threads)
@@ -318,7 +335,7 @@ pub fn on_every_core<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) ->
                 scope.spawn(|| {
                     let mut mine = Vec::new();
                     loop {
-                        let at = next.fetch_add(piece, std::sync::atomic::Ordering::Relaxed);
+                        let at = next.fetch_add(piece, Ordering::Relaxed);
                         if at >= count {
                             return mine;
                         }
@@ -394,6 +411,11 @@ mod tests {
         let all: Vec<f32> = (0..2000).map(|i| fractal3(Vec3::new(i as f32 * 0.031, i as f32 * 0.017, 0.4), 4, 0.5, 3)).collect();
         assert!(all.iter().any(|n| *n > 0.2) && all.iter().any(|n| *n < -0.2) && all.iter().all(|n| n.abs() <= 1.1));
         assert!(all.windows(2).all(|two| (two[0] - two[1]).abs() < 0.25));
+    }
+
+    #[test]
+    fn some_cores_are_left_and_never_all() {
+        assert_eq!([hands(8, 1), hands(8, 0), hands(1, 1), hands(2, 5)], [7, 8, 1, 1]);
     }
 
     #[test]

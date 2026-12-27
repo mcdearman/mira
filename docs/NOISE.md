@@ -140,7 +140,9 @@ let (floors, wide) = (2 + dice.roll() % 5, dice.between(6.0, 14.0));
 `smoothstep(low, high, x)` turns a soft noise into a thing with an edge, and `lerp` goes part of the
 way from one number to another. `on_every_core` shares work out among the cores, a row of a picture
 each, say, and gives the answers in order. It comes back when all is done, so call it from a thread
-in the background and not from a system.
+in the background and not from a system. It leaves one core for the game's own frame;
+`leave_cores(0)`, said once at the start, has a game that shows nothing until everything is made
+ready the sooner.
 
 Noise costs: a `gradient2` is some 40 to 60 nanoseconds, so a square picture 1,024 across with six
 octaves takes a core about a third of a second. Make it once and keep it.
