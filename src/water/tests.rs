@@ -771,3 +771,23 @@ fn where_two_go_over_one_another_it_is_as_deep_as_the_higher() {
         assert!((place(&app, own).y - 2.5).abs() < 0.05, "{}", place(&app, own));
     }
 }
+
+#[test]
+fn what_is_taken_up_out_of_it_is_no_longer_in_it() {
+    let mut app = app();
+    level(&mut app);
+    put(&mut app, Vec3::ZERO, Lake { deep: 1.0, ..Lake::default() });
+    let blocks: [Entity; 3] = std::array::from_fn(|n| block(&mut app, Vec3::new(n as f32 * 1.5, 1.2, 0.0), 300.0));
+    let who = app.world.spawn((Transform::from_xyz(-3.0, 1.0, 0.0), CharacterController::new(1.8, 0.3)));
+    let all = [blocks[0], blocks[1], blocks[2], who];
+    run(&mut app, 0.5);
+    assert!(all.iter().all(|one| app.world.has::<InWater>(*one)));
+    // Held in a hand, set down as a thing that stays, let through, and someone who only stands.
+    app.world.get_mut::<RigidBody>(blocks[0]).unwrap().kind = crate::physics::BodyKind::Kinematic;
+    app.world.remove::<RigidBody>(blocks[1]);
+    app.world.remove::<Collider>(blocks[2]);
+    app.world.remove::<CharacterController>(who);
+    all.iter().for_each(|one| app.world.get_mut::<Transform>(*one).unwrap().translation.y = 20.0);
+    run(&mut app, 0.1);
+    assert_eq!(all.map(|one| app.world.has::<InWater>(one)), [false; 4]);
+}

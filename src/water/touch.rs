@@ -100,16 +100,29 @@ pub(crate) fn bear(world: &mut World) {
         });
         note(world, entity, in_it);
     }
+    // And what was in it, and is now neither a body nor anyone.
+    let left: Vec<Entity> = world.storage::<InWater>().map_or(Vec::new(), |all| all.entities().to_vec());
+    for entity in left {
+        if !world.has::<RigidBody>(entity) && !world.has::<CharacterController>(entity) {
+            note(world, entity, None);
+        }
+    }
     world.insert_resource(waters);
 }
 
 fn bear_one(world: &mut World, waters: &Waters, entity: Entity, down: Vec3, dt: f32) {
-    let Some(body) = world.get::<RigidBody>(entity).filter(|body| body.kind == BodyKind::Dynamic) else { return };
+    let Some(body) = world.get::<RigidBody>(entity).filter(|body| body.kind == BodyKind::Dynamic) else {
+        // Held in someone's hand, say. Someone on foot who has a body too is looked after below.
+        if !world.has::<CharacterController>(entity) {
+            note(world, entity, None);
+        }
+        return;
+    };
     // Asleep it lies as the water had it, and wakes when that changes.
     if body.is_sleeping() {
         return;
     }
-    let (Some(at), Some(collider)) = (world.get::<Transform>(entity), world.get::<Collider>(entity)) else { return };
+    let (Some(at), Some(collider)) = (world.get::<Transform>(entity), world.get::<Collider>(entity)) else { return note(world, entity, None) };
     let base = Iso::new(at.translation, at.rotation);
     if !base.position.is_finite() || !base.rotation.is_normalized() || collider.sensor {
         return note(world, entity, None);
