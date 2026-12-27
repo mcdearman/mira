@@ -26,7 +26,7 @@ use crate::{
     ecs::{Component, Entity, World},
     feature::Feature,
     ground::Grounds,
-    physics::{things::{Thing, Things}, Collider, Grown, RigidBody, Shape},
+    physics::{things::{Thing, Things}, Collider, Field, Grown, RigidBody, Shape},
     reflect::{NotSaved, Reflect},
     render::{surfaces::MadeOf, Camera, Color, Material, Mesh, Mesh3d, NotShadowCaster, Sky, Water, Waves, ViewTarget},
     tasks::{Mailbox, TaskPool},
@@ -217,6 +217,9 @@ struct Works {
     at: Vec3,
     sheet: Option<(Entity, Handle<Mesh>)>,
     bank: Option<(Entity, Handle<Mesh>)>,
+    /// What is solid of its bank and its bed. Not its own entity, which may be solid as something
+    /// else is: as a land.
+    solid: Option<Entity>,
     millis: f32,
 }
 
@@ -234,7 +237,7 @@ fn arrive(world: &mut World, entity: Entity) {
     let Some(set) = world.get::<Lake>(entity).map(Lake::sound) else { return };
     told(&set);
     world.insert(entity, LakeState::default());
-    world.insert(entity, Works { set, asked: None, next: Mailbox::default(), filled: None, at: Vec3::ZERO, sheet: None, bank: None, millis: 0.0 });
+    world.insert(entity, Works { set, asked: None, next: Mailbox::default(), filled: None, at: Vec3::ZERO, sheet: None, bank: None, solid: None, millis: 0.0 });
 }
 
 /// Says so where there is no water of the kind that is asked for.
@@ -390,7 +393,6 @@ impl Works {
 
     /// And where there is none any more.
     fn dry(&self, world: &mut World, entity: Entity) {
-        world.remove::<Grown>(entity);
         if let Some(waters) = world.get_resource_mut::<Waters>() {
             waters.0.retain(|(had, _)| *had != entity);
         }
@@ -415,27 +417,30 @@ impl Works {
                     self.filled = Some(filled.clone());
                     self.fill(world, entity, There::Lake(filled.clone()));
                     world.init_resource::<Grounds>();
-                    match &filled.solid {
-                        Some(solid) => {
-                            let collider = Collider::new(Shape::Field(solid.clone())).with_friction(0.8).with_restitution(0.0);
-                            world.insert(entity, Grown { collider, at: self.at });
-                        }
-                        None => {
-                            world.remove::<Grown>(entity);
-                        }
-                    }
+                    self.stand(world, filled.solid.as_ref());
                     world.resource_mut::<Grounds>().put(called(entity), Arc::new(Laid { grounds, filled }));
                     self.draw(world, Some(made.sheet), made.bank);
                 }
                 Done::Sea(about, mesh) => {
-                    if self.filled.take().is_some() {
-                        world.remove::<Grown>(entity);
-                    }
+                    self.filled = None;
+                    self.stand(world, None);
                     self.at = Vec3::new(about.x, wanted.at.y + wanted.deep, about.y);
                     self.draw(world, Some(mesh), None);
                 }
             }
         }
+    }
+
+    /// Has its bank be solid as this is, or not at all.
+    fn stand(&mut self, world: &mut World, solid: Option<&Arc<Field>>) {
+        let Some(solid) = solid else {
+            self.solid.take().map(|solid| world.despawn(solid));
+            return;
+        };
+        let at = Transform::from_translation(self.at);
+        let entity = *self.solid.get_or_insert_with(|| world.spawn((Name::new("Water's bed"), NotSaved)));
+        let collider = Collider::new(Shape::Field(solid.clone())).with_friction(0.8).with_restitution(0.0);
+        world.insert(entity, (at, GlobalTransform(at.matrix()), Grown { collider, at: self.at }));
     }
 
     /// Has the sheet and the bank be of these meshes, where there is anything to draw with.
@@ -499,6 +504,7 @@ impl Works {
     }
 
     fn let_go(&mut self, world: &mut World) {
+        self.solid.take().map(|solid| world.despawn(solid));
         for (entity, mesh) in self.sheet.take().into_iter().chain(self.bank.take()) {
             world.despawn(entity);
             if let Some(meshes) = world.get_resource_mut::<Assets<Mesh>>() {

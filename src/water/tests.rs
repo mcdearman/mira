@@ -173,7 +173,7 @@ fn taken_away_it_leaves_nothing() {
         let there = app.world.entity_count();
         let lake = put(&mut app, Vec3::ZERO, Lake::default());
         run(&mut app, 1.0);
-        assert!(app.world.entity_count() == there + 3 && app.world.has::<InWater>(crate_));
+        assert!(app.world.entity_count() == there + 4 && app.world.has::<InWater>(crate_));
         assert!(app.world.resource::<Ripples>().about.is_some());
         // In the middle of being made over, too.
         app.world.get_mut::<Lake>(lake).unwrap().across = 12.0;
@@ -335,7 +335,7 @@ fn it_is_changed_as_its_settings_are_while_the_game_stands_still() {
     assert_eq!(water(&app, 0.0, 0.0), None);
     app.world.get_mut::<Lake>(lake).unwrap().bank = String::new();
     until(&mut app, "without a bank", |app| !state(app, lake).banked);
-    assert!(!app.world.has::<Grown>(lake));
+    assert!(app.world.storage::<Grown>().is_none_or(|all| all.entities().is_empty()));
     // And a colour of the game's own, under a metre of it.
     app.world.get_mut::<Lake>(lake).unwrap().shallow = Color::rgb(0.5, 0.2, 0.1);
     app.update();
@@ -878,4 +878,30 @@ fn what_stands_in_it_or_over_it_has_no_earth_heaped_up_it() {
         assert!(high(x, 0.013) < 0.1, "{x}: seen at {}", high(x, 0.013));
     }
     assert!((solid(&app, 4.0, 0.0) - 4.0).abs() < 1e-3 && (solid(&app, -4.0, 0.0) - 1.1).abs() < 1e-3);
+}
+
+#[test]
+fn on_the_entity_of_a_land_it_leaves_that_solid() {
+    let mut app = app();
+    app.add_land("dished", |place: Vec2, _: u32| (place.length_squared() * 0.02).min(5.0));
+    let land = app.world.spawn((Transform::IDENTITY, Land { clearing: 0.0, far: 200.0, ..Land::new("dished") }));
+    app.update();
+    let whole = |app: &mut App, what: &str| {
+        run(app, 0.1);
+        let high = [solid(app, 5.0, 0.0), solid(app, 14.0, 0.0), solid(app, 60.0, 0.0)];
+        assert!((high[0] - 0.5).abs() < 0.05 && (high[1] - 3.92).abs() < 0.05 && (high[2] - 5.0).abs() < 1e-3, "{what}: {high:?}");
+    };
+    whole(&mut app, "before");
+    app.world.insert(land, Lake { deep: 1.0, across: 40.0, ..Lake::default() });
+    until(&mut app, "ready", |app| state(app, land).ready);
+    whole(&mut app, "with a lake in its hollow");
+    app.world.insert(land, Lake { deep: 6.0, across: 20.0, ..Lake::default() });
+    until(&mut app, "with a bank", |app| state(app, land).ready && state(app, land).banked);
+    run(&mut app, 0.1);
+    assert!((solid(&app, 60.0, 0.0) - 5.0).abs() < 1e-3 && solid(&app, 10.0, 0.0) > 5.5);
+    app.world.insert(land, Lake::sea());
+    until(&mut app, "a sea", |app| state(app, land).ready);
+    whole(&mut app, "with a sea");
+    app.world.remove::<Lake>(land);
+    whole(&mut app, "without");
 }
