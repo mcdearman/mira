@@ -75,8 +75,9 @@ that sets [`Waves`](#the-wind) itself has its own.
 - **It holds back** whatever goes through it, the more the broader that is.
 - **Who wades goes slower** the deeper it is: at a run to the ankles, at a stroll to the waist. Out
   of their depth they are held up with their head over it, and go on where they are steered,
-  slowly. They come up the side of a pool that is no more than a step over the water. That is so
-  for a [`mira.Walker`](WALKING.md) and for any other `CharacterController`; what the game asked of
+  slowly. From there they come up the side of a pool that is no more than a step over the water;
+  where they stand in it no deeper than to the waist they have to jump. That is so for a
+  [`mira.Walker`](WALKING.md) and for any other `CharacterController`; what the game asked of
   either is not written over.
 - **Vehicles drive through it** and are held back. They are no boats: in deep water they go to the
   bottom, and their engine goes on.
