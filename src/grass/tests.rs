@@ -743,6 +743,40 @@ fn picture(app: &mut App, called: &str) -> (f32, f32) {
     panic!("no picture was saved");
 }
 
+/// Something to draw with, if only a card of software; a machine without one has nothing to say.
+fn drawing() -> Option<App> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+    let mut app = App::new();
+    app.add_plugins(crate::prelude::DefaultPlugins).add_plugins(PhysicsPlugin);
+    app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 160, 120);
+    // One picture has nothing in it of the one before.
+    app.world.resource_mut::<crate::render::PostProcess>().taa = false;
+    level(&mut app);
+    app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(-0.4, -1.0, -0.5), Vec3::Y), crate::render::DirectionalLight::default()));
+    Some(app)
+}
+
+/// Until what came where one already looked has come up.
+fn grown_up(app: &mut App) {
+    std::thread::sleep(Duration::from_millis(900));
+    app.update();
+}
+
+/// What a game's shader is told of how far up a blade it is holds in short grass and flat too.
+#[test]
+fn a_games_look_knows_the_foot_of_a_blade_in_short_grass() {
+    let Some(mut app) = drawing() else { return };
+    app.world.resource_mut::<Gpu>().shaders.add_text("game::feet", "fn grass(s: Surface, in: Blade) -> Surface {\n    var out = s;\n    out.albedo = vec3<f32>(0.0);\n    out.emissive = vec3<f32>(3.0, 0.0, 0.0) * (1.0 - step(0.6, in.info.x));\n    return out;\n}");
+    app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.8).looking_at(Vec3::ZERO, Vec3::Y), Camera::default()));
+    let grass = app.world.spawn((Transform::IDENTITY, Grass { tall: 0.1, thatch: 0.0, far: 10.0, sway: 0.0, shader: "game::feet".into(), ..Default::default() }));
+    until_ready(&mut app, grass);
+    grown_up(&mut app);
+    let (_, red) = picture(&mut app, "feet");
+    assert!(red > 0.08, "{red}");
+}
+
 /// Needs a graphics card, if only one of software; a machine without one has nothing to say.
 #[test]
 fn it_is_drawn_in_its_own_look_or_the_games_and_gone_when_it_is_taken_away() {

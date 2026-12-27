@@ -57,6 +57,8 @@ struct Blade {
     // How far up the blade it is, how far across it from -1 to 1, whether it has dew, and how far
     // it has gone into the colour of the ground.
     @location(3) info: vec4<f32>,
+    // How little shade there is at its foot, 0 to 1.
+    @location(4) open: f32,
 };
 
 fn roll(n: u32) -> f32 {
@@ -303,8 +305,8 @@ fn vs_main(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance
     // short grass.
     let flat = flatness(c.pressed);
     out.color *= 1.0 + 0.2 * flat;
-    let open = max(flat * 0.6, 0.75 * (1.0 - deep_at(c.grows)));
-    out.info = vec4<f32>(mix(c.t, 1.0, open), c.side, select(0.0, 1.0, c.dew), far);
+    out.open = max(flat * 0.6, 0.75 * (1.0 - deep_at(c.grows)));
+    out.info = vec4<f32>(c.t, c.side, select(0.0, 1.0, c.dew), far);
     return out;
 }
 
@@ -318,7 +320,9 @@ fn fs_main(in: Blade, @builtin(front_facing) front: bool) -> @location(0) vec4<f
         n = normalize(vec3<f32>(-n.x, n.y, -n.z));
     }
     let far = in.info.w;
-    let shut = mix(mix(0.28, 1.0, smoothstep(0.0, 0.85, in.info.x)), 1.0, far);
+    // How far out of the shade it is: all of it is where there is little.
+    let lit = mix(in.info.x, 1.0, in.open);
+    let shut = mix(mix(0.28, 1.0, smoothstep(0.0, 0.85, lit)), 1.0, far);
     var s = default_surface(in.color, n);
     s.roughness = 0.58;
     s.occlusion = shut;
@@ -334,7 +338,7 @@ fn fs_main(in: Blade, @builtin(front_facing) front: bool) -> @location(0) vec4<f
         let v = normalize(view.camera_position.xyz - in.world_position);
         let bead = hash31(floor(in.world_position * 220.0));
         let into = pow(saturate(dot(-v, view.sun_direction.xyz)), 3.0);
-        color += view.sun_color.rgb * step(0.985, bead) * in.info.z * into * 1.6 * smoothstep(0.3, 0.9, in.info.x) * near;
+        color += view.sun_color.rgb * step(0.985, bead) * in.info.z * into * 1.6 * smoothstep(0.3, 0.9, lit) * near;
     }
     return vec4<f32>(apply_haze(color, in.world_position), 1.0);
 }

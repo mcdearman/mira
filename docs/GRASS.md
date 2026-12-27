@@ -149,8 +149,9 @@ gpu.shaders.add_text("game::frost", "
 ```
 
 `in.info` is how far up the blade the point is (0 to 1), how far across it (-1 to 1), whether it has
-dew, and how far it has gone into the colour of the ground. One that will not compile is said in the
-log, and the grass is drawn as it comes.
+dew, and how far it has gone into the colour of the ground. The module is looked for when grass that
+names it is first drawn, so add it before that. One that is not there or will not compile is said in
+the log once, and the grass is drawn as it comes.
 
 **Blades of your own.** `mira::grass::blade::blade` gives where a blade is rooted and how tall it is
 from its patch and its number, as the card works it out, for a game that puts something at them. A
