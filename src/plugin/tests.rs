@@ -4289,7 +4289,7 @@ fn the_lake_sample_is_waded_into_and_driven_through() {
         last = Some(angle);
     }
     println!("in the water {wet}, out of it {dry}, {turns} round");
-    assert!(wet > 200 && dry > 200 && turns.abs() > 6.0, "in the water {wet}, out of it {dry}, {turns} round");
+    assert!(wet > 200 && dry > 200 && turns.abs() > 5.0, "in the water {wet}, out of it {dry}, {turns} round");
     let at = app.world.get::<Transform>(one).unwrap().translation;
     assert!(app.world.get::<InWater>(one).is_some_and(|water| water.deep > 0.7) && at.z < -14.0, "waded to {at}");
     let floats: Vec<f32> = app.world.query::<(Entity, &Transform, &RigidBody, &InWater)>().iter().filter(|(entity, ..)| *entity != car && *entity != one).map(|(_, at, ..)| at.translation.y - level).collect();

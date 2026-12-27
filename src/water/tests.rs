@@ -552,6 +552,37 @@ fn a_car_drives_through_it_and_out_and_is_held_back() {
     assert!(wet.0 < dry.0 * 0.75 && wet.0 > 1.0, "{wet:?} against {dry:?}");
 }
 
+/// Its nose does not dig into the foot of the bank, nor its belly hang on the crest, however it
+/// comes: straight, or aslant and at some speed.
+#[test]
+fn a_car_goes_up_the_bank_and_over_it_without_a_blow() {
+    for (deep, aslant, speed) in [(0.6, 0.0, 9.0), (1.0, 0.0, 5.0), (1.0, 0.7, 9.0), (1.0, 0.7, 3.0)] {
+        let mut app = app();
+        level(&mut app);
+        put(&mut app, Vec3::ZERO, Lake { across: 40.0, deep, ..Lake::default() });
+        let way = Vec3::new(f32::sin(aslant), 0.0, -f32::cos(aslant));
+        // Aslant, it goes by twelve metres from the middle.
+        let from = way * -34.0 + Vec3::new(-way.z, 0.0, way.x) * if aslant > 0.0 { 12.0 } else { 0.0 } + Vec3::Y * 0.55;
+        let car = app.world.spawn((Transform::from_translation(from).looking_at(from + way, Vec3::Y), Vehicle::car()));
+        app.update();
+        app.world.get_mut::<RigidBody>(car).unwrap().linear_velocity = way * speed;
+        app.world.insert(car, VehicleControls { throttle: 0.4, ..Default::default() });
+        let (mut crest, mut least) = (0.0f32, f32::MAX);
+        for _ in 0..60 * 12 {
+            let was = app.world.get::<VehicleState>(car).unwrap().speed;
+            app.update();
+            crest = crest.max(place(&app, car).y);
+            if app.world.get::<InWater>(car).is_some_and(|water| water.deep > 0.25) {
+                break;
+            }
+            let now = app.world.get::<VehicleState>(car).unwrap().speed;
+            assert!(now > was - 0.9, "{deep} {aslant} {speed}: from {was} to {now} at a stroke, at {}", place(&app, car));
+            least = least.min(now);
+        }
+        assert!(app.world.has::<InWater>(car) && least > speed * 0.4 && crest > deep + 0.4, "{deep} {aslant} {speed}: {least} m/s at the least, at {}", place(&app, car));
+    }
+}
+
 #[test]
 fn a_car_in_deep_water_goes_down_and_not_away() {
     let mut app = app();

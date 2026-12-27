@@ -366,7 +366,7 @@ impl Works {
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match about {
                 Some(about) => Done::Sea(about, fill::sea(about, wanted.at.y + wanted.deep, far, &level)),
                 None => {
-                    let (filled, made) = Filled::new(&wanted, &level);
+                    let (filled, made) = Filled::new(&wanted, level);
                     Done::Lake(Box::new(filled), made)
                 }
             }));
@@ -413,16 +413,17 @@ impl Works {
                     self.filled = Some(filled.clone());
                     self.fill(world, entity, There::Lake(filled.clone()));
                     world.init_resource::<Grounds>();
-                    world.resource_mut::<Grounds>().put(called(entity), Arc::new(Laid { grounds, filled }));
-                    let bank = made.bank.map(|(mesh, solid)| {
-                        let collider = Collider::trimesh(solid).with_friction(0.8).with_restitution(0.0);
-                        world.insert(entity, Grown { collider, at: self.at });
-                        mesh
-                    });
-                    if bank.is_none() {
-                        world.remove::<Grown>(entity);
+                    match &filled.solid {
+                        Some(solid) => {
+                            let collider = Collider::new(Shape::Field(solid.clone())).with_friction(0.8).with_restitution(0.0);
+                            world.insert(entity, Grown { collider, at: self.at });
+                        }
+                        None => {
+                            world.remove::<Grown>(entity);
+                        }
                     }
-                    self.draw(world, Some(made.sheet), bank);
+                    world.resource_mut::<Grounds>().put(called(entity), Arc::new(Laid { grounds, filled }));
+                    self.draw(world, Some(made.sheet), made.bank);
                 }
                 Done::Sea(about, mesh) => {
                     if self.filled.take().is_some() {
@@ -487,7 +488,7 @@ impl Works {
             ready: self.asked.as_ref().is_some_and(|asked| asked.made && asked.wanted.at == at),
             level: self.at.y,
             deepest: self.filled.as_ref().map_or(0.0, |filled| filled.deepest),
-            banked: self.filled.as_ref().is_some_and(|filled| filled.banked),
+            banked: self.filled.as_ref().is_some_and(|filled| filled.solid.is_some()),
             millis: self.millis,
         };
         if let Some(state) = world.get_mut::<LakeState>(entity).filter(|state| **state != now) {

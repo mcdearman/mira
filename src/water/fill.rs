@@ -2,14 +2,14 @@
 //! as far as ground or a wall holds it, and where nothing does a bank is put up for it. Worked out
 //! away from the game's own thread.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
-use glam::{Vec2, Vec3};
+use glam::{IVec2, Vec2, Vec3};
 
 use crate::{
     ground::{Ground, GroundKind, Grounds},
     noise::{fractal2, smoothstep},
-    physics::{things::Thing, Shape, TriMesh},
+    physics::{field::BLOCK, things::Thing, Field, Shape},
     render::{Mesh, Vertex},
 };
 
@@ -22,11 +22,19 @@ const DEEPEST: f32 = 60.0;
 /// Water no deeper than this is none.
 const THIN: f32 = 0.02;
 /// How high the crest of a bank is over the water, and how steep it is within and without: there
-/// the more the further it goes, so that on a hillside it comes to an end.
+/// the more once it has gone some way, so that on a hillside it comes to an end.
 const FREE: f32 = 0.15;
 const WITHIN: f32 = 0.3;
 const WITHOUT: f32 = 0.26;
-const STEEPENS: f32 = 0.022;
+const STEEPENS: f32 = 0.03;
+const STEEPENS_FROM: f32 = 6.0;
+/// How much higher than either it is where bank and ground meet, or the nose of a car would dig
+/// into its foot.
+const EASES: f32 = 0.4;
+/// The bed of what has a bank is lined with earth so thick.
+const LINED: f32 = 0.02;
+/// How wide the squares are that a bank is solid in.
+const SQUARES: f32 = 0.5;
 /// A bank goes no further out than this, and where there is no ground under it at all it goes down
 /// so far.
 const WIDEST: f32 = 26.0;
@@ -113,6 +121,49 @@ impl Rim {
     }
 }
 
+/// The edge of water, and the bank that is put up there if nothing else holds it.
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    level: f32,
+    middle: Vec2,
+    rim: Rim,
+    /// How steep the bank is within, and how round its crest.
+    slope: f32,
+    round: f32,
+}
+
+impl Edge {
+    /// How high the bank is so far beyond the edge of the round, whatever the ground is.
+    fn profile(&self, beyond: f32) -> f32 {
+        let slope = if beyond < 0.0 { self.slope } else { WITHOUT };
+        let steeper = (beyond - STEEPENS_FROM).max(0.0);
+        self.level + FREE - slope * ((beyond * beyond + self.round * self.round).sqrt() - self.round) - STEEPENS * steeper * steeper
+    }
+
+    /// The bank and the ground it stands on as one, the one going over into the other.
+    fn over(&self, beyond: f32, floor: f32) -> f32 {
+        let (bank, eases) = (self.profile(beyond), EASES * (self.round / 1.6));
+        let meets = (eases - (bank - floor).abs()).max(0.0);
+        bank.max(floor) + meets * meets / (4.0 * eases.max(1e-3))
+    }
+
+    /// Whether the bank is any higher than its ground there.
+    fn stands_over(&self, beyond: f32, floor: f32) -> bool {
+        self.over(beyond, floor) > floor
+    }
+
+    /// How high it all is at a place, its bed and its bank, on ground that is so high there; and none
+    /// where it leaves that as it is.
+    fn bed(&self, place: Vec2, floor: impl FnOnce() -> Option<f32>) -> Option<f32> {
+        let beyond = self.rim.beyond(place - self.middle);
+        if beyond >= WIDEST {
+            return None;
+        }
+        let floor = floor().unwrap_or(self.level - TALLEST);
+        (beyond < 0.0 || self.stands_over(beyond, floor)).then(|| self.over(beyond, floor) + LINED)
+    }
+}
+
 /// What is put down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Wanted {
@@ -157,12 +208,10 @@ impl Rows {
 /// Water that has found its level.
 pub(super) struct Filled {
     pub level: f32,
-    middle: Vec2,
-    rim: Rim,
+    edge: Edge,
     rows: Rows,
-    pub banked: bool,
-    slope: f32,
-    round: f32,
+    /// Its bank and its bed, about its middle and its level, if it has a bank.
+    pub solid: Option<Arc<Field>>,
     /// How deep it is where it is deepest.
     pub deepest: f32,
 }
@@ -170,11 +219,11 @@ pub(super) struct Filled {
 /// What of it is seen and stood on, about its middle at the height of its level.
 pub(super) struct Made {
     pub sheet: Mesh,
-    pub bank: Option<(Mesh, TriMesh)>,
+    pub bank: Option<Mesh>,
 }
 
 impl Filled {
-    pub fn new(wanted: &Wanted, level: &Level) -> (Self, Made) {
+    pub fn new(wanted: &Wanted, level: Level) -> (Self, Made) {
         let (middle, stands) = (Vec2::new(wanted.at.x, wanted.at.z), wanted.at.y + wanted.deep);
         let rim = Rim { half: wanted.across * 0.5, seed: wanted.seed };
         let many = (wanted.across / APART).ceil().clamp(8.0, MOST);
@@ -231,68 +280,76 @@ impl Filled {
         }
         let deepest = (0..side * side).filter(|n| rows.wet[*n]).map(|n| stands - rows.floor[n]).fold(0.0, f32::max);
         let slope = WITHIN.max((wanted.deep + FREE) / (rim.half * 0.55).max(0.05));
-        let own = Self { level: stands, middle, rim, rows, banked: reaches && wanted.banks, slope, round: (rim.half * 0.1).min(0.8), deepest };
-        let made = Made { sheet: own.sheet(&stopped), bank: own.banked.then(|| own.bank(level)) };
+        let edge = Edge { level: stands, middle, rim, slope, round: (rim.half * 0.12).min(1.6) };
+        let mut own = Self { level: stands, edge, rows, solid: None, deepest };
+        let banked = reaches && wanted.banks;
+        let made = Made { sheet: own.sheet(&stopped, banked), bank: banked.then(|| own.bank(&level)) };
+        own.solid = banked.then(|| {
+            // Where it goes into the ground it is under that, and it is nowhere else.
+            let field = Field::new(SQUARES.min(rim.half * 0.1), move |away: Vec2| {
+                let place = middle + away;
+                let floor = || level.under(place, stands + FREE);
+                edge.bed(place, floor).or_else(|| Some(floor()? - 0.3)).unwrap_or(stands - 1000.0) - stands
+            });
+            // As much of it as is soon asked for is there before anyone does.
+            let blocks = ((rim.half + 8.0) / (field.step() * BLOCK as f32)).ceil().min(8.0) as i32;
+            for z in -blocks..blocks {
+                for x in -blocks..blocks {
+                    field.block(IVec2::new(x, z));
+                }
+            }
+            Arc::new(field)
+        });
         (own, made)
-    }
-
-    /// How high the bank is so far beyond the edge of the round, whatever the ground is.
-    fn profile(&self, beyond: f32) -> f32 {
-        let slope = if beyond < 0.0 { self.slope } else { WITHOUT + STEEPENS * beyond };
-        self.level + FREE - slope * ((beyond * beyond + self.round * self.round).sqrt() - self.round)
     }
 
     /// Whether there is water over or under a place, which its ground or its bank may be higher than.
     pub fn is_at(&self, place: Vec2) -> bool {
         let Some(n) = self.rows.nearest(place) else { return false };
-        let from_middle = place - self.middle;
+        let within = self.edge.rim.beyond(place - self.edge.middle) < 0.0;
         if self.rows.wet[n] {
-            return self.rim.beyond(from_middle) < 0.0;
+            return within;
         }
         // Between a place that has some and one the ground is higher at, there is some still.
         let (x, z) = (n % self.rows.side, n / self.rows.side);
         let beside = |x: i32, z: i32| x >= 0 && z >= 0 && x < self.rows.side as i32 && z < self.rows.side as i32 && self.rows.wet[z as usize * self.rows.side + x as usize];
         let (x, z) = (x as i32, z as i32);
-        self.rows.floor[n] >= self.level - THIN && (beside(x + 1, z) || beside(x - 1, z) || beside(x, z + 1) || beside(x, z - 1)) && self.rim.beyond(from_middle) < 0.0
+        self.rows.floor[n] >= self.level - THIN && (beside(x + 1, z) || beside(x - 1, z) || beside(x, z + 1) || beside(x, z - 1)) && within
     }
 
     /// How high its bed is at a place, or its bank, as far as those go.
     fn bed(&self, place: Vec2, base: Option<f32>) -> Option<f32> {
-        let from_middle = place - self.middle;
-        let beyond = self.rim.beyond(from_middle);
-        let floor = base.unwrap_or_else(|| self.rows.floor_at(place));
-        if self.banked && beyond < WIDEST {
-            let bank = self.profile(beyond);
-            // Beyond what is known of the ground there is only the bank to go by.
-            if beyond < 0.0 || base.is_some() || self.rows.nearest(place).is_some() || bank > floor {
-                return (beyond < 0.0 || bank > floor).then(|| bank.max(floor));
-            }
+        if let Some(solid) = &self.solid {
+            let beyond = self.edge.rim.beyond(place - self.edge.middle);
+            let floor = base.unwrap_or_else(|| self.rows.floor_at(place));
+            return (beyond < 0.0 || beyond < WIDEST && self.edge.stands_over(beyond, floor)).then(|| solid.at(place - self.edge.middle).0 + self.level);
         }
-        self.is_at(place).then_some(floor)
+        self.is_at(place).then(|| base.unwrap_or_else(|| self.rows.floor_at(place)))
     }
 
     /// The water itself, as red deep as it is: what lies in it goes by that, see `Water`.
-    fn sheet(&self, stopped: &[Option<Vec2>]) -> Mesh {
+    fn sheet(&self, stopped: &[Option<Vec2>], banked: bool) -> Mesh {
+        let edge = &self.edge;
         let rows = &self.rows;
         let mut mesh = Mesh::default();
         let mut own = vec![u32::MAX; rows.wet.len()];
         let mut corner = |mesh: &mut Mesh, n: usize| {
             if own[n] == u32::MAX {
-                let mut at = rows.place(n % rows.side, n / rows.side) - self.middle;
+                let mut at = rows.place(n % rows.side, n / rows.side) - edge.middle;
                 let mut deep = self.level - rows.floor[n];
                 if !rows.wet[n] {
                     if let Some(wall) = stopped[n] {
-                        at = wall - self.middle;
+                        at = wall - edge.middle;
                     }
                     deep = deep.min(-0.05);
                 }
                 // Out to the crest of a bank and no further.
-                let beyond = self.rim.beyond(at);
+                let beyond = edge.rim.beyond(at);
                 if beyond > 0.0 {
                     at *= 1.0 - beyond / at.length();
                 }
-                if self.banked {
-                    deep = deep.min(self.level - self.profile(beyond.min(0.0)));
+                if banked {
+                    deep = self.level - edge.over(beyond.min(0.0), self.level - deep);
                 }
                 own[n] = mesh.vertices.len() as u32;
                 mesh.vertices.push(Vertex { color: [deep, 0.0, 0.0], ..Vertex::new(Vec3::new(at.x, 0.0, at.y), Vec3::Y, at) });
@@ -313,22 +370,23 @@ impl Filled {
     }
 
     /// A ring of earth round it, and the bed it holds.
-    fn bank(&self, level: &Level) -> (Mesh, TriMesh) {
-        const INNER: usize = 9;
-        const OUTER: usize = 7;
+    fn bank(&self, level: &Level) -> Mesh {
+        const INNER: usize = 12;
+        const OUTER: usize = 12;
         const BED: usize = 6;
-        let round = (self.rim.half * std::f32::consts::TAU / 0.7).ceil().clamp(40.0, 320.0) as usize;
-        let floor = |away: Vec2| level.under(self.middle + away, self.level + FREE).unwrap_or(self.level - TALLEST);
+        let edge = &self.edge;
+        let round = (edge.rim.half * std::f32::consts::TAU / 0.7).ceil().clamp(40.0, 320.0) as usize;
+        let floor = |away: Vec2| level.under(edge.middle + away, self.level + FREE).unwrap_or(self.level - TALLEST);
         let mut points: Vec<Vec3> = Vec::new();
         let across = BED + INNER + OUTER;
         for n in 0..round {
             let way = Vec2::from_angle(std::f32::consts::TAU * n as f32 / round as f32);
-            let crest = self.rim.at(way);
+            let crest = edge.rim.at(way);
             // How far the bank goes before it is in the ground.
             let foot = |outward: f32, most: f32| {
-                let by = (self.rim.half * 0.02).clamp(0.05, 0.3);
+                let by = (edge.rim.half * 0.02).clamp(0.05, 0.3);
                 let mut far = 0.0;
-                while far < most && self.profile(far * outward) > floor(way * (crest + far * outward)) {
+                while far < most && edge.stands_over(far * outward, floor(way * (crest + far * outward))) {
                     far += by;
                 }
                 far.min(most)
@@ -336,16 +394,16 @@ impl Filled {
             let (inner, outer) = (foot(-1.0, crest * 0.8), foot(1.0, WIDEST));
             for k in 0..=across {
                 let (away, lies) = if k < BED {
-                    (((crest - inner) * (k as f32 / BED as f32)).max(crest * 0.004), 0.03)
+                    (((crest - inner) * (k as f32 / BED as f32)).max(crest * 0.004), LINED)
                 } else if k <= BED + INNER {
-                    (crest - inner * (1.0 - (k - BED) as f32 / INNER as f32), 0.03)
+                    (crest - inner * (1.0 - (k - BED) as f32 / INNER as f32), LINED)
                 } else {
                     let part = (k - BED - INNER) as f32 / OUTER as f32;
-                    (crest + outer.max(0.05) * part, 0.03 - 0.25 * smoothstep(0.6, 1.0, part))
+                    (crest + outer.max(0.05) * part, if k == across { -0.2 } else { LINED })
                 };
                 let at = way * away;
-                let bank = if k < BED { f32::MIN } else { self.profile(away - crest) };
-                points.push(Vec3::new(at.x, bank.max(floor(at) + lies) - self.level, at.y));
+                let own = if k < BED { floor(at) } else { edge.over(away - crest, floor(at)) };
+                points.push(Vec3::new(at.x, own + lies - self.level, at.y));
             }
         }
         let mut mesh = Mesh::default();
@@ -370,9 +428,7 @@ impl Filled {
                 mesh.indices.extend([a, c, b, b, c, d]);
             }
         }
-        // As solid as it is seen, but turned to the world and not to its entity.
-        let solid = TriMesh::from_mesh(&mesh);
-        (mesh, solid)
+        mesh
     }
 }
 
@@ -380,12 +436,12 @@ impl Filled {
 /// that was there.
 pub(super) struct Laid {
     pub grounds: Grounds,
-    pub filled: std::sync::Arc<Filled>,
+    pub filled: Arc<Filled>,
 }
 
 impl Ground for Laid {
     fn height(&self, place: Vec2) -> Option<f32> {
-        if !place.is_finite() || (place - self.filled.middle).length() > self.filled.rim.half + WIDEST {
+        if !place.is_finite() || (place - self.filled.edge.middle).length() > self.filled.edge.rim.half + WIDEST {
             return None;
         }
         self.filled.bed(place, self.grounds.height(place))
@@ -397,8 +453,8 @@ impl Ground for Laid {
 
     fn kind(&self, place: Vec2) -> (GroundKind, f32) {
         let own = self.grounds.at(place);
-        let beyond = self.filled.rim.beyond(place - self.filled.middle);
-        if self.filled.banked && own.is_none_or(|own| self.filled.profile(beyond) > own.height) {
+        let beyond = self.filled.edge.rim.beyond(place - self.filled.edge.middle);
+        if self.filled.solid.is_some() && own.is_none_or(|own| self.filled.edge.stands_over(beyond, own.height)) {
             // What grows on the land grows up the bank from without.
             return (GroundKind::Soil, own.map_or(0.0, |own| own.grass) * smoothstep(0.1, 1.6, beyond));
         }
