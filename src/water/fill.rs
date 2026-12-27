@@ -216,6 +216,19 @@ impl Rows {
         (at.x >= 0.0 && at.y >= 0.0 && at.x < most && at.y < most).then(|| at.y as usize * self.side + at.x as usize)
     }
 
+    /// Whether there would be room for water, and none has come there. Of a place where there is no
+    /// room the ones round it tell.
+    fn is_dry(&self, n: usize, edge: &Edge) -> bool {
+        let open = |n: usize| self.floor[n] < edge.level - THIN;
+        let within = |x: usize, z: usize| edge.rim.beyond(self.place(x, z) - edge.middle) < 0.0;
+        if self.wet[n] || open(n) {
+            return !self.wet[n];
+        }
+        let (x, z) = (n % self.side, n / self.side);
+        let round = |at: usize| at.saturating_sub(1)..(at + 2).min(self.side);
+        round(z).any(|z| round(x).any(|x| within(x, z) && open(z * self.side + x) && !self.wet[z * self.side + x]))
+    }
+
     /// Those next to one that have water.
     fn beside(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
         let (x, z, side) = ((n % self.side) as i32, (n / self.side) as i32, self.side as i32);
@@ -232,11 +245,49 @@ impl Rows {
     }
 }
 
+/// The earth that is heaped up round water, on what there is.
+struct Earth {
+    edge: Edge,
+    rows: Arc<Rows>,
+    level: Level,
+}
+
+impl Earth {
+    /// What it lies on.
+    fn floor(&self, place: Vec2) -> Option<f32> {
+        self.level.beneath(place, self.edge.level)
+    }
+
+    /// How high it is at a place, and none where there is none of it.
+    fn bed(&self, place: Vec2) -> Option<f32> {
+        self.edge.bed(place, || self.floor(place)).filter(|_| !self.is_shut_off(place))
+    }
+
+    /// Whether a wall is between a place and the water, as where a house stands in the round of a
+    /// pond or at the foot of its bank.
+    fn is_shut_off(&self, place: Vec2) -> bool {
+        let (edge, rows) = (&self.edge, &self.rows);
+        let away = place - edge.middle;
+        let beyond = edge.rim.beyond(away);
+        // The nearest there would be water, but for that.
+        let inner = place - away.normalize_or_zero() * (beyond + rows.step * 1.5).max(0.0);
+        if rows.nearest(inner).is_some_and(|n| rows.is_dry(n, edge)) {
+            return true;
+        }
+        // From one side and from the other too, or in the thing itself: behind a tree and round it
+        // there is no gap.
+        let high = edge.level - 0.01;
+        let aside = away.perp().normalize_or_zero() * 1.2;
+        let hidden = |from: Vec2| self.level.between(from, place, high).is_some();
+        beyond > 0.0 && [inner, inner + aside, inner - aside].into_iter().all(hidden) && !self.level.over(place).any(|thing| holds(thing, Vec3::new(place.x, high, place.y)))
+    }
+}
+
 /// Water that has found its level.
 pub(super) struct Filled {
     pub level: f32,
     edge: Edge,
-    rows: Rows,
+    rows: Arc<Rows>,
     /// Its bank and its bed, about its middle and its level, if it has a bank.
     pub solid: Option<Arc<Field>>,
     /// How deep it is where it is deepest.
@@ -309,22 +360,22 @@ impl Filled {
         let deepest = (0..side * side).filter(|n| rows.wet[*n]).map(|n| stands - rows.floor[n]).fold(0.0, f32::max);
         let slope = WITHIN.max((wanted.deep + FREE) / (rim.half * 0.55).max(0.05));
         let edge = Edge { level: stands, middle, rim, slope, round: (rim.half * 0.12).min(1.6) };
+        let rows = Arc::new(rows);
+        let earth = Arc::new(Earth { edge, rows: rows.clone(), level });
         let mut own = Self { level: stands, edge, rows, solid: None, deepest };
         let banked = reaches && wanted.banks;
-        let made = Made { sheet: own.sheet(&stopped, banked), bank: banked.then(|| own.bank(&level)) };
+        let made = Made { sheet: own.sheet(&stopped, banked), bank: banked.then(|| own.bank(&earth)) };
         own.solid = banked.then(|| {
             // Where it goes into the ground it is under that, and what is under the ground there, or
             // beside the bank, has nothing to do with it: the ground may be the roof of a house.
-            let level = Arc::new(level);
-            let ground = level.clone();
+            let own = earth.clone();
             let field = Field::new(SQUARES.min(rim.half * 0.1), move |away: Vec2| {
                 let place = middle + away;
-                let floor = || ground.beneath(place, stands);
-                edge.bed(place, floor).or_else(|| Some(floor()? - 0.3)).unwrap_or(stands - 1000.0) - stands
+                own.bed(place).or_else(|| Some(own.floor(place)? - 0.3)).unwrap_or(stands - 1000.0) - stands
             });
             let field = field.lying_on(move |away: Vec2| {
-                let floor = level.beneath(middle + away, stands);
-                edge.bed(middle + away, || floor).map(|_| floor.unwrap_or(stands - TALLEST) - stands)
+                let place = middle + away;
+                earth.bed(place).map(|_| earth.floor(place).unwrap_or(stands - TALLEST) - stands)
             });
             // As much of it as is soon asked for is there before anyone does.
             let blocks = ((rim.half + 8.0) / (field.step() * BLOCK as f32)).ceil().min(8.0) as i32;
@@ -362,7 +413,7 @@ impl Filled {
         if let Some(solid) = &self.solid {
             let beyond = self.edge.rim.beyond(place - self.edge.middle);
             let floor = base.unwrap_or_else(|| self.rows.floor_at(place));
-            return (beyond < 0.0 || beyond < WIDEST && self.edge.stands_over(beyond, floor)).then(|| solid.at(place - self.edge.middle).0 + self.level);
+            return (beyond < 0.0 || beyond < WIDEST && self.edge.stands_over(beyond, floor)).then(|| solid.there(place - self.edge.middle)).flatten().map(|high| high + self.level);
         }
         self.is_at(place).then(|| base.unwrap_or_else(|| self.rows.floor_at(place)))
     }
@@ -412,15 +463,17 @@ impl Filled {
     }
 
     /// A ring of earth round it, and the bed it holds.
-    fn bank(&self, level: &Level) -> Mesh {
+    fn bank(&self, earth: &Earth) -> Mesh {
         const INNER: usize = 12;
         const OUTER: usize = 12;
         const BED: usize = 6;
-        let edge = &self.edge;
+        let (edge, level) = (&self.edge, &earth.level);
         let round = (edge.rim.half * std::f32::consts::TAU / 0.7).ceil().clamp(40.0, 320.0) as usize;
         let floor = |away: Vec2| level.under(edge.middle + away, self.level + FREE).unwrap_or(self.level - TALLEST);
-        let beneath = |away: Vec2| level.beneath(edge.middle + away, self.level).unwrap_or(self.level - TALLEST);
+        let beneath = |away: Vec2| earth.floor(edge.middle + away).unwrap_or(self.level - TALLEST);
         let mut points: Vec<Vec3> = Vec::new();
+        // Where there is none of it.
+        let mut shut: Vec<bool> = Vec::new();
         let across = BED + INNER + OUTER;
         for n in 0..round {
             let way = Vec2::from_angle(std::f32::consts::TAU * n as f32 / round as f32);
@@ -447,6 +500,7 @@ impl Filled {
                 let at = way * away;
                 let own = if k < BED { beneath(at) } else { edge.over(away - crest, beneath(at)) };
                 points.push(Vec3::new(at.x, own + lies - self.level, at.y));
+                shut.push(earth.is_shut_off(edge.middle + at));
             }
         }
         let mut mesh = Mesh::default();
@@ -468,7 +522,9 @@ impl Filled {
             let beside = (turn + 1) % round;
             for k in 0..across {
                 let (a, b, c, d) = ((turn * wide + k) as u32, (turn * wide + k + 1) as u32, (beside * wide + k) as u32, (beside * wide + k + 1) as u32);
-                mesh.indices.extend([a, c, b, b, c, d]);
+                if ![a, b, c, d].iter().any(|n| shut[*n as usize]) {
+                    mesh.indices.extend([a, c, b, b, c, d]);
+                }
             }
         }
         mesh

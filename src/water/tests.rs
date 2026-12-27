@@ -933,3 +933,69 @@ fn where_no_bottom_is_known_it_does_not_seem_shallow() {
     let deep = |corner: &Vertex| corner.color[0];
     assert!(sheet.vertices.iter().filter(|corner| Vec3::from(corner.position).length() < 8.0).all(|corner| deep(corner) > 20.0), "{}", sheet.vertices.iter().map(deep).fold(0.0, f32::max));
 }
+
+#[test]
+fn a_house_beside_it_or_half_in_it_stays_dry_and_has_no_bank_in_it() {
+    let mut app = app();
+    level(&mut app);
+    // Walls ten centimetres thick: one house where the crest would be, and one at the foot of the bank.
+    let house = |app: &mut App, at: Vec3| {
+        for (x, z, half) in [(3.0, 0.0, (0.05, 3.05)), (-3.0, 0.0, (0.05, 3.05)), (0.0, 3.0, (3.05, 0.05)), (0.0, -3.0, (3.05, 0.05))] {
+            app.world.spawn((Transform::from_translation(at + Vec3::new(x, 1.5, z)), Collider::cuboid(Vec3::new(half.0, 1.5, half.1))));
+        }
+    };
+    house(&mut app, Vec3::new(13.0, 0.0, 0.0));
+    house(&mut app, Vec3::new(0.0, 0.0, 16.5));
+    let lake = put(&mut app, Vec3::ZERO, Lake { deep: 0.9, ..Lake::default() });
+    app.update();
+    assert!(state(&app, lake).banked && water(&app, 9.5, 0.0) == Some(0.9));
+    let bank = app.world.get::<Works>(lake).unwrap().bank.unwrap().1;
+    let mesh = app.world.resource::<Assets<Mesh>>().get(bank).unwrap().clone();
+    let seen = |x: f32, z: f32| {
+        let at = |n: &u32| Vec3::from(mesh.vertices[*n as usize].position) + Vec3::Y * 0.9;
+        mesh.indices.chunks(3).filter_map(|t| crate::physics::ray_triangle(Vec3::new(x, 900.0, z), Vec3::NEG_Y, at(&t[0]), at(&t[1]), at(&t[2]))).map(|far| 900.0 - far.0).fold(-1.0, f32::max)
+    };
+    for n in 0..29 {
+        for k in 0..29 {
+            let (x, z) = (n as f32 * 0.2 - 2.8, k as f32 * 0.2 - 2.8);
+            for (x, z) in [(13.0 + x, z), (x, 16.5 + z)] {
+                assert!(solid(&app, x, z).abs() < 1e-3 && water(&app, x, z).is_none(), "{x} {z}: {}", solid(&app, x, z));
+                // What is seen goes in strides, and may cut a corner.
+                assert!(seen(x, z) < 0.03 || n.min(k) < 3 || n.max(k) > 25, "{x} {z}: seen at {}", seen(x, z));
+                assert!(ground::at(&app.world, Vec2::new(x, z)).unwrap().height.abs() < 1e-3);
+            }
+        }
+    }
+    // And everywhere else it is held as it was.
+    for turn in [0.7, 1.0, 2.2, 3.0, 4.0, 5.0] {
+        let way = Vec2::from_angle(turn);
+        let highest = (0..80).map(|n| 8.0 + n as f32 * 0.1).map(|far| solid(&app, way.x * far, way.y * far)).fold(0.0, f32::max);
+        assert!((1.0..1.1).contains(&highest), "{turn}: {highest}");
+    }
+}
+
+#[test]
+fn a_tree_on_its_bank_leaves_no_gap_behind_it() {
+    let mut app = app();
+    level(&mut app);
+    let high = |app: &App| -> Vec<f32> { (0..40).map(|n| solid(app, 9.0 + n as f32 * 0.2, 0.0)).collect() };
+    let lake = put(&mut app, Vec3::ZERO, Lake::default());
+    app.update();
+    let before = high(&app);
+    let crest = 9.0 + 0.2 * (0..40).max_by(|a, b| before[*a].total_cmp(&before[*b])).unwrap() as f32;
+    app.world.spawn((Transform::from_xyz(crest + 0.3, 3.0, 0.0), Collider::capsule(6.0, 0.3)));
+    run(&mut app, 0.1);
+    // Until it has been heeded, and that is made.
+    let since = Instant::now();
+    while since.elapsed().as_secs_f32() < 1.2 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    until(&mut app, "ready", |app| state(app, lake).ready);
+    app.update();
+    let behind = high(&app);
+    assert!(behind.iter().any(|high| *high > 4.0), "the tree");
+    for (n, (a, b)) in before.iter().zip(&behind).enumerate() {
+        assert!((a - b).abs() < 0.03 || *b > 4.0, "{n}: {a} and {b}");
+    }
+}

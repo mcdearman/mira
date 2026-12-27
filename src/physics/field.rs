@@ -208,6 +208,12 @@ impl Field {
         (square.high(part.x, part.y, far), square.up(far))
     }
 
+    /// How high it is at a place, if there is any of it there.
+    pub(crate) fn there(&self, place: Vec2) -> Option<f32> {
+        let high = self.at(place).0;
+        self.is_at(Vec3::new(place.x, high, place.y)).then_some(high)
+    }
+
     /// Where a ray first comes down onto it, and which way it faces there. One that begins in
     /// the ground is met at once.
     pub(super) fn ray(&self, origin: Vec3, dir: Vec3, most: f32) -> Option<(f32, Vec3)> {
