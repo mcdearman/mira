@@ -1012,6 +1012,8 @@ fn taken_off_and_put_back_and_stepped_back_over_it_is_as_it_was() {
     let land = app.world.spawn((Transform::from_xyz(0.0, 3.0, 0.0), Land { seed: 5, far: 200.0, ..Default::default() }));
     camera(&mut app, Vec3::new(0.0, 9.0, 0.0));
     until_ready(&mut app, land);
+    // Coarser pieces that came first may still be giving way to finer ones.
+    wait(&mut app, "all of it up", |app| app.world.storage::<Mesh3d>().unwrap().entities().len() as u32 == state(app, land).pieces);
     let (was, there) = (high(&app, 300.0, 40.0), app.world.entity_count());
     let whole = |app: &App| (high(app, 300.0, 40.0), app.world.entity_count(), app.world.resource::<Assets<Mesh>>().len() as u32 == state(app, app.world.storage::<Land>().unwrap().entities()[0]).kept);
     History::snapshot(&mut app.world);
