@@ -5,17 +5,18 @@
 //! All of it goes through the bus's body, as a blow would. Its springs and tyres are left be.
 
 use mira::{
-    glam::{Quat, Vec2, Vec3},
-    physics::RigidBody,
+    glam::{Quat, Vec3},
+    physics::{PhysicsWorld, RigidBody},
     prelude::*,
     time::FixedTime,
 };
 
 use crate::{
     chase::{Bus, Chase, Event, Happened},
-    land,
-    police::{Cop, Job, Solids},
+    land::{self, Kind},
+    police::{Cop, Job},
     vehicle::{lean, Vehicle},
+    world::props::Standing,
 };
 
 /// How the heave stands. In [`Chase`].
@@ -30,12 +31,16 @@ pub struct Heave {
     pub used: u32,
     /// What it is doing, and for how much longer.
     pub doing: Option<(Doing, f32)>,
+    /// What it would do now, if anything.
+    pub of: Option<Use>,
+    /// For how long the bus has stood against something that will not move.
+    pub stuck: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Doing {
-    /// Rolling it back up.
-    Up,
+    /// Rolling it back up, off its roof this way: 1 to the right of where it points, -1 left.
+    Up(f32),
     /// Getting out, this way: 1 ahead, -1 back.
     Out(f32),
 }
@@ -60,20 +65,34 @@ impl Heave {
         (7.0 + 2.0 * used as f32).min(17.0)
     }
 
-    pub fn ready(&self) -> bool {
-        self.rest <= 0.0 && self.doing.is_none()
+    /// Seconds until it can be used so. A bus that is down never waits longer than it has.
+    pub fn left(&self, of: Use) -> f32 {
+        match of {
+            Use::Up => (AGAIN - (self.whole - self.rest)).min(self.rest).max(0.0),
+            Use::Out => self.rest,
+        }
+    }
+
+    /// What to tell whoever drives: what it would do, and how many seconds until it can. Among
+    /// police or against a wall, only once it is clear that the bus is going nowhere.
+    pub fn told(&self, boxed: f32) -> Option<(Use, f32)> {
+        self.of.filter(|of| self.doing.is_none() && (*of == Use::Up || boxed > 0.05 || self.stuck > 0.8)).map(|of| (of, self.left(of)))
     }
 }
 
-/// What it would do for a bus that stands so, with so many police about it.
-pub fn of_use(leaning: f32, speed: f32, about: usize) -> Option<Use> {
-    if leaning.abs() > DOWN {
-        Some(Use::Up)
-    } else if speed < STOPPED && about > 0 {
-        Some(Use::Out)
-    } else {
-        None
-    }
+/// Seconds after any use until it can roll the bus up. Less than it takes to be over.
+const AGAIN: f32 = 5.0;
+
+/// How far off the first thing is that would stop the bus going `way` from one of `from`,
+/// within `far`: a barn, or a tree. Bales roll, fences break, and a pole has to be right there
+/// to stop it.
+fn stands(world: &PhysicsWorld, standing: &Query<&Standing>, from: [Vec3; 3], way: Vec3, reach: f32, far: f32) -> bool {
+    let hard = |entity| match standing.get(entity).map(|thing| thing.prop.kind) {
+        Some(Kind::Bale | Kind::Fence | Kind::Sign) | None => 0.0,
+        Some(Kind::Pole) => 0.7,
+        Some(_) => far,
+    };
+    from.into_iter().any(|from| world.raycast_where(from, way, reach + far, |entity, moves| !moves && hard(entity) > 0.0).is_some_and(|hit| hit.distance < reach + hard(hit.entity)))
 }
 
 /// A hand on the roof: takes out part of a lean while there are wheels on the ground to lean
@@ -84,7 +103,7 @@ pub fn steady(mut bus: Query<(&Transform, &mut RigidBody, &Vehicle), With<Bus>>)
         if leaning.abs() > 0.75 || !vehicle.wheels.iter().any(|wheel| wheel.touching) {
             continue;
         }
-        let along = Vec3::from(transform.forward());
+        let along = transform.forward();
         let rolling = body.angular_velocity.dot(along);
         let spec = vehicle.spec;
         // As a part of what it takes to stand it on two wheels.
@@ -100,51 +119,69 @@ const HAND: f32 = 0.2;
 #[allow(clippy::type_complexity)]
 pub fn heave(
     fixed: Res<FixedTime>,
+    world: Res<PhysicsWorld>,
     mut chase: ResMut<Chase>,
     mut happened: ResMut<Happened>,
-    mut solids: ResMut<Solids>,
+    standing: Query<&Standing>,
     mut bus: Query<(&Transform, &mut RigidBody, &Vehicle), (With<Bus>, Without<Cop>)>,
     mut cops: Query<(&Transform, &mut RigidBody, &Vehicle, &mut Cop)>,
 ) {
     let dt = fixed.timestep_secs();
     let asked = std::mem::take(&mut chase.heave.asked);
+    chase.heave.of = None;
     if !chase.on || chase.over.is_some() {
         chase.heave.doing = None;
         return;
     }
     let Some((transform, mut body, vehicle)) = bus.iter_mut().next() else { return };
     let (at, turn) = (transform.translation, transform.rotation);
-    let (ahead, right) = (Vec3::from(transform.forward()), Vec3::from(transform.right()));
+    let (ahead, right) = (transform.forward(), transform.right());
     let leaning = lean(turn);
+    let spec = vehicle.spec;
     chase.heave.rest = (chase.heave.rest - dt).max(0.0);
 
-    if asked && chase.heave.ready() {
-        let about = cops.iter_mut().filter(|(t, .., cop)| cop.wrecked.is_none() && t.translation.distance(at) < NEAR + 2.0).count();
-        // Against a barn it is as stuck as among police.
-        let nose = Vec2::new(ahead.x, ahead.z).normalize_or(Vec2::NEG_Y);
-        let here = Vec2::new(at.x, at.z);
-        let mut blocked = |way: f32| solids.about(here).any(|(place, radius)| {
-            let to = (place - here) * way;
-            (0.0..11.0 + radius).contains(&to.dot(nose)) && to.perp_dot(nose).abs() < radius + 1.4
-        });
-        let walls = [blocked(1.0), blocked(-1.0)];
-        let does = match of_use(leaning, body.linear_velocity.length(), about + walls.iter().filter(|wall| **wall).count()) {
-            Some(Use::Up) => Some((Doing::Up, 1.7)),
-            Some(Use::Out) => {
+    // What use there is for one. None without an engine: that is over.
+    let mut walls = [false; 2];
+    if vehicle.engine > 0.0 && chase.heave.doing.is_none() {
+        if leaning.abs() > DOWN {
+            chase.heave.of = Some(Use::Up);
+        } else if body.linear_velocity.length() < STOPPED {
+            let nose = Vec3::new(ahead.x, 0.0, ahead.z).normalize_or(Vec3::NEG_Z);
+            let from = [-0.45, 0.0, 0.45].map(|part| at + right * part * spec.width);
+            walls = [(nose, -spec.front), (-nose, spec.back)].map(|(way, reach)| stands(&world, &standing, from, way, reach, 2.5));
+            let about = cops.iter_mut().any(|(t, .., cop)| cop.wrecked.is_none() && t.translation.distance(at) < NEAR + 2.0);
+            // Against a barn it is as stuck as among police.
+            if about || walls[0] || walls[1] {
+                chase.heave.of = Some(Use::Out);
+            }
+        }
+    }
+    chase.heave.stuck = if walls[0] || walls[1] { chase.heave.stuck + dt } else { 0.0 };
+
+    if let Some(of) = chase.heave.of.filter(|of| asked && chase.heave.left(*of) <= 0.0) {
+        let does = match of {
+            Use::Up => {
+                // Off its roof it can go either way, so not where something stands.
+                let aside = ahead.cross(Vec3::Y).normalize_or(right);
+                let from = [spec.front * 0.7, 0.0, spec.back * 0.7].map(|along| at - ahead * along);
+                let room = |way: f32| !stands(&world, &standing, from, aside * way, spec.width * 0.5, 3.2);
+                let near = -leaning.signum();
+                (Doing::Up(if !room(near) && room(-near) { -near } else { near }), 1.9)
+            }
+            Use::Out => {
                 // The way that is being driven, or the other if something stands there that will not move.
                 let way = if vehicle.input.throttle < -0.1 { -1.0 } else { 1.0 };
                 let shut = |way: f32| walls[if way > 0.0 { 0 } else { 1 }];
-                Some((Doing::Out(if shut(way) && !shut(-way) { -way } else { way }), 0.55))
+                (Doing::Out(if shut(way) && !shut(-way) { -way } else { way }), 0.55)
             }
-            None => None,
         };
-        if let Some(does) = does {
+        {
             let whole = Heave::wait(chase.heave.used);
-            chase.heave = Heave { asked: false, rest: whole, whole, used: chase.heave.used + 1, doing: Some(does) };
+            chase.heave = Heave { rest: whole, whole, used: chase.heave.used + 1, doing: Some(does), ..Heave::default() };
             (chase.boxed, chase.rolled) = (0.0, 0.0);
             // They stand off a little before the next of them tries.
             chase.ram_in = chase.ram_in.max(5.0);
-            happened.0.push(Event::Heaved { at, up: does.0 == Doing::Up });
+            happened.0.push(Event::Heaved { at, up: of == Use::Up });
             for (place, mut thrown, other, mut cop) in &mut cops {
                 let off = place.translation - at;
                 if cop.wrecked.is_some() || off.length() > NEAR + 2.0 {
@@ -168,18 +205,17 @@ pub fn heave(
 
     let Some((doing, left)) = chase.heave.doing else { return };
     body.wake();
-    let spec = vehicle.spec;
     match doing {
-        Doing::Up => {
+        Doing::Up(over) => {
             // Rolled up about its own length, and lifted as much as its edge needs to pass under it.
             let rolling = body.angular_velocity.dot(ahead);
-            let wants = (-leaning * 3.4).clamp(-2.6, 2.6);
+            let wants = if leaning.abs() > 2.3 { 2.6 * over } else { (-leaning * 3.4).clamp(-2.6, 2.6) };
             let nose_up = body.angular_velocity.dot(right);
             let level = -ahead.y.asin() * 2.0;
             body.angular_velocity += ahead * (wants - rolling) * (dt * 14.0).min(1.0) + right * (level - nose_up) * (dt * 6.0).min(1.0);
             let high = at.y - land::height(at.x, at.z);
-            let over = spec.weight_at + 0.12 + 0.75 * leaning.sin().abs() + if leaning.abs() > 1.6 { 0.5 } else { 0.0 };
-            let climb = ((over - high) * 7.0).clamp(-2.0, 4.0);
+            let clear = spec.weight_at + 0.12 + 0.75 * leaning.sin().abs() + if leaning.abs() > 1.6 { 0.5 } else { 0.0 };
+            let climb = ((clear - high) * 7.0).clamp(-2.0, 4.0);
             body.linear_velocity.y += (climb - body.linear_velocity.y) * (dt * 12.0).min(1.0);
             let slow = 1.0 - (dt * 0.8).min(1.0);
             (body.linear_velocity.x, body.linear_velocity.z) = (body.linear_velocity.x * slow, body.linear_velocity.z * slow);
@@ -205,8 +241,8 @@ pub fn heave(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mira::glam::Vec2;
     use crate::{
-        hud::Kind,
         pilot::Way,
         police::{cop, tests::Sim},
         specs::{CRUISER, PICKUP},
@@ -227,7 +263,7 @@ mod tests {
             let round = 0.4 + std::f32::consts::TAU * n as f32 / cars as f32;
             let spec = if n == 1 { &PICKUP } else { &CRUISER };
             let place = at + Vec2::from_angle(round) * 8.6;
-            sim.app.world.spawn((vehicle::bundle(spec, place, round, 0.0), cop(n as u32 + 1, Kind::Car, Job::Follow, n)));
+            sim.app.world.spawn((vehicle::bundle(spec, place, round, 0.0), cop(n as u32 + 1, crate::hud::Kind::Car, Job::Follow, n)));
         }
         sim
     }
@@ -287,21 +323,105 @@ mod tests {
         sim.chase().heave.asked = true;
         sim.run(3.0, |_| {});
         let first = sim.chase().heave;
-        assert!(first.used == 1 && first.rest > 3.0 && !first.ready());
+        assert!(first.used == 1 && first.left(Use::Out) > 3.0 && first.left(Use::Up) < 5.0);
         // Asked for again too soon, or with nothing the matter, it does nothing and costs nothing.
         sim.chase().heave.asked = true;
         sim.run(0.1, |_| {});
         assert_eq!(sim.chase().heave.used, 1);
         sim.run(first.whole, |world| world.resource_mut::<crate::pilot::Pilot>().pace = 12.0);
-        assert!(sim.chase().heave.ready());
+        assert_eq!(sim.chase().heave.left(Use::Out), 0.0);
         sim.chase().heave.asked = true;
         sim.run(0.1, |_| {});
         assert_eq!(sim.chase().heave.used, 1, "it was going along well enough");
         assert!(Heave::wait(1) > Heave::wait(0) && Heave::wait(50) < 20.0);
     }
 
+    /// Something to run into, so far ahead of the bus and to its right.
+    fn put(sim: &mut Sim, kind: Kind, ahead: f32, right: f32) {
+        let bus = sim.bus();
+        let t = *sim.app.world.get::<Transform>(bus).unwrap();
+        let level = Quat::from_rotation_y(-vehicle::heading(t.rotation));
+        let at = t.translation + level * Vec3::new(right, 0.0, -ahead);
+        let half = match kind {
+            Kind::Barn => Vec3::new(4.5, 3.5, 7.5),
+            _ => Vec3::new(0.2, 4.0, 0.2),
+        };
+        let prop = land::Prop { kind, at: Vec2::new(at.x, at.z), turn: 0.0, scale: 1.0 };
+        sim.app.world.spawn((Transform { translation: at.with_y(land::height(at.x, at.z) + half.y - 0.2), rotation: level, ..Transform::IDENTITY }, Collider::cuboid(half), Standing { prop }));
+        sim.run(0.05, |_| {});
+    }
+
+    /// How far ahead the bus has gone two seconds after a heave with W held.
+    fn heaved_ahead(sim: &mut Sim) -> f32 {
+        let bus = sim.bus();
+        let from = *sim.app.world.get::<Transform>(bus).unwrap();
+        sim.chase().heave.asked = true;
+        sim.run(1.0, |world| world.resource_mut::<crate::pilot::Pilot>().pace = 14.0);
+        (sim.app.world.get::<Transform>(bus).unwrap().translation - from.translation).dot(from.forward())
+    }
+
     #[test]
-    fn someone_at_the_keys_seldom_rolls_and_gets_out_when_they_do() {
+    fn it_goes_the_way_it_is_driven_unless_that_way_is_shut() {
+        for (kind, ahead, right, goes) in [(Kind::Barn, 0.0, 8.7, true), (Kind::Pole, 8.0, 0.0, true), (Kind::Barn, 13.4, 0.0, false), (Kind::Pole, 5.4, 0.0, false)] {
+            let mut sim = sim(0.0, 1);
+            put(&mut sim, kind, ahead, right);
+            let went = heaved_ahead(&mut sim);
+            assert!(if goes { went > 2.0 } else { went < -2.0 }, "{kind:?} {ahead} m ahead and {right} m to the right: went {went} m");
+        }
+    }
+
+    #[test]
+    fn it_is_told_of_a_wall_and_gets_away_from_it() {
+        let mut sim = sim(0.0, 0);
+        put(&mut sim, Kind::Barn, 13.0, 0.0);
+        assert_eq!(sim.chase().heave.told(0.0), None, "it has only just stopped");
+        sim.run(1.5, |_| {});
+        assert_eq!(sim.chase().heave.told(0.0), Some((Use::Out, 0.0)));
+        assert!(heaved_ahead(&mut sim) < -2.0);
+        // Out in the open there is nothing to tell, and nothing is used up.
+        let mut sim = self::sim(0.0, 0);
+        sim.run(1.5, |_| {});
+        sim.chase().heave.asked = true;
+        sim.run(0.1, |_| {});
+        assert_eq!((sim.chase().heave.told(0.0), sim.chase().heave.used), (None, 0));
+    }
+
+    #[test]
+    fn off_its_roof_it_rolls_the_way_there_is_room() {
+        for right in [6.3, -6.3] {
+            let mut sim = sim(3.1, 0);
+            sim.run(1.2, |_| {});
+            put(&mut sim, Kind::Barn, 0.0, right);
+            sim.chase().heave.asked = true;
+            sim.run(3.0, |_| {});
+            assert!(how(&mut sim).0.abs() < 0.3, "a barn {right} m to the right: leans {}", how(&mut sim).0);
+        }
+    }
+
+    #[test]
+    fn down_again_and_again_it_can_always_get_up() {
+        let mut sim = sim(1.57, 0);
+        for n in 0..7 {
+            let bus = sim.bus();
+            let t = sim.app.world.get_mut::<Transform>(bus).unwrap();
+            let level = Quat::from_rotation_y(-vehicle::heading(t.rotation));
+            (t.rotation, t.translation.y) = (level * Quat::from_rotation_z(-1.57), land::height(t.translation.x, t.translation.z) + 1.4);
+            sim.run(7.5, |world| world.resource_mut::<Chase>().heave.asked = true);
+            assert!(sim.chase().over.is_none() && how(&mut sim).0.abs() < 0.3, "time {n}: {:?}", how(&mut sim));
+        }
+    }
+
+    #[test]
+    fn it_does_nothing_for_a_bus_with_no_engine() {
+        let mut sim = sim(0.0, 3);
+        let bus = sim.bus();
+        sim.app.world.get_mut::<Vehicle>(bus).unwrap().engine = 0.0;
+        sim.run(0.1, |world| world.resource_mut::<Chase>().heave.asked = true);
+        assert_eq!(sim.chase().heave.used, 0);
+    }
+
+    #[test]
+    fn someone_at_the_keys_seldom_comes_to_an_end_on_a_road() {
         // Runs with the wheel hard over or straight, on a road, where every one used to end on
         // its side within a minute or so.
         let ended: Vec<_> = std::thread::scope(|scope| {

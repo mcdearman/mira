@@ -43,9 +43,11 @@ Trouble grows with time, and faster for each car you wreck.
 It ends when the bus lies down and stays there, when it is boxed in, or when its engine dies.
 
 E is the way out of the first two. A bus on its side or its roof rolls back up, and one that has
-been stopped throws the cars round it aside and leaves, ahead, or backwards while you brake. It
-takes seven seconds to be ready again, and two more each time, so it is not to be leaned on. Six
-seconds on its side is the end; so is being held for seven to fourteen, by how many are holding.
+been stopped, by police or by a barn, throws the cars round it aside and leaves: ahead, or
+backwards while you brake or when something solid is in front. Breaking out takes seven seconds
+to be ready again, and two more each time, up to seventeen. Rolling back up is ready five seconds
+after the last use, whatever that was, so a bus that is down can always be saved: six seconds on
+its side is the end. So is being held for seven to fourteen, by how many are holding.
 
 Points are for time, distance, wrecks, driving on two wheels, getting past spikes, and what you
 take from under their noses.

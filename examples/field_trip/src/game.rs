@@ -19,7 +19,6 @@ use mira::{
 use crate::{
     camera::{self, Rig},
     chase::{self, Bus, Chase, STAGES},
-    heave,
     hud::{Readout, Screen},
     land::{self, Ground},
     pilot::{Pilot, Way},
@@ -374,14 +373,12 @@ pub fn report(world: &mut World) {
     let mut sirens = Vec::new();
     let mut ram = None;
     let mut laser = false;
-    let mut near = 0;
     for (t, body, cop) in world.query::<(&Transform, &RigidBody, &Cop)>().iter() {
         let place = beside(Vec2::new(t.translation.x, t.translation.z));
         if cop.wrecked.is_some() {
             continue;
         }
         police.push((place, cop.kind));
-        near += (t.translation.distance(at.translation) < 12.0) as usize;
         if matches!(cop.job, Job::Warn | Job::Strike) {
             // From where it is seen: looking back, what is behind is up the screen.
             ram = Some(place.x.atan2(-place.y) + if looking_back { std::f32::consts::PI } else { 0.0 });
@@ -446,7 +443,7 @@ pub fn report(world: &mut World) {
         tips_at: 0.62,
         boxed: chase.boxed,
         rolled: chase.rolled,
-        heave: heave::of_use(lean(at.rotation), speed, near).filter(|of| chase.on && chase.over.is_none() && chase.heave.doing.is_none() && (*of == heave::Use::Up || chase.boxed > 0.05)).map(|of| (of, chase.heave.rest)),
+        heave: chase.heave.told(chase.boxed).filter(|_| chase.on && chase.over.is_none()),
         messages: chase.messages.clone(),
         banner: chase.banner.map(|(stage, age)| (STAGES[stage as usize - 1].0.into(), STAGES[stage as usize - 1].1.into(), age)),
         spikes_ahead,
