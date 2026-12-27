@@ -17,9 +17,10 @@ jobs:
     - name: Where it falls
       shell: bash
       run: |
+        set +e +o pipefail
         exe=$(ls -t target/debug/build/mira/*/out/mira-*.exe target/debug/deps/mira-*.exe 2>/dev/null | head -1); echo "$exe"
-        cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; ls "$cdb"
-        try() { echo "=== $*"; timeout 300 "$exe" "$@" > out.txt 2>&1; echo "code $?"; grep -E "test result|FAILED" out.txt; tail -2 out.txt; }
+        cdb="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; ls "$cdb"; ls "/c/Program Files (x86)/Windows Kits/10/"
+        try() { echo "=== $*"; timeout 300 "$exe" "$@" > out.txt 2>&1; echo "code $?"; grep -E "test result|FAILED" out.txt; tail -2 out.txt; true; }
         try grass:: --test-threads=1
         try grass::
         try render::surfaces
