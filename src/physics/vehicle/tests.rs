@@ -521,6 +521,19 @@ fn what_is_no_number_never_comes_out_as_a_force() {
 }
 
 #[test]
+fn a_vehicle_with_more_axles_than_it_may_have_can_be_asked_for_every_wheel() {
+    let axles: Vec<Axle> = (0..12).map(|n| Axle { z: n as f32 - 5.5, ..Axle::default() }).collect();
+    let vehicle = Vehicle { axles, ..Vehicle::bus() };
+    let place = Transform::from_xyz(0.0, vehicle.weight_height, 0.0);
+    let stands = on_the_plane(&vehicle, &place);
+    let mut state = VehicleState::default();
+    let body = RigidBody::dynamic().with_mass(vehicle.mass);
+    let (force, _) = vehicle.forces(&place, &body, &stands, &VehicleControls::default(), &mut state, 0.01);
+    assert!(force.is_finite() && state.wheels.len() == MOST_AXLES * 2);
+    assert_eq!(vehicle.hub(3).z, -4.5);
+}
+
+#[test]
 fn settings_changed_while_it_drives_are_taken_up() {
     let mut app = app();
     let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.6);

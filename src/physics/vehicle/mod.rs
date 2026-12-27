@@ -217,9 +217,9 @@ impl Vehicle {
 
 impl Vehicle {
     /// Where a wheel's hub is at rest, from the middle of the weight. Each axle has its left wheel
-    /// and then its right.
+    /// and then its right. One past the most there may be ([`MOST_AXLES`]) is where the last is.
     pub fn hub(&self, wheel: usize) -> Vec3 {
-        Set::of(self, GRAVITY).hub(wheel).1
+        Set::of(self, GRAVITY).hub(wheel.min(MOST_AXLES * 2 - 1)).1
     }
 
     /// How far below its place at rest a wheel hangs with nothing under it, in metres.
