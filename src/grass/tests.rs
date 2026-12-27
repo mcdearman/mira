@@ -1012,6 +1012,7 @@ fn it_is_drawn_in_its_own_look_or_the_games_and_gone_when_it_is_taken_away() {
     let set = Grass { thatch: 0.0, far: 12.0, quality: 1.0, tall: 0.8, wind: 3.0, dry: 0.0, green: Color::rgb(0.05, 0.4, 0.03), ground: Color::rgb(0.05, 0.4, 0.03), ..Default::default() };
     let grass = app.world.spawn((Transform::IDENTITY, set.clone()));
     until_ready(&mut app, grass);
+    grown_up(&mut app);
     let (green, red) = picture(&mut app, "green");
     assert!(green > 0.05 && red < 0.02, "{green} green and {red} red");
     let state = self::state(&app, grass);
