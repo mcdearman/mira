@@ -323,6 +323,20 @@ const TOOLS: &[Tool] = &[
         arguments: &["path: string: the scene file"],
     },
     Tool {
+        command: "features",
+        about: "What this game can be given by putting one thing down, the engine's features and the game's own (a car, a van, a bus): each one's name, what it is, and the components it is made of. Each works as it comes. Put one down with `mira_place`; tune it with `mira_set` on its components, whose settings `mira_schema` gives.",
+        arguments: &[],
+    },
+    Tool {
+        command: "place",
+        about: "Puts one of the game's features (`mira_features`) in the scene, standing on the ground at a point, working as it comes. Returns its entity.",
+        arguments: &[
+            "feature: string: its name, as `Car`",
+            "at?: array: the ground it stands on, as [x, y, z] (default the origin)",
+            "facing?: number: which way it faces, in degrees clockwise from north, which is -Z (default north)",
+        ],
+    },
+    Tool {
         command: "spawn_prefab",
         about: "Places an instance of a prefab (a scene file in the game's asset folder, or one the game named) at a point: built from the prefab the next frame, and rebuilt when its file changes. Returns the instance's entity.",
         arguments: &[
