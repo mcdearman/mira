@@ -88,7 +88,7 @@ jobs:
         RUST_LOG: warn
         PARALLAX_WIDTH: 1280
         PARALLAX_HEIGHT: 720
-      run: for part in door stair kharis; do target/release/parallax tour pictures $part; done
+      run: for part in door kharis-lake space-kharis; do target/release/parallax tour pictures $part; done
     - uses: actions/upload-artifact@v4
       if: always()
       with:

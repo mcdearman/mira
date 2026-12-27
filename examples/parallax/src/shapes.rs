@@ -8,7 +8,7 @@ use mira::{
     render::{Mesh, Vertex},
 };
 
-use crate::noise::{fractal3, on_every_core, Dice};
+use crate::noise::on_every_core;
 
 pub use std::f32::consts::{PI, TAU};
 
@@ -323,37 +323,8 @@ impl Acos for f32 {
     }
 }
 
-/// A broken stone about a metre across: a ball cut flat by a few planes, then roughened.
-/// `blocky` from 0, a cobble, to 1, all faces and edges.
-pub fn stone(splits: u32, blocky: f32, seed: u32) -> Mesh {
-    let mut dice = Dice::new(seed);
-    let cuts: Vec<(Vec3, f32)> = (0..(6.0 + blocky * 9.0) as u32)
-        .map(|_| {
-            let n = Vec3::new(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0), dice.between(-1.0, 1.0)).normalize_or(Vec3::Y);
-            (n, dice.between(0.32 - blocky * 0.07, 0.5 - blocky * 0.07) + (1.0 - blocky) * 0.12)
-        })
-        .collect();
-    let stretch = Vec3::new(dice.between(0.8, 1.25), dice.between(0.7, 1.1), dice.between(0.8, 1.2));
-    let mut mesh = ball(splits);
-    for v in &mut mesh.vertices {
-        let out = Vec3::from(v.position);
-        let mut r: f32 = 0.5;
-        for (n, away) in &cuts {
-            let along = out.dot(*n);
-            if along > 1e-3 {
-                // Softly, so a cut's edge is worn and not a knife's.
-                let flat = away / along;
-                let k = 0.034 - 0.022 * blocky;
-                let h = (0.5 + 0.5 * (r - flat) / k).clamp(0.0, 1.0);
-                r = r + (flat - r) * h - k * h * (1.0 - h);
-            }
-        }
-        let rough = fractal3(out * 2.2, 5, 0.55, seed) * 0.05 + fractal3(out * 9.0, 3, 0.5, seed + 1) * 0.02;
-        v.position = (out * (r + rough) * stretch).into();
-    }
-    smooth(&mut mesh);
-    mesh
-}
+mod fracture;
+pub use fracture::stone;
 
 /// Draws a skin over a solid: `away` says how far a point is outside it (inside, less than
 /// nought). Looked at every `step` metres in the box; the surface comes out where it is, and

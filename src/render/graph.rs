@@ -42,6 +42,8 @@ pub mod slots {
     pub const HDR_MSAA: Slot = "hdr msaa";
     /// The scene's depth.
     pub const DEPTH: Slot = "depth";
+    /// The scene's depth without the water that lies over it, in a frame with water in view.
+    pub const BENEATH: Slot = "beneath";
     /// How far each thing that moved has come across the picture since the last frame.
     pub const MOTION: Slot = "motion";
     /// How far off this frame's surfaces are, kept for the next to be traced against.
@@ -570,7 +572,7 @@ mod tests {
         let mut graph = super::super::frame_graph();
         assert_eq!(
             names(&mut graph),
-            ["skinning", "ray tracing", "culling", "shadows", "main", "glass", "keep depth", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
+            ["skinning", "ray tracing", "culling", "shadows", "main", "water", "glass", "keep depth", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
         );
         // A pass a plugin adds, saying only what it reads and writes, falls between the
         // scene being drawn and the picture being finished.

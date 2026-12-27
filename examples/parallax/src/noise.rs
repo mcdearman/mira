@@ -1,7 +1,7 @@
 //! Noise: what everything here is made from. The plane kinds repeat, so that what is made
 //! of them tiles.
 
-use mira::glam::{IVec2, IVec3, Vec2, Vec3};
+use mira::glam::{DVec2, DVec3, IVec2, IVec3, Vec2, Vec3};
 
 /// Mixes the bits of a number until nothing of it can be told.
 pub fn mix(mut h: u32) -> u32 {
@@ -61,6 +61,44 @@ fn fade(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
+/// A place on the plane, in either size of number: 64 bits where the plane is a planet's.
+pub trait Place {
+    /// The whole part, and what is left.
+    fn parts(self) -> (IVec2, Vec2);
+    fn twice(self) -> Self;
+    fn sized(self, by: f32) -> Self;
+}
+
+impl Place for Vec2 {
+    fn parts(self) -> (IVec2, Vec2) {
+        let base = self.floor();
+        (base.as_ivec2(), self - base)
+    }
+
+    fn twice(self) -> Self {
+        self * 2.0
+    }
+
+    fn sized(self, by: f32) -> Self {
+        self / by
+    }
+}
+
+impl Place for DVec2 {
+    fn parts(self) -> (IVec2, Vec2) {
+        let base = self.floor();
+        (base.as_ivec2(), (self - base).as_vec2())
+    }
+
+    fn twice(self) -> Self {
+        self * 2.0
+    }
+
+    fn sized(self, by: f32) -> Self {
+        self / by as f64
+    }
+}
+
 fn slope2(h: u32, d: Vec2) -> f32 {
     // Eight ways round.
     let (x, y) = (d.x, d.y);
@@ -77,10 +115,8 @@ fn slope2(h: u32, d: Vec2) -> f32 {
 }
 
 /// Gradient noise on the plane, about -1 to 1. It repeats every `period` units (0 for never).
-pub fn gradient2(p: Vec2, period: i32, seed: u32) -> f32 {
-    let base = p.floor();
-    let f = p - base;
-    let i = base.as_ivec2();
+pub fn gradient2(p: impl Place, period: i32, seed: u32) -> f32 {
+    let (i, f) = p.parts();
     let wrap = |c: IVec2| if period > 0 { IVec2::new(c.x.rem_euclid(period), c.y.rem_euclid(period)) } else { c };
     let at = |x: i32, y: i32| slope2(hash2(wrap(i + IVec2::new(x, y)), seed), f - Vec2::new(x as f32, y as f32));
     let (u, v) = (fade(f.x), fade(f.y));
@@ -88,20 +124,20 @@ pub fn gradient2(p: Vec2, period: i32, seed: u32) -> f32 {
 }
 
 /// Octaves of it, each twice as fine and `gain` as strong, about -1 to 1.
-pub fn fractal2(p: Vec2, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 {
+pub fn fractal2(p: impl Place + Copy, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 {
     let (mut sum, mut strength, mut all, mut p, mut period) = (0.0, 1.0, 0.0, p, period);
     for octave in 0..octaves {
         sum += gradient2(p, period, seed.wrapping_add(octave * 101)) * strength;
         all += strength;
         strength *= gain;
-        p *= 2.0;
+        p = p.twice();
         period *= 2;
     }
     sum / all
 }
 
 /// Sharp ridges where the noise passes nought, 0 to 1.
-pub fn ridged2(p: Vec2, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 {
+pub fn ridged2(p: impl Place + Copy, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 {
     let (mut sum, mut strength, mut all, mut p, mut period, mut above) = (0.0, 1.0, 0.0, p, period, 1.0);
     for octave in 0..octaves {
         let ridge = 1.0 - gradient2(p, period, seed.wrapping_add(octave * 173)).abs();
@@ -111,7 +147,7 @@ pub fn ridged2(p: Vec2, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 
         // Finer ridges only on the higher parts of the wider ones, as weather leaves them.
         above = (ridge * 1.6).clamp(0.0, 1.0);
         strength *= gain;
-        p *= 2.0;
+        p = p.twice();
         period *= 2;
     }
     sum / all
@@ -139,16 +175,16 @@ pub fn cells2(p: Vec2, period: i32, seed: u32) -> (f32, f32, u32) {
     (first, second, whose)
 }
 
-/// The scattered point nearest a place on the plane, how much further the next one is, and a
+/// The way to the scattered point nearest a place on the plane, how much further the next one is, and a
 /// number of its own. Never repeats.
-pub fn nearest2(p: Vec2, seed: u32) -> (Vec2, f32, u32) {
-    let i = p.floor().as_ivec2();
+pub fn nearest2(p: impl Place, seed: u32) -> (Vec2, f32, u32) {
+    let (i, p) = p.parts();
     let (mut first, mut second, mut site, mut whose) = (f32::MAX, f32::MAX, p, 0);
     for y in -1..=1 {
         for x in -1..=1 {
             let cell = i + IVec2::new(x, y);
             let h = hash2(cell, seed);
-            let point = cell.as_vec2() + Vec2::new(0.1 + 0.8 * unit(h), 0.1 + 0.8 * unit(mix(h ^ 0x55aa)));
+            let point = Vec2::new(x as f32, y as f32) + Vec2::new(0.1 + 0.8 * unit(h), 0.1 + 0.8 * unit(mix(h ^ 0x55aa)));
             let away = point.distance(p);
             if away < first {
                 (second, first, site, whose) = (first, away, point, h);
@@ -157,15 +193,14 @@ pub fn nearest2(p: Vec2, seed: u32) -> (Vec2, f32, u32) {
             }
         }
     }
-    (site, second - first, whose)
+    (site - p, second - first, whose)
 }
 
 /// Gullies cut down a slope: waves that run along `fall`, which is across the way the ground
 /// falls and as long as it is steep, each cell of them with its own phase. How high, -1 to 1,
 /// and how that changes over the plane. Where the ground is level there are none.
-pub fn gullies(p: Vec2, across: Vec2, seed: u32) -> (f32, Vec2) {
-    let i = p.floor().as_ivec2();
-    let f = p - p.floor();
+pub fn gullies(p: impl Place, across: Vec2, seed: u32) -> (f32, Vec2) {
+    let (i, f) = p.parts();
     let (mut high, mut lean, mut all) = (0.0, Vec2::ZERO, 0.0);
     for y in -1..=2 {
         for x in -1..=2 {
@@ -185,8 +220,10 @@ pub fn gullies(p: Vec2, across: Vec2, seed: u32) -> (f32, Vec2) {
 /// Gradient noise in space, about -1 to 1.
 pub fn gradient3(p: Vec3, seed: u32) -> f32 {
     let base = p.floor();
-    let f = p - base;
-    let i = base.as_ivec3();
+    corner3(base.as_ivec3(), p - base, seed)
+}
+
+fn corner3(i: IVec3, f: Vec3, seed: u32) -> f32 {
     let at = |x: i32, y: i32, z: i32| {
         let h = hash3(i + IVec3::new(x, y, z), seed);
         let d = f - Vec3::new(x as f32, y as f32, z as f32);
@@ -210,6 +247,45 @@ pub fn fractal3(p: Vec3, octaves: u32, gain: f32, seed: u32) -> f32 {
         all += strength;
         strength *= gain;
         p *= 2.03;
+    }
+    sum / all
+}
+
+/// The same where the numbers are too large for 32 bits, and no finer than `cell`: octaves
+/// whose waves are shorter than about two of it are left out, fading as they come near it.
+pub fn far3(p: DVec3, size: f64, octaves: u32, gain: f32, cell: f32, seed: u32) -> f32 {
+    let (mut sum, mut strength, mut all, mut size) = (0.0, 1.0, 0.0, size);
+    for octave in 0..octaves {
+        let seen = seen(size as f32, cell);
+        if seen > 0.0 {
+            let q = p / size;
+            let base = q.floor();
+            sum += corner3(base.as_ivec3(), (q - base).as_vec3(), seed.wrapping_add(octave * 101)) * strength * seen;
+        }
+        all += strength;
+        strength *= gain;
+        size /= 2.03;
+    }
+    sum / all
+}
+
+/// How much of a wave `size` long is kept where the land is only known every `cell` metres.
+pub fn seen(size: f32, cell: f32) -> f32 {
+    smoothstep(1.6 * cell, 3.2 * cell, size)
+}
+
+/// `fractal2` for land: `size` is the longest wave in metres, and what is finer than the
+/// land is known there is left out.
+pub fn rolling(p: DVec2, size: f32, octaves: u32, gain: f32, cell: f32, seed: u32) -> f32 {
+    let (mut sum, mut strength, mut all, mut size) = (0.0, 1.0, 0.0, size);
+    for octave in 0..octaves {
+        let seen = seen(size, cell);
+        if seen > 0.0 {
+            sum += gradient2(p.sized(size), 0, seed.wrapping_add(octave * 101)) * strength * seen;
+        }
+        all += strength;
+        strength *= gain;
+        size *= 0.5;
     }
     sum / all
 }
