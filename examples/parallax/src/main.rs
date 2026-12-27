@@ -18,7 +18,6 @@ mod country;
 mod crag;
 mod door;
 mod flight;
-mod gait;
 mod game;
 mod globe;
 mod grass;

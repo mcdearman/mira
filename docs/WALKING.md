@@ -158,6 +158,10 @@ rest (a `mira.Actor` moves its own entity, which a `mira.Walker` on it would hol
 `person` on its [`mira.Gait`](ANIMATION.md#gait-and-walking) has two legs go by the same curves,
 wherever the entity is taken, and leaves the clip everything above the hips.
 
+**A way of walking of your own.** The curves by which hips, knees and ankles bend, for any speed and
+up or down a stair, are `mira::render::gait::people::Going`. [Parallax](PARALLAX.md)'s traveller, who also
+climbs, swims and flies, is made from them.
+
 ## What one costs
 
 Nothing in a game without one. Measured on one core of a shared server, a step and a frame at 60
