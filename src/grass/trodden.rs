@@ -33,9 +33,12 @@ pub struct Trodden {
     turn: u32,
     /// Where each foot, wheel and body was a frame ago.
     pub(super) last: HashMap<(Entity, u32), Vec3>,
-    /// What the card has in each place of its map.
-    pub(super) shown: Vec<Option<IVec2>>,
 }
+
+/// What the card has in each place of its map. It is kept with the map itself, as that outlasts
+/// what is trodden.
+#[derive(Default)]
+pub(super) struct Shown(Vec<Option<IVec2>>);
 
 impl Trodden {
     /// Presses the grass down round a place, X and Z, flat in the middle and less toward `wide`
@@ -115,14 +118,14 @@ impl Trodden {
 
     /// Brings the card's map up to date round a place: `send` is given where in it a square goes,
     /// in cells, and what is in it, two numbers to a cell.
-    pub(super) fn show(&mut self, round: Vec2, mut send: impl FnMut(IVec2, &[[i8; 2]])) {
-        self.shown.resize((SQUARES * SQUARES) as usize, None);
+    pub(super) fn show(&mut self, round: Vec2, card: &mut Shown, mut send: impl FnMut(IVec2, &[[i8; 2]])) {
+        card.0.resize((SQUARES * SQUARES) as usize, None);
         let first = Self::first(round);
         for z in first.y..first.y + SQUARES {
             for x in first.x..first.x + SQUARES {
                 let at = IVec2::new(x, z);
                 let slot = at.rem_euclid(IVec2::splat(SQUARES));
-                let shown = &mut self.shown[(slot.y * SQUARES + slot.x) as usize];
+                let shown = &mut card.0[(slot.y * SQUARES + slot.x) as usize];
                 let square = self.squares.get_mut(&at);
                 if square.is_none() && shown.is_none() || square.as_ref().is_some_and(|square| !square.changed && *shown == Some(at)) {
                     continue;

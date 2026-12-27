@@ -614,10 +614,10 @@ fn trodden_grass_lies_the_way_one_went_and_rises_again() {
 
 #[test]
 fn the_card_is_given_what_is_trodden_once_and_told_when_it_is_no_more() {
-    let mut trodden = Trodden::default();
-    let show = |trodden: &mut Trodden, round: Vec2| {
+    let (mut trodden, mut card) = (Trodden::default(), trodden::Shown::default());
+    let mut show = |trodden: &mut Trodden, round: Vec2| {
         let mut sent = Vec::new();
-        trodden.show(round, |at, cells| sent.push((at, cells.iter().filter(|cell| **cell != [0, 0]).count())));
+        trodden.show(round, &mut card, |at, cells| sent.push((at, cells.iter().filter(|cell| **cell != [0, 0]).count())));
         sent
     };
     trodden.press(Vec2::new(1.0, 1.0), 0.3, Vec2::X, 1.0);
@@ -635,6 +635,11 @@ fn the_card_is_given_what_is_trodden_once_and_told_when_it_is_no_more() {
     let sent = show(&mut trodden, Vec2::ZERO);
     assert!(sent.len() == 1 && sent[0].1 == 0, "it has risen: {sent:?}");
     assert_eq!(show(&mut trodden, Vec2::ZERO), []);
+    // The card goes on having what was trodden when all of that is let go of at once.
+    trodden.press(Vec2::new(1.0, 1.0), 0.3, Vec2::X, 1.0);
+    assert_eq!(show(&mut trodden, Vec2::ZERO).len(), 1);
+    let sent = show(&mut Trodden::default(), Vec2::ZERO);
+    assert!(sent.len() == 1 && sent[0].1 == 0, "{sent:?}");
 }
 
 #[test]
@@ -775,6 +780,30 @@ fn a_games_look_knows_the_foot_of_a_blade_in_short_grass() {
     grown_up(&mut app);
     let (_, red) = picture(&mut app, "feet");
     assert!(red > 0.08, "{red}");
+}
+
+/// What was trodden is let go of when nothing can be, and grass that can be again stands upright.
+#[test]
+fn old_tracks_do_not_come_back() {
+    let Some(mut app) = drawing() else { return };
+    // Level with it, so that what stands is seen against the sky.
+    app.world.spawn((Transform::from_xyz(0.0, 0.5, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y), Camera::default()));
+    let grass = app.world.spawn((Transform::IDENTITY, Grass { tall: 0.9, thatch: 0.0, far: 12.0, sway: 0.0, dry: 0.0, rises: 3000.0, green: Color::rgb(0.05, 0.4, 0.03), ground: Color::rgb(0.05, 0.4, 0.03), ..Default::default() }));
+    until_ready(&mut app, grass);
+    grown_up(&mut app);
+    let upright = picture(&mut app, "upright").0;
+    for x in -2..=2 {
+        for z in -2..=2 {
+            app.world.resource_mut::<Trodden>().press(Vec2::new(x as f32, z as f32) * 4.0, 8.0, Vec2::X, 1.0);
+        }
+    }
+    let flat = picture(&mut app, "flat").0;
+    assert!(flat < upright * 0.8, "{upright} upright and {flat} flat");
+    app.world.get_mut::<Grass>(grass).unwrap().rises = 0.0;
+    (0..2).for_each(|_| app.update());
+    app.world.get_mut::<Grass>(grass).unwrap().rises = 3000.0;
+    let again = picture(&mut app, "again").0;
+    assert!((again - upright).abs() < upright * 0.05, "{upright} upright, {flat} flat and {again} when all of it has been let go of");
 }
 
 /// Needs a graphics card, if only one of software; a machine without one has nothing to say.

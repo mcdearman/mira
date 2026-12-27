@@ -112,6 +112,7 @@ struct Drawn {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     trodden: wgpu::Texture,
+    shown: trodden::Shown,
     /// By the game's own shader, or the empty name for none.
     pipelines: HashMap<String, Option<Pipelines>>,
     rings: HashMap<(Entity, Entity), OnCard>,
@@ -212,7 +213,7 @@ impl Drawn {
         let round = wgpu::AddressMode::Repeat;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("grass sampler"), address_mode_u: round, address_mode_v: round, mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let trodden = map(device, "trodden grass", trodden::SQUARES * trodden::CELLS, wgpu::TextureFormat::Rg8Snorm);
-        Self { layout, sampler, trodden, pipelines: HashMap::new(), rings: HashMap::new(), draws: Vec::new() }
+        Self { layout, sampler, trodden, shown: Default::default(), pipelines: HashMap::new(), rings: HashMap::new(), draws: Vec::new() }
     }
 
     fn ring(&self, gpu: &Gpu, side: i32) -> OnCard {
@@ -367,7 +368,7 @@ fn gather(world: &mut World, drawn: &mut Drawn, camera: Entity) {
     if pressed {
         world.resource_scope(|world, trodden: &mut Trodden| {
             let gpu = world.resource::<Gpu>();
-            trodden.show(level, |at, cells| write(gpu, &drawn.trodden, at, trodden::CELLS, 2, bytemuck::cast_slice(cells)));
+            trodden.show(level, &mut drawn.shown, |at, cells| write(gpu, &drawn.trodden, at, trodden::CELLS, 2, bytemuck::cast_slice(cells)));
         });
     }
 
