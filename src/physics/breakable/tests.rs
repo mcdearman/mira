@@ -197,6 +197,15 @@ fn rubble_settles_without_jitter_or_sinking_into_the_ground() {
     run(&mut app, 6.0);
     let all = pieces(&app);
     assert!(all.len() >= 8);
+    // How long the last piece takes to settle differs a little from machine to machine (a Mac's
+    // last one was still going at 7 cm/s at six seconds): up to four seconds more, to be still.
+    for _ in 0..4 * 60 {
+        let asleep = all.iter().filter(|p| app.world.get::<RigidBody>(**p).is_some_and(|b| b.is_sleeping())).count();
+        if lowest_and_fastest(&app).1 < 0.05 && asleep * 10 >= all.len() * 9 {
+            break;
+        }
+        run(&mut app, 1.0 / 60.0);
+    }
     let (low, fast) = lowest_and_fastest(&app);
     assert!(low > -0.02, "nothing sinks into the ground further than contacts are kept: {low}");
     assert!(fast < 0.05, "and nothing jitters: {fast}");
