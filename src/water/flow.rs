@@ -70,10 +70,14 @@ pub(crate) struct Flow {
     /// Cubic metres that have gone out over the edge, and come up at springs, all told.
     pub gone: f64,
     pub come: f64,
+    /// What went out over the edge in the last step, square by square: where, just beyond the
+    /// edge, and how many cubic metres. For another stretch that goes on from there to take in.
+    pub out: Vec<(Vec2, f32)>,
     // What is worked out again each step: kept here so as not to be made anew.
     flux_u: Vec<f32>,
     flux_w: Vec<f32>,
     scratch: Vec<f32>,
+    edge: Vec<f32>,
 }
 
 /// One place on the water, as it is asked for.
@@ -127,9 +131,11 @@ impl Flow {
             sources: Vec::new(),
             gone: 0.0,
             come: 0.0,
+            out: Vec::new(),
             flux_u: vec![0.0; (nx + 1) * nz],
             flux_w: vec![0.0; nx * (nz + 1)],
             scratch: vec![0.0; n.max((nx + 1) * nz).max(nx * (nz + 1))],
+            edge: vec![0.0; 2 * (nx + nz)],
         }
     }
 
@@ -180,7 +186,7 @@ impl Flow {
     /// The square a place is on, if it is on any.
     pub fn square(&self, place: Vec2) -> Option<(usize, usize)> {
         let p = (place - self.origin) / self.cell;
-        (p.x >= 0.0 && p.y >= 0.0 && p.x < self.nx as f32 && p.y < self.nz as f32).then(|| (p.x as usize, p.y as usize))
+        (p.x >= 0.0 && p.y >= 0.0 && p.x < self.nx as f32 && p.y < self.nz as f32).then_some((p.x as usize, p.y as usize))
     }
 
     /// Whether a place is over this stretch at all.
@@ -249,9 +255,25 @@ impl Flow {
         let fastest = self.u.iter().chain(&self.w).fold(0.0f32, |most, v| most.max(v.abs()));
         let wave = (GRAVITY * deepest).sqrt() + fastest;
         let steps = ((wave * dt / (COURANT * self.cell)).ceil() as usize).clamp(1, MOST_STEPS);
+        self.edge.iter_mut().for_each(|e| *e = 0.0);
         let each = dt / steps as f32;
         for _ in 0..steps {
             self.one_step(each);
+        }
+        self.out.clear();
+        let (nx, nz, half) = (self.nx, self.nz, self.cell * 0.5);
+        for (k, much) in self.edge.iter().enumerate() {
+            if *much <= 0.0 {
+                continue;
+            }
+            let at = if k < 2 * nz {
+                let row = self.origin.y + ((k / 2) as f32 + 0.5) * self.cell;
+                Vec2::new(if k % 2 == 0 { self.origin.x - half } else { self.origin.x + nx as f32 * self.cell + half }, row)
+            } else {
+                let column = self.origin.x + (((k - 2 * nz) / 2) as f32 + 0.5) * self.cell;
+                Vec2::new(column, if k % 2 == 0 { self.origin.y - half } else { self.origin.y + nz as f32 * self.cell + half })
+            };
+            self.out.push((at, *much));
         }
     }
 
@@ -475,12 +497,21 @@ impl Flow {
                 }
             }
         }
+        // What goes out over the edges: left and right of each row, then near and far of each
+        // column.
         let mut gone = 0.0f64;
+        self.edge.resize(2 * (nx + nz), 0.0);
         for z in 0..nz {
-            gone += f64::from(-self.flux_u[z * (nx + 1)]).max(0.0) + f64::from(self.flux_u[z * (nx + 1) + nx]).max(0.0);
+            let (left, right) = ((-self.flux_u[z * (nx + 1)]).max(0.0), self.flux_u[z * (nx + 1) + nx].max(0.0));
+            self.edge[2 * z] += left * dt;
+            self.edge[2 * z + 1] += right * dt;
+            gone += f64::from(left + right);
         }
         for x in 0..nx {
-            gone += f64::from(-self.flux_w[x]).max(0.0) + f64::from(self.flux_w[nz * nx + x]).max(0.0);
+            let (near, far) = ((-self.flux_w[x]).max(0.0), self.flux_w[nz * nx + x].max(0.0));
+            self.edge[2 * nz + 2 * x] += near * dt;
+            self.edge[2 * nz + 2 * x + 1] += far * dt;
+            gone += f64::from(near + far);
         }
         self.gone += gone * f64::from(dt);
         for z in 0..nz {
@@ -573,6 +604,15 @@ impl Flow {
         }
         std::mem::swap(&mut self.froth, &mut new);
         self.scratch = new;
+    }
+
+    /// Water that comes in from beyond: so many cubic metres onto the square a place is on.
+    pub fn pour(&mut self, place: Vec2, much: f32) -> bool {
+        let Some((x, z)) = self.square(place).filter(|_| much.is_finite() && much > 0.0) else { return false };
+        let n = self.at(x, z);
+        self.depth[n] += much / (self.cell * self.cell);
+        self.come += f64::from(much);
+        true
     }
 
     /// The surface as a grid of corners, for drawing: how high each stands, how deep the water is
@@ -764,6 +804,31 @@ mod tests {
         // It is in its channel and goes along it.
         let here = flow.here(Vec2::new(40.0, 2.5)).unwrap();
         assert!(here.moving.x > 0.3 && here.depth > 0.05, "{here:?}");
+    }
+
+    #[test]
+    fn what_goes_out_over_an_edge_is_told_of_and_comes_into_another() {
+        // A channel down a slope, the lower half of it another stretch that begins a metre before
+        // the first ends.
+        let channel = |p: Vec2| 1.0 - p.x * 0.05 + if (p.y - 2.5).abs() > 1.2 { 0.6 } else { 0.0 };
+        let mut upper = Flow::new(Vec2::ZERO, 40, 10, 0.5, channel);
+        let mut lower = Flow::new(Vec2::new(19.0, 0.0), 40, 10, 0.5, channel);
+        upper.sources.push(Source { at: Vec2::new(5.0, 2.5), wide: 1.0, rate: 0.5 });
+        let mut elsewhere = 0.0;
+        for _ in 0..1200 {
+            upper.step(1.0 / 60.0);
+            for (at, much) in std::mem::take(&mut upper.out) {
+                if !lower.pour(at, much) {
+                    elsewhere += f64::from(much);
+                }
+            }
+            lower.step(1.0 / 60.0);
+        }
+        assert!(lower.come > 2.0, "{}", lower.come);
+        assert!(elsewhere < 0.1 * lower.come, "{elsewhere} went back up the hill");
+        assert!(lower.here(Vec2::new(30.0, 2.5)).is_some_and(|here| here.moving.x > 0.1));
+        let all = upper.volume() + lower.volume() + lower.gone + elsewhere;
+        assert!(((all - upper.come) / upper.come).abs() < 0.02, "{all} of {}", upper.come);
     }
 
     #[test]

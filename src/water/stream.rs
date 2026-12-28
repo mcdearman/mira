@@ -215,6 +215,7 @@ pub(super) fn flow(world: &mut World) {
     });
     let bodies = in_water(world);
     let mut waters = world.remove_resource::<Waters>().unwrap_or_default();
+    let mut done: Vec<(Entity, Stream)> = Vec::with_capacity(all.len());
     for entity in all {
         let Some(mut stream) = world.remove::<Stream>(entity) else { continue };
         // Its own water is let go of while it goes on, so that it is not copied.
@@ -233,6 +234,18 @@ pub(super) fn flow(world: &mut World) {
         }
         take_up(flow, &bodies);
         flow.step(dt);
+        done.push((entity, stream));
+    }
+    // What runs out of one stretch onto another goes on there: a brook into a lake.
+    for from in 0..done.len() {
+        let out = std::mem::take(&mut Arc::make_mut(&mut done[from].1.flow).out);
+        for (at, much) in out {
+            if let Some(to) = (0..done.len()).find(|to| *to != from && done[*to].1.flow.covers(at)) {
+                Arc::make_mut(&mut done[to].1.flow).pour(at, much);
+            }
+        }
+    }
+    for (entity, stream) in done {
         waters.0.push((entity, There::Flow(stream.flow.clone())));
         world.insert(entity, stream);
     }
