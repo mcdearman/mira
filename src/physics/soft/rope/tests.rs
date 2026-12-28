@@ -329,6 +329,10 @@ fn what_a_rope_costs() {
         let now = around::this_step(&app.world);
         let steps = 600;
         let mut cost = |awake: bool| {
+            // Left to come to rest, if it will, before it is measured at rest.
+            for _ in 0..if awake { 0 } else { 600 } {
+                step_one(&mut app.world, rope, &now, &colliders);
+            }
             let began = std::time::Instant::now();
             for _ in 0..steps {
                 if awake {

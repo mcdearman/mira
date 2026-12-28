@@ -479,7 +479,7 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
     let apart = (set.made.steps().max_element() * 0.8).max(set.made.thickness);
     if set.self_collide {
         let fastest = soft.velocities.iter().map(|v| v.length_squared()).fold(0.0f32, f32::max).sqrt();
-        let reach = apart + (fastest * now.dt * 2.0).min(0.2);
+        let reach = apart + (fastest * now.dt * 1.5).min(0.1);
         near_pairs(&soft.positions, set.made.across, reach, &mut state.cells, &mut state.near);
     }
     let near = &state.near;

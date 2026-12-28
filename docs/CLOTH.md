@@ -96,18 +96,19 @@ changes: a sheet on a table lies there for free until the table is taken away or
 ## What it costs
 
 Measured in release with `cargo test --release -p mira --lib -- --ignored what_a_cloth_costs`, on
-a machine that four other builds were sharing, so they are high:
+a machine shared with other builds:
 
 | Cloth | Points | Each step | At rest |
 |---|---|---|---|
-| The flag, 1.5 m by 1 m at 8 cm, in a 6 m/s wind | 247 | 0.4 to 0.6 ms | (never, in a wind) |
-| The same at 7 cm | 330 | 0.6 to 0.8 ms | |
-| The same kept off itself | 330 | 0.9 ms | |
-| The sheet, 2 m square, kept off itself | 900 | 2.9 ms | 7 µs |
+| The flag, 1.5 m by 1 m at 8 cm, in a 6 m/s wind | 280 | 0.43 ms | (never, in a wind) |
+| The same at 7 cm | 330 | 0.51 ms | |
+| The same at 7 cm, kept off itself | 330 | 0.76 ms | |
+| The sheet, 2 m square at 7 cm, kept off itself | 900 | 2.1 ms | 6 µs |
 
 Each step is twelve substeps, and almost all of it is the core's work on each point and thread in
-each substep (about a thousand instructions a point a substep): a dozen flags blowing in a wind
-are about what a frame can spare. A wider spacing costs as the square of it less.
+each substep: about 130 ns a point a substep. So cloth at rest costs nothing to speak of, but a
+dozen flags blowing in a wind are about 5 ms a frame; a wider spacing costs as the square of it
+less.
 
 ## What it doesn't do yet
 

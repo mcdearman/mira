@@ -348,7 +348,13 @@ fn at_rest_it_is_let_be_until_the_wind_blows_or_what_it_lies_on_goes() {
 #[ignore]
 fn what_a_cloth_costs() {
     let flag = Cloth::flag();
-    for (name, cloth, windy) in [("1.5 m by 1 m flag in a 6 m/s wind", flag.clone(), true), ("the same, kept off itself", Cloth { self_collide: true, ..flag }, true), ("2 m sheet on the ground, kept off itself", Cloth::sheet(), false)] {
+    let cases = [
+        ("1.5 m by 1 m flag in a 6 m/s wind", flag.clone(), true),
+        ("the same at 7 cm", Cloth { spacing: 0.07, ..flag.clone() }, true),
+        ("the same at 7 cm, kept off itself", Cloth { spacing: 0.07, self_collide: true, ..flag }, true),
+        ("2 m sheet on the ground, kept off itself", Cloth::sheet(), false),
+    ];
+    for (name, cloth, windy) in cases {
         let mut app = app();
         if windy {
             blowing(&mut app, Wind { speed: 6.0, toward: 90.0, ..Wind::default() });
@@ -359,6 +365,10 @@ fn what_a_cloth_costs() {
         let now = around::this_step(&app.world);
         let steps = std::env::var("STEPS").map_or(300, |s| s.parse().unwrap());
         let mut cost = |awake: bool| {
+            // Left to come to rest, if it will, before it is measured at rest.
+            for _ in 0..if awake { 0 } else { 600 } {
+                step_one(&mut app.world, entity, &now, &colliders);
+            }
             let began = std::time::Instant::now();
             for _ in 0..steps {
                 if awake {

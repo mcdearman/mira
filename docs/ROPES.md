@@ -91,14 +91,17 @@ changes.
 
 ## What it costs
 
-Measured in release with `cargo test --release -p mira --lib -- --ignored what_a_rope_costs`, on a
-machine that four other builds were sharing:
+Measured in release with `cargo test --release -p mira --lib -- --ignored what_a_rope_costs`, on
+a machine shared with other builds:
 
 | Rope | Points | Substeps | Each step | At rest |
 |---|---|---|---|---|
-| 3 m of rope with a weight | 33 | 21 | 30 to 60 µs | 3 to 5 µs |
-| 3 m of chain | 26 | 20 | 20 to 35 µs | 2 to 13 µs |
-| 25 m of rope holding 50 kg | 161 | 40 | 330 to 500 µs | — |
+| 3 m of rope with a weight | 33 | 21 | 20 µs | 0.5 µs |
+| 3 m of chain | 26 | 20 | 15 µs | 0.4 µs |
+| 25 m of rope holding 50 kg | 161 | 40 | 250 µs | (it never quite stops) |
+
+Dozens of ropes cost a frame little; a long one costs as its links do, and its links are at most
+160.
 
 ## What it doesn't do yet
 
