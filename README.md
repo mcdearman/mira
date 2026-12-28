@@ -244,8 +244,7 @@ What a frame costs, and how to measure it: [docs/PERFORMANCE.md](docs/PERFORMANC
 The sun, and lamps by the thousand: [docs/LIGHTS.md](docs/LIGHTS.md). Rooms bigger than what
 they stand in, clear glass, and light in them without ray tracing: [docs/ROOMS.md](docs/ROOMS.md).
 
-Smoke, dust, spray and flashes: [docs/PARTICLES.md](docs/PARTICLES.md). Pools, lakes and seas, and
-what wades in them: [docs/WATER.md](docs/WATER.md).
+Smoke, dust, spray and flashes: [docs/PARTICLES.md](docs/PARTICLES.md).
 
 Sound, heard from where it is, and music: [docs/AUDIO.md](docs/AUDIO.md).
 
@@ -256,7 +255,12 @@ Saved games: [docs/SAVES.md](docs/SAVES.md).
 Finding the way round a level: [docs/NAVIGATION.md](docs/NAVIGATION.md).
 
 Things to put in a game that work as they come: [docs/FEATURES.md](docs/FEATURES.md); cars, vans
-and buses: [docs/VEHICLES.md](docs/VEHICLES.md).
+and buses: [docs/VEHICLES.md](docs/VEHICLES.md); people on foot:
+[docs/WALKING.md](docs/WALKING.md); land without end: [docs/LAND.md](docs/LAND.md); grass on
+it: [docs/GRASS.md](docs/GRASS.md); ponds, lakes and seas to wade in, drive through and float things
+on: [docs/WATER.md](docs/WATER.md); a sky with the time of day in it: [docs/SKY.md](docs/SKY.md); rock, wood, earth and bronze made from code:
+[docs/SURFACES.md](docs/SURFACES.md). What to make a world of your own from:
+[docs/NOISE.md](docs/NOISE.md).
 
 Flat games and pixel art: [docs/FLAT.md](docs/FLAT.md).
 
@@ -276,7 +280,7 @@ Where the engine is headed: [docs/ROADMAP.md](docs/ROADMAP.md).
 | `ecs` | Sparse-set ECS: function systems, queries and filters, change detection, commands, events, startup access checking |
 | `app` | `App`, plugins and the frame's stages, including a fixed-timestep group |
 | `transform` | `Transform` / `GlobalTransform`, `Parent` hierarchies, `Interpolate` for smooth fixed-step motion |
-| `render` | wgpu setup; HDR rendering with MSAA, AgX tone mapping and bloom; physically based materials with textures; image-based sky lighting and aerial haze, with a clear sky worked out from the sun's place when no picture of one is given; cascaded sun shadows; hardware ray tracing (traced shadows, contact shadows, reflections, and light probes for bounced light); temporal anti-aliasing with motion vectors for what moves; light shafts through the shadow maps; decals; colour grading and film grain; more than one view a frame (`ViewTarget`), view modes (unlit, lighting only, normals, wireframe) and debug lines; frustum culling and levels of detail; glTF loading with skeletal animation (clips cross-faded and masked, meshes skinned on the GPU), two-bone inverse kinematics, procedural walking (`Gait`: planted feet and swinging steps for any number of legs, walk, trot and strut patterns, foot locking under clips) and reaching (`Reach`: hands onto moving targets); screenshots. Plugins add pipelines through `DrawFunctions`, `TransparentDrawFunctions` and `ShadowDrawFunctions`, sharing the lighting their shaders import as `mira::pbr` |
+| `render` | wgpu setup; HDR rendering with MSAA, AgX tone mapping and bloom; physically based materials with textures; image-based sky lighting and aerial haze, with a clear sky worked out from the sun's place when no picture of one is given, or a whole sky that goes with the hour (`mira.Sky`); cascaded sun shadows; hardware ray tracing (traced shadows, contact shadows, reflections, and light probes for bounced light); temporal anti-aliasing with motion vectors for what moves; light shafts through the shadow maps; decals; colour grading and film grain; more than one view a frame (`ViewTarget`), view modes (unlit, lighting only, normals, wireframe) and debug lines; frustum culling and levels of detail; glTF loading with skeletal animation (clips cross-faded and masked, meshes skinned on the GPU), two-bone inverse kinematics, procedural walking (`Gait`: planted feet and swinging steps for any number of legs, walk, trot and strut patterns, foot locking under clips) and reaching (`Reach`: hands onto moving targets); screenshots. Plugins add pipelines through `DrawFunctions`, `TransparentDrawFunctions` and `ShadowDrawFunctions`, sharing the lighting their shaders import as `mira::pbr` |
 | `physics` | Rigid bodies (dynamic, kinematic, and animated ones the game moves) with sphere, box, capsule, plane, triangle-mesh and compound colliders; a sequential-impulse solver with friction, restitution, warm starting and sleeping; ball, hinge (with limits), distance and fixed joints; raycasts, overlap tests and a `CharacterController` that climbs steps and slides along walls. Fluids: `WaterSurface`, a wave-equation height field that floats bodies and ripples where things move or fall in, and `ParticleFluid`, position-based fluid particles with surface tension for jets, pours and spray that join the surfaces they land in. Add `PhysicsPlugin` |
 | `voxel` | Chunk storage, background terrain generation and meshing with ambient occlusion, streaming around a `ChunkViewer`, raycasts, frustum culling |
 | `plugin` | Loads native plugins over the C interface and hot-reloads them |

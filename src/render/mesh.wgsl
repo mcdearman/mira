@@ -55,6 +55,14 @@ struct VertexOutput {
     @location(6) @interpolate(flat) extra: vec4<f32>,
     @location(7) @interpolate(flat) more: vec4<f32>,
     @location(8) @interpolate(flat) within: f32,
+#ifdef SURFACE
+    // For a surface shader of the material's own: where this is on the thing itself, in metres
+    // from its origin whatever its scale, and two of the thing's own axes in the world (its
+    // third is their cross product).
+    @location(9) own_position: vec3<f32>,
+    @location(10) @interpolate(flat) own_x: vec3<f32>,
+    @location(11) @interpolate(flat) own_y: vec3<f32>,
+#endif
 };
 
 @vertex
@@ -81,6 +89,12 @@ fn vs_main(vertex: VertexInput, @builtin(instance_index) at: u32) -> VertexOutpu
     out.extra = instance.extra;
     out.more = instance.more;
     out.within = instance.space.x;
+#ifdef SURFACE
+    out.own_x = normalize(x);
+    out.own_y = normalize(y - out.own_x * dot(out.own_x, y));
+    let own_place = world_position.xyz - model[3].xyz;
+    out.own_position = own_place * mat3x3<f32>(out.own_x, out.own_y, cross(out.own_x, out.own_y));
+#endif
     return out;
 }
 

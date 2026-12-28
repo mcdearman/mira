@@ -9,7 +9,8 @@ struct Body {
     absorbs: vec4<f32>,
     // rgb: what a metre of it gives back, w: how much of the waves there is on it
     scatters: vec4<f32>,
-    // x: froth, y: how far it runs up a shore, in metres of height, z: caustics
+    // x: froth, y: how far it runs up a shore, in metres of height, z: caustics, w: whether it is as
+    // deep as its mesh says
     more: vec4<f32>,
 };
 
@@ -293,7 +294,9 @@ fn fs_main(in: VertexOutput) -> Seen {
     // Through the surface the line of sight is bent, and goes on to the bottom.
     let turned = refract(-v, n, 0.75);
     let steep = max(-dot(turned, up), 0.3);
-    let aim = p + turned * (min(under_own, 5.0) / steep);
+    let sounded = body.more.w > 0.0;
+    let own_deep = max(in.far_deep.y, 0.02);
+    let aim = p + turned * (min(select(under_own, min(under_own, own_deep), sounded), 5.0) / steep);
     let aim_clip = view.view_proj * vec4<f32>(aim, 1.0);
     var taken = vec2<f32>(aim_clip.x / aim_clip.w * 0.5 + 0.5, 0.5 - aim_clip.y / aim_clip.w * 0.5) * size;
     // Less far aside toward the picture's edges: it never asks for what is beyond them.
@@ -322,7 +325,13 @@ fn fs_main(in: VertexOutput) -> Seen {
     let raw = textureSampleLevel(behind, sky_sampler, own * view.viewport.zw, 0.0).rgb;
     var seen = textureSampleLevel(behind, sky_sampler, taken * view.viewport.zw, 0.0).rgb;
     under = max(under, 0.0);
-    let path = clamp(distance(bottom, p), under, 400.0);
+    var path = clamp(distance(bottom, p), under, 400.0);
+    if sounded {
+        // Where only what lies straight ahead was found, the light has still come no further than
+        // it would from the bottom that is here.
+        under = min(under, own_deep * 1.3 + 0.25);
+        path = min(path, (own_deep * 1.3 + 0.25) / steep);
+    }
 
     let l = view.sun_direction.xyz;
     let sunlit = sun_visibility(p, up);

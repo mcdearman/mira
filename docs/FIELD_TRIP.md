@@ -88,13 +88,15 @@ are made up.
 
 There is not one picture, model or recording in `examples/field_trip`.
 
-- **Driving** (`vehicle.rs`, `specs.rs`): each wheel is a spring and a tyre on whatever ground
-  is under it, 120 times a second, pushing on the engine's rigid bodies. Nothing tells the bus
-  to fall over. The police have the same wheels, and a hand on the roof that keeps them
+- **Driving** (`vehicle.rs`, `specs.rs`): each wheel is a spring and a tyre of the engine's
+  [vehicles](VEHICLES.md) on whatever ground is under it, 120 times a second, pushing on the
+  engine's rigid bodies. The bumps in the fields, the tyres that burst and the hull that scrapes
+  are the game's. Nothing tells the bus to fall over. The police have the same wheels, and a hand on the roof that keeps them
   upright until the bus hits them.
 - **The land** (`land.rs`, `world/`): one function of place gives the ground, the roads, the
   fields and what grows in them, without end. `world/land.wgsl` is the same function for the
-  picture, and a test holds the two together.
+  picture, and a test holds the two together. It is cut into pieces by the engine
+  ([LAND.md](LAND.md)), and anything of the engine's that asks what the ground is can ask it.
 - **The police** (`police.rs`, `chase.rs`): each car picks a place about the bus, looks where
   it will be, steers round trees and one another, and takes its turn to ram.
 - **Getting unstuck** (`heave.rs`): what E does, and a steady hand that takes out a little of

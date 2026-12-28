@@ -2,8 +2,8 @@
 //!
 //! The `AssetServer` gives every asset it loads a name: the path of a file, optionally with a
 //! note of how to read it (`bricks.png?linear`), the path of a file and a part of it
-//! (`house.glb#mesh2`), or a shape made in code (`shape:cube:1`). Asking for a name twice
-//! gives the same handle.
+//! (`house.glb#mesh2`), or a shape or a picture made in code (`shape:cube:1`,
+//! `made:limestone:0:1024:color`). Asking for a name twice gives the same handle.
 //!
 //! Names are what make a saved scene mean the same thing later. A handle is only a number,
 //! valid while the app runs; a scene saves the name instead, and loading the scene asks the
@@ -16,7 +16,7 @@
 use std::{
     any::TypeId,
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -28,7 +28,10 @@ use crate::{
     assets::{Assets, Handle},
     ecs::{ResMut, World},
     reflect::{TypeRegistry, Value},
-    render::{AnimationClip, Animator, GltfScene, Image, Mesh, Playing, Skinned},
+    render::{
+        surfaces::{self, Recipe},
+        AnimationClip, Animator, GltfScene, Image, Mesh, Playing, Skinned,
+    },
     tasks::{Mailbox, TaskPool},
 };
 
@@ -127,10 +130,15 @@ impl Processing {
     }
 }
 
+/// Pictures of a surface to be made: where each goes, and its place in `surfaces::WHICH`.
+type Wanted = Vec<(Handle<Image>, usize)>;
+
 struct DecodedImage {
     id: u32,
     path: PathBuf,
     image: anyhow::Result<Image>,
+    /// For a picture made from code, which making of it this is: see `AssetServer::turns`.
+    turn: u64,
 }
 
 /// How far along an asset is, by name. See [`AssetServer::state`].
@@ -175,6 +183,12 @@ pub struct AssetServer {
     images_failed: HashSet<u32>,
     /// What each asset needs, by name: see [`AssetServer::depends_on`].
     needs: HashMap<String, BTreeSet<String>>,
+    /// What things can be made of, by name: see [`surfaces`].
+    recipes: BTreeMap<String, Recipe>,
+    /// The latest making of each picture made from a recipe. When the recipe changes before a
+    /// picture has come, the old one may come after the new.
+    turns: HashMap<u32, u64>,
+    turn: u64,
     last_check: Option<Instant>,
     /// Whether pictures are compressed into blocks for the graphics card as they are loaded
     /// (see [`asset_cache`](crate::asset_cache)). The renderer turns this on where the card
@@ -224,7 +238,7 @@ impl AssetServer {
         let mut resolvers: HashMap<&'static str, Resolver> = HashMap::new();
         resolvers.insert("image", |server, world, name| {
             // A picture inside a model file: load the file, which names its pictures.
-            if name.contains('#') {
+            if name.contains('#') && surfaces::MadeName::read(name).is_none() {
                 world.resource_scope(|world, meshes: &mut Assets<Mesh>| {
                     world.resource_scope(|_, images: &mut Assets<Image>| {
                         server.load_gltf(file_part(name), meshes, images)
@@ -287,6 +301,9 @@ impl AssetServer {
             images_loading: HashSet::new(),
             images_failed: HashSet::new(),
             needs: HashMap::new(),
+            recipes: surfaces::recipes(),
+            turns: HashMap::new(),
+            turn: 0,
             last_check: None,
             compress: false,
             keep_pixels: false,
@@ -552,6 +569,8 @@ impl AssetServer {
             for skinned in world.query::<&Skinned>().iter() {
                 used.insert((TypeId::of::<Mesh>(), skinned.source.id()));
             }
+            // What is still being made is on nothing yet.
+            used.extend(surfaces::awaited(world).into_iter().map(|picture| (TypeId::of::<Image>(), picture.id())));
             let mut named: HashSet<(String, String)> = HashSet::new();
             let registry = world.resource::<TypeRegistry>();
             with_names(server, || {
@@ -640,6 +659,16 @@ impl AssetServer {
         if let Some(handle) = self.find::<Image>(name) {
             return handle;
         }
+        if surfaces::MadeName::read(name).is_some() {
+            return self.made_image(images, name).unwrap_or_else(|why| {
+                // A game may add the recipe yet: see `add_surface`.
+                log::error!("{why:#}");
+                let handle = images.reserve();
+                self.name("image", handle, name);
+                self.images_failed.insert(handle.id());
+                handle
+            });
+        }
         let handle = images.reserve();
         self.name("image", handle, name);
         let path = self.path(name);
@@ -655,6 +684,94 @@ impl AssetServer {
         handle
     }
 
+    /// A picture made from code and not read from a file: one of the three of a surface (see
+    /// [`surfaces`]), named `made:<what>:<seed>:<texels>:<which>`, where which is `color`,
+    /// `normal` or `finish`. All three are made together, on a background thread; the handle is
+    /// returned at once.
+    pub fn made_image(&mut self, images: &mut Assets<Image>, name: &str) -> anyhow::Result<Handle<Image>> {
+        if let Some(handle) = self.find::<Image>(name) {
+            return Ok(handle);
+        }
+        let made = surfaces::MadeName::read(name).with_context(|| format!("`{name}` isn't of the form `made:limestone:0:1024:color`"))?;
+        // By the name as it is written here: a number can be written in more ways than one.
+        let which = surfaces::MadeName::which(name);
+        if let Some(handle) = self.find::<Image>(&made.of(surfaces::WHICH[which])) {
+            return Ok(handle);
+        }
+        let recipe = self.recipe(&made.what).with_context(|| format!("nothing is made of `{}`; there are {}", made.what, self.surfaces().collect::<Vec<_>>().join(", ")))?.clone();
+        let handles = surfaces::WHICH.map(|which| {
+            let name = made.of(which);
+            self.find::<Image>(&name).unwrap_or_else(|| {
+                let handle = images.reserve();
+                self.name("image", handle, name);
+                handle
+            })
+        });
+        self.make_surface(recipe, made, handles.into_iter().zip(0..).collect());
+        Ok(handles[which])
+    }
+
+    /// Has a surface's pictures made on a background thread, those of the three that are asked
+    /// for.
+    fn make_surface(&mut self, recipe: Recipe, made: surfaces::MadeName, mut wanted: Wanted) {
+        self.turn += 1;
+        let turn = self.turn;
+        for id in wanted.iter().map(|(handle, _)| handle.id()) {
+            self.loading += 1;
+            self.images_loading.insert(id);
+            self.images_failed.remove(&id);
+            self.turns.insert(id, turn);
+        }
+        let Some(last) = wanted.pop() else { return };
+        let how = self.processing();
+        let sender = self.decoded.sender.clone();
+        self.pool.get_or_insert_with(|| TaskPool::new(2)).spawn_later(&self.decoded.sender, move || {
+            // A game's own recipe may be wrong: it is said, and nothing waits for it.
+            let pictures = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| surfaces::pictures(&recipe, &made).map(Some)));
+            let mut pictures = pictures.unwrap_or_default();
+            let mut done = |(handle, which): (Handle<Image>, usize)| {
+                let image = pictures[which].take().map(|image| how.pixels(image)).with_context(|| format!("the recipe for `{}` failed", made.what));
+                DecodedImage { id: handle.id(), path: made.of(surfaces::WHICH[which]).into(), image, turn }
+            };
+            // Each as it is ready: compressing takes a while.
+            for one in wanted {
+                let _ = sender.send(done(one));
+            }
+            done(last)
+        });
+    }
+
+    /// What things can be made of, by name, in order.
+    pub fn surfaces(&self) -> impl Iterator<Item = &str> {
+        self.recipes.keys().map(String::as_str)
+    }
+
+    pub(crate) fn recipe(&self, what: &str) -> Option<&Recipe> {
+        self.recipes.get(what)
+    }
+
+    /// Adds something for things to be made of, or puts it in place of the one of that name.
+    /// Pictures that were asked for under that name already are made again. See
+    /// [`App::add_surface`](crate::app::App::add_surface).
+    pub fn add_surface(&mut self, name: impl Into<String>, recipe: Recipe) {
+        let what = name.into().trim().to_owned();
+        let mut again: BTreeMap<surfaces::MadeName, Wanted> = BTreeMap::new();
+        for ((_, name), id) in self.ids.iter().filter(|((kind, _), _)| *kind == TypeId::of::<Image>()) {
+            if let Some(made) = surfaces::MadeName::read(name).filter(|made| made.what == what) {
+                again.entry(made).or_default().push((Handle::from_id(*id), surfaces::MadeName::which(name)));
+            }
+        }
+        for (made, wanted) in again {
+            self.make_surface(recipe.clone(), made, wanted);
+        }
+        self.recipes.insert(what, recipe);
+    }
+
+    /// Whether a picture asked for is still being read or made.
+    pub(crate) fn is_loading(&self, picture: Handle<Image>) -> bool {
+        self.images_loading.contains(&picture.id())
+    }
+
     fn decode(&mut self, id: u32, path: PathBuf, srgb: bool) {
         self.loading += 1;
         self.images_loading.insert(id);
@@ -668,7 +785,7 @@ impl AssetServer {
                     how.image(&bytes, srgb)
                         .with_context(|| format!("can't decode {}", path.display()))
                 });
-            DecodedImage { id, path, image }
+            DecodedImage { id, path, image, turn: 0 }
         });
     }
 
@@ -693,6 +810,9 @@ impl AssetServer {
 
     fn accept(&mut self, images: &mut Assets<Image>, decoded: DecodedImage) {
         self.loading -= 1;
+        if decoded.turn > 0 && self.turns.get(&decoded.id) != Some(&decoded.turn) {
+            return;
+        }
         self.images_loading.remove(&decoded.id);
         // Unloaded while it was being decoded: nothing wants it any more.
         if !self
@@ -822,8 +942,9 @@ impl AssetServer {
     // --- meshes ---
 
     /// A mesh made in code, by name: `shape:cube:<edge>`, `shape:sphere:<radius>` or
-    /// `shape:plane:<edge>`. The same name always gives the same handle, and because it has a
-    /// name, entities drawn with it can be saved in a scene.
+    /// `shape:plane:<edge>`, or `shape:block:<edge>`, a cube with its edges taken off. The same
+    /// name always gives the same handle, and because it has a name, entities drawn with it can
+    /// be saved in a scene.
     pub fn shape(&mut self, meshes: &mut Assets<Mesh>, name: &str) -> anyhow::Result<Handle<Mesh>> {
         if let Some(handle) = self.find::<Mesh>(name) {
             return Ok(handle);
@@ -843,6 +964,7 @@ impl AssetServer {
             "cube" => Mesh::cube(size),
             "sphere" => Mesh::uv_sphere(size, 32, 16),
             "plane" => Mesh::plane(size),
+            "block" => Mesh::rounded_box(glam::Vec3::splat(size), size * 0.02),
             other => anyhow::bail!("there is no shape called `{other}`"),
         };
         let handle = meshes.add(mesh);

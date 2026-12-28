@@ -239,6 +239,121 @@ fn it_goes_no_faster_than_its_top_speed() {
     assert!((10.0..12.5).contains(&speed), "{speed}");
 }
 
+/// What the wheels of a vehicle stand on where the ground is the plane at nought.
+fn on_the_plane(vehicle: &Vehicle, place: &Transform) -> Vec<Option<Stand>> {
+    let up = place.up();
+    let below = Vec3::Y * (vehicle.wheel_radius + vehicle.hang());
+    let wheel = |n: usize| {
+        let foot = place.rotation * (vehicle.hub(n) - below);
+        let pressed = -(place.translation + foot).y / up.y;
+        (pressed > 0.0).then(|| Stand { pressed, normal: Vec3::Y, foot: foot + up * pressed, footing: Footing::road(), moving: Vec3::ZERO })
+    };
+    (0..vehicle.axles.len() * 2).map(wheel).collect()
+}
+
+/// A body that a game drives by itself, with the engine's reckoning.
+struct Own(Vehicle, VehicleState, VehicleControls);
+
+impl Component for Own {}
+
+fn drive_its_own(fixed: Res<FixedTime>, mut all: Query<(&Transform, &mut RigidBody, &mut Own)>) {
+    for (place, mut body, mut own) in &mut all {
+        let Own(vehicle, state, controls) = &mut *own;
+        let (force, torque) = vehicle.forces(place, &body, &on_the_plane(vehicle, place), controls, state, fixed.timestep_secs());
+        body.apply_force(force);
+        body.apply_torque(torque);
+    }
+}
+
+#[test]
+fn a_game_that_finds_its_own_ground_drives_it_as_well() {
+    for vehicle in [Vehicle::car(), Vehicle::bus()] {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_plugins(TransformPlugin).insert_resource(FixedTime::from_hz(60.0));
+        app.add_systems(Stage::FixedUpdate, drive_its_own).add_plugins(PhysicsPlugin);
+        app.world.resource_mut::<Time>().set_fixed_step(Some(Duration::from_secs_f64(1.0 / 60.0)));
+        ground(&mut app, None);
+        // The physics finds the ground at its first step, where the game has it at once.
+        run(&mut app, 0.1, |_, _| {});
+        let from = Transform::from_xyz(0.0, vehicle.weight_height + 0.02, 0.0);
+        let engines = app.world.spawn((from, vehicle.clone()));
+        let body = app.world.get::<RigidBody>(engines).unwrap().clone();
+        // Neither touches the other.
+        let collider = app.world.get::<Collider>(engines).unwrap().clone().with_layers(2, 0);
+        app.world.get_mut::<Collider>(engines).unwrap().mask = 1;
+        let games = app.world.spawn((from, body, collider, Interpolate::default(), Own(vehicle, VehicleState::default(), VehicleControls::default())));
+        run(&mut app, 5.0, |world, time| {
+            let controls = VehicleControls { throttle: if time < 3.0 { 1.0 } else { -0.5 }, steer: (time * 1.3).sin(), ..Default::default() };
+            *world.get_mut::<VehicleControls>(engines).unwrap() = controls;
+            world.get_mut::<Own>(games).unwrap().2 = controls;
+        });
+        assert!(at(&app, engines).length() > 20.0, "{}", at(&app, engines));
+        assert!(at(&app, engines).distance(at(&app, games)) < 1e-3, "{} {}", at(&app, engines), at(&app, games));
+        let state = &app.world.get::<Own>(games).unwrap().1;
+        assert!(state.speed > 1.0 && state.wheels.len() == 4 && state.wheels.iter().all(|wheel| wheel.touching && wheel.spin != 0.0), "{state:?}");
+    }
+}
+
+#[test]
+fn with_no_brake_in_its_engine_it_rolls_on_further() {
+    let rolled = |engine_brake: f32| {
+        let mut app = app();
+        let car = put(&mut app, Vehicle { engine_brake, ..Vehicle::car() }, Vec3::Y * 0.55);
+        push_to(&mut app, car, 15.0);
+        run(&mut app, 3.0, |_, _| {});
+        -at(&app, car).z
+    };
+    let (common, none) = (rolled(Vehicle::car().engine_brake), rolled(0.0));
+    assert!(none > common + 0.4, "{common} {none}");
+}
+
+#[test]
+fn with_its_wheels_locked_it_slides_on_the_way_it_was_going() {
+    let mut app = app();
+    let mut car = Vehicle::car();
+    car.axles.iter_mut().for_each(|axle| axle.handbrake = true);
+    let car = put(&mut app, car, Vec3::Y * 0.55);
+    run(&mut app, 1.0, |_, _| {});
+    let going = Vec3::new(4.0, 0.0, -12.0);
+    app.world.get_mut::<RigidBody>(car).unwrap().linear_velocity = going;
+    run(&mut app, 0.8, |world, _| *world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { handbrake: 1.0, ..Default::default() });
+    let v = velocity(&app, car);
+    assert!((2.0..11.0).contains(&v.length()), "{v}");
+    assert!((v.x / -v.z - 4.0 / 12.0).abs() < 0.03, "it was going {going} and slides {v}");
+}
+
+#[test]
+fn soft_ground_holds_back_a_locked_wheel_too() {
+    let slid = |drag: f32| {
+        let mut app = app_at(60.0);
+        ground(&mut app, Some(Footing { drag, ..Footing::sand() }));
+        let mut car = Vehicle::car();
+        car.axles.iter_mut().for_each(|axle| axle.handbrake = true);
+        let car = put(&mut app, car, Vec3::Y * 0.55);
+        run(&mut app, 1.0, |_, _| {});
+        push_to(&mut app, car, 12.0);
+        run(&mut app, 4.0, |world, _| *world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { handbrake: 1.0, ..Default::default() });
+        -at(&app, car).z
+    };
+    let (hard, soft) = (slid(0.0), slid(0.16));
+    assert!(soft < hard * 0.85, "{hard} {soft}");
+}
+
+#[test]
+fn a_touch_of_the_brake_never_has_it_roll_further() {
+    let rolled = |brake: f32| {
+        let mut app = app_at(60.0);
+        ground(&mut app, Some(Footing::sand()));
+        let car = put(&mut app, Vehicle::car(), Vec3::Y * 0.55);
+        run(&mut app, 1.0, |_, _| {});
+        push_to(&mut app, car, 12.0);
+        run(&mut app, 2.0, |world, _| *world.get_mut::<VehicleControls>(car).unwrap() = VehicleControls { brake, ..Default::default() });
+        -at(&app, car).z
+    };
+    let (let_go, touched, pressed) = (rolled(0.0), rolled(0.1), rolled(0.4));
+    assert!(pressed < touched - 0.5 && touched < let_go - 0.5, "{let_go} {touched} {pressed}");
+}
+
 #[test]
 fn steering_right_turns_it_right() {
     let mut app = app();
@@ -365,6 +480,88 @@ fn settings_past_reason_harm_nothing() {
         let place = at(&app, car);
         assert!(place.is_finite() && place.length() < 500.0 && place.y > -2.0, "number {n} is at {place}");
     }
+}
+
+#[test]
+fn what_is_no_number_never_comes_out_as_a_force() {
+    let car = Vehicle::car();
+    let good = Transform::from_xyz(0.0, car.weight_height, 0.0);
+    let body = RigidBody::dynamic().with_mass(car.mass).with_velocity(Vec3::new(1.0, 0.0, -8.0));
+    let still = RigidBody::dynamic().with_mass(car.mass);
+    let controls = VehicleControls { throttle: 1.0, steer: 0.5, ..Default::default() };
+    let odd = |change: &dyn Fn(&mut Stand)| {
+        let mut stands = on_the_plane(&car, &good);
+        change(stands[1].as_mut().unwrap());
+        stands
+    };
+    let nan = f32::NAN;
+    let common = on_the_plane(&car, &good);
+    let turned = Transform { rotation: Quat::from_xyzw(nan, 0.0, 0.0, 1.0), ..good };
+    let steps = [
+        (good, &still, common.clone(), 0.0),
+        (good, &body, common.clone(), nan),
+        (good, &body, common.clone(), -0.01),
+        (turned, &body, common.clone(), 0.01),
+        (good, &body, odd(&|stand| stand.pressed = nan), 0.01),
+        (good, &body, odd(&|stand| stand.pressed = f32::INFINITY), 0.01),
+        (good, &body, odd(&|stand| stand.normal.x = nan), 0.01),
+        (good, &body, odd(&|stand| stand.foot.z = nan), 0.01),
+        (good, &body, odd(&|stand| stand.moving.y = nan), 0.01),
+        (good, &body, odd(&|stand| stand.footing = Footing { grip: nan, sliding: nan, slip: nan, drag: nan }), 0.01),
+    ];
+    for (n, (place, body, stands, dt)) in steps.into_iter().enumerate() {
+        let mut state = VehicleState::default();
+        let (force, torque) = car.forces(&place, body, &stands, &controls, &mut state, dt);
+        assert!(force.is_finite() && torque.is_finite(), "number {n}: {force} {torque}");
+        assert!(state.wheels.len() == 4 && state.steer.is_finite() && state.wheels.iter().all(|wheel| wheel.load.is_finite() && wheel.spin.is_finite()), "number {n} leaves {state:?}");
+        // And the step after it is as any other.
+        let (force, _) = car.forces(&good, &still, &common, &controls, &mut state, 0.01);
+        assert!((force.y / (car.mass * 9.81) - 1.0).abs() < 0.1, "number {n}: held up by {force} afterwards");
+    }
+}
+
+#[test]
+fn a_vehicle_with_more_axles_than_it_may_have_can_be_asked_for_every_wheel() {
+    let axles: Vec<Axle> = (0..12).map(|n| Axle { z: n as f32 - 5.5, ..Axle::default() }).collect();
+    let vehicle = Vehicle { axles, ..Vehicle::bus() };
+    let place = Transform::from_xyz(0.0, vehicle.weight_height, 0.0);
+    let stands = on_the_plane(&vehicle, &place);
+    let mut state = VehicleState::default();
+    let body = RigidBody::dynamic().with_mass(vehicle.mass);
+    let (force, _) = vehicle.forces(&place, &body, &stands, &VehicleControls::default(), &mut state, 0.01);
+    assert!(force.is_finite() && state.wheels.len() == MOST_AXLES * 2);
+    assert_eq!(vehicle.hub(3).z, -4.5);
+}
+
+#[test]
+fn an_engine_that_gives_nothing_turns_no_wheel_in_the_air() {
+    let spin = |power: f32, pull: f32| {
+        let mut app = app_at(60.0);
+        let car = put(&mut app, Vehicle { power, pull, ..Vehicle::car() }, Vec3::Y * 500.0);
+        run(&mut app, 2.0, |world, _| ask(world, car, 1.0, 0.0));
+        app.world.get::<VehicleState>(car).unwrap().wheels[2].spin
+    };
+    let car = Vehicle::car();
+    assert!(spin(car.power, car.pull) > 30.0);
+    assert_eq!((spin(0.0, car.pull), spin(car.power, 0.0)), (0.0, 0.0));
+}
+
+#[test]
+fn wheels_that_spin_under_one_standing_still_slide_less_than_on_the_move() {
+    let car = Vehicle::car();
+    // Two fifths more than its tyres hold.
+    let car = Vehicle { power: 1e9, pull: 1.4 * car.mass * 9.81 * car.grip * Footing::road().grip, ..car };
+    let place = Transform::from_xyz(0.0, car.weight_height, 0.0);
+    let slide = |speed: f32| {
+        let body = RigidBody::dynamic().with_mass(car.mass).with_velocity(Vec3::NEG_Z * speed);
+        let mut state = VehicleState::default();
+        for _ in 0..200 {
+            car.forces(&place, &body, &on_the_plane(&car, &place), &VehicleControls { throttle: 1.0, ..Default::default() }, &mut state, 0.01);
+        }
+        state.wheels.iter().map(|wheel| wheel.slide).sum::<f32>() * 0.25
+    };
+    let (standing, moving) = (slide(0.0), slide(8.0));
+    assert!((moving - 0.6).abs() < 0.05 && (standing - 0.36).abs() < 0.05, "{standing} {moving}");
 }
 
 #[test]

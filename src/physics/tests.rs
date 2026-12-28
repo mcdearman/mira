@@ -844,3 +844,117 @@ fn a_shape_slides_among_solid_cells() {
     let (through, _) = world.slide_among(&huge, start, Vec3::NEG_Y, None, |_| false, &floor);
     assert!((through.y - 1.0).abs() < 1e-4, "{through}");
 }
+
+/// A character walks up any step no higher than its own, however slowly it goes and however
+/// round it is, and up none that is higher, nor up what is too steep to stand on.
+#[test]
+fn a_character_walks_up_a_step_at_any_pace() {
+    let climbs = |step: f32, speed: f32, steep: Option<f32>| {
+        let mut sim = Sim::new();
+        sim.ground();
+        let place = match steep {
+            Some(angle) => Transform::from_xyz(0.0, 0.0, 3.0).with_rotation(Quat::from_rotation_x(-angle)),
+            None => Transform::from_xyz(0.0, step - 2.0, 3.0),
+        };
+        sim.world.spawn((place, GlobalTransform(place.matrix()), Collider::cuboid(Vec3::new(4.0, 2.0, 2.0))));
+        let walker = sim.world.spawn((Transform::from_xyz(0.0, 0.9, 0.0), GlobalTransform::default(), CharacterController { desired_velocity: Vec3::Z * speed, ..CharacterController::new(1.8, 0.35) }));
+        sim.run(0.8 / speed + 0.6 / speed);
+        sim.at(walker)
+    };
+    for speed in [0.4, 1.5, 5.0] {
+        for step in [0.08, 0.2, 0.28] {
+            let on = climbs(step, speed, None);
+            assert!((on.y - 0.9 - step).abs() < 0.02 && on.z > 1.3, "a step of {step} at {speed}: {on}");
+        }
+        let on = climbs(0.5, speed, None);
+        assert!(on.y < 1.0 && on.z < 0.7, "a step higher than its own, at {speed}: {on}");
+        let on = climbs(0.0, speed, Some(0.35));
+        assert!(on.y < 1.0, "up a wall that leans, at {speed}: {on}");
+    }
+}
+
+/// Only one that walks is put up onto a step. One that falls close by an edge, on its way toward
+/// it, falls past as it would if it were not a step's height below.
+#[test]
+fn a_character_falling_past_an_edge_is_not_taken_up_onto_it() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let place = Transform::from_xyz(0.0, 3.0, -10.0);
+    sim.world.spawn((place, GlobalTransform(place.matrix()), Collider::cuboid(Vec3::new(3.0, 3.0, 10.0))));
+    for (above, out) in [(0.1, 0.36), (1.0, 0.44), (3.0, 0.52)] {
+        let faller = sim.world.spawn((Transform::from_xyz(0.0, 6.9 + above, out), GlobalTransform::default(), CharacterController { desired_velocity: Vec3::Z * -0.3, ..CharacterController::new(1.8, 0.35) }));
+        sim.run(3.0);
+        assert!((sim.at(faller).y - 0.9).abs() < 0.02, "from {above} above it: {}", sim.at(faller));
+    }
+}
+
+/// Two in the very same place, as when one is copied there, have no way between them to be
+/// pushed. They go apart over the ground, and not into it.
+#[test]
+fn characters_in_one_place_come_apart_on_the_ground() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let one = |sim: &mut Sim, x: f32| sim.world.spawn((Transform::from_xyz(x, 0.9, 0.0), GlobalTransform::default(), Collider::capsule(1.8, 0.3), RigidBody::animated(), CharacterController::new(1.8, 0.3)));
+    let all = [one(&mut sim, 0.0), one(&mut sim, 0.0), one(&mut sim, 0.0)];
+    for _ in 0..120 {
+        sim.run(1.0 / 60.0);
+        for each in all {
+            assert!((sim.at(each).y - 0.9).abs() < 0.02, "{}", sim.at(each));
+        }
+    }
+    for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+        let apart = sim.at(all[a]).distance(sim.at(all[b]));
+        assert!(apart > 0.58 && apart < 3.0, "{apart}");
+    }
+}
+
+/// One under another entity, as what is in a prefab is, walks in the world and not in that one's
+/// own space; and one the game moves is where it is seen to be, to what it meets.
+#[test]
+fn characters_and_what_the_game_moves_are_in_the_world_wherever_they_hang() {
+    use crate::{app::App, time::{Time, TimePlugin}, transform::{Parent, TransformPlugin}};
+    let mut app = App::new();
+    app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(super::PhysicsPlugin);
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    app.world.spawn((Transform::IDENTITY, Collider::ground()));
+    app.world.spawn((Transform::from_xyz(10.0, 1.0, -3.0), Collider::cuboid(Vec3::new(4.0, 1.0, 0.5))));
+    let group = app.world.spawn(Transform::from_xyz(10.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(2.0)));
+    let walker = app.world.spawn((Transform::from_xyz(0.0, 0.9, 0.0), Parent(group), CharacterController { desired_velocity: Vec3::Z * -1.5, ..CharacterController::new(1.8, 0.3) }));
+    // One with nothing to say where it is is as good as none.
+    let nowhere = app.world.spawn(());
+    let other = app.world.spawn((Transform::from_xyz(-5.0, 0.9, 0.0), Parent(nowhere), CharacterController { desired_velocity: Vec3::X, ..CharacterController::new(1.8, 0.3) }));
+    let group = app.world.spawn(Transform::from_xyz(0.0, 0.0, 20.0).with_rotation(Quat::from_rotation_y(2.0)));
+    let pusher = app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.0), Parent(group), Collider::cuboid(Vec3::splat(0.5)), RigidBody::animated()));
+    let turned = Quat::from_rotation_y(2.0);
+    let crate_at = Vec3::new(0.0, 0.0, 20.0) + turned * Vec3::X * 2.0 + Vec3::Y * 0.5;
+    let pushed = app.world.spawn((Transform::from_translation(crate_at).with_rotation(turned), Collider::cuboid(Vec3::splat(0.5)), RigidBody::dynamic()));
+    for _ in 0..180 {
+        app.world.get_mut::<Transform>(pusher).unwrap().translation.x += 0.01;
+        app.update();
+    }
+    let at = |entity| app.world.get::<GlobalTransform>(entity).unwrap().translation();
+    assert!(at(walker).distance(Vec3::new(10.0, 0.9, -2.2)) < 0.02, "by the wall: {}", at(walker));
+    assert!((at(other).x - -2.0).abs() < 0.05, "{}", at(other));
+    let gone = turned.inverse() * (at(pushed) - crate_at);
+    assert!((gone.x - 0.8).abs() < 0.1 && gone.z.abs() < 0.05, "the crate was pushed by {gone}");
+}
+
+/// Two things that touch in more ways than one, as a box does in the corner of a level that is one
+/// mesh, each remember what held them there, and not what held them another way.
+#[test]
+fn a_box_in_the_corner_of_a_mesh_lies_still() {
+    let mut sim = Sim::new();
+    let v = Vec3::new;
+    let corners = vec![v(0.0, 0.0, -9.0), v(0.0, 0.0, 9.0), v(9.0, 0.0, 9.0), v(9.0, 0.0, -9.0), v(0.0, 9.0, -9.0), v(0.0, 9.0, 9.0)];
+    let mesh = super::TriMesh::new(corners, vec![[0, 1, 2], [0, 2, 3], [0, 4, 5], [0, 5, 1]]);
+    sim.world.spawn((Transform::IDENTITY, GlobalTransform::default(), Collider::new(super::Shape::TriMesh(std::sync::Arc::new(mesh)))));
+    let there = sim.world.spawn((Transform::from_xyz(0.5, 0.5, 0.0), GlobalTransform::default(), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.5))));
+    let (mut most, mut quickest) = (0.0f32, 0.0f32);
+    for _ in 0..300 {
+        sim.run(1.0 / 60.0);
+        most = most.max(sim.world.get::<Transform>(there).unwrap().translation.distance(v(0.5, 0.5, 0.0)));
+        quickest = quickest.max(sim.world.get::<RigidBody>(there).unwrap().linear_velocity.length());
+    }
+    println!("it went {most} m, {quickest} m/s");
+    assert!(most < 0.01 && quickest < 0.02, "it went {most} m, {quickest} m/s");
+}

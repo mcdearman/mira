@@ -912,9 +912,9 @@ impl Hall {
                     for k in 0..3 {
                         let x = low + (end - low) * (k as f32 + 0.5) / 3.0;
                         let r = dice.between(0.07, 0.13);
-                        match dice.next() % 3 {
+                        match dice.roll() % 3 {
                             0 => self.add(&s.brass, &hoop(r, 0.008, 28, 6), here * Mat4::from_rotation_translation(Quat::from_rotation_x(1.2), Vec3::new(x, floor + r, 0.02))),
-                            1 => self.add(&s.limestone, &boxed(&stone(2, 0.6, dice.next())), here * Mat4::from_translation(Vec3::new(x, floor + r * 0.8, 0.0)) * Mat4::from_scale(Vec3::splat(r * 2.0))),
+                            1 => self.add(&s.limestone, &boxed(&stone(2, 0.6, dice.roll())), here * Mat4::from_translation(Vec3::new(x, floor + r * 0.8, 0.0)) * Mat4::from_scale(Vec3::splat(r * 2.0))),
                             _ => self.add(&s.bronze, &turned(&[(0.05, 0.0), (0.08, 0.04), (0.09, 0.12), (0.05, 0.2), (0.035, 0.24), (0.045, 0.26), (0.02, 0.26), (0.0, 0.2)].map(Vec2::from), 0.0, TAU, 24), here * Mat4::from_translation(Vec3::new(x, floor, 0.0))),
                         }
                     }
@@ -924,7 +924,7 @@ impl Hall {
                 while x < end - 0.05 {
                     let (thick, tall) = (dice.between(0.022, 0.06), dice.between(0.24, 0.37));
                     let depth = dice.between(0.2, 0.28);
-                    let tint = spines[dice.next() as usize % spines.len()] * dice.between(0.7, 1.1);
+                    let tint = spines[dice.roll() as usize % spines.len()] * dice.between(0.7, 1.1);
                     let mut book = Mesh::default();
                     slab(&mut book, Vec3::new(thick, tall, depth), 0.004, Mat4::IDENTITY);
                     for v in &mut book.vertices {

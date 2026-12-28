@@ -313,32 +313,10 @@ impl Environment {
                 (last.0, last.1, &last.2)
             });
         let turn = Quat::from_rotation_y(rotation);
-        let mut sh = [Vec3::ZERO; 9];
-        for y in 0..sh_h {
-            let theta = (y as f32 + 0.5) / sh_h as f32 * PI;
-            let weight = (TAU / sw as f32) * (PI / sh_h as f32) * theta.sin();
-            for x in 0..sw {
-                let d = turn
-                    * uv_to_direction(Vec2::new(
-                        (x as f32 + 0.5) / sw as f32,
-                        (y as f32 + 0.5) / sh_h as f32,
-                    ));
-                let p = small[(y * sw + x) as usize];
-                let c = Vec3::new(p[0].to_f32(), p[1].to_f32(), p[2].to_f32());
-                for (i, basis) in sh_basis(d).iter().enumerate() {
-                    sh[i] += c * *basis * weight;
-                }
-            }
-        }
-        // Cosine convolution (π, 2π/3, π/4 per band), then divide by π for Lambert.
-        for (i, c) in sh.iter_mut().enumerate() {
-            let band = match i {
-                0 => PI,
-                1..=3 => TAU / 3.0,
-                _ => PI / 4.0,
-            };
-            *c *= band / PI;
-        }
+        let sh = harmonics(sw, sh_h, turn, |at| {
+            let p = small[at];
+            Vec3::new(p[0].to_f32(), p[1].to_f32(), p[2].to_f32())
+        });
 
         let sun_direction = turn * sun;
         log::info!(
@@ -363,6 +341,38 @@ impl Environment {
     pub fn width(&self) -> u32 {
         self.mips[0].0
     }
+}
+
+/// The light a sky picture of this size sheds on a surface, for every way one may face: its
+/// irradiance over π as spherical harmonics (see [`Environment::sh`]). `turn` is how the sky is
+/// turned, and `at` gives the colour of a pixel by its number.
+pub(crate) fn harmonics(width: u32, height: u32, turn: Quat, at: impl Fn(usize) -> Vec3) -> [Vec3; 9] {
+    let mut sh = [Vec3::ZERO; 9];
+    for y in 0..height {
+        let theta = (y as f32 + 0.5) / height as f32 * PI;
+        let weight = (TAU / width as f32) * (PI / height as f32) * theta.sin();
+        for x in 0..width {
+            let d = turn
+                * uv_to_direction(Vec2::new(
+                    (x as f32 + 0.5) / width as f32,
+                    (y as f32 + 0.5) / height as f32,
+                ));
+            let c = at((y * width + x) as usize);
+            for (i, basis) in sh_basis(d).iter().enumerate() {
+                sh[i] += c * *basis * weight;
+            }
+        }
+    }
+    // Cosine convolution (π, 2π/3, π/4 per band), then divide by π for Lambert.
+    for (i, c) in sh.iter_mut().enumerate() {
+        let band = match i {
+            0 => PI,
+            1..=3 => TAU / 3.0,
+            _ => PI / 4.0,
+        };
+        *c *= band / PI;
+    }
+    sh
 }
 
 pub(crate) fn build_mips(width: u32, height: u32, pixels: &[Vec3]) -> Vec<(u32, u32, Vec<[f16; 4]>)> {
@@ -436,7 +446,7 @@ impl GpuEnvironment {
             );
         }
         Self {
-            view: texture.create_view(&Default::default()),
+            view: texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
             mip_count,
             generation: env.generation,
         }

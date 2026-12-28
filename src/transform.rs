@@ -196,6 +196,53 @@ impl Relation for Parent {
     }
 }
 
+/// The space an entity's `Transform` is in: that of the one it is under, or the world itself at
+/// the top of the scene. For what moves an entity about the world, wherever it hangs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Within(Option<(Mat4, Mat4, Quat)>);
+
+/// What says where an entity is that others are under, to a system: see [`Within::of`].
+pub(crate) type Placed<'w> = (Query<'w, &'static GlobalTransform>, Query<'w, Entity, (With<Transform>, Without<GlobalTransform>)>);
+
+impl Within {
+    /// By what it is under, as that was last worked out. None where there is no saying: that one
+    /// has only just come, and is given its place at the end of the frame, or is scaled to nothing.
+    pub fn of(parent: Option<&Parent>, (placed, unplaced): &Placed) -> Option<Self> {
+        let Some(Parent(parent)) = parent.copied() else { return Some(Self(None)) };
+        Self::under(placed.get(parent), unplaced.contains(parent))
+    }
+
+    /// The same, of an entity of a world.
+    pub fn at(world: &World, entity: Entity) -> Option<Self> {
+        let Some(Parent(parent)) = world.get::<Parent>(entity).copied() else { return Some(Self(None)) };
+        Self::under(world.get::<GlobalTransform>(parent), world.has::<Transform>(parent))
+    }
+
+    fn under(placed: Option<&GlobalTransform>, to_come: bool) -> Option<Self> {
+        let Some(place) = placed else { return (!to_come).then_some(Self(None)) };
+        let (back, turn) = (place.0.inverse(), place.0.to_scale_rotation_translation().1);
+        (place.0.is_finite() && back.is_finite() && turn.is_finite()).then_some(Self(Some((place.0, back, turn.normalize()))))
+    }
+
+    /// A place in it, in the world; and a place in the world, in it.
+    pub fn out(&self, at: Vec3) -> Vec3 {
+        self.0.map_or(at, |(place, ..)| place.transform_point3(at))
+    }
+
+    pub fn back(&self, at: Vec3) -> Vec3 {
+        self.0.map_or(at, |(_, back, _)| back.transform_point3(at))
+    }
+
+    /// The same of a turn.
+    pub fn turn_out(&self, turn: Quat) -> Quat {
+        self.0.map_or(turn, |(.., own)| (own * turn).normalize())
+    }
+
+    pub fn turn_back(&self, turn: Quat) -> Quat {
+        self.0.map_or(turn, |(.., own)| (own.inverse() * turn).normalize())
+    }
+}
+
 /// Smooths an entity that is moved in `FixedUpdate`. Each frame its `Transform` is set to a blend
 /// of the last two fixed steps, so motion stays smooth when the display and simulation rates
 /// differ. The true simulated value is restored before every fixed step.
@@ -229,6 +276,11 @@ impl Interpolate {
             previous.rotation = (previous.rotation * by).normalize();
             current.rotation = (current.rotation * by).normalize();
         }
+    }
+
+    /// Whether the entity has made no step since this was put on it, or was reset.
+    pub(crate) fn is_new(&self) -> bool {
+        self.steps.is_none()
     }
 
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
@@ -381,6 +433,23 @@ fn propagate_transforms(
             pending.extend(children.iter().map(|child| (child, matrix)));
         }
     }
+}
+
+/// Where an entity is in the world as of the last frame, or, if it has only just come, as it is
+/// about to be worked out: to the last figure the same, or it would seem to move as it is.
+pub(crate) fn place_of(world: &World, entity: Entity) -> Option<Mat4> {
+    let (mut below, mut over) = (entity, Vec::new());
+    // No deeper than any scene is: one that goes round in a ring must not hang here.
+    let top = loop {
+        if let Some(global) = world.get::<GlobalTransform>(below) {
+            break global.0;
+        }
+        let Some(own) = world.get::<Transform>(below).filter(|_| over.len() < 64) else { break Mat4::IDENTITY };
+        over.push(own.matrix());
+        let Some(parent) = world.get::<Parent>(below) else { break Mat4::IDENTITY };
+        below = parent.0;
+    };
+    (world.has::<GlobalTransform>(entity) || !over.is_empty()).then(|| over.iter().rev().fold(top, |top, own| top * *own))
 }
 
 /// What puts the parts of things in their places each frame (a vehicle its wheels) just before

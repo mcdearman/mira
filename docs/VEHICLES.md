@@ -34,7 +34,7 @@ What it was given follows its settings: change `size` and the collider is made a
 springs are fitted to what it does weigh.
 
 A vehicle faces -Z, and its entity's place is the middle of its weight. It has to be at the top of
-the scene and not under another entity, as every moving body does. So a vehicle saved as a prefab
+the scene and not under another entity, as every body that forces move does. So a vehicle saved as a prefab
 will not drive where the prefab is placed, since what is in a prefab is put under the entity it
 is placed as; the log says so. List it as a [feature of the game's own](FEATURES.md#your-own)
 instead.
@@ -65,6 +65,7 @@ Every one has a default. [`Vehicle`](../src/physics/vehicle/mod.rs) says what ea
 | To have it | Change |
 |---|---|
 | Quicker, or faster | `power`, `pull` (how hard it sets off), `top_speed` |
+| Roll on, or slow by itself | `engine_brake`: how hard its engine holds it back once the throttle is let go |
 | Turn tighter, or sooner | `lock`, `steering` |
 | Hold the road, or slide | `grip`; which axles are `drives`; `mira.Footing` on the ground |
 | Tip over | `steadiness` down (0 leaves it to the driver), `weight_height` up |
@@ -79,9 +80,30 @@ and rolls over if it is swerved at speed. Settings may be changed while it drive
 
 Wheels stand on whatever has a collider, moving things included, and push back on them. What a
 surface is like is `mira.Footing` on the thing that is driven on; without one it is a good road.
-`Footing` has `road`, `gravel`, `grass`, `sand`, `mud` and `ice`.
+`Footing` has `road`, `gravel`, `grass`, `sand`, `mud` and `ice`. [Land](LAND.md) holds as what it is
+at each place, be that grass, soil, sand, rock, snow or ice, unless it has a `mira.Footing` of its own.
 
 Voxel ground has no colliders of its own, so vehicles do not stand on it yet.
+
+## Ground of your own reckoning
+
+A game whose ground is no collider, or whose tyres are each their own, can find for itself what
+each wheel stands on and have the rest worked out as it is here. `Vehicle::forces` takes a `Stand`
+for each wheel that touches (how far it is pressed up from hanging free, where it touches, which way
+the ground faces and how fast it moves there, and its footing), the controls and a `VehicleState` to keep, and gives the force on the body
+in that step and how it turns it. The entity has a body and a collider and no `mira.Vehicle`, or it
+would be driven twice.
+
+```rust
+let foot = place.rotation * (settings.hub(n) - Vec3::Y * (settings.wheel_radius + settings.hang()));
+```
+
+is where a wheel's lowest point hangs, from the middle of the weight.
+[`examples/field_trip`](../examples/field_trip/src/vehicle.rs) does this: its fields are bumpier
+than they are drawn, and its tyres burst one at a time.
+
+The springs are then made for 9.81 m/s² down, whatever `PhysicsSettings` says, where those of a
+`mira.Vehicle` are made for the scene's own gravity.
 
 ## A model of your own
 

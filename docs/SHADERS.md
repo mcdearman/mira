@@ -109,6 +109,12 @@ and can be set by name in the inspector or by an agent.
 A shader that is not in the library, or will not compile, is said in the log once, and its
 entities are drawn the standard way. Saved again while the app runs, it is built again.
 
+Three more things are passed down to a surface shader alone. `in.own_position` is where the
+place is on the thing itself, in metres from its origin whatever its scale, and `in.own_x` and
+`in.own_y` are two of the thing's own axes as they lie in the world (the third is their cross
+product): for a grain that goes with it as it moves. `made.wgsl`, which lays pictures on from
+three sides ([SURFACES.md](SURFACES.md)), is made with them.
+
 What a surface shader does not reach yet: the shadow the mesh casts, what a traced
 reflection of it shows, and its vertices.
 

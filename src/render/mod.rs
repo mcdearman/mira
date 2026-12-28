@@ -34,6 +34,8 @@ mod shaders;
 mod shift;
 mod shadow;
 mod skin;
+pub mod surfaces;
+mod sky;
 mod taa;
 mod texture;
 mod view;
@@ -48,10 +50,12 @@ pub use debug_lines::DebugLines;
 pub use environment::{direction_to_uv, uv_to_direction, Environment};
 pub use glass::Glass;
 pub use gltf_scene::{GltfPart, GltfScene, Imported};
+#[cfg(test)]
+pub(crate) use gpu::card;
 pub use gpu::{
     samples,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
-    HDR_FORMAT, Multisampling, MSAA_SAMPLES,
+    HDR_FORMAT, MOTION_FORMAT, Multisampling, MSAA_SAMPLES,
 };
 pub use compose::{ComposeError, ShaderLibrary};
 use card_clock::CardClock;
@@ -83,6 +87,10 @@ pub use waves::Waves;
 pub use ripples::Ripples;
 pub use renderer::MeshRenderer;
 pub use screenshot::Screenshot;
+pub use surfaces::MadeOf;
+#[cfg(test)]
+pub(crate) use sky::SkyPlugin;
+pub use sky::{Clouds, Neighbour, Sky, SkyNeighbour, SkySpec, SkyState};
 pub use shadow::{shadow_depth_state, CascadeData, ShadowMaps, ShadowSettings, CASCADES};
 pub use texture::TextureArray;
 pub use view::{ViewBinding, ViewMode};
@@ -606,6 +614,8 @@ pub struct RenderFrame {
     pub(crate) game: [glam::Vec4; 8],
     /// The meshes in view that are not where they were (see `motion`).
     pub(crate) moved: Vec<motion::Moved>,
+    /// The sky that goes with the hour, where there is one.
+    pub(crate) heavens: sky::Heavens,
 }
 
 /// A function that records draw calls. In the main pass the view is bound at group 0; in the
@@ -634,9 +644,34 @@ pub struct TransparentDrawFunctions(pub Vec<DrawFn>);
 #[derive(Default)]
 pub struct ShadowDrawFunctions(pub Vec<DrawFn>);
 
+/// Draws how far across the picture things have moved since the last frame that are not meshes
+/// with a `Transform`: see [`MotionDraw`]. Used by the blend over time.
+#[derive(Default)]
+pub struct MotionDrawFunctions(pub Vec<MotionDraw>);
+
+/// What a plugin's own pipeline has that moves by itself, as blades of grass do. Its pipeline
+/// draws again what it drew in the main pass, against the depth that left (compare with
+/// [`DEPTH_COMPARE`], write none), into a target of [`MOTION_FORMAT`]: where each point is now
+/// less where it was a frame ago, both without the jitter, across the picture from 0 to 1 and
+/// down. Its fragments that are not drawn leave the target as it is. It binds all it needs.
+#[derive(Clone, Copy)]
+pub struct MotionDraw {
+    /// Whether there is any this frame: with none of it anywhere the pass is not run.
+    pub wanted: fn(&World) -> bool,
+    pub draw: DrawFn,
+}
+
 struct SkyRenderer {
     pipeline: wgpu::RenderPipeline,
     gpu_environment: GpuEnvironment,
+    /// The sky that goes with the hour, shown in its place while there is one.
+    painted: Option<sky::Painted>,
+}
+
+impl SkyRenderer {
+    fn shown(&self) -> &GpuEnvironment {
+        self.painted.as_ref().map_or(&self.gpu_environment, |painted| &painted.shown)
+    }
 }
 
 fn init_gpu(world: &mut World) {
@@ -685,6 +720,7 @@ fn init_gpu(world: &mut World) {
     let sky = SkyRenderer {
         pipeline: sky_pipeline(&gpu, &view),
         gpu_environment,
+        painted: None,
     };
     world.resource_mut::<ShaderReload>().0.push(rebuild_pipelines);
     world.insert_resource(PostRenderer::new(&gpu));
@@ -817,7 +853,7 @@ fn extract(
     time: Res<Time>,
     ambient: Res<AmbientLight>,
     (fog, planet): (Res<Fog>, Res<PlanetRadius>),
-    environment: Res<Environment>,
+    (environment, show): (Res<Environment>, Res<sky::SkyShow>),
     shadow_settings: Res<ShadowSettings>,
     post: Res<PostProcess>,
     cameras: Query<(&Camera, &GlobalTransform, Option<&ViewTarget>)>,
@@ -846,6 +882,19 @@ fn extract(
             frame.sun_direction = Vec3::Y;
             frame.sun_color = Vec3::ZERO;
             frame.shadows = false;
+        }
+    }
+
+    // A sky that goes with the hour has a sun and a moon of its own, which light the scene
+    // while it is there; the scene's light and its sky are as they were when it goes.
+    frame.heavens = sky::Heavens::default();
+    if let Some(lit) = &show.now {
+        (frame.sun_direction, frame.sun_color, frame.sh, frame.heavens) = (lit.toward, lit.light, lit.sh, lit.heavens);
+        (frame.sky_rotation, frame.sky_intensity) = (0.0, 1.0);
+        frame.shadows = shadow_settings.enabled && lit.light != Vec3::ZERO;
+        frame.exposure *= lit.exposure;
+        if fog.density == 0.0 {
+            frame.fog = lit.haze;
         }
     }
 
@@ -992,7 +1041,7 @@ fn sync_instances(
 fn prepare(    gpu: Res<Gpu>,
     mut view: ResMut<ViewBinding>,
     mut sky: ResMut<SkyRenderer>,
-    environment: Res<Environment>,
+    (environment, mut show): (Res<Environment>, ResMut<sky::SkyShow>),
     shadows: Res<ShadowMaps>,
     mut renderer: ResMut<MeshRenderer>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1005,10 +1054,11 @@ fn prepare(    gpu: Res<Gpu>,
     let mut rt = rt;
     if sky.gpu_environment.generation != environment.generation {
         sky.gpu_environment = GpuEnvironment::new(&gpu.device, &gpu.queue, &environment);
-        view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
+        view.stale = true;
     }
+    view.stale |= sky::Painted::keep_up(&mut sky.painted, &gpu, &mut show);
     if std::mem::take(&mut view.stale) {
-        view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
+        view.rebind(&gpu, &shadows, sky.shown(), rt.as_deref());
     }
     // The lights with a place, sorted into the cells of this view.
     let lookout = lights::Lookout { view_proj: frame.view_proj, camera: frame.camera_position, forward: frame.camera_forward };
@@ -1018,7 +1068,7 @@ fn prepare(    gpu: Res<Gpu>,
     frame.light_shadows = if renderer.decides_on_card() { lights::shadowed(&mut frame.lights, camera) } else { Vec::new() };
     shadows.write_lights(&gpu, &frame.light_shadows);
     if view.write_lights(&gpu, &lights::LightGrid::build(&frame.lights, &lookout)) {
-        view.rebind(&gpu, &shadows, &sky.gpu_environment, rt.as_deref());
+        view.rebind(&gpu, &shadows, sky.shown(), rt.as_deref());
     }
     let probes = match (rt.as_deref(), view.room) {
         (Some(rt), _) => {
@@ -1028,7 +1078,7 @@ fn prepare(    gpu: Res<Gpu>,
         (None, Some(room)) => room,
         (None, None) => [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 0.0], [0.0; 4], [1.0; 4]],
     };
-    view.write(&gpu, &frame, *mode, sky.gpu_environment.mip_count, &shadows, probes);
+    view.write(&gpu, &frame, *mode, sky.shown().mip_count, &shadows, probes);
     renderer.wireframe = *mode == ViewMode::Wireframe;
     shadows.write(&gpu, &frame.cascades);
     renderer.sync_meshes(&gpu, &mut meshes);
@@ -1107,7 +1157,7 @@ fn prepare(    gpu: Res<Gpu>,
         view.say_traced(&gpu, rt.any_moving());
         if rt.generation != view.rt_generation {
             view.rt_generation = rt.generation;
-            view.rebind(&gpu, &shadows, &sky.gpu_environment, Some(rt));
+            view.rebind(&gpu, &shadows, sky.shown(), Some(rt));
         }
     }
 }
@@ -1329,7 +1379,7 @@ fn frame_graph() -> RenderGraph {
         .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
         // Glass reflects what the last frame kept, so this frame's distances are kept after it.
         // Over the scene and before the glass, which shows it.
-        .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR, DEPTH, BENEATH]))
+        .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR_MSAA, HDR, DEPTH, BENEATH]))
         .add(Pass::new("glass", glass::draw_glass).reads(&[HDR, DEPTH]).writes(&[HDR]))
         .add(Pass::new("keep depth", screen_trace::keep_depth).reads(&[DEPTH, BENEATH]).writes(&[LAST_DEPTH]))
         .add(Pass::new("light shafts", draw_shafts).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))
@@ -1355,7 +1405,8 @@ fn build_traced_scene(world: &mut World, cx: &mut PassContext) {
     world.resource_scope(|world, rt: &mut RayTracing| {
         rt.build(&mut cx.encoder);
         let scene = rt.scene_key();
-        if rt.ready() && rt.probes.wants_bake(scene) {
+        // They keep the light they are baked by, so a sky that is not there yet is waited for.
+        if rt.ready() && !world.resource::<sky::SkyShow>().is_awaited() && rt.probes.wants_bake(scene) {
             let view = &world.resource::<ViewBinding>().bind_group;
             world
                 .resource::<ProbeBaker>()
@@ -1470,7 +1521,10 @@ fn draw_motion(world: &mut World, cx: &mut PassContext) {
     }
     let (target, depth) = (cx.view(slots::MOTION).clone(), cx.view(slots::DEPTH).clone());
     let moving = world.resource_scope(|world, motion: &mut motion::MotionRenderer| {
-        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), world.resource::<RenderFrame>())
+        let frame = world.resource::<RenderFrame>();
+        let others: Vec<DrawFn> = world.get_resource::<MotionDrawFunctions>().map_or(Vec::new(), |all| all.0.iter().filter(|other| (other.wanted)(world)).map(|other| other.draw).collect());
+        let draw = |pass: &mut wgpu::RenderPass<'_>| others.iter().for_each(|draw| draw(world, pass));
+        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), frame, if others.is_empty() { None } else { Some(&draw) })
     });
     if moving {
         cx.note(MOVING);
@@ -1502,7 +1556,8 @@ fn blend_over_time(world: &mut World, cx: &mut PassContext) {
 
 /// Bloom, tone mapping, grading and grain: the scene made into the picture that is shown.
 fn finish_picture(world: &mut World, cx: &mut PassContext) {
-    let settings = *world.resource::<PostProcess>();
+    let exposure = world.resource::<RenderFrame>().exposure;
+    let settings = PostProcess { exposure, ..*world.resource::<PostProcess>() };
     let time = world.resource::<RenderFrame>().time;
     let (scene, target) = (cx.view(slots::SCENE).clone(), cx.view(slots::FRAME).clone());
     world.resource_scope(|world, post: &mut PostRenderer| {
@@ -1651,7 +1706,7 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::PreStartup, init_gpu)
             .init_resource::<PointerSight>()
             .add_systems(Stage::PreUpdate, (resize, follow_pointer))
-            .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, anim_graph::run_animation_graphs, gait::walk, reach::reach))
+            .add_systems(Stage::PostUpdate, (animation::follow_playing, animate, anim_graph::run_animation_graphs, crate::physics::walker::pose_rigs, gait::walk, reach::reach))
             .init_resource::<Particles>()
             .add_systems(Stage::Last, (ripples::throw_spray, particles::simulate))
             .add_systems(Stage::Last, follow_sun)
@@ -1659,7 +1714,9 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::Extract, (sync_instances, extract_beside, shift::extract_shift, extract, extract_skins, glass::extract_glass, water::extract_water))
             .add_systems(Stage::Prepare, (prepare_beside, prepare, particles::prepare, water::find_water))
             .add_systems(Stage::Render, render);
+        app.add_plugins(surfaces::SurfacesPlugin);
         app.world.insert_resource(frame_graph());
+        app.add_plugins(sky::SkyPlugin);
         // What an entity draws is kept on the card, so the card is told when it stops.
         app.world.init_resource::<Undrawn>();
         app.world.on_remove::<Mesh3d>(undrawn);
@@ -1765,9 +1822,7 @@ mod tests {
     /// there is no camera. Needs a graphics card, so a machine without one has nothing to say.
     #[test]
     fn a_game_with_no_camera_still_shows_what_is_drawn_over_it() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else { return };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&Default::default())) else { return };
+        let Some((device, queue)) = card() else { return };
         let mut app = App::new();
         app.add_plugins(crate::prelude::DefaultPlugins);
         app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);

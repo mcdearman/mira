@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
 
+use super::field::Field;
 use crate::reflect::{Reflect, ReflectError, Schema, Value};
 
 /// A position and orientation, without scale.
@@ -93,6 +94,10 @@ pub enum Shape {
     HalfSpace { normal: Vec3 },
     /// Triangles, for static level geometry. Only spheres, capsules and boxes collide with it.
     TriMesh(Arc<TriMesh>),
+    /// Ground worked out from a function, as [`mira.Land`](crate::land::Land)'s is: solid below,
+    /// without an edge, and never turned. It holds no numbers, so a scene does not keep it.
+    #[reflect(skip)]
+    Field(Arc<Field>),
 }
 
 impl Shape {
@@ -127,7 +132,7 @@ impl Shape {
                 let extent = axis.abs() + Vec3::splat(*radius);
                 Aabb { min: iso.position - extent, max: iso.position + extent }
             }
-            Shape::HalfSpace { .. } => Aabb { min: Vec3::splat(-1e7), max: Vec3::splat(1e7) },
+            Shape::HalfSpace { .. } | Shape::Field(_) => Aabb { min: Vec3::splat(-1e7), max: Vec3::splat(1e7) },
             Shape::TriMesh(mesh) => {
                 let b = mesh.bounds();
                 Aabb::from_points((0..8).map(|i| {
@@ -140,6 +145,11 @@ impl Shape {
                 }))
             }
         }
+    }
+
+    /// Whether it goes on for ever, and so is near everything.
+    pub(super) fn is_endless(&self) -> bool {
+        matches!(self, Shape::HalfSpace { .. } | Shape::Field(_))
     }
 
     /// Volume, and the inertia tensor's diagonal for unit density, about the shape's centre.
@@ -165,12 +175,15 @@ impl Shape {
                 (v, Vec3::new(ix, iy, ix))
             }
             // Infinitely heavy: only ever static.
-            Shape::HalfSpace { .. } | Shape::TriMesh(_) => (0.0, Vec3::ZERO),
+            Shape::HalfSpace { .. } | Shape::TriMesh(_) | Shape::Field(_) => (0.0, Vec3::ZERO),
         }
     }
 
     /// Where a ray (world space) first meets the shape at `iso`, and the surface normal there.
     pub fn ray(&self, iso: &Iso, origin: Vec3, dir: Vec3, max_t: f32) -> Option<(f32, Vec3)> {
+        if let Shape::Field(field) = self {
+            return field.ray(origin - iso.position, dir, max_t);
+        }
         let o = iso.inverse_transform_point(origin);
         let d = iso.rotation.inverse() * dir;
         let hit = match self {
@@ -183,6 +196,7 @@ impl Shape {
                 (denom < 0.0 && t >= 0.0).then_some((t, *normal))
             }
             Shape::TriMesh(mesh) => mesh.ray(o, d, max_t),
+            Shape::Field(_) => None,
         };
         hit.filter(|(t, _)| *t <= max_t).map(|(t, n)| (t, iso.rotation * n))
     }

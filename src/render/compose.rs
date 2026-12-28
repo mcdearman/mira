@@ -323,6 +323,23 @@ mod tests {
         assert!(!library.compose(crate::shader!("mesh.wgsl").embedded, &[]).unwrap().contains("surface(s, in)"));
     }
 
+    /// Land's shader is a surface like any other, and would otherwise only be read when some land
+    /// is first drawn.
+    #[test]
+    fn lands_shader_reads_as_wgsl_both_ways() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let mut library = ShaderLibrary::engine();
+        library.add_text("mira::land", include_str!("../land/land.wgsl"));
+        let source = format!("{}\n#import mira::land\n", crate::shader!("mesh.wgsl").embedded);
+        for defines in [&["SURFACE"][..], &["SURFACE", RAY_TRACING][..]] {
+            let whole = library.compose(&source, defines).unwrap();
+            let module = wgpu::naga::front::wgsl::parse_str(&whole).unwrap_or_else(|wrong| panic!("with {defines:?}:\n{}", wrong.emit_to_string(&whole)));
+            if let Err(wrong) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
+                panic!("with {defines:?}:\n{}", wrong.emit_to_string(&whole));
+            }
+        }
+    }
+
     #[test]
     fn the_engines_lighting_comes_with_and_without_ray_tracing() {        let library = ShaderLibrary::engine();
         let plain = library.compose("#import mira::pbr", &[]).unwrap();

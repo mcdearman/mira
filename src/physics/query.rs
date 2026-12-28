@@ -11,7 +11,8 @@ use super::{
 use crate::{
     ecs::{Component, Entity, Query, Res, With},
     time::FixedTime,
-    transform::{GlobalTransform, Transform},
+    transform::{GlobalTransform, Parent, Placed, Transform, Within},
+    water::{wades, InWater, FLOATS},
 };
 
 /// The most cells of a grid of blocks a moving shape looks at, at once.
@@ -37,7 +38,7 @@ pub(super) fn first_met<'a>(colliders: impl IntoIterator<Item = &'a ColliderReco
             continue;
         }
         let limit = best.map_or(max_distance, |b| b.distance);
-        if !matches!(c.shape, Shape::HalfSpace { .. }) && c.aabb.ray(origin, inv, limit).is_none() {
+        if !c.shape.is_endless() && c.aabb.ray(origin, inv, limit).is_none() {
             continue;
         }
         if let Some((t, n)) = c.shape.ray(&c.iso, origin, dir, limit) {
@@ -63,7 +64,7 @@ impl PhysicsWorld {
     /// mask touches, but for those `mine`: what many short rays from about one place may meet.
     pub(super) fn near(&self, bounds: &Aabb, (layers, mask): (u32, u32), mine: impl Fn(Entity) -> bool) -> Vec<&ColliderRecord> {
         let touches = |c: &&ColliderRecord| !c.sensor && c.layers & mask != 0 && layers & c.mask != 0;
-        let within = |c: &&ColliderRecord| matches!(c.shape, Shape::HalfSpace { .. }) || c.aabb.overlaps(bounds);
+        let within = |c: &&ColliderRecord| c.shape.is_endless() || c.aabb.overlaps(bounds);
         self.colliders.iter().filter(touches).filter(within).filter(|c| !mine(c.entity)).collect()
     }
 
@@ -177,9 +178,62 @@ impl PhysicsWorld {
     }
 }
 
+impl PhysicsWorld {
+    /// Where a character lifted clear of a step comes down onto its edge: straight below `lifted`,
+    /// as low as it goes without touching. None if there is nothing to step onto `ahead`: no
+    /// ground that can be stood on, no higher than `step` over its feet, which are `feet` below.
+    fn step_up(&self, shape: &Shape, lifted: Vec3, ahead: Vec3, feet: f32, step: f32, entity: Entity) -> Option<Vec3> {
+        let over = self.raycast(lifted + ahead - Vec3::Y * (feet - step - 0.01), Vec3::NEG_Y, step, Some(entity))?;
+        if over.distance <= 1e-4 || over.normal.y < 0.7 {
+            return None;
+        }
+        let mut scratch = Vec::new();
+        let mut free = |high: f32| {
+            let here = Iso::new(Vec3::new(lifted.x, high, lifted.z), Quat::IDENTITY);
+            let bounds = shape.aabb(&here);
+            !self.colliders.iter().filter(|c| !c.sensor && c.entity != entity && c.aabb.overlaps(&bounds)).any(|c| {
+                scratch.clear();
+                collide::contact(shape, &here, &c.shape, &c.iso, &mut scratch);
+                scratch.iter().any(|m| m.points.iter().any(|p| p.1 > 1e-3))
+            })
+        };
+        let (mut low, mut high) = (lifted.y - step, lifted.y);
+        if !free(high) {
+            return None;
+        }
+        for _ in 0..8 {
+            let middle = (low + high) * 0.5;
+            if free(middle) { high = middle } else { low = middle }
+        }
+        Some(Vec3::new(lifted.x, high, lifted.z))
+    }
+}
+
+/// How fast one who is in deep water climbs out of it, in metres a second.
+const CLIMBS: f32 = 1.7;
+
+/// One who floats or stands deep in water, and goes against a side that is no more than a step over
+/// it, comes up it: there is no other way out of a pool with walls.
+#[allow(clippy::too_many_arguments)]
+fn climb_out(world: &PhysicsWorld, entity: Entity, was: Vec3, at: Vec3, c: &mut CharacterController, level: f32, dt: f32, solid: &dyn Fn(IVec3) -> bool) {
+    let wish = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z);
+    let went = Vec3::new(at.x - was.x, 0.0, at.z - was.z);
+    let speed = wish.length().min(wades(0.5, c.height));
+    if speed < 0.1 || !speed.is_finite() || went.dot(wish / wish.length()) > speed * dt * 0.35 {
+        return;
+    }
+    let over = Iso::new(at.with_y((level + c.step_height + c.height * 0.5).max(at.y)), Quat::IDENTITY);
+    let way = wish / wish.length() * (c.radius * 0.5 + 0.05);
+    let (there, _) = world.slide_among(&c.shape(), over, way, Some(entity), |_| false, solid);
+    if (there - over.position).dot(way) > way.length_squared() * 0.8 && (there.y - over.position.y).abs() < 0.05 {
+        c.vertical_velocity = c.vertical_velocity.max(CLIMBS);
+    }
+}
+
 /// A walking body: a kinematic capsule the game steers by setting `desired_velocity` (the
 /// horizontal part is used). It falls, stands on the ground, walks up steps and gentle slopes,
-/// and slides along walls. Its entity's translation is the capsule's centre.
+/// and slides along walls. Its entity's place is the capsule's centre, and which way is up is the
+/// world's own, whatever the entity is under.
 #[derive(Clone, Debug, crate::reflect::Reflect)]
 #[reflect(name = "mira.CharacterController")]
 pub struct CharacterController {
@@ -219,8 +273,19 @@ impl CharacterController {
 /// The fastest a character falls, in metres a second (about a person's speed in free fall).
 pub const MAX_FALL_SPEED: f32 = 55.0;
 
+/// Those to be moved, what each is under, and the water it is in.
+type Characters<'w> = Query<'w, (Entity, &'static mut Transform, &'static mut CharacterController, Option<&'static Parent>, Option<&'static InWater>)>;
+
 /// A voxel world, if there is one: its blocks, what kinds they are, and which chunks it has.
 type Voxels<'w> = (Option<Res<'w, crate::voxel::VoxelWorld>>, Option<Res<'w, crate::voxel::BlockRegistry>>, Option<Res<'w, crate::voxel::VoxelSettings>>);
+
+/// Whether something round stands just where a character of this height does, or straight over or
+/// under its middle.
+fn in_place_of(other: &ColliderRecord, at: Vec3, height: f32) -> bool {
+    let round = matches!(other.shape, Shape::Capsule { .. } | Shape::Sphere { .. });
+    let off = other.iso.position - at;
+    round && off.x.abs().max(off.z.abs()) < 1e-5 && off.y.abs() < height * 0.5
+}
 
 pub(super) fn move_characters(
     fixed: Res<FixedTime>,
@@ -228,7 +293,8 @@ pub(super) fn move_characters(
     settings: Option<Res<super::PhysicsSettings>>,
     (voxels, blocks, voxel_settings): Voxels,
     viewers: Query<&GlobalTransform, With<crate::voxel::ChunkViewer>>,
-    mut characters: Query<(Entity, &mut Transform, &mut CharacterController)>,
+    placed: Placed,
+    mut characters: Characters,
 ) {
     let dt = fixed.timestep_secs();
     // A voxel world's blocks are met as boxes: those loaded. A character near space that the
@@ -252,22 +318,22 @@ pub(super) fn move_characters(
         })))
     };
     let gravity = super::PhysicsSettings::of(settings.as_deref()).gravity;
-    for (entity, mut transform, mut c) in &mut characters {
+    let walk = |entity: Entity, at: &mut Vec3, c: &mut CharacterController, water: Option<&InWater>| {
         let shape = c.shape();
         // As far as it could go this step, and a block more.
         let reach = (c.desired_velocity.length() + c.vertical_velocity.abs() + c.jump_speed) * dt + c.step_height + 1.0;
-        if waiting(shape.aabb(&Iso::new(transform.translation, Quat::IDENTITY)).expand(reach)) {
+        if waiting(shape.aabb(&Iso::new(*at, Quat::IDENTITY)).expand(reach)) {
             c.vertical_velocity = 0.0;
             c.grounded = false;
-            continue;
+            return;
         }
         // Buried in a block (the ground came in around it): it climbs straight out, a block a
         // step, as no face of a block among others pushes it out.
-        if transform.translation.is_finite() && solid(transform.translation.floor().as_ivec3()) {
-            transform.translation.y = transform.translation.y.floor() + 1.0 + c.height * 0.5;
+        if at.is_finite() && solid(at.floor().as_ivec3()) {
+            at.y = at.y.floor() + 1.0 + c.height * 0.5;
             c.vertical_velocity = 0.0;
             c.grounded = false;
-            continue;
+            return;
         }
         if c.grounded && c.jump {
             c.vertical_velocity = c.jump_speed;
@@ -275,8 +341,22 @@ pub(super) fn move_characters(
         c.jump = false;
         // As fast as anything falls through air: falling longer is no faster.
         c.vertical_velocity = (c.vertical_velocity + gravity.y * dt).max(-MAX_FALL_SPEED);
-        let horizontal = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z) * dt;
-        let iso = Iso::new(transform.translation, Quat::IDENTITY);
+        let mut horizontal = Vec3::new(c.desired_velocity.x, 0.0, c.desired_velocity.z) * dt;
+        // How far in the water it is, as a part of its height: as much of its weight is borne, all
+        // of it where it floats, and it is held back both up and down and the way it goes.
+        let part = water.map_or(0.0, |water| ((water.level - at.y) / c.height + 0.5).clamp(0.0, 1.0));
+        if part > 0.0 {
+            c.vertical_velocity -= gravity.y * dt * part / FLOATS;
+            c.vertical_velocity /= 1.0 + part * (1.6 + 1.2 * c.vertical_velocity.abs()) * dt;
+            horizontal = horizontal.clamp_length_max(wades(part, c.height) * dt);
+        }
+        // In the very place of another there is no way out from between them: a hair aside there
+        // is, and each goes its own way there.
+        if world.colliders.iter().any(|other| other.entity != entity && !other.sensor && in_place_of(other, *at, c.height)) {
+            let way = glam::Vec2::from_angle(entity.index() as f32 * 2.4) * 1e-3;
+            *at += Vec3::new(way.x, 0.0, way.y);
+        }
+        let iso = Iso::new(*at, Quat::IDENTITY);
         // On the way up it is not looking for ground to stand on: it goes where its speed
         // takes it, and stops rising if something is overhead.
         if c.vertical_velocity > 0.0 {
@@ -285,19 +365,52 @@ pub(super) fn move_characters(
             if free.y - iso.position.y < rise * 0.5 {
                 c.vertical_velocity = 0.0;
             }
-            transform.translation = free;
+            *at = free;
             c.grounded = false;
-            continue;
+            return;
         }
         // Lift by the step height, move across, then settle back down: steps are climbed.
         let lifted = Iso::new(iso.position + Vec3::Y * c.step_height, Quat::IDENTITY);
         let (across, _) = world.slide_among(&shape, lifted, horizontal, Some(entity), |_| false, &solid);
         let fall = (c.vertical_velocity * dt - c.step_height).min(-c.step_height);
-        let (settled, ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
+        let (mut settled, mut ground) = world.slide_among(&shape, Iso::new(across, Quat::IDENTITY), Vec3::Y * fall, Some(entity), |_| false, &solid);
+        // Pushed back as it came down: its round foot is on the edge of a step, or against what
+        // is no step. Onto a step it goes, coming down no further than onto that edge; but only
+        // one that was walking does, and none that falls past.
+        let back = Vec3::new(settled.x - across.x, 0.0, settled.z - across.z);
+        if c.grounded && c.vertical_velocity <= 0.0 && back.length() > horizontal.length() * 0.1 + 1e-4 && horizontal != Vec3::ZERO {
+            if let Some(on) = world.step_up(&shape, across, -back.normalize() * (c.radius + 0.02), c.height * 0.5 + c.step_height, c.step_height, entity) {
+                (settled, ground) = (on, Some(Vec3::Y));
+            }
+        }
+        // Which way the ground faces straight under its middle, if there is any there: one that is
+        // against an edge beside its middle has none, and goes off it.
+        let under = |at: Vec3| world.raycast(at, Vec3::NEG_Y, c.height * 0.5 + c.step_height, Some(entity)).map(|hit| hit.normal).filter(|up| up.y > 0.5);
+        if let Some(up) = ground.filter(|_| c.grounded && horizontal == Vec3::ZERO && back != Vec3::ZERO && back.length() < 5e-3) {
+            // One who stands on a slope was pushed out of it the way it faces, a hair down the hill
+            // in every step: they stay over where they stand.
+            if under(settled).is_some_and(|below| below.dot(up) > 0.999) {
+                settled = Vec3::new(across.x, settled.y + back.dot(up) / up.y, across.z);
+            }
+        } else if let Some(below) = (c.grounded && ground.is_none()).then(|| under(settled)).flatten() {
+            // Down a hill the ground goes away from under it quicker than it falls. It keeps to the
+            // ground as far down as that falls away by its slope, where it was or where it is now,
+            // in the way it went, and a hair more, for one that the two sides of a hollow pushed
+            // up: any further is a drop, and it falls.
+            let falls = |up: Vec3| (1.0 - up.y * up.y).max(0.0).sqrt() / up.y;
+            let most = horizontal.length() * under(iso.position).map_or(0.0, falls).max(falls(below)) + 0.01;
+            let (lower, found) = world.slide_among(&shape, Iso::new(settled, Quat::IDENTITY), Vec3::NEG_Y * most, Some(entity), |_| false, &solid);
+            if let Some(up) = found {
+                // It was pushed out the way that ground faces, and so aside: straight down it is here.
+                let aside = Vec3::new(lower.x - settled.x, 0.0, lower.z - settled.z);
+                settled.y = settled.y.min(lower.y + aside.dot(up) / up.y);
+                ground = found;
+            }
+        }
         let grounded = ground.is_some() && c.vertical_velocity <= 0.0;
         // Only snap down onto ground within a step; otherwise fall freely from where we were.
         let dropped = across.y - settled.y;
-        transform.translation = if grounded || dropped <= c.step_height + 1e-3 {
+        *at = if grounded || dropped <= c.step_height + 1e-3 {
             settled
         } else {
             let (free, _) = world.slide_among(&shape, iso, horizontal + Vec3::Y * c.vertical_velocity * dt, Some(entity), |_| false, &solid);
@@ -306,6 +419,21 @@ pub(super) fn move_characters(
         c.grounded = grounded;
         if grounded {
             c.vertical_velocity = 0.0;
+        }
+    };
+    // Where they are in the world, whatever they are under there.
+    for (entity, mut transform, mut c, parent, water) in &mut characters {
+        let Some(within) = Within::of(parent, &placed) else { continue };
+        let was = within.out(transform.translation);
+        let mut at = was;
+        walk(entity, &mut at, &mut c, water);
+        // From where it floats or stands deep, or on its way up already.
+        let deep = |water: &InWater| water.level - at.y > 0.0 || !c.grounded && c.vertical_velocity > 0.0;
+        if let Some(water) = water.filter(|water| at.is_finite() && deep(water)) {
+            climb_out(&world, entity, was, at, &mut c, water.level, dt, &solid);
+        }
+        if at != was {
+            transform.translation = within.back(at);
         }
     }
 }

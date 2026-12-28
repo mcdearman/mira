@@ -1759,3 +1759,16 @@ drive sys vehicle throttle steer brake handbrake =
       brakes = "\"brake\": ${brake}, \"handbrake\": ${handbrake}"
       _ = setComponentValue sys vehicle "mira.VehicleControls" ("{" ++ engine ++ ", " ++ brakes ++ "}")
   in ()
+
+-- Has a person walk, until they are told otherwise: which way in the world (only
+-- its direction counts), how fast in metres a second (1.5 is a walk, 4 a run),
+-- and whether to jump, which they do once each time it is asked after it was
+-- not. One that has a `mira.PlayerWalker` listens to the player instead.
+@pub
+walk : System -> Entity -> Vec3 -> Float -> Bool -> () ! Process
+walk sys person (Vec3.Vec3 x y z) speed jump =
+  let way = "\"direction\": [${x}, ${y}, ${z}], \"speed\": ${speed}"
+      leap = if jump then "1.0" else "0.0"
+      _ =
+        setComponentValue sys person "mira.WalkerControls" ("{" ++ way ++ ", \"jump\": " ++ leap ++ "}")
+  in ()

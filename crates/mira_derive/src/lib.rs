@@ -60,7 +60,8 @@ fn options(attrs: &[syn::Attribute]) -> syn::Result<Options> {
 /// - `#[reflect(name = "mira.Transform")]` on the type: the name it has in saved files.
 /// - `#[reflect(default)]` on the type (which must be `Default`): missing fields are filled
 ///   from the default value. On a field: that field is, from its own type's default.
-/// - `#[reflect(skip)]` on a field: it is not saved, and is made with `Default::default()`.
+/// - `#[reflect(skip)]` on a field: it is not saved, and is made with `Default::default()`. On an
+///   enum's variant: it is saved as nothing, and is not among those there are to choose from.
 #[proc_macro_derive(Reflect, attributes(reflect))]
 pub fn derive_reflect(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -266,6 +267,11 @@ fn expand_reflect(input: &DeriveInput) -> syn::Result<Tokens> {
             for variant in &data.variants {
                 let variant_ident = &variant.ident;
                 let variant_name = variant_ident.to_string();
+                if self::options(&variant.attrs)?.skip {
+                    // It can be had in code and nowhere else: not saved, loaded or offered.
+                    saves.push(quote!(Self::#variant_ident { .. } => ::mira::reflect::Value::Null));
+                    continue;
+                }
                 let shape = shape(&variant.fields, &variant_name)?;
                 let (pattern, to_value, schema) = (&shape.pattern, &shape.to_value, &shape.schema);
                 let build = (shape.from_value)(None);

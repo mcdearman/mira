@@ -2,15 +2,13 @@
 //! side the sun is on, stars where it is dark enough for them, and a neighbour world with its
 //! rings where there is one.
 
-use mira::{
-    glam::{Mat3, Vec2, Vec3, Vec4},
-    render::{uv_to_direction, Environment},
-};
+use glam::{Mat3, Vec2, Vec3, Vec4};
 
+use super::super::environment::{uv_to_direction, Environment};
 use crate::noise::{fractal2, fractal3, gradient2, hash3, lerp, on_every_core, smoothstep, unit};
 
 /// A world seen from this one.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Neighbour {
     pub toward: Vec3,
     /// How large it looks: its radius, in radians.
@@ -24,7 +22,7 @@ pub struct Neighbour {
     pub rings: Option<(f32, f32, Vec3)>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clouds {
     /// How much of the sky they cover, 0 to 1.
     pub cover: f32,
@@ -37,7 +35,32 @@ pub struct Clouds {
     pub seed: u32,
 }
 
-#[derive(Clone, Debug)]
+impl Clouds {
+    /// A place in their layer, in metres, as they are laid out over it.
+    fn laid(&self, p: Vec2) -> Vec2 {
+        let q = p / self.size;
+        Vec2::new(q.x, q.y * lerp(1.0, 3.2, self.drawn))
+    }
+
+    /// How they are pulled about at a place, which changes slowly over it.
+    pub(super) fn bend(&self, p: Vec2) -> Vec2 {
+        let q = self.laid(p);
+        Vec2::new(fractal2(q * 0.7, 0, 3, 0.5, self.seed.wrapping_add(1)), fractal2(q * 0.7, 0, 3, 0.5, self.seed.wrapping_add(2))) * 0.6
+    }
+
+    /// How thick they are at a place, 0 for none.
+    pub(super) fn thick(&self, p: Vec2, bend: Vec2, octaves: u32) -> f32 {
+        let c = self;
+        let q = self.laid(p);
+        let billow = fractal2(q + bend, 0, octaves, 0.52, c.seed) * 0.75;
+        // Heaped tops: the noise folded, so its valleys are sharp and its hills round.
+        let heaps = 1.0 - (fractal2(q * 2.3 + bend, 0, octaves.saturating_sub(1).max(1), 0.5, c.seed.wrapping_add(3)) * 1.9).abs();
+        let raw = billow * 0.8 + (heaps - 0.55) * 0.35 * (1.0 - c.drawn * 0.7);
+        smoothstep(0.0, 0.5, raw - (0.42 - c.cover * 0.85))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct SkySpec {
     /// Toward the sun.
     pub sun: Vec3,
@@ -134,7 +157,7 @@ impl SkySpec {
     }
 
     /// The neighbour toward `d`: its light, and how much of the sky beyond it hides.
-    fn neighbour(&self, d: Vec3, texel: f32) -> (Vec3, f32) {
+    pub(super) fn neighbour(&self, d: Vec3, texel: f32) -> (Vec3, f32) {
         let Some(n) = &self.neighbour else { return (Vec3::ZERO, 0.0) };
         let toward = n.toward.normalize();
         // It stands at one unit's distance, so `radius` is its size there.
@@ -220,18 +243,12 @@ impl SkySpec {
 
     /// How thick the clouds are at a place in their layer, 0 for none.
     fn cloud(c: &Clouds, p: Vec2, octaves: u32) -> f32 {
-        let q = p / c.size;
-        let q = Vec2::new(q.x, q.y * lerp(1.0, 3.2, c.drawn));
-        let bend = Vec2::new(fractal2(q * 0.7, 0, 3, 0.5, c.seed + 1), fractal2(q * 0.7, 0, 3, 0.5, c.seed + 2)) * 0.6;
-        let billow = fractal2(q + bend, 0, octaves, 0.52, c.seed) * 0.75;
-        // Heaped tops: the noise folded, so its valleys are sharp and its hills round.
-        let heaps = 1.0 - (fractal2(q * 2.3 + bend, 0, octaves.saturating_sub(1).max(1), 0.5, c.seed + 3) * 1.9).abs();
-        let raw = billow * 0.8 + (heaps - 0.55) * 0.35 * (1.0 - c.drawn * 0.7);
-        smoothstep(0.0, 0.5, raw - (0.42 - c.cover * 0.85))
+        c.thick(p, c.bend(p), octaves)
     }
 
-    /// Light toward the eye from `d`, and how much of the sun would show there.
-    fn toward(&self, d: Vec3, texel: f32) -> Vec4 {
+    /// The light that comes from `d`, in a picture whose pixels are `texel` radians wide, and
+    /// how much of the sun or a star behind it would show there.
+    pub fn toward(&self, d: Vec3, texel: f32) -> Vec4 {
         let up = d.y;
         if up < -0.02 {
             // Far land in the haze: only what is mirrored and what lights from below see it.
@@ -302,15 +319,15 @@ impl SkySpec {
         light.extend(clear)
     }
 
-    /// The same place's sky with its sun as high as it stands somewhere else, or at some other hour.
+    /// The same sky with its sun as high as it stands somewhere else, or at some other hour.
     pub fn with_sun(&self, sun: Vec3) -> Self {
         // Where it is night there are stars, and what light there is, is theirs.
         let night = smoothstep(0.02, -0.16, sun.y);
         Self { sun, stars: self.stars.max(night), ..self.clone() }
     }
 
-    /// What lights a thing high over the planet, and shines back from it: black, but for the side
-    /// the planet is on.
+    /// What lights a thing high over the planet that this is the sky of, and shines back from it:
+    /// black, but for the side the planet is on.
     pub fn space_light(&self) -> Environment {
         let (width, height) = (256, 128);
         let lit = (self.land * 0.7 + self.air * 0.6) * self.sunlight * self.sun.y.max(0.0) / std::f32::consts::PI;
@@ -363,6 +380,44 @@ mod tests {
         }
     }
 
+    fn night() -> SkySpec {
+        let rings = Some((1.3, 2.3, Vec3::new(0.3, 1.0, 0.2)));
+        let neighbour = Neighbour { toward: Vec3::new(0.3, 0.5, 1.0), radius: 0.3, pale: Vec3::splat(0.7), dark: Vec3::splat(0.3), bands: 18.0, rings };
+        SkySpec { sun: Vec3::new(0.8, -0.05, 0.4).normalize(), stars: 1.0, clouds: None, neighbour: Some(neighbour), ..morning() }
+    }
+
+    /// What Parallax's own painter gave for these two skies before it was the engine's: its
+    /// places are to go on looking as they did.
+    #[test]
+    fn the_same_settings_give_the_pixels_they_gave_in_the_game() {
+        type Pixels = [((usize, usize), [f32; 4]); 6];
+        let day: Pixels = [
+            ((200, 40), [0.087_585, 0.110_535, 0.126_953, 0.964_355]),
+            ((64, 50), [0.632_813, 0.561_523, 0.403_809, 0.343_018]),
+            ((30, 62), [0.778_320, 0.740_234, 0.522_949, 0.999_512]),
+            ((170, 20), [0.033_325, 0.050_934, 0.069_641, 0.994_629]),
+            ((128, 100), [0.066_284, 0.057_098, 0.039_490, 0.0]),
+            ((143, 36), [0.802_734, 0.690_918, 0.472_656, 0.086_121]),
+        ];
+        let dark: Pixels = [
+            ((200, 40), [0.015_129, 0.014_954, 0.024_445, 0.989_746]),
+            ((64, 50), [0.016_144, 0.016_556, 0.026_382, 0.996_094]),
+            ((30, 62), [0.024_643, 0.006_050, 0.002_909, 0.999_512]),
+            ((170, 20), [0.004_570, 0.005_333, 0.010_086, 0.994_629]),
+            ((128, 100), [0.000_537, 0.000_679, 0.001_369, 0.0]),
+            ((143, 36), [0.011_314, 0.011_101, 0.016_388, 0.982_422]),
+        ];
+        let suns = [Vec3::new(3.091_644, 2.484_392, 1.436_391), Vec3::new(0.010_410, 0.000_937, 0.0)];
+        for ((sky, pixels), sun) in [(morning(), day), (night(), dark)].into_iter().zip(suns) {
+            let painted = sky.paint(256);
+            for ((x, y), was) in pixels {
+                let now = painted.mips[0].2[y * 256 + x].map(|part| part.to_f32());
+                assert!(now.iter().zip(was).all(|(now, was)| (now - was).abs() < 0.002 * was.max(0.01)), "at {x}, {y}: {now:?}, and it was {was:?}");
+            }
+            assert!(painted.sun_illuminance.distance(sun) < 0.002, "{}", painted.sun_illuminance);
+        }
+    }
+
     #[test]
     fn a_clear_morning_is_blue_overhead_and_warm_by_the_sun() {
         let sky = SkySpec { clouds: None, veil: 0.0, ..morning() };
@@ -375,8 +430,28 @@ mod tests {
     }
 
     #[test]
+    fn where_its_sun_is_down_it_is_dark_and_has_stars() {
+        let day = morning();
+        let set = day.with_sun(Vec3::new(0.0, -0.4, 1.0).normalize());
+        assert_eq!((set.stars, set.land), (1.0, day.land));
+        assert_eq!(day.with_sun(Vec3::Y), SkySpec { sun: Vec3::Y, ..day.clone() }, "by day it is the same sky, and has no stars");
+        assert!(set.sun_on_the_ground().max_element() < 1e-3 && set.toward(Vec3::Y, 0.01).max_element() < 1.01);
+    }
+
+    #[test]
+    fn high_over_a_planet_light_comes_from_the_sun_and_from_below() {
+        let day = morning();
+        let light = day.space_light();
+        assert_eq!(light.sun_illuminance, day.sunlight, "no air is in its way");
+        let (_, _, pixels) = &light.mips[0];
+        let at = |row: usize| Vec3::from_array([0, 1, 2].map(|k| pixels[row * 256 + 128][k].to_f32()));
+        assert!(at(10).max_element() < 0.01, "black over it: {}", at(10));
+        assert!(at(120).min_element() > at(10).max_element() * 5.0, "and the planet under it: {}", at(120));
+    }
+
+    #[test]
     fn every_pixel_is_a_light() {
-        for sky in [morning(), SkySpec { stars: 1.0, neighbour: Some(Neighbour { toward: Vec3::new(0.3, 0.5, 1.0), radius: 0.3, pale: Vec3::splat(0.7), dark: Vec3::splat(0.3), bands: 18.0, rings: Some((1.3, 2.3, Vec3::new(0.3, 1.0, 0.2))) }), ..morning() }] {
+        for sky in [morning(), night()] {
             let painted = sky.paint(64);
             assert!(painted.sh.iter().all(|c| c.is_finite()) && painted.sun_illuminance.min_element() >= 0.0);
         }

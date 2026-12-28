@@ -148,10 +148,11 @@ impl MotionRenderer {
         })
     }
 
-    /// Draws how far each moved mesh has come. Returns whether anything was drawn: if not,
-    /// the target was left alone and holds nothing to read.
-    pub(crate) fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, meshes: &MeshRenderer, frame: &RenderFrame) -> bool {
-        if frame.moved.is_empty() {
+    /// Draws how far each moved mesh has come, and then what `others` draws. Returns whether
+    /// anything was drawn: if not, the target was left alone and holds nothing to read.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, meshes: &MeshRenderer, frame: &RenderFrame, others: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>) -> bool {
+        if frame.moved.is_empty() && others.is_none() {
             return false;
         }
         if frame.moved.len() > self.room {
@@ -202,6 +203,9 @@ impl MotionRenderer {
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..count, 0, at as u32..at as u32 + 1);
+        }
+        if let Some(others) = others {
+            others(&mut pass);
         }
         true
     }

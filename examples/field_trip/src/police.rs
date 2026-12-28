@@ -1137,4 +1137,55 @@ pub mod tests {
         });
         round
     }
+
+    /// Not a test: how chases go over many seeds, to hold beside how they went before something
+    /// was changed. `cargo test --release -p field_trip -- --ignored --nocapture how_chases_go`
+    #[test]
+    #[ignore]
+    fn how_chases_go() {
+        let seeds: u32 = std::env::var("SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(32);
+        for (name, way, pace, trouble) in [("fields", Way::Fields, 20.0, 0.0), ("roads", Way::Road, 24.0, 0.0), ("late", Way::Fields, 20.0, 190.0), ("prizes", Way::Prizes, 20.0, 60.0)] {
+            let next = std::sync::atomic::AtomicU32::new(1);
+            let all = std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    scope.spawn(|| loop {
+                        // An even seed and the one after it are the same chase.
+                        let seed = next.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+                        if seed > seeds * 2 {
+                            break;
+                        }
+                        let mut sim = Sim::new(seed).pilot(way, pace);
+                        sim.chase().trouble = trouble;
+                        let (mut fast, mut frames, mut leant) = (0.0f32, 0u32, 0.0f32);
+                        sim.run(240.0, |world| {
+                            if world.resource::<Chase>().over.is_none() {
+                                let (t, body) = world.query_filtered::<(&Transform, &RigidBody), With<Bus>>().iter().next().map(|(t, b)| (*t, b.linear_velocity)).unwrap();
+                                (fast, frames, leant) = (fast + body.length(), frames + 1, leant.max(lean(t.rotation).abs()));
+                            }
+                        });
+                        // While it goes on; and once it has ended, while they pull up round it.
+                        let crashes = sim.told.iter().position(|(_, e)| matches!(e, Event::Over)).unwrap_or(sim.told.len());
+                        let crashes = [&sim.told[..crashes], &sim.told[crashes..]].map(|told| told.iter().filter(|(_, e)| matches!(e, Event::Crash { b: Some(_), .. })).count());
+                        let landed = sim.count(|e| matches!(e, Event::Landed { .. }));
+                        let chase = sim.chase().clone();
+                        all.lock().unwrap().push((seed, chase.time, chase.over, fast / frames as f32, chase.wrecked, crashes, landed, leant, chase.body));
+                    });
+                }
+            });
+            let mut all = all.into_inner().unwrap();
+            all.sort_by_key(|run| run.0);
+            for run in &all {
+                println!("  {name} {:2}: {:5.1} s {:?}, {:.1} m/s, wrecked {}, crashes {} and {} after, landed {}, leant {:.2}, body {:.2}", run.0, run.1, run.2, run.3, run.4, run.5[0], run.5[1], run.6, run.7, run.8);
+            }
+            let n = all.len() as f32;
+            let ended = |which: Option<hud::Ending>| all.iter().filter(|run| run.2 == which).count();
+            let mean = |of: &dyn Fn(usize) -> f32| (0..all.len()).map(of).sum::<f32>() / n;
+            println!(
+                "{name}: {:.0} s, {:.1} m/s, wrecked {:.1}, crashes {:.1}, landed {:.1}; rolled {}, boxed in {}, engine out {}, still going {}",
+                mean(&|k| all[k].1), mean(&|k| all[k].3), mean(&|k| all[k].4 as f32), mean(&|k| all[k].5[0] as f32), mean(&|k| all[k].6 as f32),
+                ended(Some(hud::Ending::Rolled)), ended(Some(hud::Ending::BoxedIn)), ended(Some(hud::Ending::EngineOut)), ended(None)
+            );
+        }
+    }
 }
