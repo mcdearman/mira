@@ -603,11 +603,12 @@ fn air_near(points: &[Vec3], air: &Air, time: f32) -> Vec<Vec3> {
     }
     let bounds = Aabb::from_points(points.iter().copied());
     let low = (bounds.min / AIR_CELL).floor();
-    let size = ((bounds.max / AIR_CELL).floor() - low).as_uvec3() + glam::UVec3::splat(2);
+    let span = (bounds.max / AIR_CELL).floor() - low + Vec3::splat(2.0);
     // Spread too far for cells to be worth it: each point is asked.
-    if size.x * size.y * size.z > points.len() as u32 {
+    if span.x * span.y * span.z > points.len() as f32 {
         return direct();
     }
+    let size = span.as_uvec3();
     let index = |c: glam::UVec3| (c.x + size.x * (c.y + size.y * c.z)) as usize;
     let mut corners: Vec<Option<Vec3>> = vec![None; (size.x * size.y * size.z) as usize];
     points

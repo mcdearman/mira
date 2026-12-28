@@ -342,6 +342,23 @@ fn at_rest_it_is_let_be_until_the_wind_blows_or_what_it_lies_on_goes() {
     assert!(moved > 0.05, "it stirs: {moved}");
 }
 
+#[test]
+fn the_air_asked_at_the_corners_of_cells_is_the_air_between_them() {
+    let air = crate::physics::Air::from_wind(&Wind { speed: 8.0, gusts: 0.8, turbulence: 0.6, ..Wind::default() }, 0.0);
+    let points: Vec<Vec3> = (0..400).map(|k| Vec3::new((k % 20) as f32 * 0.1, 3.0 + (k / 20) as f32 * 0.1, 0.3 * (k as f32 * 0.37).sin())).collect();
+    let near = super::super::air_near(&points, &air, 4.0);
+    for (p, v) in points.iter().zip(&near) {
+        let asked = air.velocity(*p, 4.0);
+        assert!((asked - *v).length() < 0.6, "at {p}: {asked} asked, {v} between");
+    }
+    // Spread far apart, or no number, each is asked.
+    let far: Vec<Vec3> = (0..40).map(|k| Vec3::splat(k as f32 * 1e5)).collect();
+    assert_eq!(super::super::air_near(&far, &air, 1.0)[7], air.velocity(far[7], 1.0));
+    let mut broken = points.clone();
+    broken[3] = Vec3::NAN;
+    assert!(super::super::air_near(&broken, &air, 1.0)[5].is_finite());
+}
+
 /// What a cloth costs a step, in release: `cargo test --release -p mira --lib -- --ignored
 /// what_a_cloth_costs`.
 #[test]
