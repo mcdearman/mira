@@ -67,7 +67,10 @@ jobs:
     - name: The script, built
       run: |
         cargo build --release --bin mira-play
-        target/release/mira-play examples/rome --package "$RUNNER_TEMP/urbs-package"
+        # Built from a copy outside the checkout: Idyll asks a package's folder inside a git
+        # repository to be PascalCase, and the engine's is `script_rome` until #215 is in.
+        cp -r examples/rome "$RUNNER_TEMP/rome"
+        target/release/mira-play "$RUNNER_TEMP/rome" --package "$RUNNER_TEMP/urbs-package"
         plugin=$(ls "$RUNNER_TEMP"/urbs-package/plugins/* | head -n 1)
         ls -l "$plugin"
         echo "ROME_PLUGIN=$plugin" >> "$GITHUB_ENV"
