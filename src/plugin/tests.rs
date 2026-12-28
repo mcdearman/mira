@@ -4400,7 +4400,7 @@ words_setup s user =
       look = M.textLook 7.0 (M.rgb 1.0 0.5 0.0)
       words = M.writeText sys transform (M.aligned Align.Centre look) (Vec3.Vec3 1.0 2.0 3.0) "Hi!\nok"
       wide = say sys "words.wide" (M.textWidth look "Hi!\nok" == 17.0)
-      tall = say sys "words.tall" (M.textHeight look "Hi!\nok" == 16.0)
+      tall = say sys "words.tall" (M.textHeight look "Hi!\nok" == 18.0)
       wrapped = say sys "words.wrapped" (M.wrapText 9 "the way you go is wall" == #["the way", "you go is", "wall"])
       kept = M.setSignalNumber sys "words.root" (if M.entityId words == M.entityId M.noEntity then 0.0 else 1.0)
       clock = M.wallClock sys
@@ -4455,10 +4455,15 @@ fn an_idyll_script_writes_words_and_reads_the_clock_on_the_wall_and_the_screen()
         assert_eq!(material.alpha_cutoff, Some(0.5));
         assert_eq!((material.color.r, material.color.g, material.color.b), (1.0, 0.5, 0.0));
         let image = images.get(material.base_color_texture.expect("a letter's picture")).unwrap();
-        assert_eq!((image.width, image.height, image.pixelated), (5, 7, true));
+        assert_eq!((image.width, image.height, image.pixelated), (24, 36, false), "5 by 8, 4 to a pixel, 2 clear all round");
     }
-    // The H's top row, `#...#`: inked, clear, clear, clear, inked.
-    let h = letters.iter().map(|(m, _)| images.get(m.base_color_texture.unwrap()).unwrap()).find(|image| image.data[..20].iter().skip(3).step_by(4).copied().eq([255, 0, 0, 0, 255])).is_some();
+    // The H's top row, `#...#`, four of the picture's pixels to one of the font's, under
+    // the clear edge: inked, clear, clear, clear, inked.
+    let alpha = |image: &Image, x: usize, y: usize| image.data[(y * 24 + x) * 4 + 3];
+    let h = letters.iter().map(|(m, _)| images.get(m.base_color_texture.unwrap()).unwrap()).any(|image| {
+        let row: Vec<u8> = [2, 6, 10, 14, 18].iter().map(|&x| alpha(image, x, 3)).collect();
+        row == [255, 0, 0, 0, 255] && (0..24).all(|x| alpha(image, x, 0) == 0 && alpha(image, x, 35) == 0)
+    });
     assert!(h, "the H, as the font has it");
     // The first line, `Hi!`, centred on the words' point: 17 pixels of a metre wide, so its
     // first letter's middle is 8.5 - 2.5 to the left.

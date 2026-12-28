@@ -2096,7 +2096,8 @@ screenAspect sys =
 
 -- --- words, in a pixel font that comes with the bindings ---------------------------
 --
--- Every printable ASCII letter, 5 pixels wide and 7 tall, drawn as pictures
+-- Every printable ASCII letter, 5 pixels wide and 8 tall (a capital's 7, and a
+-- row under the line for the tails of g, j, p, q and y), drawn as pictures
 -- lying on the level plane for a game seen from above (x across, z down the
 -- screen): one entity for the words and one under it for each letter, so that
 -- `despawnTree` takes them away. A letter that isn't in the font is drawn as
@@ -2108,7 +2109,7 @@ screenAspect sys =
 data Align = Left | Centre | Right
 
 -- How words are drawn: how tall a letter is in metres (a capital's 7 pixels;
--- a letter takes 6 pixels across with the gap after it, and a line 9 down),
+-- a letter takes 6 pixels across with the gap after it, and a line 10 down),
 -- their colour, and how each line is set on its point.
 @pub
 record TextLook = { height : Float, color : Color, align : Align }
@@ -2131,7 +2132,7 @@ textWidth look words = words |> S.lines |> L.map (lineWidth look) |> L.foldl F.m
 -- How far down from the top of the first line to the bottom of the last.
 @pub
 textHeight : TextLook -> String -> Float
-textHeight look words = toFloat (9 * L.length (S.lines words) - 2) * look.height / 7.0
+textHeight look words = toFloat (10 * L.length (S.lines words) - 2) * look.height / 7.0
 
 lineWidth : TextLook -> String -> Float
 lineWidth look line
@@ -2176,7 +2177,7 @@ writeLines sys transform look plane root row lines =
     line :: rest ->
       let pixel = look.height / 7.0
           start = lineStart look (lineWidth look line)
-          top = toFloat (9 * row) * pixel
+          top = toFloat (10 * row) * pixel
           done = writeLetters sys transform look plane root (start, top) 0 (S.chars line)
       in writeLines sys transform look plane root (row + 1) rest
 
@@ -2204,7 +2205,7 @@ writeLetters sys transform look plane root (x, top) column letters =
     letter :: rest ->
       let pixel = look.height / 7.0
           middle =
-            Vec3.Vec3 (x + toFloat (6 * column) * pixel + 2.5 * pixel) 0.0 (top + 3.5 * pixel)
+            Vec3.Vec3 (x + toFloat (6 * column) * pixel + 2.5 * pixel) 0.0 (top + 4.0 * pixel)
           drawn = writeLetter sys transform look plane root middle (C.code letter)
       in writeLetters sys transform look plane root (x, top) (column + 1) rest
 
@@ -2216,8 +2217,10 @@ writeLetter sys transform look plane root middle code
     let pixel = look.height / 7.0
         letter = spawn sys
         turned = around (Vec3.Vec3 0.0 1.0 0.0) (F.pi / 2.0)
-        placed =
-          insertTransform sys letter transform middle turned (Vec3.Vec3 (7.0 * pixel) 1.0 (5.0 * pixel))
+        -- The picture is a font pixel wider and taller than the letter: see `letterImage`.
+        size =
+          Vec3.Vec3 (toFloat (letterRows + 1) * pixel) 1.0 (toFloat (letterColumns + 1) * pixel)
+        placed = insertTransform sys letter transform middle turned size
         shaped = setMesh sys letter plane
         colored = setColor sys letter look.color
         textured = setTextures sys letter (letterImage sys code) noImage noImage
@@ -2225,12 +2228,44 @@ writeLetter sys transform look plane root middle code
     in setParent sys letter root
 
 -- The picture of a letter, by its code: white where it is inked and clear
--- elsewhere, for its entity's colour to tint. `?` for one the font hasn't.
+-- elsewhere, for its entity's colour to tint. `?` for one the font hasn't. It
+-- covers 6 font pixels across and 9 down, centred on the letter's middle (its
+-- 5 by 8 and half a pixel clear all round, so that nothing of one edge is drawn
+-- in from the far side). Each font pixel is 4 of the picture's, drawn smooth, so
+-- that a letter keeps its shape at a size that isn't a whole number of the
+-- screen's pixels.
 @pub
 letterImage : System -> Int -> Image ! Process
 letterImage sys code =
   let known = fontCode code
-  in createImage sys ("mira.font." ++ S.fromInt known) 5 7 (letterPixels (V.getOr 0 fontGlyphs (known - 32))) imagePixelated
+      ink = V.fromList (letterBits (V.getOr 0 fontGlyphs (known - 32)))
+      pixels =
+        L.concatMap (\y ->
+          L.concatMap (\x -> texel ink x y) (countUp 0 pictureWide)) (countUp 0 pictureTall)
+  in createImage sys ("mira.font." ++ S.fromInt known) pictureWide pictureTall pixels 0
+
+-- A letter's size in the font's pixels.
+@pub
+letterColumns : Int
+letterColumns = 5
+
+@pub
+letterRows : Int
+letterRows = 8
+
+-- The picture's size in its own pixels: 4 a font pixel, and 2 clear all round.
+pictureWide : Int
+pictureWide = 4 * letterColumns + 4
+
+pictureTall : Int
+pictureTall = 4 * letterRows + 4
+
+-- The picture's pixel at `x` across and `y` down: white, inked or clear.
+texel : Vector Bool -> Int -> Int -> List Int
+texel ink x y
+  | x < 2 or y < 2 or x >= pictureWide - 2 or y >= pictureTall - 2 = #[255, 255, 255, 0]
+  | V.getOr False ink ((y - 2) / 4 * letterColumns + (x - 2) / 4) = #[255, 255, 255, 255]
+  | otherwise = #[255, 255, 255, 0]
 
 -- A code the font has: itself, or `?`.
 fontCode : Int -> Int
@@ -2238,114 +2273,121 @@ fontCode code
   | code > 32 and code < 127 = code
   | otherwise = 63
 
--- A letter's 35 pixels, from its glyph's bits: the top left pixel the highest.
-letterPixels : Int -> List Int
-letterPixels glyph = pixelsOf glyph 35 Nil
+-- A letter's 40 pixels, from its glyph's bits, inked or not: the top left
+-- pixel the highest bit.
+letterBits : Int -> List Bool
+letterBits glyph = bitsOf glyph (letterColumns * letterRows) Nil
 
-pixelsOf : Int -> Int -> List Int -> List Int
-pixelsOf glyph count after
+bitsOf : Int -> Int -> List Bool -> List Bool
+bitsOf glyph count after
   | count <= 0 = after
-  | glyph % 2 == 1 = pixelsOf (glyph / 2) (count - 1) (255 :: 255 :: 255 :: 255 :: after)
-  | otherwise = pixelsOf (glyph / 2) (count - 1) (255 :: 255 :: 255 :: 0 :: after)
+  | otherwise = bitsOf (glyph / 2) (count - 1) ((glyph % 2 == 1) :: after)
 
--- The font: a letter a number, from the space (32) to `~` (126), each the 35
--- pixels of its 7 rows of 5, top left first, a bit each.
+-- The whole numbers from `i` up to, not including, `n`.
+@terminating
+countUp : Int -> Int -> List Int
+countUp i n
+  | i < n = i :: countUp (i + 1) n
+  | otherwise = Nil
+
+-- The font: a letter a number, from the space (32) to `~` (126), each the 40
+-- pixels of its 8 rows of 5, top left first, a bit each.
 fontGlyphs : Vector Int
 fontGlyphs =
   V.fromList #[
     0,
-    4433514500,
-    11083448320,
-    11105828170,
-    4819720132,
-    26610901603,
-    13510137421,
-    4433379328,
-    2290360450,
-    8726317192,
-    156718208,
-    139432064,
-    12424,
-    1015808,
-    396,
-    35791360,
-    15623448110,
-    4701950094,
-    15603929375,
-    33357366830,
-    2359917634,
-    33854359086,
-    6728664622,
-    33321787656,
-    15621113390,
-    15621129292,
-    415248768,
-    415248520,
-    2290622594,
-    32537600,
-    8726284424,
-    15603929092,
-    15604307630,
-    15621670449,
-    32801506878,
-    15620129326,
-    30687151708,
-    33840644639,
-    33840644624,
-    15620359727,
-    18842895921,
-    15170932878,
-    7585466956,
-    18879369809,
-    17734058527,
-    19182306865,
-    18850958897,
-    15621211694,
-    32801505808,
-    15621215821,
-    32801509969,
-    16660235326,
-    33424543876,
-    18842437166,
-    18842436932,
-    18842572458,
-    18834663985,
-    18842194052,
-    33321787935,
-    15309480206,
-    545392672,
-    15101659214,
-    4648337408,
-    31,
-    8726249472,
-    14728751,
-    17740645950,
-    15221294,
-    1121568303,
-    15269390,
-    6753755400,
+    141872464000,
+    354670346240,
+    355386501440,
+    154231044224,
+    851548851296,
+    432324397472,
+    141868138496,
+    73291534400,
+    279242150144,
+    5014982656,
+    4461826048,
+    397568,
+    32505856,
+    12672,
+    1145323520,
+    499950339520,
+    150462403008,
+    499325740000,
+    1067435738560,
+    75517364288,
+    1083339490752,
+    215317267904,
+    1066297204992,
+    499875628480,
+    499876137344,
+    13287960576,
+    13287952640,
+    73299923008,
+    1041203200,
+    279241101568,
+    499325730944,
+    499337844160,
+    499893454368,
+    1049648220096,
+    499844138432,
+    981988854656,
+    1082900628448,
+    1082900627968,
+    499851511264,
+    602972669472,
+    485469852096,
+    242734942592,
+    604139833888,
+    567489872864,
+    613833819680,
+    603230684704,
+    499878774208,
+    1049648185856,
+    499878906272,
+    1049648319008,
+    533127530432,
+    1069585404032,
+    602957989312,
+    602957981824,
+    602962318656,
+    602709247520,
+    602950209664,
+    1066297213920,
+    489903366592,
+    17452565504,
+    483253094848,
+    148746797056,
+    992,
+    279239983104,
+    471320032,
+    567700670400,
+    487081408,
+    35890185696,
+    488620480,
+    216120172800,
     521714734,
-    17740645937,
-    4307685518,
-    2153843276,
-    17736295058,
-    13023449230,
-    27973169,
-    23905841,
-    15255086,
-    32045584,
-    14269473,
-    23904784,
-    15218750,
-    8888000806,
-    18400877,
-    18400580,
-    18405034,
-    18157905,
-    18398254,
-    32575775,
-    2286162050,
-    4433514628,
-    8728416392,
-    9078784
+    567700669984,
+    137845936576,
+    68922968652,
+    567561441856,
+    416750375360,
+    895141408,
+    764986912,
+    488162752,
+    1025047056,
+    521714721,
+    764953088,
+    487000000,
+    284416025792,
+    588828064,
+    588818560,
+    588961088,
+    581052960,
+    588823598,
+    1042424800,
+    73157185600,
+    141872468096,
+    279309324544,
+    290521088
   ]

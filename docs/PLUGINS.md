@@ -591,7 +591,7 @@ is fitted to its height, so a game laid out for any screen reads its width from 
 `wallClock`, `localTime` (a `Std.Time` `DateTime`), `dayNumber`, `dateText`, `screenSize` and
 `screenAspect`; in Rust, `wall_clock` and `screen_size`.
 
-The Idyll bindings also carry a pixel font of the printable ASCII letters, 5 pixels by 7, for
+The Idyll bindings also carry a pixel font of the printable ASCII letters, 5 pixels by 8 (a capital 7), for
 words in a game seen from above: `writeText sys transform look at words` lays them on the
 level plane, a line to each `\n`, and gives the entity they are under (`despawnTree` takes
 them away); `textLook height colour`, `aligned Align.Centre look`, `textWidth` and
