@@ -4401,6 +4401,7 @@ words_setup s user =
       words = M.writeText sys transform (M.aligned Align.Centre look) (Vec3.Vec3 1.0 2.0 3.0) "Hi!\nok"
       wide = say sys "words.wide" (M.textWidth look "Hi!\nok" == 17.0)
       tall = say sys "words.tall" (M.textHeight look "Hi!\nok" == 16.0)
+      wrapped = say sys "words.wrapped" (M.wrapText 9 "the way you go is wall" == #["the way", "you go is", "wall"])
       kept = M.setSignalNumber sys "words.root" (if M.entityId words == M.entityId M.noEntity then 0.0 else 1.0)
       clock = M.wallClock sys
       millis = (case clock of M.WallClock.WallClock ms offset -> say sys "clock.millis" (ms == 1798511400000))
@@ -4439,7 +4440,7 @@ fn an_idyll_script_writes_words_and_reads_the_clock_on_the_wall_and_the_screen()
     app.update();
     app.update();
     let said = |what: &str| app.world.resource::<crate::signal::Signals>().number(what);
-    for what in ["words.wide", "words.tall", "words.root", "clock.millis", "clock.text", "screen.none", "screen.aspect"] {
+    for what in ["words.wide", "words.tall", "words.wrapped", "words.root", "clock.millis", "clock.text", "screen.none", "screen.aspect"] {
         assert_eq!(said(what), 1.0, "{what}");
     }
     assert_eq!((said("clock.offset"), said("clock.date"), said("clock.hour")), (-300.0, 20261228.0, 21.0));

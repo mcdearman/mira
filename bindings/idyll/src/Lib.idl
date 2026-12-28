@@ -2138,6 +2138,18 @@ lineWidth look line
   | S.isEmpty line = 0.0
   | otherwise = toFloat (6 * L.length (S.chars line) - 1) * look.height / 7.0
 
+-- Words put on lines of at most `width` letters, broken where there are spaces
+-- (a word longer than a line has one to itself): join them with `\n` to write them.
+@pub
+wrapText : Int -> String -> List String
+wrapText width text = text |> S.words |> L.foldl (wrapped width) Nil |> L.reverse
+
+wrapped : Int -> List String -> String -> List String
+wrapped width Nil word = word :: Nil
+wrapped width (line :: done) word
+  | S.charLength line + 1 + S.charLength word <= width = (line ++ " " ++ word) :: done
+  | otherwise = word :: line :: done
+
 -- Words at a point: the top of the first line at `at`, its height above the
 -- plane at `at`'s y. Lines are broken at `\n`. Gives the entity the letters
 -- are under, made when the system returns.
