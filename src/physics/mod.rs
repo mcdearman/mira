@@ -416,7 +416,7 @@ impl Default for PhysicsSettings {
 
 /// How fast what is found inside another is pushed out of it, at most, in metres a second: one
 /// put deep in the ground comes up out of it, and is not thrown.
-pub const MOST_PUSH_OUT: f32 = 3.0;
+pub const MOST_PUSH_OUT: f32 = 5.0;
 
 /// The most solver passes a step makes.
 pub const MOST_ITERATIONS: usize = 64;

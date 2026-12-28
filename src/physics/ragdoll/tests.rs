@@ -398,6 +398,21 @@ fn a_car_that_hits_a_person_knocks_them_down_and_goes_on() {
 }
 
 #[test]
+fn one_who_runs_into_a_car_that_stands_still_is_not_knocked_down_by_it() {
+    let mut app = app();
+    let car = app.world.spawn((Transform::from_xyz(0.0, 0.7, -4.0).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)), Vehicle::car()));
+    run(&mut app, 1.0, |_| {});
+    let who = person(&mut app, Vec3::new(0.0, 0.0, 2.0));
+    run(&mut app, 0.3, |_| {});
+    go(&mut app, who, Vec3::NEG_Z, 4.4);
+    run(&mut app, 3.0, |_| {});
+    // However hard they push it: a person on foot is moved by their legs, and pushes what is in
+    // the way as the walk has them.
+    assert!(!is_down(&app.world, who), "they went no faster than they ran, into what did not move");
+    assert!(app.world.has::<Vehicle>(car));
+}
+
+#[test]
 fn a_ball_thrown_at_a_person_does_not_knock_them_down_and_a_heavy_crate_does() {
     let mut app = app();
     let who = person(&mut app, Vec3::ZERO);
