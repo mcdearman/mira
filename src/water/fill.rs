@@ -55,6 +55,7 @@ fn holds(thing: &Thing, at: Vec3) -> bool {
         Shape::Cuboid { half } => own.abs().cmplt(*half).all(),
         Shape::Capsule { half_height, radius } => (own - Vec3::Y * own.y.clamp(-*half_height, *half_height)).length() < *radius,
         Shape::HalfSpace { normal } => own.dot(*normal) < 0.0,
+        Shape::Convex(hull) => hull.contains(own),
         Shape::TriMesh(_) | Shape::Field(_) => false,
     }
 }

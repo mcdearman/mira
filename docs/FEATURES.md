@@ -19,6 +19,8 @@ game, and how to write one of your own. Which come next, and why, is in
 | Water | A pond, a lake or a sea that fills what is lower than it: things float in it, people wade, cars drive through, and all of them stir it | [WATER.md](WATER.md) |
 | Jelly, Ball, Beach ball, Cushion | What squashes, wobbles and springs back: a jelly that wobbles when knocked, balls that bounce and roll, a cushion a crate sinks into; the same on any mesh | [SOFT_BODIES.md](SOFT_BODIES.md) |
 | Ragdoll | A limp body, as a person's is, that falls on whatever is there; anyone on foot goes limp so when they are knocked down, and gets up again | [RAGDOLLS.md](RAGDOLLS.md) |
+| Glass pane, Crate, Wall | Glass that shatters, a crate that bursts into boards, a brick wall a car goes through: things that break into pieces when hit hard | [BREAKING.md](BREAKING.md) |
+| Explosion, Barrel | A blast that throws what is near it about, breaks what breaks and blows cloth away; barrels that go off when knocked, one after another | [BLASTS.md](BLASTS.md) |
 
 ## Putting one down
 

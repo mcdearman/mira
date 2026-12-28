@@ -15,6 +15,7 @@
 pub mod blast;
 pub mod breakable;
 mod collide;
+pub mod convex;
 mod debug;
 pub(crate) mod field;
 pub mod fluid;
@@ -42,6 +43,7 @@ pub use debug::PhysicsDebug;
 pub use field::{Block, Field, BLOCK};
 pub use collide::{closest_on_segment, closest_on_triangle, closest_segments, Manifold, MARGIN};
 pub use query::{CharacterController, RayHit};
+pub use convex::ConvexHull;
 pub use shape::{ray_triangle, Aabb, Iso, Shape, TriMesh};
 pub use soft::{Anchor, Soft, SoftSettings};
 pub use wind::{Air, Wind, WindKind, WindShape, WindZone};
@@ -447,6 +449,7 @@ impl PhysicsSettings {
 
 /// Settings, and what the last step found: contacts, sensor overlaps, and every collider, for
 /// queries.
+#[derive(Default)]
 pub struct PhysicsWorld {
     pub contacts: Vec<ContactReport>,
     pub sensor_overlaps: Vec<(Entity, Entity)>,
@@ -457,22 +460,9 @@ pub struct PhysicsWorld {
     /// What each joint pushed with last step, which this one starts from.
     joint_cache: HashMap<Entity, JointWarm>,
     /// What last step had to rest on: when it changes (a floor despawned, gravity turned),
-    /// what sleeps wakes to find out whether it still rests.
-    last_world: (usize, Vec3),
-}
-
-impl Default for PhysicsWorld {
-    fn default() -> Self {
-        Self {
-            contacts: Vec::new(),
-            sensor_overlaps: Vec::new(),
-            colliders: Vec::new(),
-            cache: HashMap::new(),
-            weld_rest: HashMap::new(),
-            joint_cache: HashMap::new(),
-            last_world: (0, Vec3::ZERO),
-        }
-    }
+    /// what sleeps wakes to find out whether it still rests. None before the first step, so that
+    /// what is put down asleep stays asleep.
+    last_world: Option<(usize, Vec3)>,
 }
 
 /// One collider as the last step saw it: its shape, where it was and what it is like.
@@ -651,8 +641,8 @@ fn step(
     let gravity = settings.gravity;
     // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
     let statics_now = statics.iter().count() + grown.iter().count();
-    let changed_under = statics_now < world.last_world.0 || gravity != world.last_world.1;
-    world.last_world = (statics_now, gravity);
+    let changed_under = world.last_world.is_some_and(|(had, pulled)| statics_now < had || gravity != pulled);
+    world.last_world = Some((statics_now, gravity));
 
     // ---- Gather.
     let mut list: Vec<Body> = Vec::new();
@@ -668,7 +658,9 @@ fn step(
         // it: awake.
         if body.sleeping {
             let moved = body.slept_at.is_some_and(|(at, facing)| {
-                at.distance_squared(transform.translation) > 1e-8 || facing.angle_between(transform.rotation) > 1e-4
+                // Turned by a sixth of a degree or more: the angle between a turn and itself can come
+                // to more than nothing where its length is not quite one.
+                at.distance_squared(transform.translation) > 1e-8 || facing.dot(transform.rotation).abs() < 0.999_999
             });
             if changed_under || moved || body.linear_velocity != Vec3::ZERO || body.angular_velocity != Vec3::ZERO {
                 body.wake();
@@ -830,12 +822,14 @@ fn step(
         }
     }
 
-    // A sleeping body touched by a moving one wakes.
+    // A sleeping body touched by a moving one wakes: moving of itself, not by the pull of this
+    // step's gravity, or what rests awake on a sleeper wakes it.
+    let moving = |b: &Body| if b.kind == BodyKind::Dynamic && b.inv_mass > 0.0 { b.v - gravity * dt } else { b.v };
     for (i, j, _) in &manifolds {
         let (bi, bj) = (records[*i].body, records[*j].body);
         for (x, y) in [(bi, bj), (bj, bi)] {
             if let (Some(x), Some(y)) = (x, y) {
-                if list[x].sleeping && !list[y].sleeping && (list[y].v.length() + list[y].w.length()) > 0.05 {
+                if list[x].sleeping && !list[y].sleeping && (moving(&list[y]).length() + list[y].w.length()) > 0.05 {
                     list[x].rouse();
                 }
             }

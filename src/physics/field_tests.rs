@@ -185,7 +185,7 @@ fn a_ball_as_large_as_a_hill_does_not_hold_the_game_up() {
 fn a_scene_neither_keeps_it_nor_offers_it() {
     use crate::reflect::{Reflect, Schema, Value};
     let Schema::Enum { variants, .. } = Shape::schema() else { panic!("a shape is one of several") };
-    assert!(variants.len() == 5 && variants.iter().all(|(name, _)| *name != "Field"));
+    assert!(variants.len() == 6 && variants.iter().all(|(name, _)| *name != "Field"));
     assert_eq!(Shape::Field(Arc::new(hills())).to_value(), Value::Null);
 }
 
