@@ -845,18 +845,26 @@ readSave text =
 -- The seconds since 1970 that a save of the clock was made at, in the engine's list of saves.
 clockFrom : String -> Maybe Int
 clockFrom json =
-  case S.indexOf "\"slot\":\"clock\"" json of
+  case S.indexOf "\"clock\"" json of
     Nothing -> Nothing
     Just from ->
-      case S.indexOfFrom "\"saved_at\":" json from of
+      case S.indexOfFrom "\"saved_at\"" json from of
         Nothing -> Nothing
-        Just found -> S.drop json (found + 11) |> S.chars |> leading |> S.fromChars |> S.toInt
+        Just found ->
+          S.drop json (found + 10) |> S.chars |> skipped |> leading |> S.fromChars |> S.toInt
+
+-- What comes after the colon and spaces before a number.
+skipped : List Char -> List Char
+skipped Nil = Nil
+skipped (c :: rest)
+  | C.isDigit c = c :: rest
+  | otherwise = skipped rest
 
 -- The digits a text begins with.
 leading : List Char -> List Char
 leading Nil = Nil
 leading (c :: rest)
-  | C.code c >= 48 and C.code c <= 57 = c :: leading rest
+  | C.isDigit c = c :: leading rest
   | otherwise = Nil
 
 -- ---------------------------------------------------------------------------------------
@@ -935,7 +943,8 @@ savesComeBack u =
 @test
 theClockIsRead : () -> () ! Test
 theClockIsRead u =
-  let json = "[{\"slot\":\"clock\",\"note\":\"x\",\"saved_at\":1798500000,\"played\":0}]"
+  let json =
+        "[{\"slot\": \"clock\", \"note\": \"x\", \"saved_at\": 1798500000.25, \"played\": 0.0}]"
   in assertEq (clockFrom json) (Just 1798500000) "seconds since 1970"
 
 -- ---------------------------------------------------------------------------------------
@@ -1741,7 +1750,7 @@ mira_plugin_load api app =
           ints = M.state p "rome.ints" 12000 4
           floats = M.state p "rome.floats" 64 4
           glyphs = M.state p "rome.glyphs" 1024 4
-          texts = M.state p "rome.texts" 12000 4
+          texts = M.state p "rome.texts" 24000 8
           _ =
             M.keep p #[
               M.componentId transform,
@@ -1986,7 +1995,6 @@ flat sys image place (w, d) =
 write : M.System -> Int -> Int -> (Float, Float) -> Float -> String -> () ! Process
 write sys group ink (x0, z0) pixel words =
   let letters = M.pointer (M.kept sys glyphsAt)
-      texts = M.pointer (M.kept sys textsAt)
       height = if group == pageText then 1.1 else 0.7
   in A.forEach
        (\(pair : (Int, Char)) ->
@@ -1997,14 +2005,14 @@ write sys group ink (x0, z0) pixel words =
                    if code > 32 and code < 96
                      then M.readInt32At letters (ink * 64 + code - 32)
                      else 0
-                 shown = M.readInt32At texts (group * groupRoom)
+                 shown = textSlot sys (group * groupRoom)
              in if picture == 0 or shown >= groupRoom - 1
                then ()
                else let x = x0 + toFloat (i * 4) * pixel + 1.5 * pixel
                         entity =
                           flat sys (M.Image.Image picture) (x, height, z0) (3.0 * pixel, 5.0 * pixel)
-                        _ = M.writeInt32At texts (group * groupRoom + 1 + shown) (M.entityId entity)
-                    in M.writeInt32At texts (group * groupRoom) (shown + 1))
+                        _ = setTextSlot sys (group * groupRoom + 1 + shown) (M.entityId entity)
+                    in setTextSlot sys (group * groupRoom) (shown + 1))
        (A.fromList (L.zip (A.toList (A.range 0 (S.charLength words))) (S.chars words)))
 
 -- Words centred on `x`.
@@ -2012,24 +2020,30 @@ writeCentred : M.System -> Int -> Int -> Float -> Float -> Float -> String -> ()
 writeCentred sys group ink x z pixel words =
   write sys group ink (x - toFloat (S.charLength words * 4 - 1) * pixel / 2.0, z) pixel words
 
+-- The entities of the groups of letters, kept whole (64 bits): an entity made after
+-- another was taken away has a generation in its upper half.
+textSlot : M.System -> Int -> Int ! Process
+textSlot sys i = M.readInt64 (M.pointer (M.kept sys textsAt + 8 * i))
+
+setTextSlot : M.System -> Int -> Int -> () ! Process
+setTextSlot sys i n = M.writeInt64 (M.pointer (M.kept sys textsAt + 8 * i)) n
+
 -- Takes away a group's letters, and anything else put in it.
 wipe : M.System -> Int -> () ! Process
 wipe sys group =
-  let texts = M.pointer (M.kept sys textsAt)
-      shown = M.readInt32At texts (group * groupRoom)
+  let shown = textSlot sys (group * groupRoom)
       _ =
         A.forEach (\i ->
-          M.despawn sys (M.Entity.Entity (M.readInt32At texts (group * groupRoom + 1 + i)))) (A.range 0 shown)
-  in M.writeInt32At texts (group * groupRoom) 0
+          M.despawn sys (M.Entity.Entity (textSlot sys (group * groupRoom + 1 + i)))) (A.range 0 shown)
+  in setTextSlot sys (group * groupRoom) 0
 
 -- A picture in a group, to go when the group is wiped.
 picture : M.System -> Int -> M.Image -> (Float, Float, Float) -> (Float, Float) -> () ! Process
 picture sys group image place size =
-  let texts = M.pointer (M.kept sys textsAt)
-      shown = M.readInt32At texts (group * groupRoom)
+  let shown = textSlot sys (group * groupRoom)
       entity = flat sys image place size
-      _ = M.writeInt32At texts (group * groupRoom + 1 + shown) (M.entityId entity)
-  in M.writeInt32At texts (group * groupRoom) (shown + 1)
+      _ = setTextSlot sys (group * groupRoom + 1 + shown) (M.entityId entity)
+  in setTextSlot sys (group * groupRoom) (shown + 1)
 
 -- Words broken into lines of no more than `width` letters.
 wrapped : Int -> String -> List String
