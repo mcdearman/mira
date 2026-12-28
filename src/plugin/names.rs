@@ -408,7 +408,7 @@ mod tests {
         assert!(!map.errors.is_empty(), "a String is no Int");
         assert_eq!(map.declaration("value:greet").and_then(|greet| greet.ty.as_deref()).map(plain_type).as_deref(), Some("Int -> Int"));
         assert!(map.references.iter().any(|reference| map.declaration_meant(reference) == Some("value:greet")), "{:?}", map.references);
-        assert!(folder.join(".mira").join("names").join("script_broken").join("src").join("Main.idl").exists());
+        assert!(folder.join(".mira").join("names").join("ScriptBroken").join("src").join("Main.idl").exists());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

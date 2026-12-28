@@ -182,6 +182,7 @@ pub(crate) static API: MiraApi = MiraApi {
     saved_games,
     nav_path,
     feature_place,
+    clock_now,
 };
 
 /// Runs `body`, turning a panic into `fallback` so it never unwinds into the plugin.
@@ -550,6 +551,21 @@ unsafe extern "C" fn delta_seconds(system: *mut MiraSystem) -> f32 {
 unsafe extern "C" fn elapsed_seconds(system: *mut MiraSystem) -> f64 {
     guard("elapsed_seconds", 0.0, || {
         context(system).map_or(0.0, |c| c.elapsed)
+    })
+}
+
+/// The date and time where the game is played: milliseconds since the Unix epoch, then the
+/// local time zone's offset from UTC in seconds, written to `out`.
+unsafe extern "C" fn clock_now(system: *mut MiraSystem, out: *mut i64) -> i32 {
+    guard("clock_now", -1, || {
+        let (Some(context), false) = (context(system), out.is_null()) else {
+            return -1;
+        };
+        let at = context.world().get_resource::<crate::time::WallClock>().map_or_else(crate::time::WallTime::now, |clock| clock.0);
+        let out = std::slice::from_raw_parts_mut(out, 2);
+        out[0] = at.unix_millis;
+        out[1] = i64::from(at.offset_seconds);
+        0
     })
 }
 

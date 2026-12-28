@@ -32,6 +32,13 @@ use Std.Collections.List as L
 use Std.Num.Float as F
 use Std.Num.Int as I
 use Std.String as S
+use Std.Char as C
+use Std.Collections.Array as A
+use Std.Time (utc)
+
+-- A date and time taken apart, as `localTime` gives it: `Std.Time`'s.
+@pub
+use Std.Time (DateTime)
 
 -- --- handles ------------------------------------------------------------------
 
@@ -156,7 +163,7 @@ mira_plugin_abi_version u = fromInt 1
 
 -- The last place in the engine's table of functions that these bindings call.
 lastSlot : Int
-lastSlot = 89
+lastSlot = 90
 
 -- Sets a plugin up: `body` registers its components and systems, and answers
 -- 0, or anything else to refuse to load.
@@ -702,6 +709,33 @@ deltaSeconds sys = okFloat (Ffi.callFloat32 (slot (apiOf sys) 5) (runOf sys :: N
 @pub
 elapsedSeconds : System -> Float ! Process
 elapsedSeconds sys = okFloat (Ffi.callFloat (slot (apiOf sys) 6) (runOf sys :: Nil))
+
+-- --- the calendar ---------------------------------------------------------------
+
+-- Milliseconds since 1970-01-01 UTC where the game is played, and how far its time
+-- zone is ahead of UTC, in seconds: the machine's clock and zone, or the `WallClock`
+-- the game was given. Unlike `elapsedSeconds`, this is the calendar's time, for daily
+-- puzzles and for waits that are real hours long.
+@pub
+wallClock : System -> (Int, Int) ! Process
+wallClock sys =
+  Ffi.withBuffer 16 (\out ->
+    let _ = call sys 90 (Arg.Ptr out :: Nil) in (readInt64 out, readInt64 (Ffi.offset out 8)))
+
+-- The date and time of day there, taken apart: `month` and `day` count from 1, and
+-- `weekday` is ISO's, 1 Monday and 7 Sunday.
+@pub
+localTime : System -> DateTime ! Process
+localTime sys = let (ms, ahead) = wallClock sys in utc (ms + ahead * 1000)
+
+-- Which day it is there, counted from 1970-01-01: one number all day long for everyone
+-- on that date, so the seed of a daily puzzle.
+@pub
+dayNumber : System -> Int ! Process
+dayNumber sys =
+  let (ms, ahead) = wallClock sys
+      local = ms + ahead * 1000
+  in local / 86400000 - (if local % 86400000 < 0 then 1 else 0)
 
 -- A new entity, made when the system returns.
 @pub
@@ -1772,3 +1806,260 @@ walk sys person (Vec3.Vec3 x y z) speed jump =
       _ =
         setComponentValue sys person "mira.WalkerControls" ("{" ++ way ++ ", \"jump\": " ++ leap ++ "}")
   in ()
+
+-- --- text, in the bindings' own letters --------------------------------------------
+--
+-- The engine draws no text, so the bindings carry a font: 5 pixels by 8, every
+-- printable ASCII letter, capitals and figures in the top seven rows and what hangs
+-- below the line in the eighth. `makeFont` makes its pictures once, white on clear,
+-- for a material's colour to tint; `writeText` puts words down a sprite a letter; and
+-- `textLayout` says where each letter goes, for a game that draws its own.
+--
+--   let font = M.state p "game.font" M.fontBlock 4               -- when loading
+--   M.makeFont sys "game.font" (M.pointer (M.kept sys 3))        -- at the start
+--   M.writeText sys transform letters (Vec3.Vec3 0.0 1.0 0.0) 0.1 white "Hello"
+
+-- A letter's size in the font's pixels, how far one letter is from the next, and one
+-- line from the next.
+@pub
+fontWide : Int
+fontWide = 5
+
+@pub
+fontTall : Int
+fontTall = 8
+
+@pub
+fontAdvance : Int
+fontAdvance = 6
+
+@pub
+fontLine : Int
+fontLine = 10
+
+-- How many bytes a font's block (from `state`) holds: a picture's number for each
+-- letter from `!` to `~`, and the square they are drawn on.
+@pub
+fontBlock : Int
+fontBlock = 4 * 96
+
+-- A letter's rows, top first, `#` drawn and `.` not; none for a space, or for a letter
+-- the font hasn't.
+@pub
+glyphRows : Char -> List String
+glyphRows c = A.getOr Nil fontGlyphs (C.code c - 33)
+
+-- Makes the font's pictures, named `name.` and the letter's code, and keeps their
+-- numbers in `block`, with the square they lie on.
+@pub
+makeFont : System -> String -> Ptr -> () ! Process
+makeFont sys name block =
+  let _ = writeInt32At block 95 (meshId (meshPlane sys 1.0))
+  in L.forEach (\code ->
+    writeInt32At block (code - 33) (imageId (glyphPicture sys name code))) (fontCodes 33)
+
+@terminating
+fontCodes : Int -> List Int
+fontCodes code
+  | code > 126 = Nil
+  | otherwise = code :: fontCodes (code + 1)
+
+glyphPicture : System -> String -> Int -> Image ! Process
+glyphPicture sys name code =
+  let rows = A.getOr Nil fontGlyphs (code - 33)
+      edge = L.replicate 2 glyphEdgeRow
+      pixels = L.concat #[edge, rows |> L.concatMap (\row -> L.replicate 4 (glyphLine row)), edge] |> L.concat
+  in createImage sys "${name}.${S.fromInt code}" (4 * glyphWide) (4 * glyphTall) pixels 0
+
+-- A letter's picture is half a pixel of the font bigger than the letter all round, clear
+-- there, so that nothing of one edge is smoothed into the other.
+@pub
+glyphWide : Int
+glyphWide = fontWide + 1
+
+@pub
+glyphTall : Int
+glyphTall = fontTall + 1
+
+-- A row of a letter four times as wide, each of its pixels four of the picture's: drawn
+-- smooth, a letter keeps its shape at any size, where one pixel a pixel would lose or
+-- double a column at sizes between.
+glyphLine : String -> List Int
+glyphLine row = L.concat #[glyphClear 2, row |> S.chars |> L.concatMap (\c -> if c == '#' then glyphInk 4 else glyphClear 4), glyphClear 2]
+
+glyphEdgeRow : List Int
+glyphEdgeRow = glyphClear (4 * glyphWide)
+
+@terminating
+glyphInk : Int -> List Int
+glyphInk n
+  | n <= 0 = Nil
+  | otherwise = 255 :: 255 :: 255 :: 255 :: glyphInk (n - 1)
+
+@terminating
+glyphClear : Int -> List Int
+glyphClear n
+  | n <= 0 = Nil
+  | otherwise = 0 :: 0 :: 0 :: 0 :: glyphClear (n - 1)
+
+-- A letter's picture, from a font's block: `Image 0` for a space, or for a letter the
+-- font hasn't.
+@pub
+glyphImage : Ptr -> Char -> Image ! Process
+glyphImage block c
+  | C.code c < 33 or C.code c > 126 = noImage
+  | otherwise = Image.Image (readInt32At block (C.code c - 33))
+
+-- Where each letter of `text` goes, in font pixels from the top left of its first
+-- line: the letter, across, and down. Lines are broken at `\n`, and spaces are left
+-- out, as there is nothing to draw.
+@pub
+textLayout : String -> List (Char, Int, Int)
+textLayout text = laidOut 0 0 (S.chars text)
+
+laidOut : Int -> Int -> List Char -> List (Char, Int, Int)
+laidOut x y Nil = Nil
+laidOut x y (c :: rest)
+  | c == '\n' = laidOut 0 (y + fontLine) rest
+  | c == ' ' = laidOut (x + fontAdvance) y rest
+  | otherwise = (c, x, y) :: laidOut (x + fontAdvance) y rest
+
+-- How wide a line of text is, in font pixels, from the left of its first letter to the
+-- right of its last.
+@pub
+textWidth : String -> Int
+textWidth text = I.max 0 (S.charLength text * fontAdvance - 1)
+
+-- Words put on lines of at most `width` letters, broken where there are spaces (a word
+-- longer than a line has one to itself).
+@pub
+wrapText : Int -> String -> List String
+wrapText width text = text |> S.words |> L.foldl (wrapped width) Nil |> L.reverse
+
+wrapped : Int -> List String -> String -> List String
+wrapped width Nil word = word :: Nil
+wrapped width (line :: done) word
+  | S.charLength line + 1 + S.charLength word <= width = (line ++ " " ++ word) :: done
+  | otherwise = word :: line :: done
+
+-- Words as sprites lying flat, for a camera looking straight down (as `flat` games
+-- have it): `at` is the top left of the first letter, x across the screen and z down
+-- it, and `pixel` how many metres a font pixel is. One entity a letter, each with a
+-- `transform`, given back for the game to move, tag or remove.
+@pub
+writeText : System -> Component -> Ptr -> Vec3 -> Float -> Color -> String -> List Entity ! Process
+writeText sys transform block (Vec3.Vec3 x y z) pixel color text =
+  textLayout text
+    |> L.map (\(c, gx, gy) ->
+      letterAt sys transform block (Vec3.Vec3 (x + (toFloat gx + 2.5) * pixel) y (z + (toFloat gy + 4.0) * pixel)) pixel color c)
+
+letterAt : System -> Component -> Ptr -> Vec3 -> Float -> Color -> Char -> Entity ! Process
+letterAt sys transform block at pixel color c =
+  let e = spawn sys
+      _ =
+        insertTransform sys e transform at (around (Vec3.Vec3 0.0 1.0 0.0) (F.pi / 2.0)) (Vec3.Vec3 (toFloat glyphTall * pixel) 1.0 (toFloat glyphWide * pixel))
+      _ = setMesh sys e (Mesh.Mesh (readInt32At block 95))
+      _ = setMaterial sys e color (Color.Color 0.0 0.0 0.0 1.0) 1.0 0.0
+      _ = setTextures sys e (glyphImage block c) noImage noImage
+      _ = setAlphaCutoff sys e 0.5
+  in e
+
+-- The letters `!` to `~`, in order.
+fontGlyphs : Array (List String)
+fontGlyphs =
+  #[
+    #["..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#..", "....."];
+    #[".#.#.", ".#.#.", ".....", ".....", ".....", ".....", ".....", "....."];
+    #[".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#.", "....."];
+    #["..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#..", "....."];
+    #["##...", "##..#", "...#.", "..#..", ".#...", "#..##", "...##", "....."];
+    #[".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#", "....."];
+    #["..#..", "..#..", ".....", ".....", ".....", ".....", ".....", "....."];
+    #["...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#.", "....."];
+    #[".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#...", "....."];
+    #[".....", "..#..", "#.#.#", ".###.", "#.#.#", "..#..", ".....", "....."];
+    #[".....", "..#..", "..#..", "#####", "..#..", "..#..", ".....", "....."];
+    #[".....", ".....", ".....", ".....", ".....", "..#..", "..#..", ".#..."];
+    #[".....", ".....", ".....", "#####", ".....", ".....", ".....", "....."];
+    #[".....", ".....", ".....", ".....", ".....", ".....", "..#..", "....."];
+    #["....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#....", "....."];
+    #[".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###.", "....."];
+    #["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###.", "....."];
+    #[".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####", "....."];
+    #["#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###.", "....."];
+    #["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#.", "....."];
+    #["#####", "#....", "####.", "....#", "....#", "#...#", ".###.", "....."];
+    #["..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###.", "....."];
+    #["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#...", "....."];
+    #[".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###.", "....."];
+    #[".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##..", "....."];
+    #[".....", ".....", "..#..", ".....", ".....", "..#..", ".....", "....."];
+    #[".....", ".....", "..#..", ".....", ".....", "..#..", "..#..", ".#..."];
+    #["...#.", "..#..", ".#...", "#....", ".#...", "..#..", "...#.", "....."];
+    #[".....", ".....", "#####", ".....", "#####", ".....", ".....", "....."];
+    #[".#...", "..#..", "...#.", "....#", "...#.", "..#..", ".#...", "....."];
+    #[".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#..", "....."];
+    #[".###.", "#...#", "#.###", "#.#.#", "#.###", "#....", ".###.", "....."];
+    #[".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#", "....."];
+    #["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####.", "....."];
+    #[".###.", "#...#", "#....", "#....", "#....", "#...#", ".###.", "....."];
+    #["###..", "#..#.", "#...#", "#...#", "#...#", "#..#.", "###..", "....."];
+    #["#####", "#....", "#....", "####.", "#....", "#....", "#####", "....."];
+    #["#####", "#....", "#....", "####.", "#....", "#....", "#....", "....."];
+    #[".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".####", "....."];
+    #["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#", "....."];
+    #[".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###.", "....."];
+    #["..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##..", "....."];
+    #["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#", "....."];
+    #["#....", "#....", "#....", "#....", "#....", "#....", "#####", "....."];
+    #["#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#", "....."];
+    #["#...#", "#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "....."];
+    #[".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.", "....."];
+    #["####.", "#...#", "#...#", "####.", "#....", "#....", "#....", "....."];
+    #[".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#", "....."];
+    #["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#", "....."];
+    #[".####", "#....", "#....", ".###.", "....#", "....#", "####.", "....."];
+    #["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "....."];
+    #["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.", "....."];
+    #["#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#..", "....."];
+    #["#...#", "#...#", "#...#", "#.#.#", "#.#.#", "#.#.#", ".#.#.", "....."];
+    #["#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#", "....."];
+    #["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#..", "....."];
+    #["#####", "....#", "...#.", "..#..", ".#...", "#....", "#####", "....."];
+    #[".###.", ".#...", ".#...", ".#...", ".#...", ".#...", ".###.", "....."];
+    #["#....", ".#...", ".#...", "..#..", "...#.", "...#.", "....#", "....."];
+    #[".###.", "...#.", "...#.", "...#.", "...#.", "...#.", ".###.", "....."];
+    #["..#..", ".#.#.", "#...#", ".....", ".....", ".....", ".....", "....."];
+    #[".....", ".....", ".....", ".....", ".....", ".....", "#####", "....."];
+    #[".#...", "..#..", ".....", ".....", ".....", ".....", ".....", "....."];
+    #[".....", ".....", ".###.", "....#", ".####", "#...#", ".####", "....."];
+    #["#....", "#....", "#.##.", "##..#", "#...#", "#...#", "####.", "....."];
+    #[".....", ".....", ".###.", "#....", "#....", "#...#", ".###.", "....."];
+    #["....#", "....#", ".##.#", "#..##", "#...#", "#...#", ".####", "....."];
+    #[".....", ".....", ".###.", "#...#", "#####", "#....", ".###.", "....."];
+    #["..##.", ".#..#", ".#...", "###..", ".#...", ".#...", ".#...", "....."];
+    #[".....", ".....", ".####", "#...#", "#...#", ".####", "....#", ".###."];
+    #["#....", "#....", "#.##.", "##..#", "#...#", "#...#", "#...#", "....."];
+    #["..#..", ".....", ".##..", "..#..", "..#..", "..#..", ".###.", "....."];
+    #["...#.", ".....", "..##.", "...#.", "...#.", "...#.", "#..#.", ".##.."];
+    #["#....", "#....", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "....."];
+    #[".##..", "..#..", "..#..", "..#..", "..#..", "..#..", ".###.", "....."];
+    #[".....", ".....", "##.#.", "#.#.#", "#.#.#", "#...#", "#...#", "....."];
+    #[".....", ".....", "#.##.", "##..#", "#...#", "#...#", "#...#", "....."];
+    #[".....", ".....", ".###.", "#...#", "#...#", "#...#", ".###.", "....."];
+    #[".....", ".....", "####.", "#...#", "#...#", "####.", "#....", "#...."];
+    #[".....", ".....", ".####", "#...#", "#...#", ".####", "....#", "....#"];
+    #[".....", ".....", "#.##.", "##..#", "#....", "#....", "#....", "....."];
+    #[".....", ".....", ".####", "#....", ".###.", "....#", "####.", "....."];
+    #[".#...", ".#...", "###..", ".#...", ".#...", ".#..#", "..##.", "....."];
+    #[".....", ".....", "#...#", "#...#", "#...#", "#..##", ".##.#", "....."];
+    #[".....", ".....", "#...#", "#...#", "#...#", ".#.#.", "..#..", "....."];
+    #[".....", ".....", "#...#", "#...#", "#.#.#", "#.#.#", ".#.#.", "....."];
+    #[".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "....."];
+    #[".....", ".....", "#...#", "#...#", "#...#", ".####", "....#", ".###."];
+    #[".....", ".....", "#####", "...#.", "..#..", ".#...", "#####", "....."];
+    #["...#.", "..#..", "..#..", ".#...", "..#..", "..#..", "...#.", "....."];
+    #["..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "....."];
+    #[".#...", "..#..", "..#..", "...#.", "..#..", "..#..", ".#...", "....."];
+    #[".....", ".....", ".#...", "#.#.#", "...#.", ".....", ".....", "....."]
+  ]

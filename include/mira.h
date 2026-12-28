@@ -778,6 +778,13 @@ typedef struct MiraApi {
      * no such feature. */
     MiraEntity (*feature_place)(MiraSystem *system, const char *name, size_t len,
                                 const MiraTransform *ground);
+
+    /* ---- the calendar ---- */
+
+    /* The date and time where the game is played, for daily puzzles and real waits: writes
+     * milliseconds since 1970-01-01 UTC to out[0] and the local time zone's offset from UTC,
+     * in seconds, to out[1]. Returns 0. */
+    int32_t (*clock_now)(MiraSystem *system, int64_t *out);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

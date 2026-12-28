@@ -3170,6 +3170,81 @@ fn a_bundled_plugin_is_opened_where_it_is_and_never_reloaded() {
     assert!(app.load_bundled_plugin(workspace.dir.join("no-such-plugin.dll")).is_err());
 }
 
+/// A script that reads the calendar where the game is played, and puts words down in the
+/// bindings' own letters.
+const IDYLL_DAYS: &str = r#"
+use Mira as M
+use Mira (Stage, Vec3, Color)
+use Std.Collections.List as L
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app = M.load api app (\p ->
+  let transform = M.lookupComponent p "mira.Transform"
+      font = M.state p "days.font" M.fontBlock 4
+      _ = M.keep p #[M.componentId transform, M.address font]
+  in M.addSystem p "days" Stage.Startup "days_start" Nil)
+
+@export
+days_start : (s : Int) -> (user : Int) -> () ! Process
+days_start s user =
+  let sys = M.system s user
+      font = M.pointer (M.kept sys 1)
+      t = M.localTime sys
+      _ = M.makeFont sys "days.font" font
+      letters = M.writeText sys (M.keptComponent sys 0) font (Vec3.Vec3 0.0 1.0 0.0) 0.1 (Color.Color 1.0 0.8 0.2 1.0) "Mon 28\nDec!"
+      lines = M.wrapText 10 "Bugs climb in at the red dead end"
+      _ = M.setSignalNumber sys "days.year" (toFloat t.year)
+      _ = M.setSignalNumber sys "days.month" (toFloat t.month)
+      _ = M.setSignalNumber sys "days.day" (toFloat t.day)
+      _ = M.setSignalNumber sys "days.hour" (toFloat t.hour)
+      _ = M.setSignalNumber sys "days.minute" (toFloat t.minute)
+      _ = M.setSignalNumber sys "days.weekday" (toFloat t.weekday)
+      _ = M.setSignalNumber sys "days.number" (toFloat (M.dayNumber sys))
+      _ = M.setSignalNumber sys "days.letters" (toFloat (L.length letters))
+      _ = M.setSignalNumber sys "days.lines" (toFloat (L.length lines))
+      _ = M.setSignalNumber sys "days.wide" (toFloat (M.textWidth "Mon 28"))
+  in M.setSignalNumber sys "days.glyph" (toFloat (L.length (M.glyphRows 'g')))
+"#;
+
+/// A script reads the date and the time of day where the game is played (here as a clock
+/// held at a Monday afternoon in Chicago), and writes words a sprite a letter, each one
+/// drawn with a picture of its own.
+#[test]
+fn a_script_reads_the_calendar_and_writes_text() {
+    use crate::{
+        assets::Assets,
+        render::{Image, Material, Mesh},
+        signal::Signals,
+        time::{WallClock, WallTime},
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("days");
+    std::fs::write(workspace.dir.join("Days.idl"), IDYLL_DAYS).unwrap();
+    let mut app = app();
+    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    // 2026-12-28 20:30 UTC, six hours ahead of Chicago.
+    app.world.insert_resource(WallClock(WallTime { unix_millis: 1_798_489_800_000, offset_seconds: -6 * 3600 }));
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.update();
+    app.update();
+    let signals = app.world.resource::<Signals>();
+    let said = |name: &str| signals.number(&format!("days.{name}"));
+    assert_eq!((said("year"), said("month"), said("day")), (2026.0, 12.0, 28.0));
+    assert_eq!((said("hour"), said("minute"), said("weekday")), (14.0, 30.0, 1.0), "half past two on a Monday");
+    assert_eq!(said("number"), 20815.0, "days since 1970-01-01, there");
+    // "Mon 28\nDec!": nine letters drawn, the space and the line break not.
+    assert_eq!(said("letters"), 9.0);
+    assert_eq!(said("wide"), 35.0, "six letters, six pixels apart, the last five wide");
+    assert_eq!(said("lines"), 4.0, "Bugs climb | in at the | red dead | end");
+    assert_eq!(said("glyph"), 8.0, "a letter is eight rows, the last below the line");
+    let textured = app.world.query::<&Material>().iter().filter(|material| material.base_color_texture.is_some()).count();
+    assert_eq!(textured, 9, "each letter is drawn with its picture");
+}
+
 /// RetroDunk's script loaded into an app with what it needs, a frame a thirtieth of a second,
 /// and its first frame run.
 fn retro_dunk(name: &str) -> (Workspace, App) {
