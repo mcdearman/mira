@@ -285,6 +285,14 @@ impl Soft {
 
     /// Steps it `dt` seconds on. Returns the pushes it gives dynamic bodies, for [`apply_pushes`].
     pub fn step(&mut self, dt: f32, around: &Surroundings) -> Vec<Push> {
+        self.step_with(dt, around, |_, _, _| {})
+    }
+
+    /// The same, with `also` done in each substep after the pins and before what it is in is
+    /// pushed out: for what holds it that is none of the constraints here (a rope's ends on rigid
+    /// bodies, cloth kept off itself). It is given the points, one over each one's mass, and how
+    /// long the substep is, in seconds.
+    pub fn step_with(&mut self, dt: f32, around: &Surroundings, mut also: impl FnMut(&mut [Vec3], &[f32], f32)) -> Vec<Push> {
         let mut pushes = Vec::new();
         let n = self.positions.len();
         if n == 0 || dt.is_nan() || dt <= 0.0 {
@@ -467,6 +475,7 @@ impl Soft {
                     e.2 += lambda;
                 }
             }
+            also(&mut self.positions, &self.inverse_masses, h);
             // ---- What it is in: pushed out, and held by friction.
             for (i, p) in self.positions.iter_mut().enumerate() {
                 let w = self.inverse_masses[i];
