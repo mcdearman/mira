@@ -66,8 +66,11 @@ pub(in crate::physics::soft) fn view_of(world: &World, entity: Entity) -> Option
     let (position, rotation) = pose_now(world, entity)?;
     let body = world.get::<RigidBody>(entity);
     let (linear_velocity, angular_velocity) = body.map(|b| (b.linear_velocity, b.angular_velocity)).unwrap_or_default();
-    let inverse_mass = heft_of(world, entity).map_or(0.0, |heft| heft.inverse_mass);
-    Some(BodyView { position, rotation, linear_velocity, angular_velocity, inverse_mass })
+    let heft = heft_of(world, entity);
+    let inverse_mass = heft.as_ref().map_or(0.0, |heft| heft.inverse_mass);
+    let axes = glam::Mat3::from_quat(rotation.normalize());
+    let inverse_inertia = heft.map_or(glam::Mat3::ZERO, |heft| axes * glam::Mat3::from_diagonal(heft.inverse_inertia) * axes.transpose());
+    Some(BodyView { position, rotation, linear_velocity, angular_velocity, inverse_mass, inverse_inertia })
 }
 
 /// Puts in `into` every body with a collider near `bounds`: what a soft thing slides over moves

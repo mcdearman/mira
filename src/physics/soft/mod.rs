@@ -11,6 +11,9 @@
 //!   doesn't fold as easily as it stretches.
 //! - [`Tet`]: four points keeping the volume between them, for what is solid all through.
 //! - [`Pressure`]: a closed surface keeping what it holds, for balls and cushions.
+//! - [`ShapeMatch`]: points kept in the shape they had, however they have turned as a whole
+//!   (Müller, Heidelberger, Teschner and Gross, "Meshless Deformations Based on Shape Matching",
+//!   2005): what springs back into shape.
 //! - [`Pin`]: a point held to a place in the world, or to a spot on a rigid body that it pulls on
 //!   in turn.
 //!
@@ -89,6 +92,18 @@ pub struct Pressure {
     pub compliance: f32,
 }
 
+/// Points kept in the shape they had: each is drawn toward where it would be if all of them had
+/// only moved and turned together since they were at `rest`, as stiff as its compliance says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeMatch {
+    pub points: Vec<u32>,
+    /// Where each was from the middle of their mass, at rest.
+    pub rest: Vec<Vec3>,
+    pub compliance: f32,
+    /// How they have turned since, as last found: where the next finding starts.
+    pub turn: Quat,
+}
+
 /// What a pinned point is held to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Anchor {
@@ -122,6 +137,10 @@ pub struct SoftSettings {
     /// none).
     pub lift: f32,
     pub gravity_scale: f32,
+    /// How much its links and tetrahedra hold against being stretched or squashed fast, besides
+    /// how far, as foam and jelly do: seconds, the damping of Macklin, Müller and Chentanez's
+    /// XPBD (2016) as a part of each one's stiffness. 0 for none; a hundredth is a lot.
+    pub viscous: f32,
     /// Whether it collides with colliders.
     pub collides: bool,
     /// Which collision layers it is in and which it collides with, as a collider's.
@@ -131,7 +150,7 @@ pub struct SoftSettings {
 
 impl Default for SoftSettings {
     fn default() -> Self {
-        Self { substeps: 12, damping: 0.05, friction: 0.4, drag: 0.0, lift: 0.0, gravity_scale: 1.0, collides: true, layers: 1, mask: u32::MAX }
+        Self { substeps: 12, damping: 0.05, friction: 0.4, drag: 0.0, lift: 0.0, gravity_scale: 1.0, viscous: 0.0, collides: true, layers: 1, mask: u32::MAX }
     }
 }
 
@@ -148,6 +167,7 @@ pub struct Soft {
     pub bends: Vec<Bend>,
     pub tets: Vec<Tet>,
     pub pressures: Vec<Pressure>,
+    pub shapes: Vec<ShapeMatch>,
     pub pins: Vec<Pin>,
     /// Triangles, wound counter-clockwise from the front: what the air pushes on, and what is drawn.
     pub faces: Vec<[u32; 3]>,
@@ -166,6 +186,8 @@ pub struct BodyView {
     pub angular_velocity: Vec3,
     /// 0 for what doesn't move when pushed (static and kinematic bodies).
     pub inverse_mass: f32,
+    /// How easily it is turned, in the world's axes: nothing for what doesn't turn when pushed.
+    pub inverse_inertia: glam::Mat3,
 }
 
 impl BodyView {
@@ -180,6 +202,27 @@ pub struct Push {
     pub entity: Entity,
     pub impulse: Vec3,
     pub point: Vec3,
+    /// How far it went back within the step as it was pushed, in metres: where it was taken to
+    /// be by the end of it. What can move the body there as well as push it keeps a heavy body
+    /// on something springy from bouncing off higher than it came, as it would if it were
+    /// pushed a step late.
+    pub moved: Vec3,
+    /// How far it turned the same way, about its middle, as an axis as long as the angle in
+    /// radians.
+    pub turned: Vec3,
+    /// How much all of it turns the body about its middle, newton-metre-seconds: all that a
+    /// push at `point` can't say, a turn about the way it pushes.
+    pub turning: Vec3,
+}
+
+/// How a dynamic body has been moved by a soft thing so far in a step: the change in its speed
+/// and its turning, and how far those have taken and turned it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Held {
+    sped: Vec3,
+    gone: Vec3,
+    spun: Vec3,
+    turned: Vec3,
 }
 
 /// What is round a soft thing as it steps.
@@ -246,6 +289,13 @@ impl Soft {
     pub fn add_pressure(&mut self, triangles: Vec<[u32; 3]>, pressure: f32, compliance: f32) {
         let rest = self.volume_of(&triangles);
         self.pressures.push(Pressure { triangles, rest, pressure, compliance });
+    }
+
+    /// Points kept in the shape they are in now (see [`ShapeMatch`]).
+    pub fn add_shape(&mut self, points: Vec<u32>, compliance: f32) {
+        let (middle, _) = fit(&self.positions, &self.inverse_masses, &points, &[], Quat::IDENTITY);
+        let rest = points.iter().map(|&i| self.positions[i as usize] - middle).collect();
+        self.shapes.push(ShapeMatch { points, rest, compliance, turn: Quat::IDENTITY });
     }
 
     /// A tetrahedron keeping the volume it has now.
@@ -327,10 +377,16 @@ impl Soft {
         };
         let began = self.positions.clone();
         let mut manifolds: Vec<Manifold> = Vec::new();
-        // Each body's pushes: the impulse, and its points weighted by how hard, to find where.
-        let mut pushed: HashMap<Entity, (Vec3, Vec3, f32)> = HashMap::new();
+        // Each body's pushes: the impulse, and how much it turns the body about its middle.
+        let mut pushed: HashMap<Entity, (Vec3, Vec3)> = HashMap::new();
+        // How each dynamic body pushed has been moved by it so far in this step.
+        let mut moving: HashMap<Entity, Held> = HashMap::new();
 
-        for _ in 0..substeps {
+        for substep in 0..substeps {
+            for held in moving.values_mut() {
+                held.gone += held.sped * h;
+                held.turned += held.spun * h;
+            }
             // ---- What moves it: gravity, the air, its own velocity.
             let mut push = vec![Vec3::ZERO; n];
             if s.lift > 0.0 {
@@ -372,6 +428,10 @@ impl Soft {
 
             // ---- What holds it.
             let alpha = |compliance: f32| compliance.max(0.0) / (h * h);
+            // How much a constraint holds against moving fast, as XPBD's damping has it, as a part
+            // of how stiff it is (so the same for every kind of constraint).
+            let viscous = if s.viscous.is_finite() { s.viscous.clamp(0.0, 1.0) } else { 0.0 };
+            let slowed = viscous / h;
             for d in &self.distances {
                 let (a, b) = (d.a as usize, d.b as usize);
                 let (wa, wb) = (self.inverse_masses[a], self.inverse_masses[b]);
@@ -384,8 +444,10 @@ impl Soft {
                     continue;
                 }
                 let c = length - d.rest;
-                let lambda = -c / (wa + wb + alpha(d.compliance));
                 let grad = between / length;
+                let give = alpha(d.compliance);
+                let moved = grad.dot((self.positions[b] - self.previous[b]) - (self.positions[a] - self.previous[a]));
+                let lambda = -(c + slowed * moved) / ((1.0 + slowed) * (wa + wb) + give);
                 self.positions[a] -= grad * lambda * wa;
                 self.positions[b] += grad * lambda * wb;
             }
@@ -420,27 +482,54 @@ impl Soft {
                     continue;
                 }
                 let volume = (p[1] - p[0]).cross(p[2] - p[0]).dot(p[3] - p[0]) / 6.0;
-                let lambda = -6.0 * (volume - tet.rest) / (weight + alpha(tet.compliance));
+                let moved: f32 = ids.iter().zip(&grads).map(|(&i, g)| g.dot(self.positions[i] - self.previous[i])).sum();
+                let lambda = -(6.0 * (volume - tet.rest) + slowed * moved) / ((1.0 + slowed) * weight + alpha(tet.compliance));
                 for (&i, g) in ids.iter().zip(&grads) {
                     self.positions[i] += *g * lambda * self.inverse_masses[i];
                 }
             }
+            let mut grads = vec![Vec3::ZERO; if self.pressures.is_empty() { 0 } else { n }];
             for pressure in &self.pressures {
-                let mut grads: HashMap<u32, Vec3> = HashMap::new();
+                grads.fill(Vec3::ZERO);
+                let mut volume = 0.0;
                 for t in &pressure.triangles {
                     let [a, b, c] = t.map(|i| self.positions[i as usize]);
-                    *grads.entry(t[0]).or_default() += b.cross(c) / 6.0;
-                    *grads.entry(t[1]).or_default() += c.cross(a) / 6.0;
-                    *grads.entry(t[2]).or_default() += a.cross(b) / 6.0;
+                    grads[t[0] as usize] += b.cross(c) / 6.0;
+                    grads[t[1] as usize] += c.cross(a) / 6.0;
+                    grads[t[2] as usize] += a.cross(b) / 6.0;
+                    volume += a.dot(b.cross(c)) / 6.0;
                 }
-                let weight: f32 = grads.iter().map(|(&i, g)| self.inverse_masses[i as usize] * g.length_squared()).sum();
+                let weight: f32 = grads.iter().zip(&self.inverse_masses).map(|(g, w)| w * g.length_squared()).sum();
                 if weight < 1e-12 {
                     continue;
                 }
-                let volume = self.volume_of(&pressure.triangles);
                 let lambda = -(volume - pressure.rest * pressure.pressure.max(0.0)) / (weight + alpha(pressure.compliance));
-                for (i, g) in grads {
-                    self.positions[i as usize] += g * lambda * self.inverse_masses[i as usize];
+                for ((p, g), w) in self.positions.iter_mut().zip(&grads).zip(&self.inverse_masses) {
+                    *p += *g * lambda * *w;
+                }
+            }
+
+            for shape in &mut self.shapes {
+                let (middle, turn) = fit(&self.positions, &self.inverse_masses, &shape.points, &shape.rest, shape.turn);
+                shape.turn = turn;
+                let give = alpha(shape.compliance);
+                // Each point's way toward its place; what of that would move the whole is taken
+                // out of it, so that rounding moves nothing as a whole.
+                let (mut moves, mut sum, mut weight) = (Vec::with_capacity(shape.points.len()), Vec3::ZERO, 0.0);
+                for (&i, rest) in shape.points.iter().zip(&shape.rest) {
+                    let w = self.inverse_masses[i as usize];
+                    let toward = if w > 0.0 { (middle + turn * *rest - self.positions[i as usize]) * (w / (w + give)) } else { Vec3::ZERO };
+                    if w > 0.0 {
+                        sum += toward / w;
+                        weight += 1.0 / w;
+                    }
+                    moves.push(toward);
+                }
+                let whole = if weight > 0.0 { sum / weight } else { Vec3::ZERO };
+                for (&i, toward) in shape.points.iter().zip(moves) {
+                    if self.inverse_masses[i as usize] > 0.0 {
+                        self.positions[i as usize] += toward - whole;
+                    }
                 }
             }
 
@@ -468,15 +557,37 @@ impl Soft {
                 let lambda = length / (w + alpha(pin.compliance));
                 let along = error / length;
                 self.positions[i] += along * lambda * w;
-                if let Some((entity, _)) = body.filter(|(_, b)| b.inverse_mass > 0.0) {
-                    let e = pushed.entry(entity).or_insert((Vec3::ZERO, Vec3::ZERO, 0.0));
-                    e.0 -= along * lambda / h;
-                    e.1 += target * lambda;
-                    e.2 += lambda;
+                if let Some((entity, b)) = body.filter(|(_, b)| b.inverse_mass > 0.0) {
+                    let impulse = -along * lambda / h;
+                    let e = pushed.entry(entity).or_default();
+                    e.0 += impulse;
+                    e.1 += (target - b.position).cross(impulse);
                 }
             }
             also(&mut self.positions, &self.inverse_masses, h);
             // ---- What it is in: pushed out, and held by friction.
+            // A moving body is where it was this far into the step, not yet where the step left
+            // it, so that what it runs into is pushed as fast as it goes; and as far again as it
+            // has been pushed back and turned so far.
+            let late = (substep + 1) as f32 * h - dt;
+            let posed: Vec<(Iso, Aabb, Option<&BodyView>)> = near
+                .iter()
+                .map(|c| {
+                    let body = c.body.and_then(|_| around.bodies.get(&c.entity));
+                    let iso = match body {
+                        Some(b) => {
+                            let held = moving.get(&c.entity).copied().unwrap_or_default();
+                            let turn = Quat::from_scaled_axis(b.angular_velocity * late + held.turned);
+                            let shift = b.linear_velocity * late + held.gone;
+                            let iso = Iso { position: b.position + shift + turn * (c.iso.position - b.position), rotation: (turn * c.iso.rotation).normalize() };
+                            if iso.position.is_finite() && iso.rotation.is_finite() { iso } else { c.iso }
+                        }
+                        None => c.iso,
+                    };
+                    let aabb = if body.is_some() { c.shape.aabb(&iso) } else { c.aabb };
+                    (iso, aabb, body)
+                })
+                .collect();
             for (i, p) in self.positions.iter_mut().enumerate() {
                 let w = self.inverse_masses[i];
                 if w == 0.0 {
@@ -484,45 +595,62 @@ impl Soft {
                 }
                 let ball = Shape::Sphere { radius };
                 let here = Aabb { min: *p - Vec3::splat(radius + collide::MARGIN), max: *p + Vec3::splat(radius + collide::MARGIN) };
-                for c in &near {
-                    if !c.aabb.overlaps(&here) {
+                for (c, (iso, aabb, body)) in near.iter().zip(&posed) {
+                    if !aabb.overlaps(&here) {
                         continue;
                     }
-                    // The ground reaches everything: what is well above it is passed over
-                    // without asking.
-                    if let Shape::HalfSpace { normal } = &c.shape {
-                        if (*p - c.iso.position).dot(c.iso.rotation * *normal) > radius + collide::MARGIN {
-                            continue;
-                        }
-                    }
+                    // The ground is the most touched and the plainest: it is worked out here, and
+                    // whatever else by the collision code.
                     manifolds.clear();
-                    collide::contact(&ball, &Iso::new(*p, Quat::IDENTITY), &c.shape, &c.iso, &mut manifolds);
-                    for m in &manifolds {
-                        let Some(&(_, depth)) = m.points.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
-                        if depth <= 0.0 {
-                            continue;
+                    let plane = match &c.shape {
+                        Shape::HalfSpace { normal } => {
+                            let up = iso.rotation * *normal;
+                            let depth = radius - (*p - iso.position).dot(up);
+                            (depth > 0.0).then_some((-up, depth))
                         }
+                        shape => {
+                            collide::contact(&ball, &Iso::new(*p, Quat::IDENTITY), shape, iso, &mut manifolds);
+                            None
+                        }
+                    };
+                    let found = plane.into_iter().chain(manifolds.iter().filter_map(|m| m.points.iter().map(|point| point.1).max_by(f32::total_cmp).filter(|depth| *depth > 0.0).map(|depth| (m.normal, depth))));
+                    for (normal, depth) in found {
                         // The normal points from the ball into what it touches: out is the other way.
-                        let out = -m.normal;
-                        let body = c.body.and_then(|_| around.bodies.get(&c.entity));
-                        *p += out * depth;
+                        // Against a dynamic body, the two of them share the way out as their masses
+                        // say (and how easily the body turns about where it is pushed), so that a
+                        // light box is pushed away and a heavy one pushes.
+                        let out = -normal;
+                        let held = moving.get(&c.entity).copied().unwrap_or_default();
+                        let middle = body.map_or(Vec3::ZERO, |b| b.position + b.linear_velocity * late + held.gone);
+                        let arm = *p - middle;
+                        let other = body.map_or(0.0, |b| {
+                            let lever = arm.cross(out);
+                            b.inverse_mass + lever.dot(b.inverse_inertia * lever)
+                        });
+                        let share = if other > 0.0 && other.is_finite() { w / (w + other) } else { 1.0 };
+                        *p += out * depth * share;
                         // Friction: what it moved along the surface this substep, against how the
                         // surface moved, is taken back as far as friction allows.
-                        let surface = body.map(|b| b.velocity_at(*p) * h).unwrap_or(Vec3::ZERO);
+                        let surface = body.map(|b| (b.velocity_at(*p) + held.sped + held.spun.cross(arm)) * h).unwrap_or(Vec3::ZERO);
                         let slid = (*p - self.previous[i]) - surface;
                         let along = slid - out * slid.dot(out);
-                        let held = along.length();
-                        if held > 1e-9 {
+                        let slip = along.length();
+                        let mut held_back = Vec3::ZERO;
+                        if slip > 1e-9 {
                             let most = s.friction.max(0.0) * depth;
-                            *p -= along * (most / held).min(1.0);
+                            held_back = along * ((most / slip).min(1.0) * share);
+                            *p -= held_back;
                         }
-                        // What it pushed against is pushed back by as much as stopped it.
-                        if let Some(b) = body.filter(|b| b.inverse_mass > 0.0) {
-                            let _ = b;
-                            let e = pushed.entry(c.entity).or_insert((Vec3::ZERO, Vec3::ZERO, 0.0));
-                            e.0 -= out * depth / (w * h);
-                            e.1 += *p * depth;
-                            e.2 += depth;
+                        // What it pushed against is pushed back by as much as stopped it, and
+                        // dragged by as much as held it.
+                        if let Some(b) = body.filter(|_| share < 1.0) {
+                            let impulse = (out * depth * share - held_back) / (w * h);
+                            let e = pushed.entry(c.entity).or_default();
+                            e.0 -= impulse;
+                            e.1 -= arm.cross(impulse);
+                            let held = moving.entry(c.entity).or_default();
+                            held.sped -= impulse * b.inverse_mass;
+                            held.spun -= b.inverse_inertia * arm.cross(impulse);
                         }
                     }
                 }
@@ -544,11 +672,18 @@ impl Soft {
                 self.velocities[i] = Vec3::ZERO;
             }
         }
-        for (entity, (impulse, weighted, weight)) in pushed {
+        for (entity, (impulse, turning)) in pushed {
             if impulse.is_finite() && impulse.length_squared() > 0.0 {
-                let point = if weight > 0.0 { weighted / weight } else { Vec3::ZERO };
+                // The one place a push of all of it would turn the body as all of them did, as
+                // near as one can: none along the push itself.
+                let middle = around.bodies.get(&entity).map_or(Vec3::ZERO, |b| b.position);
+                let off = impulse.cross(turning) / impulse.length_squared();
+                let point = middle + if off.is_finite() { off } else { Vec3::ZERO };
+                let held = moving.get(&entity).copied().unwrap_or_default();
+                let finite = |v: Vec3| if v.is_finite() { v } else { Vec3::ZERO };
+                let (moved, turned) = (finite(held.gone + held.sped * h), finite(held.turned + held.spun * h));
                 // The pushes of every substep, given as one.
-                pushes.push(Push { entity, impulse, point });
+                pushes.push(Push { entity, impulse, point, moved, turned, turning: if turning.is_finite() { turning } else { Vec3::ZERO } });
             }
         }
         pushes
@@ -630,22 +765,73 @@ fn air_near(points: &[Vec3], air: &Air, time: f32) -> Vec<Vec3> {
         .collect()
 }
 
+/// What a point that doesn't move weighs, to find a middle: much more than any that does.
+const HELD_MASS: f32 = 1e4;
+
+/// Where the middle of the mass of `points` is now, and how they have turned as a whole since
+/// they were at `rest` about it (one place for each point; none to find the middle alone), found
+/// from `guess` (Müller, Bender, Chentanez and Macklin, "A Robust Method to Extract the
+/// Rotational Part of Deformations", 2016). Points that have come to one place are no turn.
+pub fn fit(positions: &[Vec3], inverse_masses: &[f32], points: &[u32], rest: &[Vec3], guess: Quat) -> (Vec3, Quat) {
+    let mass = |i: u32| match inverse_masses.get(i as usize).copied().unwrap_or(0.0) {
+        w if w > 0.0 => 1.0 / w,
+        _ => HELD_MASS,
+    };
+    let (sum, weight) = points.iter().fold((Vec3::ZERO, 0.0), |(sum, weight), &i| (sum + positions[i as usize] * mass(i), weight + mass(i)));
+    let middle = if weight > 0.0 { sum / weight } else { Vec3::ZERO };
+    if rest.len() != points.len() || !middle.is_finite() {
+        return (middle, guess);
+    }
+    // How the points lie now against how they lay, and how they lay: the change that takes one
+    // to the other most nearly is the first over the second, and its turn is what is wanted. A
+    // squash alone is then no turn, however the mass lies.
+    let (mut now, mut was) = (glam::Mat3::ZERO, glam::Mat3::ZERO);
+    for (&i, r) in points.iter().zip(rest) {
+        let (d, q) = ((positions[i as usize] - middle) * mass(i), *r * mass(i));
+        now += glam::Mat3::from_cols(d * r.x, d * r.y, d * r.z);
+        was += glam::Mat3::from_cols(q * r.x, q * r.y, q * r.z);
+    }
+    // Points that lay flat or in a line have no such change: their own lie alone is used.
+    let spread = was.x_axis.length_squared() + was.y_axis.length_squared() + was.z_axis.length_squared();
+    let a = match was.determinant().abs() > 1e-6 * spread.powf(1.5) {
+        true => now * was.inverse(),
+        false => now,
+    };
+    let mut turn = if guess.is_finite() && guess.length_squared() > 0.5 { guess.normalize() } else { Quat::IDENTITY };
+    for _ in 0..24 {
+        let r = glam::Mat3::from_quat(turn);
+        let along = r.x_axis.dot(a.x_axis) + r.y_axis.dot(a.y_axis) + r.z_axis.dot(a.z_axis);
+        let omega = (r.x_axis.cross(a.x_axis) + r.y_axis.cross(a.y_axis) + r.z_axis.cross(a.z_axis)) / (along.abs() + 1e-9);
+        let angle = omega.length();
+        if !angle.is_finite() || angle < 1e-7 {
+            break;
+        }
+        turn = (Quat::from_axis_angle(omega / angle, angle.min(1.0)) * turn).normalize();
+    }
+    (middle, turn)
+}
+
 /// The rigid bodies, as soft things see them: where each is, how it moves, and how heavy it is.
 pub fn gather_bodies(bodies: &Query<(Entity, &Transform, Option<&RigidBody>, Option<&Collider>)>) -> HashMap<Entity, BodyView> {
-    bodies
-        .iter()
-        .map(|(entity, transform, body, collider)| {
-            let inverse_mass = match (body, collider) {
-                (Some(body), Some(collider)) if body.kind == super::BodyKind::Dynamic => {
-                    let mass = body.mass_with(collider);
-                    if mass > 0.0 { 1.0 / mass } else { 0.0 }
-                }
-                _ => 0.0,
-            };
-            let (linear_velocity, angular_velocity) = body.map(|b| (b.linear_velocity, b.angular_velocity)).unwrap_or_default();
-            (entity, BodyView { position: transform.translation, rotation: transform.rotation, linear_velocity, angular_velocity, inverse_mass })
-        })
-        .collect()
+    bodies.iter().map(|(entity, transform, body, collider)| (entity, view_of(transform, body, collider))).collect()
+}
+
+/// One rigid body as soft things see it.
+pub fn view_of(transform: &Transform, body: Option<&RigidBody>, collider: Option<&Collider>) -> BodyView {
+    let (inverse_mass, inverse_inertia) = match (body, collider) {
+        (Some(body), Some(collider)) if body.kind == super::BodyKind::Dynamic => {
+            let mass = body.mass_with(collider);
+            let (made, inertia) = collider.mass_properties(body.density);
+            let inertia = if made > 0.0 { inertia * (mass / made) } else { Vec3::ZERO };
+            let turns = Vec3::from_array(inertia.to_array().map(|i| if i > 1e-9 && i.is_finite() { 1.0 / i } else { 0.0 }));
+            let axes = glam::Mat3::from_quat(transform.rotation.normalize());
+            let inverse_inertia = if body.lock_rotation || !turns.is_finite() { glam::Mat3::ZERO } else { axes * glam::Mat3::from_diagonal(turns) * axes.transpose() };
+            (if mass > 0.0 && mass.is_finite() { 1.0 / mass } else { 0.0 }, inverse_inertia)
+        }
+        _ => (0.0, glam::Mat3::ZERO),
+    };
+    let (linear_velocity, angular_velocity) = body.map(|b| (b.linear_velocity, b.angular_velocity)).unwrap_or_default();
+    BodyView { position: transform.translation, rotation: transform.rotation, linear_velocity, angular_velocity, inverse_mass, inverse_inertia }
 }
 
 /// Gives each body the pushes soft things gave it, at the points they were given.
