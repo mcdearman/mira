@@ -399,6 +399,7 @@ impl PhysicsSettings {
 
 /// Settings, and what the last step found: contacts, sensor overlaps, and every collider, for
 /// queries.
+#[derive(Default)]
 pub struct PhysicsWorld {
     pub contacts: Vec<ContactReport>,
     pub sensor_overlaps: Vec<(Entity, Entity)>,
@@ -410,19 +411,6 @@ pub struct PhysicsWorld {
     /// what sleeps wakes to find out whether it still rests. None before the first step, so that
     /// what is put down asleep stays asleep.
     last_world: Option<(usize, Vec3)>,
-}
-
-impl Default for PhysicsWorld {
-    fn default() -> Self {
-        Self {
-            contacts: Vec::new(),
-            sensor_overlaps: Vec::new(),
-            colliders: Vec::new(),
-            cache: HashMap::new(),
-            weld_rest: HashMap::new(),
-            last_world: None,
-        }
-    }
 }
 
 /// One collider as the last step saw it: its shape, where it was and what it is like.
@@ -745,12 +733,14 @@ fn step(
         }
     }
 
-    // A sleeping body touched by a moving one wakes.
+    // A sleeping body touched by a moving one wakes: moving of itself, not by the pull of this
+    // step's gravity, or what rests awake on a sleeper wakes it.
+    let moving = |b: &Body| if b.kind == BodyKind::Dynamic && b.inv_mass > 0.0 { b.v - gravity * dt } else { b.v };
     for (i, j, _) in &manifolds {
         let (bi, bj) = (records[*i].body, records[*j].body);
         for (x, y) in [(bi, bj), (bj, bi)] {
             if let (Some(x), Some(y)) = (x, y) {
-                if list[x].sleeping && !list[y].sleeping && (list[y].v.length() + list[y].w.length()) > 0.05 {
+                if list[x].sleeping && !list[y].sleeping && (moving(&list[y]).length() + list[y].w.length()) > 0.05 {
                     list[x].sleeping = false;
                 }
             }

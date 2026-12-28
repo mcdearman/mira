@@ -39,8 +39,9 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Reflect)]
 #[reflect(name = "mira.Blast", default)]
 pub struct Blast {
-    /// How hard it pushes: newton-seconds on each square metre of what is a metre from it. A
-    /// crate three metres off is thrown at about ten metres a second by the 2500 it comes with.
+    /// How hard it pushes: newton-seconds on each square metre of what is a metre from it. A box
+    /// of 50 kg three metres off is thrown at about seven metres a second by the 2500 it comes
+    /// with.
     pub strength: f32,
     /// How far it reaches, in metres: nothing beyond is touched.
     pub radius: f32,
@@ -131,12 +132,14 @@ impl Barrel {
     }
 }
 
-/// The plain look a barrel was given.
+/// The plain look a barrel was given: its part, and the size and paint it was made for.
 #[derive(Default)]
 struct Dressed {
     seen: bool,
-    made: Option<(Entity, (f32, f32, f32), [u32; 3])>,
+    made: Option<Made>,
 }
+
+type Made = (Entity, (f32, f32, f32), [u32; 3]);
 
 impl Component for Dressed {}
 
@@ -249,7 +252,8 @@ pub fn explode_as(world: &mut World, at: Vec3, blast: &Blast, own: Option<Entity
         Name::new("Blast wind"),
     ));
     if blast.show {
-        let light = blast.strength * 0.4;
+        // Some ten times a lamp, for a moment.
+        let light = (blast.strength * 0.02).min(500.0);
         world.spawn((
             Transform::from_translation(at + Vec3::Y * 0.5),
             PointLight { color: Color::rgb(1.0, 0.62, 0.3), intensity: light, range: blast.radius * 3.0, shadows: false },

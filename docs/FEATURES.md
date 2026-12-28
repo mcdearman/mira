@@ -15,6 +15,8 @@ game, and how to write one of your own. Which come next, and why, is in
 | Grass | A meadow, a lawn or dry tussocks wherever the ground would have grass, blown by the wind and trodden down | [GRASS.md](GRASS.md) |
 | Wind, Fan | The day's wind, which flags, ropes, smoke and dust go with, and air blown where it is put | [WIND.md](WIND.md) |
 | Water | A pond, a lake or a sea that fills what is lower than it: things float in it, people wade, cars drive through, and all of them stir it | [WATER.md](WATER.md) |
+| Glass pane, Crate, Wall | Glass that shatters, a crate that bursts into boards, a brick wall a car goes through: things that break into pieces when hit hard | [BREAKING.md](BREAKING.md) |
+| Explosion, Barrel | A blast that throws what is near it about, breaks what breaks and blows cloth away; barrels that go off when knocked, one after another | [BLASTS.md](BLASTS.md) |
 
 ## Putting one down
 

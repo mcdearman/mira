@@ -159,7 +159,7 @@ pub(crate) fn piece_of(solid: &Solid) -> Option<Cut> {
     let polygons: Vec<Polygon> = solid.iter().map(|s| s.polygon.clone()).collect();
     let hull = ConvexHull::from_polygons(&polygons)?;
     let volume = hull.volume();
-    if !(volume > 1e-8) {
+    if volume.is_nan() || volume <= 1e-8 {
         return None;
     }
     // Which of the hull's faces were cut: those in a plane that a cut one is in.

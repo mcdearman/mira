@@ -39,6 +39,9 @@ struct Edge {
     a: u32,
     b: u32,
     faces: [u32; 2],
+    /// The normal of the face on its other side crossed with that of `faces[0]`'s: which way the
+    /// arc between them goes on the sphere of directions.
+    turn: Vec3,
 }
 
 /// A convex solid with flat faces. See the module.
@@ -95,9 +98,12 @@ impl ConvexHull {
                 let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
                 match edges.iter_mut().find(|e| e.a == b && e.b == a) {
                     Some(e) => e.faces[1] = f as u32,
-                    None => edges.push(Edge { a, b, faces: [f as u32, f as u32] }),
+                    None => edges.push(Edge { a, b, faces: [f as u32, f as u32], turn: Vec3::ZERO }),
                 }
             }
+        }
+        for e in &mut edges {
+            e.turn = faces[e.faces[1] as usize].normal.cross(faces[e.faces[0] as usize].normal);
         }
         let middle = points.iter().sum::<Vec3>() / points.len() as f32;
         let radius = points.iter().map(|p| p.length()).fold(0.0, f32::max);
@@ -134,7 +140,7 @@ impl ConvexHull {
         let p = |x: f32, y: f32, z: f32| Vec3::new(x * half.x, y * half.y, z * half.z);
         let points = vec![p(-1., -1., -1.), p(1., -1., -1.), p(1., 1., -1.), p(-1., 1., -1.), p(-1., -1., 1.), p(1., -1., 1.), p(1., 1., 1.), p(-1., 1., 1.)];
         let rings = [vec![0, 3, 2, 1], vec![4, 5, 6, 7], vec![0, 1, 5, 4], vec![3, 7, 6, 2], vec![0, 4, 7, 3], vec![1, 2, 6, 5]];
-        Self::from_rings(points, &rings).unwrap_or_else(|| Self::tiny())
+        Self::from_rings(points, &rings).unwrap_or_else(Self::tiny)
     }
 
     /// A prism of `sides` sides round its Y axis, `half_height` either side of its middle: a
@@ -153,7 +159,7 @@ impl ConvexHull {
             let next = (k + 1) % sides;
             rings.push(vec![k, next, next + sides, k + sides]);
         }
-        Self::from_rings(points, &rings).unwrap_or_else(|| Self::tiny())
+        Self::from_rings(points, &rings).unwrap_or_else(Self::tiny)
     }
 
     /// The smallest hull round some points (at most [`MOST_POINTS`]; those after are left out).
@@ -222,9 +228,12 @@ impl ConvexHull {
                 let (a, b) = (ring[k], ring[(k + 1) % 4]);
                 match hull.edges.iter_mut().find(|e| e.a == b && e.b == a) {
                     Some(e) => e.faces[1] = f as u32,
-                    None => hull.edges.push(Edge { a, b, faces: [f as u32; 2] }),
+                    None => hull.edges.push(Edge { a, b, faces: [f as u32; 2], turn: Vec3::ZERO }),
                 }
             }
+        }
+        for e in &mut hull.edges {
+            e.turn = hull.faces[e.faces[1] as usize].normal.cross(hull.faces[e.faces[0] as usize].normal);
         }
         hull
     }
@@ -311,6 +320,9 @@ impl ConvexHull {
         let mut hull = Self { points, ..self.clone() };
         for face in &mut hull.faces {
             face.normal = (back * face.normal).normalize();
+        }
+        for e in &mut hull.edges {
+            e.turn = back * e.turn;
         }
         for f in 0..hull.faces.len() {
             let p = hull.points[hull.ring_indices(f)[0] as usize];
@@ -418,10 +430,10 @@ fn principal_axes(m: Mat3) -> Quat {
         let t = if theta == 0.0 { 1.0 } else { t };
         let c = 1.0 / (t * t + 1.0).sqrt();
         let s = t * c;
-        for k in 0..3 {
-            let (akp, akq) = (a[k][p], a[k][q]);
-            a[k][p] = c * akp - s * akq;
-            a[k][q] = s * akp + c * akq;
+        for row in &mut a {
+            let (akp, akq) = (row[p], row[q]);
+            row[p] = c * akp - s * akq;
+            row[q] = s * akp + c * akq;
         }
         for k in 0..3 {
             let (apk, aqk) = (a[p][k], a[q][k]);
@@ -588,6 +600,7 @@ pub(super) fn hull_hull(a: &ConvexHull, ia: &Iso, b: &ConvexHull, ib: &Iso) -> O
         }
     }
     // Pairs of edges whose faces' normals cross.
+    let turns: Vec<Vec3> = b.edges.iter().map(|e| q * e.turn).collect();
     let mut edge = (f32::MIN, Vec3::ZERO, 0usize, 0usize);
     for (i, ea) in a.edges.iter().enumerate() {
         let (pa, qa) = (a.points[ea.a as usize], a.points[ea.b as usize]);
@@ -595,7 +608,7 @@ pub(super) fn hull_hull(a: &ConvexHull, ia: &Iso, b: &ConvexHull, ib: &Iso) -> O
         let da = qa - pa;
         for (j, eb) in b.edges.iter().enumerate() {
             let (m1, m2) = (bn[eb.faces[0] as usize].0, bn[eb.faces[1] as usize].0);
-            if !builds_face(n1, n2, -m1, -m2) {
+            if !builds_face(n1, n2, -m1, -m2, ea.turn, turns[j]) {
                 continue;
             }
             let (pb, qb) = (bv[eb.a as usize], bv[eb.b as usize]);
@@ -645,10 +658,9 @@ pub(super) fn hull_hull(a: &ConvexHull, ia: &Iso, b: &ConvexHull, ib: &Iso) -> O
 
 /// Whether two edges, each given by the normals of the faces either side of it (the second's
 /// turned back, for the difference of the two solids), make a face of their difference: whether
-/// the arcs between the normals cross on the sphere of directions.
-fn builds_face(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> bool {
-    let bxa = b.cross(a);
-    let dxc = d.cross(c);
+/// the arcs between the normals cross on the sphere of directions. `bxa` is `b × a` and `dxc` is
+/// `d × c`, worked out once for each edge.
+fn builds_face(a: Vec3, b: Vec3, c: Vec3, d: Vec3, bxa: Vec3, dxc: Vec3) -> bool {
     let cba = c.dot(bxa);
     let dba = d.dot(bxa);
     let adc = a.dot(dxc);
@@ -742,7 +754,7 @@ pub(super) fn capsule_hull((p, q): (Vec3, Vec3), r: f32, hull: &ConvexHull, ih: 
 /// A hull and a triangle (in the same space): normal from the hull toward the triangle. The
 /// triangle is met as a thin slab under its face, so that what lies on it rests on its face.
 pub(super) fn hull_triangle(hull: &ConvexHull, iso: &Iso, a: Vec3, b: Vec3, c: Vec3) -> Option<Manifold> {
-    let Some(n) = (b - a).cross(c - a).try_normalize() else { return None };
+    let n = (b - a).cross(c - a).try_normalize()?;
     // Which side of it the hull is on decides which way the slab goes.
     let n = if n.dot(iso.position - a) >= 0.0 { n } else { -n };
     let depth = 0.05;
@@ -758,9 +770,24 @@ pub(super) fn hull_triangle(hull: &ConvexHull, iso: &Iso, a: Vec3, b: Vec3, c: V
     hull_hull(hull, iso, &slab, &Iso::IDENTITY)
 }
 
-/// A hull's points against a plane, for `against_plane`.
-pub(super) fn hull_points<'a>(hull: &'a ConvexHull, iso: &'a Iso) -> impl Iterator<Item = Vec3> + 'a {
-    hull.points.iter().map(move |p| iso.transform_point(*p))
+/// Where a hull meets a plane (through `point`, facing `n`), and how deep: for `against_plane`.
+/// Lying on a face, the corners of that face, all of them; otherwise its lowest corners. Its
+/// other corners are left out even where they are near the plane, as a thin piece's top ones are
+/// when it is pushed into the ground: pushed up on one side and not the other, it would turn to and
+/// fro and not come out.
+pub(super) fn hull_on_plane(hull: &ConvexHull, iso: &Iso, n: Vec3, point: Vec3) -> Vec<(Vec3, f32)> {
+    let depth = |p: Vec3| (point - p).dot(n);
+    let up = iso.rotation.inverse() * n;
+    let below = (0..hull.faces.len()).min_by(|&a, &b| hull.faces[a].normal.dot(up).total_cmp(&hull.faces[b].normal.dot(up)));
+    if let Some(face) = below.filter(|&f| hull.faces[f].normal.dot(up) < -0.9) {
+        let mut on: Vec<(Vec3, f32)> = hull.ring(face).map(|p| iso.transform_point(p)).map(|p| (p, depth(p))).collect();
+        let deepest = on.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        on.extend(hull.points.iter().map(|p| iso.transform_point(*p)).map(|p| (p, depth(p))).filter(|p| p.1 > deepest + 1e-4));
+        return on;
+    }
+    let all: Vec<(Vec3, f32)> = hull.points.iter().map(|p| iso.transform_point(*p)).map(|p| (p, depth(p))).collect();
+    let deepest = all.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+    all.into_iter().filter(|p| p.1 >= deepest - 0.01).collect()
 }
 
 /// Places all over a hull, for ground that is worked out from a function: its corners, and the

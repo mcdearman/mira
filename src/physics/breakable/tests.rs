@@ -333,6 +333,11 @@ fn what_breaking_costs() {
         eprintln!("crate {crate_took:?} ({crate_made}), pane {pane_took:?} ({pane_made}), stone block {stone_took:?} ({stone_made}), stone wall in one {wall_took:?} ({wall_made}), brick {brick_took:?} ({brick_made})");
     }
     // Two hundred pieces fallen in a heap, and the frames they take: settling, and once at rest.
+    let started = Instant::now();
+    for _ in 0..60 {
+        app.update();
+    }
+    eprintln!("a frame with nothing but the ground {:?}", started.elapsed() / 60);
     let mut layer = 0;
     while pieces(&app).len() < 200 {
         for k in 0..4 {
@@ -353,10 +358,20 @@ fn what_breaking_costs() {
         started.elapsed() / frames
     };
     let settling = frame(&mut app, 60);
-    run(&mut app, 8.0);
+    run(&mut app, 20.0);
     let resting = frame(&mut app, 60);
     let asleep = pieces(&app).iter().filter(|p| app.world.get::<RigidBody>(**p).unwrap().is_sleeping()).count();
-    eprintln!("{made} pieces: a frame while they settle {settling:?}; once {asleep} are asleep, {resting:?}");
+    eprintln!("{made} pieces: a frame while they settle {settling:?}; 20 s on, with {asleep} asleep, {resting:?}");
+    for p in pieces(&app) {
+        // Where it is between steps is not where it is, while it is drawn smoothly.
+        app.world.remove::<Interpolate>(p);
+        let at = app.world.get::<Transform>(p).map(|t| (t.translation, t.rotation)).unwrap();
+        let body = app.world.get_mut::<RigidBody>(p).unwrap();
+        (body.sleeping, body.slept_at, body.linear_velocity, body.angular_velocity) = (true, Some(at), Vec3::ZERO, Vec3::ZERO);
+    }
+    let asleep = frame(&mut app, 60);
+    let still_asleep = pieces(&app).iter().filter(|p| app.world.get::<RigidBody>(**p).unwrap().is_sleeping()).count();
+    eprintln!("a frame with all {made} put to sleep where they lie {asleep:?} ({still_asleep} asleep after)");
     for p in pieces(&app) {
         app.world.get_mut::<RigidBody>(p).unwrap().wake();
     }

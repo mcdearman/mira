@@ -35,7 +35,7 @@ use crate::{
     transform::{despawn_recursive, place_of, Interpolate, Name, Placing, Transform},
 };
 
-pub use wall::Wall;
+pub use wall::{Laid, Wall};
 
 /// What a breakable thing is made of: how heavy, how strong, how it breaks and how it looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
@@ -494,39 +494,37 @@ pub(crate) fn wake_round(world: &mut World, not: Option<Entity>, bounds: Aabb) {
     }
 }
 
-/// Each step: no piece turns faster than it can be held (see [`FASTEST_TURNING`]); pieces that
-/// have lain still a while are put to sleep together (see [`STILL`]); and small pieces go when
-/// their time is up, shrinking away over their last second.
+/// Each step: no piece turns faster than it can be held (see [`FASTEST_TURNING`]); heaps of
+/// pieces that have lain still a while are put to sleep together (see [`STILL`]); and small
+/// pieces go when their time is up, shrinking away over their last second.
 pub(crate) fn fade(world: &mut World) {
     let Some(all) = world.storage::<Piece>().map(|all| all.entities().to_vec()) else { return };
     let dt = world.get_resource::<FixedTime>().map_or(1.0 / 60.0, |fixed| fixed.timestep_secs());
     let mut done = Vec::new();
-    let mut still = Vec::new();
-    let mut stirring = false;
+    // Each piece that is awake, and whether it has been still a while.
+    let mut awake: Vec<(Entity, bool)> = Vec::new();
     for entity in all {
         let Some(reach) = world.get::<Piece>(entity).map(|piece| piece.reach.max(0.02)) else { continue };
         let Some((at, turn)) = world.get::<Transform>(entity).map(|t| (t.translation, t.rotation)) else { continue };
-        let mut asleep = true;
+        let (mut asleep, mut shaking) = (true, false);
         if let Some(body) = world.get_mut::<RigidBody>(entity) {
             if body.angular_velocity.length() > FASTEST_TURNING / reach {
                 body.angular_velocity = body.angular_velocity.clamp_length_max(FASTEST_TURNING / reach);
             }
             asleep = body.is_sleeping();
+            // Going nowhere, but to and fro where it is.
+            shaking = body.linear_velocity.length() + body.angular_velocity.length() * reach > 0.3;
         }
         let Some(piece) = world.get_mut::<Piece>(entity) else { continue };
         piece.age += dt;
         if !asleep {
             let (was, facing, for_how_long) = &mut piece.still;
-            if was.distance(at) < STILL.0 && facing.angle_between(turn) * reach < STILL.0 {
+            if was.distance(at) < STILL.0 && facing.angle_between(turn) * reach < STILL.0 && !shaking {
                 *for_how_long += dt;
             } else {
                 (*was, *facing, *for_how_long) = (at, turn, 0.0);
             }
-            if *for_how_long >= STILL.1 {
-                still.push(entity);
-            } else {
-                stirring = true;
-            }
+            awake.push((entity, *for_how_long >= STILL.1));
         }
         if piece.linger <= 0.0 {
             continue;
@@ -541,15 +539,16 @@ pub(crate) fn fade(world: &mut World) {
         }
     }
     // The physics puts a body to sleep when it has gone slowly a while, but a piece in a heap is
-    // jolted each time one beside it goes to sleep, and one that rests on another that sleeps
-    // wakes it. So once none of them is moving, all that are still are put to sleep at once.
-    if !stirring {
-        for entity in still {
-            let Some((at, turn)) = world.get::<Transform>(entity).map(|t| (t.translation, t.rotation)) else { continue };
-            if let Some(body) = world.get_mut::<RigidBody>(entity) {
-                (body.sleeping, body.idle, body.slept_at) = (true, 0.0, Some((at, turn)));
-                (body.linear_velocity, body.angular_velocity) = (Vec3::ZERO, Vec3::ZERO);
-            }
+    // jolted each time one it touches goes to sleep, and so is never slow for long enough. So a
+    // piece that has gone nowhere for a while, whatever jolts there were, is put to sleep.
+    for (entity, still) in awake {
+        if !still {
+            continue;
+        }
+        let Some((at, turn)) = world.get::<Transform>(entity).map(|t| (t.translation, t.rotation)) else { continue };
+        if let Some(body) = world.get_mut::<RigidBody>(entity) {
+            (body.sleeping, body.idle, body.slept_at) = (true, 0.0, Some((at, turn)));
+            (body.linear_velocity, body.angular_velocity) = (Vec3::ZERO, Vec3::ZERO);
         }
     }
     for entity in done {
@@ -558,8 +557,9 @@ pub(crate) fn fade(world: &mut World) {
 }
 
 /// Pieces that have gone no further than this (metres, at their furthest corner) for this long
-/// (seconds) are still.
-const STILL: (f32, f32) = (0.004, 0.5);
+/// (seconds) are still: slower than the physics puts a body to sleep at, on average, whatever
+/// jolts there were.
+const STILL: (f32, f32) = (0.02, 0.5);
 
 /// The set breakables break in, after blasts have gone off.
 pub const BREAKING: &str = "mira.physics.breaking";
@@ -581,7 +581,7 @@ impl Plugin for BreakablePlugin {
             .add_systems(Stage::FixedUpdate, (break_up, fade).chain().after(super::STEP).after(super::blast::BLASTS).in_set(BREAKING));
         app.world.resource_mut::<Placing>().0.push(look::follow);
         app.world.resource_mut::<Placing>().0.push(wall::follow);
-        app.register_unsaved_type::<wall::Laid>();
+        app.register_unsaved_type::<Laid>();
         app.add_feature(Feature::new("Glass pane", "A pane of glass a metre wide and a metre and a half high, held where it stands, that shatters at a knock into shards.").with(Breakable::pane()).lifted(0.75))
             .add_feature(Feature::new("Crate", "A wooden crate of 80 centimetres, about 50 kg, that bursts into boards and splinters when it is hit hard, dropped from high or blown up.").with(Breakable::crate_box()).lifted(0.4))
             .add_feature(Feature::new("Wall", "A brick wall three metres long and two high, laid brick on brick, that a car can knock through and a blast can bring down.").with(Wall::default()).standing());
