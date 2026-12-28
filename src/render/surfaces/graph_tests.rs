@@ -157,9 +157,7 @@ fn bad_settings_do_not_panic() {
                 Set::Stops(_) => Set::Stops(vec![Stop { at: f32::NAN, colour: Vec3::NAN }]),
             };
         }
-        for input in &mut node.inputs {
-            *input = Val::Number(f32::INFINITY);
-        }
+        node.inputs.fill(Val::Number(f32::INFINITY));
         if !def.outputs.is_empty() {
             graph.connect(wire(id, 0, out, 1)).unwrap();
         }
