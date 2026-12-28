@@ -111,6 +111,29 @@ impl Maps {
         Pictures { color: self.color(), normal: Image::from_rgba(self.size, self.size, normal.collect(), false), finish: Image::from_rgba(self.size, self.size, finish.collect(), false) }
     }
 
+    /// A picture of it lit by a low light from the upper left, as bytes to show (red, green,
+    /// blue, alpha): its bumps, its shade in the hollows and its shine, for a preview.
+    pub fn lit(&self) -> Vec<u8> {
+        let light = Vec3::new(-0.55, -0.45, 0.7).normalize();
+        let eye = Vec3::Z;
+        let half = (light + eye).normalize();
+        self.texels
+            .iter()
+            .zip(self.lean_and_shade())
+            .flat_map(|(t, (lean, shade))| {
+                let n = Vec3::new(-lean.x, -lean.y, 1.0).normalize();
+                let diffuse = n.dot(light).max(0.0);
+                let rough = t.rough.clamp(0.04, 1.0);
+                let power = 2.0 / (rough * rough * rough * rough) - 2.0;
+                let shine = n.dot(half).max(0.0).powf(power.clamp(1.0, 4096.0)) * (power + 8.0) / 8.0 * 0.04_f32.max(t.metal);
+                let base = t.color * (1.0 - t.metal);
+                let tint = Vec3::ONE.lerp(t.color, t.metal);
+                let c = base * (diffuse * 1.7 + 0.22) * shade + tint * shine * diffuse * 1.7;
+                [encode(c.x), encode(c.y), encode(c.z), 255]
+            })
+            .collect()
+    }
+
     /// Colour, with the height as alpha.
     pub fn color(&self) -> Image {
         let color = self.texels.iter().flat_map(|t| [encode(t.color.x), encode(t.color.y), encode(t.color.z), byte(t.height)]).collect();
