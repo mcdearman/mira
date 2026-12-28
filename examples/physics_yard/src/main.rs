@@ -11,9 +11,6 @@
 //!
 //! See `docs/PHYSICS_YARD.md`.
 
-// On Windows, no console beside the game.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-
 mod hud;
 mod look;
 mod play;

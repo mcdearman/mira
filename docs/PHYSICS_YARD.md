@@ -97,6 +97,18 @@ done as the tour does them, knock the one in the lane down, break the pane and k
 the wall, and set every barrel off, which bursts the crates beside them. In a debug build they
 take a few minutes, as everything is stepped unoptimised.
 
+## What it costs
+
+The physics of the whole yard, with nothing drawn, measured on one of the 4-core cloud machines
+the engine is built on (`cargo test --release -p physics_yard -- --ignored
+what_a_frame_of_the_yard_costs --nocapture`, which goes through the tour frame by frame): about
+8 ms a frame at the start, rising to 12 or 13 ms once the wall, the crates and the barrels are
+rubble and everyone has been dropped or knocked down; 10.5 ms on average over the tour. Of that,
+the cloth is some 4.5 ms (flags at 10 cm, the curtain and the sheet at 9 cm, a little coarser than
+they come, which halves their cost), the two boxes of smoke some 3 ms (the chimney's steps twenty
+times a second), and the soft bodies under 2 ms. The frame rates the tour prints are of all of it,
+drawing included, on the machine it runs on.
+
 ## How it is made
 
 | File | What it is |

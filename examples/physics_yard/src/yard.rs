@@ -57,8 +57,10 @@ pub const PILE_AT: Vec3 = Vec3::new(8.0, 0.0, 14.0);
 /// Where the one on foot comes in.
 pub const START: Vec3 = Vec3::new(4.0, 0.0, 24.0);
 
-/// What is in the yard, by what it is. A resource.
+/// What is in the yard, by what it is. A resource. The game reads only some of it, and the
+/// tests the rest.
 #[derive(Clone, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct Yard {
     pub car: Entity,
     pub wall: Entity,
@@ -115,14 +117,14 @@ pub fn build(world: &mut World, drops: bool) -> Yard {
 
     // ---- Cloth: three flags, a curtain in a doorway, a sheet over a table.
     let colours = [Color::rgb(0.55, 0.035, 0.03), Color::rgb(0.05, 0.12, 0.42), Color::rgb(0.78, 0.55, 0.05)];
-    let flags = FLAGS_AT.iter().zip(colours).map(|(at, color)| world.spawn((Transform::from_translation(*at), Name::new("Flag"), Cloth { color, ..Cloth::flag() }))).collect();
+    let flags = FLAGS_AT.iter().zip(colours).map(|(at, color)| world.spawn((Transform::from_translation(*at), Name::new("Flag"), Cloth { color, spacing: 0.1, ..Cloth::flag() }))).collect();
     // The doorway faces the wind, so the curtain bellies through it.
     let door = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
     for side in [-0.82, 0.82] {
         look::solid(world, "Door post", Transform::from_translation(DOOR_AT + door * Vec3::new(side, 1.3, 0.0)).with_rotation(door), Vec3::new(0.07, 1.3, 0.07), OLD_WOOD);
     }
     look::solid(world, "Lintel", Transform::from_translation(DOOR_AT + Vec3::Y * 2.65).with_rotation(door), Vec3::new(0.95, 0.07, 0.08), OLD_WOOD);
-    let curtain = world.spawn((Transform::from_translation(DOOR_AT + Vec3::Y * 2.5).with_rotation(door), Name::new("Curtain"), Cloth { height: 2.3, ..Cloth::curtain() }));
+    let curtain = world.spawn((Transform::from_translation(DOOR_AT + Vec3::Y * 2.5).with_rotation(door), Name::new("Curtain"), Cloth { height: 2.3, spacing: 0.09, ..Cloth::curtain() }));
     table(world);
     let sheet = drops.then(|| drop_sheet(world));
 
@@ -187,7 +189,7 @@ pub fn build(world: &mut World, drops: bool) -> Yard {
     // ---- Smoke: a campfire in the middle, and a chimney.
     let fire = put(world, "Campfire", FIRE_AT);
     look::solid(world, "Chimney", Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH * 0.5), Vec3::new(0.5, CHIMNEY_HIGH * 0.5, 0.5), BRICK);
-    let chimney = world.spawn((Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH), Name::new("Chimney smoke"), Smoke { smoke: 3.0, ..Smoke::chimney() }));
+    let chimney = world.spawn((Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH), Name::new("Chimney smoke"), Smoke { smoke: 3.0, tall: 32, rate: 20.0, ..Smoke::chimney() }));
 
     // ---- The car, waiting at the foot of its lane, facing up it.
     let car = put(world, "Car", CAR_AT);
@@ -226,7 +228,7 @@ fn person(world: &mut World, at: Vec3, round: &[Vec2], pace: f32) -> Entity {
 
 /// A bedsheet over the table, let go to fall on it.
 pub fn drop_sheet(world: &mut World) -> Entity {
-    world.spawn((Transform::from_translation(TABLE_AT + Vec3::Y * 1.5).with_rotation(Quat::from_rotation_y(0.3)), Name::new("Sheet"), Cloth::sheet()))
+    world.spawn((Transform::from_translation(TABLE_AT + Vec3::Y * 1.5).with_rotation(Quat::from_rotation_y(0.3)), Name::new("Sheet"), Cloth { spacing: 0.09, ..Cloth::sheet() }))
 }
 
 /// A crate let go over the cushion.

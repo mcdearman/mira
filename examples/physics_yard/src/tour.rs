@@ -11,7 +11,7 @@
 use std::{path::PathBuf, time::Instant};
 
 use mira::{
-    physics::{blast::Blast, RigidBody},
+    physics::blast::Blast,
     prelude::*,
     render::Screenshot,
 };
@@ -332,9 +332,4 @@ pub fn put_camera(world: &mut World, eye: Vec3, look: Vec3, wide: f32) {
             camera.fov_y = wide;
         }
     }
-}
-
-/// How fast the car goes, in metres a second.
-pub fn car_speed(world: &World, yard: &Yard) -> f32 {
-    world.get::<RigidBody>(yard.car).map_or(0.0, |body| body.linear_velocity.length())
 }

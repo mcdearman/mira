@@ -11,7 +11,7 @@ use mira::{
         smoke::{Campfire, Smoke},
         soft::{
             cloth::{Cloth, ClothState},
-            jelly::SoftBody,
+            jelly::{SoftBody, SoftBodyState},
             rope::{Rope, RopeState},
         },
         walker::Walker,
@@ -48,6 +48,11 @@ fn count<C: Component>(app: &App) -> usize {
 
 fn all<C: Component>(app: &App) -> Vec<Entity> {
     app.world.storage::<C>().map_or(Vec::new(), |all| all.entities().to_vec())
+}
+
+/// How fast the car goes, in metres a second.
+fn car_speed(app: &App, yard: &Yard) -> f32 {
+    app.world.get::<RigidBody>(yard.car).map_or(0.0, |body| body.linear_velocity.length())
 }
 
 fn at(app: &App, entity: Entity) -> Option<Vec3> {
@@ -166,6 +171,19 @@ fn the_yard_steps_for_a_few_seconds_and_nothing_goes_wrong() {
     let sheet = app.world.get::<ClothState>(yard.sheet.unwrap()).unwrap();
     let on = sheet.points.iter().filter(|p| (p.x - yard::TABLE_AT.x).abs() < 0.85 && (p.z - yard::TABLE_AT.z).abs() < 0.45).map(|p| p.y).fold(0.0, f32::max);
     assert!(on > yard::TABLE_TOP && on < yard::TABLE_TOP + 0.1, "the sheet over the table is {on} up");
+    // The chain hangs its length from the beam, the curtain bellies out in the wind, the jelly
+    // stands on its plinth and the cushion is squashed by the crate on it.
+    let chain = &app.world.get::<RopeState>(yard.chain).expect("a chain").points;
+    let low = chain.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+    assert!((yard::BEAM_HIGH - low - 2.8).abs() < 0.4, "the chain hangs down to {low}");
+    let curtain = &app.world.get::<ClothState>(yard.curtain).expect("a curtain").points;
+    let belly = curtain.iter().map(|p| p.x - yard::DOOR_AT.x).fold(f32::MIN, f32::max);
+    assert!(belly > 0.15, "the curtain bellies out {belly} m");
+    let jelly = at(&app, yard.jelly).unwrap();
+    assert!((jelly.y - yard::PLINTH_HIGH - 0.2).abs() < 0.08, "the jelly is {} up", jelly.y);
+    let squash = app.world.get::<SoftBodyState>(yard.cushion).map_or(0.0, |state| state.squash);
+    let sunk = 0.2 - (at(&app, yard.dropped.unwrap()).unwrap().y - 0.3);
+    assert!(squash > 0.005 && sunk > 0.004, "the cushion is squashed {squash}, and the crate sunk {sunk} m into it");
     // Smoke rises from the fire and the chimney.
     for smoke in [yard.fire, yard.chimney] {
         assert!(app.world.get::<Smoke>(smoke).is_some());
@@ -205,7 +223,7 @@ fn the_tour_drives_into_the_wall_knocks_someone_down_and_sets_off_the_barrels() 
     let mut down = false;
     for _ in 0..(8.0 * 60.0) as usize {
         run(&mut app, Some(&mut tour), 1.0 / 60.0);
-        fastest = fastest.max(tour::car_speed(&app.world, &yard));
+        fastest = fastest.max(car_speed(&app, &yard));
         down |= yard::is_down(&app.world, crosser);
     }
     println!("the car went {fastest:.1} m/s at the most; that took {:.1} s", began.elapsed().as_secs_f32());
