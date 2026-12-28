@@ -33,6 +33,14 @@ if [ "$play" = play ]; then
             sleep 3
         done
         timeout 40 adb exec-out screencap -p >tried-played.png 2>/dev/null || echo "no picture after playing"
+        # The picture in the log too, as text between two marks, for where the run's files
+        # can't be fetched.
+        if [ -s tried-played.png ]; then
+            echo "--- picture after playing (base64 PNG)"
+            base64 -w 0 tried-played.png
+            echo
+            echo "--- end of picture"
+        fi
         timeout 20 adb shell pidof "$name" >>tried-alive.txt 2>&1 || echo "not running after playing" >>tried-alive.txt
     fi
 fi

@@ -4503,7 +4503,7 @@ fn boxed_in_plays_itself_from_its_script() {
     // By itself it begins, plays rounds and is boxed in at last.
     let mut app = game(monday);
     app.world.resource_mut::<Signals>().set("boxed.autoplay", 1.0);
-    let (mut rounds, mut frames) = (0.0f32, 0);
+    let (mut rounds, mut frames) = (0.0f64, 0);
     while said(&app, "boxed.games") < 1.0 {
         assert!(frames < 20_000, "no game was over in {frames} frames, at round {rounds}");
         app.update();
