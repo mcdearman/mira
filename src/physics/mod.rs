@@ -407,8 +407,9 @@ pub struct PhysicsWorld {
     /// Each weld's relative orientation when it was first seen, which it keeps.
     weld_rest: HashMap<Entity, Quat>,
     /// What last step had to rest on: when it changes (a floor despawned, gravity turned),
-    /// what sleeps wakes to find out whether it still rests.
-    last_world: (usize, Vec3),
+    /// what sleeps wakes to find out whether it still rests. None before the first step, so that
+    /// what is put down asleep stays asleep.
+    last_world: Option<(usize, Vec3)>,
 }
 
 impl Default for PhysicsWorld {
@@ -419,7 +420,7 @@ impl Default for PhysicsWorld {
             colliders: Vec::new(),
             cache: HashMap::new(),
             weld_rest: HashMap::new(),
-            last_world: (0, Vec3::ZERO),
+            last_world: None,
         }
     }
 }
@@ -584,8 +585,8 @@ fn step(
     let gravity = settings.gravity;
     // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
     let statics_now = statics.iter().count() + grown.iter().count();
-    let changed_under = statics_now < world.last_world.0 || gravity != world.last_world.1;
-    world.last_world = (statics_now, gravity);
+    let changed_under = world.last_world.is_some_and(|(had, pulled)| statics_now < had || gravity != pulled);
+    world.last_world = Some((statics_now, gravity));
 
     // ---- Gather.
     let mut list: Vec<Body> = Vec::new();

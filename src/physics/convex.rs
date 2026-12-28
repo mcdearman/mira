@@ -945,6 +945,17 @@ mod tests {
     }
 
     #[test]
+    fn a_hull_is_saved_as_its_points_and_loaded_whole() {
+        use crate::reflect::Reflect;
+        let collider = Collider::new(Shape::convex(ConvexHull::prism(0.3, 0.4, 8)));
+        let loaded = Collider::from_value(&collider.to_value()).unwrap();
+        let (Shape::Convex(a), Shape::Convex(b)) = (&collider.shapes[0].1, &loaded.shapes[0].1) else { panic!("a hull") };
+        assert_eq!(a.faces().len(), b.faces().len());
+        assert!((a.volume() - b.volume()).abs() < 1e-6);
+        assert!(Arc::<ConvexHull>::from_value(&crate::reflect::Value::Map(vec![("points".into(), vec![Vec3::ZERO; 3].to_value())])).is_err(), "three points enclose nothing");
+    }
+
+    #[test]
     fn a_hull_rests_on_ground_worked_out_from_a_function() {
         let mut sim = Sim::new();
         let slope = |p: glam::Vec2| p.x * 0.1;
