@@ -15,6 +15,7 @@
 pub mod blast;
 pub mod breakable;
 mod collide;
+pub mod convex;
 mod debug;
 pub(crate) mod field;
 pub mod fluid;
@@ -39,6 +40,7 @@ pub use debug::PhysicsDebug;
 pub use field::{Block, Field, BLOCK};
 pub use collide::{closest_on_segment, closest_on_triangle, closest_segments, Manifold, MARGIN};
 pub use query::{CharacterController, RayHit};
+pub use convex::ConvexHull;
 pub use shape::{ray_triangle, Aabb, Iso, Shape, TriMesh};
 pub use soft::{Anchor, Soft, SoftSettings};
 pub use wind::{Air, Wind, WindKind, WindShape, WindZone};
