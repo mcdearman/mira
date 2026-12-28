@@ -109,7 +109,7 @@ fn ball(at: Vec3, radius: Vec3) -> (Mesh, Mat4) {
 }
 
 /// Each part of the figure about the joint it begins at, by its bone, as it stands facing -Z.
-pub(super) fn figure() -> [Mesh; BONES] {
+pub(crate) fn figure() -> [Mesh; BONES] {
     let build = Build::default();
     let j = &build.joints;
     let mut parts: [Mesh; BONES] = Default::default();

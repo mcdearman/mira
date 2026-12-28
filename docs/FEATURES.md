@@ -18,6 +18,7 @@ game, and how to write one of your own. Which come next, and why, is in
 | Flag, Curtain, Sheet | Cloth that flies from a pole in the wind, hangs from a rail and is pushed aside, or falls and drapes over what is under it; held to the world or to anything, which it follows | [CLOTH.md](CLOTH.md) |
 | Water | A pond, a lake or a sea that fills what is lower than it: things float in it, people wade, cars drive through, and all of them stir it | [WATER.md](WATER.md) |
 | Jelly, Ball, Beach ball, Cushion | What squashes, wobbles and springs back: a jelly that wobbles when knocked, balls that bounce and roll, a cushion a crate sinks into; the same on any mesh | [SOFT_BODIES.md](SOFT_BODIES.md) |
+| Ragdoll | A limp body, as a person's is, that falls on whatever is there; anyone on foot goes limp so when they are knocked down, and gets up again | [RAGDOLLS.md](RAGDOLLS.md) |
 
 ## Putting one down
 
