@@ -1016,7 +1016,9 @@ readInt64 at = ok (Ffi.readInt at CType.I64)
 writeInt64 : Ptr -> Int -> () ! Process
 writeInt64 at n = let _ = Ffi.writeInt at CType.I64 n in ()
 
--- An entity kept in a state block.
+-- An entity kept in a state block. A block is zeroed the first time, and 0 is
+-- an entity (the first one made, often the camera), not `noEntity`: keep a flag
+-- beside it, or write `noEntity` there first, before despawning what it reads.
 @pub
 readEntity : Ptr -> Entity ! Process
 readEntity at = Entity.Entity (readInt64 at)
