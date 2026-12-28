@@ -51,9 +51,9 @@ pub use environment::{direction_to_uv, uv_to_direction, Environment};
 pub use glass::Glass;
 pub use gltf_scene::{GltfPart, GltfScene, Imported};
 #[cfg(test)]
-pub(crate) use gpu::card;
+pub(crate) use gpu::{card, tracing_card};
 pub use gpu::{
-    samples,
+    samples, can_trace, ray_tracing_limits, RAY_TRACING_FEATURES,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
     HDR_FORMAT, MOTION_FORMAT, Multisampling, MSAA_SAMPLES,
 };
@@ -684,7 +684,8 @@ fn init_gpu(world: &mut World) {
     };
     gpu::set_multisampling(multisampled);
     scene_targets(world.resource_mut::<RenderGraph>());
-    let gpu = match world.remove_resource::<Host>() {
+    let hosted = world.contains_resource::<Host>();
+    let mut gpu = match world.remove_resource::<Host>() {
         // A host's device, and no window: frames go to a texture the host shows.
         Some(host) => Gpu::hosted(host.device, host.queue, host.format, host.width, host.height),
         None => {
@@ -696,6 +697,13 @@ fn init_gpu(world: &mut World) {
                 .expect("failed to initialize the GPU")
         }
     };
+    // A host's device may trace rays the game didn't ask for.
+    gpu.ray_tracing &= rt_settings.enabled;
+    let active = ActiveRender::resolve(&rt_settings, gpu.ray_tracing, hosted);
+    if let Some(why) = &active.fallback {
+        log::info!("lit without ray tracing: {why}");
+    }
+    world.insert_resource(active);
     let rt = gpu.ray_tracing.then(|| {
         let white = Image::solid([255, 255, 255, 255], true).upload(&gpu.device, &gpu.queue);
         RayTracing::new(&gpu, rt_settings, white)
@@ -811,6 +819,40 @@ fn resize(mut gpu: ResMut<Gpu>, mut events: EventReader<WindowResized>) {
     }
 }
 
+/// What the renderer was asked to light a scene with, and what it lights it with on this
+/// device, so that an editor, a player and a test can say why two pictures of one scene differ.
+/// Made when the renderer starts; `screen_tracing` is kept up to date every frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActiveRender {
+    /// The game asked for rays to be traced (`RayTracingSettings::enabled`).
+    pub ray_tracing_requested: bool,
+    /// Rays are traced for shadows, reflections and light probes.
+    pub ray_tracing: bool,
+    /// Light probes are baked: asked for, and rays are traced.
+    pub probes: bool,
+    /// This frame is traced against the last one on screen instead (`ScreenTracing`).
+    pub screen_tracing: bool,
+    /// Why rays the game asked for aren't traced, if they aren't.
+    pub fallback: Option<String>,
+}
+
+impl ActiveRender {
+    fn resolve(asked: &RayTracingSettings, traced: bool, hosted: bool) -> Self {
+        let fallback = match (asked.enabled, traced) {
+            (true, false) if hosted => Some("the program showing the game opened its graphics device without ray queries".to_string()),
+            (true, false) => Some("this graphics card or its driver has no ray queries (Mira traces rays on Vulkan only)".to_string()),
+            _ => None,
+        };
+        Self {
+            ray_tracing_requested: asked.enabled,
+            ray_tracing: traced,
+            probes: traced && asked.probes.is_some(),
+            screen_tracing: false,
+            fallback,
+        }
+    }
+}
+
 /// The doorway into another space, and whether the frame is traced against the last one.
 fn extract_beside(
     mut frame: ResMut<RenderFrame>,
@@ -819,6 +861,7 @@ fn extract_beside(
     passage: Option<Res<Passage>>,
     tracing: Option<Res<ScreenTracing>>,
     cameras: Query<(&Camera, Option<&ViewTarget>)>,
+    mut active: Option<ResMut<ActiveRender>>,
 ) {
     frame.passage = passage.as_deref().copied();
     let tracing = tracing.as_deref().copied().unwrap_or_default();
@@ -827,6 +870,9 @@ fn extract_beside(
     let seen_through = cameras.iter().find(|(camera, target)| camera.active && target.is_none());
     let perspective = seen_through.is_some_and(|(camera, _)| camera.orthographic_height.is_none());
     frame.traces_screen = tracing.is_on() && post.taa && !gpu.ray_tracing && frame.through.is_none() && perspective;
+    if let Some(active) = active.as_deref_mut() {
+        active.screen_tracing = frame.traces_screen;
+    }
 }
 
 /// Puts on the card what the lighting reads beside the scene: the room's own light when it
@@ -1834,4 +1880,77 @@ mod tests {
         assert_eq!(app.world.resource::<Drawn>().0, 2);
         assert!(frame_texture(&app.world).is_some());
     }
+
+    /// A box with a red wall in the sun, lit through light probes.
+    fn probe_box(device: wgpu::Device, queue: wgpu::Queue) -> App {
+        let mut app = App::new();
+        app.insert_resource(RayTracingSettings {
+            probes: Some(probes::ProbeGrid::new(Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5), 1.0)),
+            ..Default::default()
+        });
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        let white = Material { color: Color::rgb(0.9, 0.9, 0.9), roughness: 0.8, ..Default::default() };
+        let red = Material { color: Color::rgb(0.9, 0.05, 0.05), roughness: 0.8, ..Default::default() };
+        let slab = |at: Vec3, size: Vec3, material: Material| (Transform::from_translation(at).with_scale(size), Mesh3d(cube), material);
+        app.world.spawn(slab(Vec3::new(0.0, -0.1, 0.0), Vec3::new(8.0, 0.2, 8.0), white));
+        app.world.spawn(slab(Vec3::new(0.0, 3.1, 0.0), Vec3::new(8.0, 0.2, 8.0), white));
+        app.world.spawn(slab(Vec3::new(-3.1, 1.5, 0.0), Vec3::new(0.2, 3.0, 8.0), red));
+        app.world.spawn(slab(Vec3::new(0.0, 1.5, -3.1), Vec3::new(8.0, 3.0, 0.2), white));
+        app.world.spawn((Transform::from_xyz(2.0, 1.5, 2.0).looking_at(Vec3::new(-1.0, 1.0, -1.0), Vec3::Y), Camera::default()));
+        // Low in the sky, so that it comes in under the roof and lights the red wall.
+        app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(-1.0, -0.35, -0.6), Vec3::Y), DirectionalLight::default()));
+        app
+    }
+
+    fn bake(app: &mut App) -> Vec<[f32; 4]> {
+        for _ in 0..400 {
+            app.update();
+            if app.world.resource::<RayTracing>().probes.settled() {
+                let rt = app.world.resource::<RayTracing>();
+                return rt.probes.means(app.world.resource::<Gpu>());
+            }
+        }
+        panic!("the probes never finished baking");
+    }
+
+    /// A first bake, on a card that has never baked these probes, sees the light bounce twice,
+    /// as a bake that starts from the light of the last one does: its second bounce reads its
+    /// first, not the sky. Needs a card that traces rays (software Vulkan does).
+    #[test]
+    fn a_first_probe_bake_bounces_light_as_often_as_a_second() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device, queue);
+        assert!(app.world.resource::<ActiveRender>().probes, "{:?}", app.world.resource::<ActiveRender>());
+        let cold = bake(&mut app);
+        app.world.resource_mut::<RayTracing>().probes.bake_again();
+        app.update();
+        let warm = bake(&mut app);
+        let total = |means: &[[f32; 4]]| means.iter().filter(|m| m[3] > 0.5).map(|m| m[0] + m[1] + m[2]).sum::<f32>();
+        let (cold_light, warm_light) = (total(&cold), total(&warm));
+        assert!(warm_light > 0.0);
+        let apart = (cold_light - warm_light).abs() / warm_light;
+        assert!(apart < 0.02, "a first bake gathers {cold_light}, a second {warm_light}: {:.1}% apart", apart * 100.0);
+        // And the red wall's glow is in the probes beside it.
+        let reddest = warm.iter().filter(|m| m[3] > 0.5).map(|m| m[0] - m[1]).fold(f32::MIN, f32::max);
+        assert!(reddest > 0.0, "no probe sees the red wall");
+    }
+
+
+    /// When rays a game asked for aren't traced, it can be told why, hosted or not.
+    #[test]
+    fn the_renderer_says_why_it_lights_without_rays() {
+        let asked = RayTracingSettings { probes: Some(probes::ProbeGrid::new(Vec3::ZERO, Vec3::ONE, 1.0)), ..Default::default() };
+        let traced = ActiveRender::resolve(&asked, true, true);
+        assert!(traced.ray_tracing && traced.probes && traced.fallback.is_none());
+        let hosted = ActiveRender::resolve(&asked, false, true);
+        assert!(!hosted.probes && hosted.fallback.as_deref().is_some_and(|why| why.contains("opened its graphics device")));
+        let alone = ActiveRender::resolve(&asked, false, false);
+        assert!(alone.fallback.as_deref().is_some_and(|why| why.contains("no ray queries")));
+        // A game that turned rays off isn't falling back from anything.
+        let off = ActiveRender::resolve(&RayTracingSettings { enabled: false, ..asked }, false, false);
+        assert!(!off.ray_tracing_requested && off.fallback.is_none());
+    }
+
 }

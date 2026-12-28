@@ -171,6 +171,68 @@ impl ProbeVolume {
     }
 }
 
+#[cfg(test)]
+impl ProbeVolume {
+    /// Whether a bake has finished and none is under way.
+    pub(crate) fn settled(&self) -> bool {
+        self.baked && self.progress.is_none()
+    }
+
+    /// Forgets which scene was baked, so the next settled frame bakes it again, starting
+    /// from the light the last bake left in the probes.
+    pub(crate) fn bake_again(&mut self) {
+        self.baked_scene = None;
+    }
+
+    /// Each probe's mean light and validity, as the last bounce of the last bake wrote them.
+    pub(crate) fn means(&self, gpu: &Gpu) -> Vec<[f32; 4]> {
+        let [x, y, z] = self.dims;
+        let row = (x * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probes read back"),
+            size: (row * y * z) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.write.textures[0].as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(y) },
+            },
+            wgpu::Extent3d { width: x, height: y, depth_or_array_layers: z },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("the card answers");
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
+        let half = |at: usize| f16_to_f32(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+        let mut means = Vec::new();
+        for k in 0..z {
+            for j in 0..y {
+                for i in 0..x {
+                    let at = ((k * y + j) * row + i * 8) as usize;
+                    means.push([half(at), half(at + 2), half(at + 4), half(at + 6)]);
+                }
+            }
+        }
+        means
+    }
+}
+
+#[cfg(test)]
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = ((h >> 10) & 0x1f) as i32;
+    let fraction = (h & 0x3ff) as f32;
+    sign * match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + fraction / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
 /// Must match `Bake` in `probes.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
