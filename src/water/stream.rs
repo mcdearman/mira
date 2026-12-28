@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// At most so many squares along a side: a stretch wider than this has wider squares.
-const SQUARES: f32 = 176.0;
+const SQUARES: f32 = 144.0;
 /// The finest squares there are, and the coarsest, in metres.
 const FINEST: f32 = 0.2;
 const COARSEST: f32 = 2.0;
@@ -325,9 +325,10 @@ fn take_up(flow: &mut Flow, all: &[InIt]) {
         }
     }
     // Nowhere does it take up more than all the height there is: a hull on a wet bed is not a
-    // tower of water.
+    // tower of water. And the water is pushed aside by half of it: all of it, with what floats
+    // being borne up by the same water, rings back and forth between the two longer than water does.
     for (n, much) in &mut taken {
-        *much = much.min(flow.depth[*n] + 0.6);
+        *much = much.min(flow.depth[*n] + 0.6) * 0.5;
     }
     flow.take_up(taken);
 }
@@ -405,11 +406,12 @@ pub(crate) fn sheet(flow: &Flow) -> Mesh {
     let mut mesh = Mesh::default();
     let mut index = vec![u32::MAX; (nx + 1) * (nz + 1)];
     let mut corners = vec![super::flow::Corner::default(); (nx + 1) * (nz + 1)];
-    flow.corners(|x, z, corner| corners[z * (nx + 1) + x] = corner);
+    let [x0, x1, z0, z1] = flow.wet_about(1);
+    flow.corners([x0, x1, z0, z1], |x, z, corner| corners[z * (nx + 1) + x] = corner);
     let wet = |x: usize, z: usize| flow.depth[flow.at(x, z)] > WET;
     let level = |x: usize, z: usize| corners[z.min(nz) * (nx + 1) + x.min(nx)].level;
-    for z in 0..nz {
-        for x in 0..nx {
+    for z in z0..z1 {
+        for x in x0..x1 {
             if !wet(x, z) {
                 continue;
             }

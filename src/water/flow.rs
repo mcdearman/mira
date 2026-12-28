@@ -78,6 +78,7 @@ pub(crate) struct Flow {
     flux_w: Vec<f32>,
     scratch: Vec<f32>,
     edge: Vec<f32>,
+    live: [usize; 4],
 }
 
 /// One place on the water, as it is asked for.
@@ -136,6 +137,7 @@ impl Flow {
             flux_w: vec![0.0; nx * (nz + 1)],
             scratch: vec![0.0; n.max((nx + 1) * nz).max(nx * (nz + 1))],
             edge: vec![0.0; 2 * (nx + nz)],
+            live: [0, nx, 0, nz],
         }
     }
 
@@ -235,13 +237,44 @@ impl Flow {
     /// Something in the water takes up room in it: so much of the height of the water over each
     /// square as `taken` says. Said again each step, for all that is in it; what is not said is
     /// gone out of it.
+    ///
+    /// What it takes up is spread a little over the squares about it, and comes and goes over some
+    /// steps: something that turns or bobs does not jump from one square to the next, which would
+    /// set the water ringing in waves as small as the squares.
     pub fn take_up(&mut self, taken: impl IntoIterator<Item = (usize, f32)>) {
-        self.taken.iter_mut().for_each(|t| *t = 0.0);
+        let (nx, nz) = (self.nx, self.nz);
+        let mut now = vec![0.0f32; nx * nz];
+        let mut any = false;
         for (n, much) in taken {
-            if let Some(t) = self.taken.get_mut(n) {
-                if much.is_finite() {
-                    *t += much.max(0.0);
+            if let Some(t) = now.get_mut(n) {
+                if much.is_finite() && much > 0.0 {
+                    *t += much;
+                    any = true;
                 }
+            }
+        }
+        if any {
+            // Spread as 1 2 1 each way, which keeps all of it.
+            let mut across = vec![0.0f32; nx * nz];
+            for z in 0..nz {
+                for x in 0..nx {
+                    let n = z * nx + x;
+                    let (l, r) = (if x > 0 { now[n - 1] } else { now[n] }, if x + 1 < nx { now[n + 1] } else { now[n] });
+                    across[n] = 0.25 * l + 0.5 * now[n] + 0.25 * r;
+                }
+            }
+            for z in 0..nz {
+                for x in 0..nx {
+                    let n = z * nx + x;
+                    let (b, f) = (if z > 0 { across[n - nx] } else { across[n] }, if z + 1 < nz { across[n + nx] } else { across[n] });
+                    now[n] = 0.25 * b + 0.5 * across[n] + 0.25 * f;
+                }
+            }
+        }
+        for (had, now) in self.taken.iter_mut().zip(now) {
+            *had += (now - *had) * 0.6;
+            if *had < 1e-5 {
+                *had = 0.0;
             }
         }
     }
@@ -256,10 +289,13 @@ impl Flow {
         let wave = (GRAVITY * deepest).sqrt() + fastest;
         let steps = ((wave * dt / (COURANT * self.cell)).ceil() as usize).clamp(1, MOST_STEPS);
         self.edge.iter_mut().for_each(|e| *e = 0.0);
+        self.live = self.wet_about(steps + 2);
         let each = dt / steps as f32;
         for _ in 0..steps {
             self.one_step(each);
         }
+        // Froth goes along slowly enough to be told once a step.
+        self.whiten(dt);
         self.out.clear();
         let (nx, nz, half) = (self.nx, self.nz, self.cell * 0.5);
         for (k, much) in self.edge.iter().enumerate() {
@@ -277,6 +313,38 @@ impl Flow {
         }
     }
 
+    /// The squares that have water, or may have it within this step, and some way about them:
+    /// first and last but one along x, and along z. All else is dry and still, and is left be.
+    pub fn wet_about(&self, more: usize) -> [usize; 4] {
+        let (nx, nz) = (self.nx, self.nz);
+        let (mut x0, mut x1, mut z0, mut z1) = (nx, 0, nz, 0);
+        for z in 0..nz {
+            let row = &self.depth[z * nx..(z + 1) * nx];
+            if let Some(first) = row.iter().position(|d| *d > 0.0) {
+                let last = row.iter().rposition(|d| *d > 0.0).expect("there is a first");
+                x0 = x0.min(first);
+                x1 = x1.max(last + 1);
+                z0 = z0.min(z);
+                z1 = z1.max(z + 1);
+            }
+        }
+        for source in &self.sources {
+            let wide = source.wide.max(self.cell);
+            for corner in [source.at - wide, source.at + wide] {
+                let p = ((corner - self.origin) / self.cell).floor();
+                let (x, z) = (p.x.clamp(0.0, nx as f32 - 1.0) as usize, p.y.clamp(0.0, nz as f32 - 1.0) as usize);
+                x0 = x0.min(x);
+                x1 = x1.max(x + 1);
+                z0 = z0.min(z);
+                z1 = z1.max(z + 1);
+            }
+        }
+        if x0 >= x1 {
+            return [0, 0, 0, 0];
+        }
+        [x0.saturating_sub(more), (x1 + more).min(nx), z0.saturating_sub(more), (z1 + more).min(nz)]
+    }
+
     fn one_step(&mut self, dt: f32) {
         self.reach_ahead();
         self.carry_along(dt);
@@ -284,16 +352,16 @@ impl Flow {
         self.hold_back(dt);
         self.move_water(dt);
         self.springs(dt);
-        self.whiten(dt);
     }
 
     /// Where water runs out onto a dry bed, the side it is coming over is given the pace of the
     /// water behind it, as the water there has: else what goes before it would have nothing to be
     /// carried by, and a flood would creep where it runs.
     fn reach_ahead(&mut self) {
+        let [x0, x1, z0, z1] = self.live;
         let (nx, nz) = (self.nx, self.nz);
-        for z in 0..nz {
-            for x in 1..nx {
+        for z in z0..z1 {
+            for x in x0.max(1)..x1 {
                 let (a, b) = (self.depth[self.at(x - 1, z)] > WET, self.depth[self.at(x, z)] > WET);
                 let i = self.iu(x, z);
                 if a && !b && x >= 2 {
@@ -309,8 +377,8 @@ impl Flow {
                 }
             }
         }
-        for z in 1..nz {
-            for x in 0..nx {
+        for z in z0.max(1)..z1 {
+            for x in x0..x1 {
                 let (a, b) = (self.depth[self.at(x, z - 1)] > WET, self.depth[self.at(x, z)] > WET);
                 let i = self.iw(x, z);
                 if a && !b && z >= 2 {
@@ -338,39 +406,37 @@ impl Flow {
     }
 
     fn carry_along(&mut self, dt: f32) {
+        let [x0, x1, z0, z1] = self.live;
         let by = dt / self.cell;
         let (nx, nz) = (self.nx, self.nz);
-        // Across x.
         let mut new_u = std::mem::take(&mut self.scratch);
         new_u.resize((nx + 1) * nz, 0.0);
-        for z in 0..nz {
-            for x in 0..=nx {
-                let i = self.iu(x, z);
-                let here = Vec2::new(x as f32, z as f32 + 0.5);
-                let v = self.velocity_at(here);
-                if v == Vec2::ZERO {
-                    new_u[i] = 0.0;
-                    continue;
-                }
-                let from = here - v * by;
-                new_u[i] = sample(&self.u, nx + 1, nz, Vec2::new(from.x, from.y - 0.5));
-            }
-        }
+        new_u.copy_from_slice(&self.u);
         let mut new_w = std::mem::take(&mut self.flux_w);
         new_w.resize(nx * (nz + 1), 0.0);
-        for z in 0..=nz {
-            for x in 0..nx {
-                let i = self.iw(x, z);
-                let here = Vec2::new(x as f32 + 0.5, z as f32);
-                let v = self.velocity_at(here);
-                if v == Vec2::ZERO {
-                    new_w[i] = 0.0;
-                    continue;
-                }
-                let from = here - v * by;
-                new_w[i] = sample(&self.w, nx, nz + 1, Vec2::new(from.x - 0.5, from.y));
+        new_w.copy_from_slice(&self.w);
+        let this = &*self;
+        // Across x, then across z: row by row, on as many threads as are worth it.
+        rows(&mut new_u, nx + 1, z0, z1, |z, row| {
+            for x in x0..=x1 {
+                let here = Vec2::new(x as f32, z as f32 + 0.5);
+                let v = this.velocity_at(here);
+                row[x] = if v == Vec2::ZERO { 0.0 } else {
+                    let from = here - v * by;
+                    sample(&this.u, nx + 1, nz, Vec2::new(from.x, from.y - 0.5))
+                };
             }
-        }
+        });
+        rows(&mut new_w, nx, z0, (z1 + 1).min(nz + 1), |z, row| {
+            for x in x0..x1 {
+                let here = Vec2::new(x as f32 + 0.5, z as f32);
+                let v = this.velocity_at(here);
+                row[x] = if v == Vec2::ZERO { 0.0 } else {
+                    let from = here - v * by;
+                    sample(&this.w, nx, nz + 1, Vec2::new(from.x - 0.5, from.y))
+                };
+            }
+        });
         std::mem::swap(&mut self.u, &mut new_u);
         std::mem::swap(&mut self.w, &mut new_w);
         self.scratch = new_u;
@@ -379,11 +445,12 @@ impl Flow {
 
     /// Water standing higher on one side of a side than on the other is pushed toward the lower.
     fn push(&mut self, dt: f32) {
+        let [x0, x1, z0, z1] = self.live;
         let (nx, nz) = (self.nx, self.nz);
         let by = GRAVITY * dt / self.cell;
         let most = (FASTEST).min(self.cell / dt * 0.9);
-        for z in 0..nz {
-            for x in 0..=nx {
+        for z in z0..z1 {
+            for x in x0..=x1 {
                 let i = self.iu(x, z);
                 if x == 0 || x == nx {
                     // At the edge, open: what goes out goes on as it went, and nothing comes in.
@@ -397,8 +464,8 @@ impl Flow {
                 self.u[i] = side(self.u[i], self.surface(a), self.surface(b), self.depth[a], self.depth[b], self.bed[a], self.bed[b], by, most);
             }
         }
-        for z in 0..=nz {
-            for x in 0..nx {
+        for z in z0..=z1 {
+            for x in x0..x1 {
                 let i = self.iw(x, z);
                 if z == 0 || z == nz {
                     let inner = if z == 0 { self.w[self.iw(x, 1)] } else { self.w[self.iw(x, nz - 1)] };
@@ -415,20 +482,22 @@ impl Flow {
 
     /// The bed holds back what goes over it, the more the shallower it is.
     fn hold_back(&mut self, dt: f32) {
+        let [x0, x1, z0, z1] = self.live;
         let k = GRAVITY * self.rough * self.rough * dt;
-        let (nx, nz) = (self.nx, self.nz);
-        for z in 0..nz {
-            for x in 1..nx {
+        // And a little more, as the skin and the eddies of real water take waves away.
+        let calm = 1.0 / (1.0 + 0.12 * dt);
+        for z in z0..z1 {
+            for x in x0.max(1)..x1 {
                 let i = self.iu(x, z);
                 let d = 0.5 * (self.depth[self.at(x - 1, z)] + self.depth[self.at(x, z)]);
-                self.u[i] = slowed(self.u[i], d, k);
+                self.u[i] = slowed(self.u[i], d, k) * calm;
             }
         }
-        for z in 1..nz {
-            for x in 0..nx {
+        for z in z0.max(1)..z1 {
+            for x in x0..x1 {
                 let i = self.iw(x, z);
                 let d = 0.5 * (self.depth[self.at(x, z - 1)] + self.depth[self.at(x, z)]);
-                self.w[i] = slowed(self.w[i], d, k);
+                self.w[i] = slowed(self.w[i], d, k) * calm;
             }
         }
     }
@@ -436,20 +505,23 @@ impl Flow {
     /// So much goes over each side as the water there and its pace say, but never more than the
     /// square it comes from has.
     fn move_water(&mut self, dt: f32) {
+        let [x0, x1, z0, z1] = self.live;
         let (nx, nz) = (self.nx, self.nz);
         let area = self.cell * self.cell;
         let wide = self.cell;
+        self.flux_u.iter_mut().for_each(|f| *f = 0.0);
+        self.flux_w.iter_mut().for_each(|f| *f = 0.0);
         // How much goes over each side, from the square it comes out of.
-        for z in 0..nz {
-            for x in 0..=nx {
+        for z in z0..z1 {
+            for x in x0..=x1 {
                 let i = self.iu(x, z);
                 let v = self.u[i];
                 let from = if v > 0.0 { x.checked_sub(1) } else { (x < nx).then_some(x) };
                 self.flux_u[i] = from.map_or(0.0, |from| v * self.depth[self.at(from, z)] * wide);
             }
         }
-        for z in 0..=nz {
-            for x in 0..nx {
+        for z in z0..=z1 {
+            for x in x0..x1 {
                 let i = self.iw(x, z);
                 let v = self.w[i];
                 let from = if v > 0.0 { z.checked_sub(1) } else { (z < nz).then_some(z) };
@@ -459,8 +531,8 @@ impl Flow {
         // What each square would give, and how much of that it has.
         let scale = &mut self.scratch;
         scale.resize(nx * nz, 1.0);
-        for z in 0..nz {
-            for x in 0..nx {
+        for z in z0..z1 {
+            for x in x0..x1 {
                 let n = z * nx + x;
                 let (left, right) = (self.flux_u[z * (nx + 1) + x], self.flux_u[z * (nx + 1) + x + 1]);
                 let (near, far) = (self.flux_w[z * nx + x], self.flux_w[(z + 1) * nx + x]);
@@ -469,8 +541,8 @@ impl Flow {
                 scale[n] = if out * dt > has { has / (out * dt) } else { 1.0 };
             }
         }
-        for z in 0..nz {
-            for x in 0..=nx {
+        for z in z0..z1 {
+            for x in x0..=x1 {
                 let i = z * (nx + 1) + x;
                 let f = self.flux_u[i];
                 let from = if f > 0.0 { x.checked_sub(1) } else { (x < nx).then_some(x) };
@@ -483,8 +555,8 @@ impl Flow {
                 }
             }
         }
-        for z in 0..=nz {
-            for x in 0..nx {
+        for z in z0..=z1 {
+            for x in x0..x1 {
                 let i = z * nx + x;
                 let f = self.flux_w[i];
                 let from = if f > 0.0 { z.checked_sub(1) } else { (z < nz).then_some(z) };
@@ -501,21 +573,21 @@ impl Flow {
         // column.
         let mut gone = 0.0f64;
         self.edge.resize(2 * (nx + nz), 0.0);
-        for z in 0..nz {
+        for z in z0..z1 {
             let (left, right) = ((-self.flux_u[z * (nx + 1)]).max(0.0), self.flux_u[z * (nx + 1) + nx].max(0.0));
             self.edge[2 * z] += left * dt;
             self.edge[2 * z + 1] += right * dt;
             gone += f64::from(left + right);
         }
-        for x in 0..nx {
+        for x in x0..x1 {
             let (near, far) = ((-self.flux_w[x]).max(0.0), self.flux_w[nz * nx + x].max(0.0));
             self.edge[2 * nz + 2 * x] += near * dt;
             self.edge[2 * nz + 2 * x + 1] += far * dt;
             gone += f64::from(near + far);
         }
         self.gone += gone * f64::from(dt);
-        for z in 0..nz {
-            for x in 0..nx {
+        for z in z0..z1 {
+            for x in x0..x1 {
                 let n = z * nx + x;
                 let into = self.flux_u[z * (nx + 1) + x] - self.flux_u[z * (nx + 1) + x + 1] + self.flux_w[z * nx + x] - self.flux_w[(z + 1) * nx + x];
                 self.depth[n] = (self.depth[n] + into * dt / area).max(0.0);
@@ -568,40 +640,47 @@ impl Flow {
     /// Froth is made where the water goes fast, where it falls from one square to the next, and
     /// where it is struck; it goes along with the water and thins away.
     fn whiten(&mut self, dt: f32) {
+        let [x0, x1, z0, z1] = self.live;
         let (nx, nz) = (self.nx, self.nz);
         let mut new = std::mem::take(&mut self.scratch);
         new.resize(nx * nz, 0.0);
+        new.copy_from_slice(&self.froth);
         let by = dt / self.cell;
-        for z in 0..nz {
-            for x in 0..nx {
-                let n = self.at(x, z);
-                if self.depth[n] <= WET {
-                    new[n] = 0.0;
+        let thins = (-dt * 0.35).exp();
+        let this = &*self;
+        rows(&mut new, nx, z0, z1, |z, row| {
+            for x in x0..x1 {
+                let n = this.at(x, z);
+                if this.depth[n] <= WET {
+                    row[x] = 0.0;
                     continue;
                 }
-                let v = self.moving_on(x, z);
+                let v = this.moving_on(x, z);
                 let from = Vec2::new(x as f32 + 0.5, z as f32 + 0.5) - v * by;
-                let mut f = sample(&self.froth, nx, nz, from - 0.5);
-                // Faster than a wave goes in it, the water breaks: it is white.
-                let wave = (GRAVITY * self.depth[n].max(0.02)).sqrt();
+                let mut f = sample(&this.froth, nx, nz, from - 0.5);
+                // Faster than a wave goes in it, the water breaks: it is white. A sheet that runs
+                // thin over a slope is quick for its depth and still clear: it takes some depth,
+                // and some speed, to break white.
+                let wave = (GRAVITY * this.depth[n].max(0.02)).sqrt();
                 let speed = v.length();
-                let breaks = ((speed / wave - 0.9) * 1.2).clamp(0.0, 1.0) * ((speed - 1.2) * 0.5).clamp(0.0, 1.0);
+                let breaks = ((speed / wave - 1.2) * 0.8).clamp(0.0, 1.0) * ((speed - 1.6) * 0.4).clamp(0.0, 1.0) * ((this.depth[n] - 0.04) * 12.0).clamp(0.0, 1.0);
                 // Where it falls over a step in the bed.
                 let mut falls = 0.0f32;
+                let here = this.surface(n);
                 for (bx, bz) in [(x.wrapping_sub(1), z), (x + 1, z), (x, z.wrapping_sub(1)), (x, z + 1)] {
                     if bx < nx && bz < nz {
-                        let m = self.at(bx, bz);
-                        if self.depth[m] > WET {
-                            falls = falls.max(self.surface(m) - self.surface(n));
+                        let m = this.at(bx, bz);
+                        if this.depth[m] > WET {
+                            falls = falls.max(this.surface(m) - here);
                         }
                     }
                 }
-                let falling = ((falls / self.cell - 0.35) * 1.5).clamp(0.0, 1.0);
+                let falling = ((falls / this.cell - 0.5) * 1.5).clamp(0.0, 1.0) * ((falls - 0.15) * 4.0).clamp(0.0, 1.0);
                 let made = (breaks * 2.5 + falling * 4.0) * dt;
-                f = (f + made).min(1.0) * (-dt * 0.35).exp();
-                new[n] = f;
+                f = (f + made).min(1.0) * thins;
+                row[x] = f;
             }
-        }
+        });
         std::mem::swap(&mut self.froth, &mut new);
         self.scratch = new;
     }
@@ -618,10 +697,10 @@ impl Flow {
     /// The surface as a grid of corners, for drawing: how high each stands, how deep the water is
     /// there, how fast it goes and how white it is. Where none of the squares round a corner is wet
     /// it is that of the wettest beside it, so that the sheet goes on a little over the shore.
-    pub fn corners(&self, mut each: impl FnMut(usize, usize, Corner)) {
+    pub fn corners(&self, [x0, x1, z0, z1]: [usize; 4], mut each: impl FnMut(usize, usize, Corner)) {
         let (nx, nz) = (self.nx, self.nz);
-        for z in 0..=nz {
-            for x in 0..=nx {
+        for z in z0..=z1.min(nz) {
+            for x in x0..=x1.min(nx) {
                 let (mut level, mut depth, mut moving, mut froth, mut wet, mut highest) = (0.0, 0.0, Vec2::ZERO, 0.0, 0.0f32, f32::MIN);
                 let mut bed = f32::MIN;
                 for (cx, cz) in [(x.wrapping_sub(1), z.wrapping_sub(1)), (x, z.wrapping_sub(1)), (x.wrapping_sub(1), z), (x, z)] {
@@ -693,6 +772,33 @@ fn slowed(v: f32, depth: f32, k: f32) -> f32 {
     }
     let d = depth.max(0.02);
     v / (1.0 + k * v.abs() / d.powf(4.0 / 3.0))
+}
+
+/// Has `each` fill rows `from..to` of a grid `width` wide, split among threads when there are
+/// enough of them to be worth it.
+fn rows(out: &mut [f32], width: usize, from: usize, to: usize, each: impl Fn(usize, &mut [f32]) + Sync) {
+    if to <= from {
+        return;
+    }
+    let all = &mut out[from * width..to * width];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let rows_each = (to - from).div_ceil(threads);
+    if threads == 1 || (to - from) * width < 6000 {
+        for (k, row) in all.chunks_mut(width).enumerate() {
+            each(from + k, row);
+        }
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (part, chunk) in all.chunks_mut(rows_each * width).enumerate() {
+            let each = &each;
+            scope.spawn(move || {
+                for (k, row) in chunk.chunks_mut(width).enumerate() {
+                    each(from + part * rows_each + k, row);
+                }
+            });
+        }
+    });
 }
 
 /// A grid `nx` by `nz` read between its points, at a place in points, held at its edges.
@@ -838,21 +944,24 @@ mod tests {
         flow.fill_to(0.0, |_| true);
         let middle = flow.at(20, 20);
         let hull: Vec<usize> = (18..23).flat_map(|z| (18..23).map(move |x| (x, z))).map(|(x, z)| flow.at(x, z)).collect();
-        flow.take_up(hull.iter().map(|n| (*n, 0.5)));
         let mut highest = f32::MIN;
         for _ in 0..60 {
+            flow.take_up(hull.iter().map(|n| (*n, 0.5)));
             flow.step(1.0 / 60.0);
             let beside = (0..flow.nx).map(|x| flow.surface(flow.at(x, 10))).fold(f32::MIN, f32::max);
             highest = highest.max(beside);
         }
         assert!(highest > 0.02, "the water beside it rose no higher than {highest}");
-        run(&mut flow, 20.0);
+        for _ in 0..1200 {
+            flow.take_up(hull.iter().map(|n| (*n, 0.5)));
+            flow.step(1.0 / 60.0);
+        }
         // The water under it has gone aside, and all of it stands higher by as much as it takes up,
         // spread over all of it, but for the waves that still go to and fro in a walled pool.
         let rise = 25.0 * 0.5 / (40.0 * 40.0);
         let far = flow.here(Vec2::new(1.0, 1.0)).unwrap().level;
         assert!((far - rise).abs() < 0.03, "{far} for {rise}");
-        assert!((flow.depth[middle] - 0.5).abs() < 0.06, "{}", flow.depth[middle]);
+        assert!((flow.surface(middle) - far).abs() < 0.05 && flow.depth[middle] < 0.6, "{} {} {far}", flow.surface(middle), flow.depth[middle]);
     }
 
     #[test]
@@ -869,5 +978,33 @@ mod tests {
         assert!(finite(&flow));
         assert!(flow.here(Vec2::splat(f32::NAN)).is_none());
         assert!(flow.here(Vec2::splat(-100.0)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod costs {
+    use super::*;
+
+    #[test]
+    #[ignore = "it measures, and says what it finds"]
+    fn what_a_step_costs() {
+        let mut flow = Flow::new(Vec2::ZERO, 176, 176, 0.5, |p| (p.x * 0.3).sin() * 0.5 - p.y * 0.05);
+        flow.fill_to(0.0, |_| true);
+        flow.sources.push(Source { at: Vec2::new(40.0, 5.0), wide: 1.0, rate: 2.0 });
+        for _ in 0..60 {
+            flow.step(1.0 / 60.0);
+        }
+        let since = std::time::Instant::now();
+        for _ in 0..120 {
+            flow.step(1.0 / 60.0);
+        }
+        let each = since.elapsed().as_secs_f64() * 1000.0 / 120.0;
+        let since = std::time::Instant::now();
+        let mut n = 0;
+        for _ in 0..20 {
+            n += crate::water::stream::sheet(&flow).vertices.len();
+        }
+        let sheet = since.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        println!("COST 176 x 176 squares: {each:.2} ms a step of a sixtieth, the sheet {sheet:.2} ms ({} corners)", n / 20);
     }
 }

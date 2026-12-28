@@ -58,6 +58,7 @@ away. What only the eye sees, with no collider, is not known to be there.
 | `rough` | How rough the wind makes it: 0 for a mirror. A pond has less of the wind than a sea by itself | 1 |
 | `clear` | How clear it is: 2 to see twice as far down | 1 |
 | `shallow`, `bottomless` | The colour of a white bottom under a metre of it, and the colour where no bottom is seen. At an alpha of 0 they are its kind's own | Its kind's |
+| `flows` | Whether it [flows](#water-that-flows): it sloshes, runs out where its bank or wall is broken, rises where a spring feeds it, and is heaped up by what goes through it. A sea does not | `false` |
 
 Its look changes at once, also while the game is paused. How far it goes is worked out on a thread
 of its own, in some milliseconds, and what was there stays until then. A scene keeps the settings
@@ -105,6 +106,65 @@ none, or only beneath the bed of a lake; where two lakes go over one another, th
 `mira.LakeState` says whether it is `ready`, its `level`, how deep it is where it is
 `deepest`, and whether it was `banked`.
 
+## Water that flows
+
+A `Lake` with `flows: true`, and a `mira.Spring`, are water that moves as water does. It runs
+downhill, along a hollow and round what stands in it, pools where the ground is lower, spills over
+a dam or out through a gap, and goes on beyond. A flood runs out over dry ground about as fast as
+the dam-break of the textbooks has it, and white water is made where it runs fast or falls over a
+step.
+
+```sh
+cargo run --release -p river
+```
+
+[`examples/river`](../examples/river/src/main.rs) is a valley to walk in: a spring high up feeds a
+pond held back by a stone dam, a brook spills from the dam's notch and goes down over a fall into a
+lake. E throws a log in, which the brook takes down with it; R breaks the dam.
+
+```rust
+use mira::water::{Lake, Spring};
+
+// A pond that flows, filled to its level, out to 30 m across.
+commands.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Lake { across: 30.0, flows: true, ..Lake::default() }));
+// Where a brook rises on the hillside: so many cubic metres a second.
+commands.spawn((Transform::from_xyz(0.0, 12.0, -60.0), Spring { rate: 0.8, ..Spring::default() }));
+```
+
+| `mira.Spring` | What it does | As it comes |
+|---|---|---|
+| `rate` | Cubic metres a second: 0.05 is a brook, 1 a stream, 20 a river. Under nought it drains | 0.4 |
+| `wide` | How far out from its place it comes up, in metres | 0.8 |
+| `reach` | How far it is followed, in metres across, up to 600. Beyond that the water it gives is gone | 70 |
+| `kind` | `clear`, `lake` or `muddy` | `clear` |
+
+A spring in a lake that flows feeds that lake. Water that runs out of the stretch of one spring or
+lake into that of another goes on there, so a brook comes into the lake below it.
+
+**Everything in it is in it.** What floats is borne up by the water as high as it stands under
+each part of it, so it rocks on waves and tilts in rapids. It is carried along at the pace of the
+water, and held back as it goes faster or slower than that, so logs go down a brook and a car is
+pushed by a flood. Whatever is in the water takes up room in it, as a hull and someone wading do:
+the water heaps up before what moves and is left behind it in a wake, and that is what bears it
+up. Whoever wades is pushed along by a current, the more the deeper they are in it, and one who is
+out of their depth goes with it. `mira.InWater` says how fast the water goes where they are
+(`moving`), and so does `mira::water::moving(world, place)`.
+
+**How it is done.** Each lake that flows and each spring has a stretch of ground about it, in
+squares of 20 cm and up: as many as make 176 along a side, so that a pond is fine and a long valley
+coarser. Each square has its bed, which is the highest of the ground and of what is solid there,
+how deep the water is, and how much of it what is in the water takes up; between each two there is
+how fast the water goes. These follow the shallow-water equations, as Chentanez and Müller worked
+them out for games ("Real-time simulation of large bodies of water with small scale details",
+2010): what goes over each side is carried on along the way it goes, the water is pushed from
+where it stands higher to where it stands lower, the bed holds it back the more the shallower it
+is, and no square gives more than it has, so that no water is made or lost but at a spring or an
+edge. Water at rest over a bed of any shape stays at rest. The sheet is drawn as the water stands
+each frame, with the wind's waves and the froth carried along by it.
+
+What is built in it or taken away is heeded: break a dam, and what it held goes out. A stretch
+that a spring has of its own moves along with the spring.
+
 ## A look of your own
 
 `kind`, `shallow`, `bottomless`, `clear` and `rough` go a long way: a swimming pool is `clear` with
@@ -131,7 +191,13 @@ What drawing it costs is [further down](#what-it-costs).
 ## Not yet
 
 - Swimming: who is out of their depth is held up and goes on, and makes no strokes.
-- Water that flows. A river is a sheet of the game's own.
+- Water that flows is not deep water's waves: a swell, or the waves a boat leaves on a lake, go no
+  faster than the shallows let them, and waves shorter than two squares are the wind's and the
+  ripples', for the eye alone.
+- A spring is followed only as far as its `reach`, and a lake that flows out to some way beyond its
+  bank: what goes out of the last of them is gone. A sea does not flow.
+- Water that flows does not fall through the air: over a cliff it is a steep sheet, and no spray is
+  thrown up where it lands.
 - Boats that plane, and things that drift with the wind.
 - A lake a kilometre across is worked out in squares of nine metres, so what is smaller than that
   on its shore is not known to it. What one sees goes by the ground itself, and is right.

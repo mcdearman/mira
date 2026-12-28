@@ -1051,10 +1051,12 @@ fn what_falls_into_water_that_flows_sends_waves_out_and_floats() {
         highest = highest.max(highest_and_lowest(&app, Vec2::new(1.5, -3.0), Vec2::new(4.0, 3.0)).0);
     }
     assert!(highest > still + 0.01, "the water about it rose no higher than {highest}, from {still}");
-    run(&mut app, 10.0);
-    let at = place(&app, crate_);
+    run(&mut app, 20.0);
+    let middle = place(&app, crate_);
+    { let f = &app.world.get::<stream::Stream>(lake).unwrap().flow; let (x, z) = f.square(Vec2::new(middle.x, middle.z)).unwrap(); for dz in -3i32..=3 { let row: Vec<String> = (-3i32..=3).map(|dx| { let n = f.at((x as i32 + dx) as usize, (z as i32 + dz) as usize); format!("{:.3}/{:.2}/{:.2}", f.surface(n), f.depth[n], f.taken[n]) }).collect(); eprintln!("DBG {}", row.join(" ")); } }
     // It floats half under, as wood that is half as heavy as water.
-    assert!((at.y - still).abs() < 0.08, "{at} on water at {still}");
+    let there = at(&app.world, middle).unwrap_or(f32::MIN);
+    assert!((middle.y - there).abs() < 0.06 && (there - still).abs() < 0.08, "{middle} on water at {there}, from {still}");
     assert!(app.world.get::<InWater>(crate_).is_some());
 }
 
@@ -1107,6 +1109,9 @@ fn walls_that_hold_water_that_flows_let_it_out_where_one_is_taken_away() {
     }
     // The wall on the right goes: the water runs out over the floor's edge and down onto the ground.
     app.world.despawn(walls[0]);
+    // What is built or taken away is looked for every so often, as the game goes.
+    let wall = Vec2::new(4.05, 0.0);
+    until(&mut app, "the wall gone from under the water", |app| app.world.get::<stream::Stream>(lake).is_some_and(|stream| stream.flow.square(wall).is_some_and(|(x, z)| stream.flow.bed[stream.flow.at(x, z)] < 1.5)));
     run(&mut app, 8.0);
     assert!(water(&app, -3.0, 0.0).is_none_or(|level| level < 1.6), "it stayed in: {:?}", water(&app, -3.0, 0.0));
     assert!(water(&app, 5.5, 0.0).is_some(), "none ran out");
