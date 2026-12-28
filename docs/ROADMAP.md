@@ -50,7 +50,7 @@ read and change.
 | Scripts and plugins | Games written as Idyll scripts alone, built by the engine and rebuilt while the game runs; native plugins in any language over `include/mira.h`; any registered component set from a script as data; a game of scripts packaged to give away | A node editor for scripts, past its first edit (renaming); Idyll building for phones itself; removing a plugin at runtime |
 | Agents | MCP served by the game and the engine app themselves, kept to the machine; every registered type readable and writable; screenshots, input, stepping, rewinding and the signal graph as tools; notifications as they happen; screenshots from any viewpoint; scripts read and written, scenes loaded and saved, prefabs placed; the app's own agent, which asks before touching files | Prefabs made from what is in the world; the same tools inside the engine app |
 | Platforms | Windows, macOS and Linux in CI; Android packages built on every change and run on real phones; iOS built and run in the simulator | Signed iOS builds; a phone's app life in full; desktop installers; the web |
-| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it, and play from the scene as edited; a debug connection; image-diff tests | A material editor, a profiler's timeline |
+| Tools | The engine app: the game in a window with its entities, an inspector, signals, assets and an agent beside it, and play from the scene as edited; a texture node editor for surfaces; a debug connection; image-diff tests | A material editor for a material's own shader, a profiler's timeline |
 
 ## Principles
 
@@ -566,7 +566,9 @@ editor needs from it.
 - [x] Play in editor: the scene as edited kept apart from the game as it runs, so that
       stopping puts it back (the Play button in the engine app's bar; what was changed
       while playing goes, and is not left to undo)
-- [ ] Material editor; voxel sculpting and painting tools
+- [x] A texture node editor: surfaces made of boxes and wires, previewed lit, used by anything
+      in the scene (Textures panel; see [SURFACES.md](SURFACES.md#made-with-boxes-and-wires))
+- [ ] Material editor for a material's own shader; voxel sculpting and painting tools
 - [x] Panels for what the engine already knows: Log (the engine's log is now kept as well as
       printed), Console, Profiler, Systems, World settings, History, Time, Failures,
       Plugins, Statistics; a Window menu to open and shut them
