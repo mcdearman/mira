@@ -12,11 +12,16 @@
 //! finds contacts (see `collide`), and solves contacts and joints together with sequential
 //! impulses, warm started from the last step, with Coulomb friction and restitution.
 
+pub mod blast;
+pub mod breakable;
 mod collide;
 mod debug;
 pub(crate) mod field;
 pub mod fluid;
+pub mod ragdoll;
+pub mod soft;
 pub mod vehicle;
+pub mod wind;
 pub mod walker;
 mod query;
 pub(crate) mod things;
@@ -35,10 +40,12 @@ pub use field::{Block, Field, BLOCK};
 pub use collide::{closest_on_segment, closest_on_triangle, closest_segments, Manifold, MARGIN};
 pub use query::{CharacterController, RayHit};
 pub use shape::{ray_triangle, Aabb, Iso, Shape, TriMesh};
+pub use soft::{Anchor, Soft, SoftSettings};
+pub use wind::{Air, Wind, WindKind, WindShape, WindZone};
 
 use crate::{
     app::{App, Plugin, Stage},
-    ecs::{Component, Entity, Query, Res, ResMut, Without},
+    ecs::{Component, Entity, IntoSystems, Query, Res, ResMut, Without},
     reflect::Reflect,
     time::FixedTime,
     transform::{GlobalTransform, Parent, Placed, Transform, Within},
@@ -84,6 +91,8 @@ pub struct RigidBody {
     #[reflect(skip)]
     impulse: Vec3,
     #[reflect(skip)]
+    angular_impulse: Vec3,
+    #[reflect(skip)]
     idle: f32,
     #[reflect(skip)]
     sleeping: bool,
@@ -117,6 +126,7 @@ impl RigidBody {
             force: Vec3::ZERO,
             torque: Vec3::ZERO,
             impulse: Vec3::ZERO,
+            angular_impulse: Vec3::ZERO,
             idle: 0.0,
             sleeping: false,
             slept_at: None,
@@ -161,6 +171,14 @@ impl RigidBody {
     /// A sudden push (newton-seconds) through the centre of mass.
     pub fn apply_impulse(&mut self, impulse: Vec3) {
         self.impulse += impulse;
+        self.wake();
+    }
+
+    /// A sudden push (newton-seconds) at `offset` from the centre of mass, in world space: it
+    /// moves the body and turns it, as a rope pulling on a corner does.
+    pub fn apply_impulse_at(&mut self, impulse: Vec3, offset: Vec3) {
+        self.impulse += impulse;
+        self.angular_impulse += offset.cross(impulse);
         self.wake();
     }
 
@@ -404,8 +422,9 @@ impl Default for PhysicsWorld {
     }
 }
 
+/// One collider as the last step saw it: its shape, where it was and what it is like.
 #[derive(Clone, Debug)]
-pub(crate) struct ColliderRecord {
+pub struct ColliderRecord {
     pub entity: Entity,
     pub shape: Shape,
     pub iso: Iso,
@@ -494,9 +513,31 @@ impl Plugin for PhysicsPlugin {
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
-                (vehicle::drive, crate::water::bear, step, publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
+                (wind::blow, vehicle::drive, crate::water::bear, step.in_set(STEP), publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
             )
             .add_systems(Stage::PostUpdate, (fluid::update_fluid_meshes, debug::draw));
+        app.register_type::<Wind>().register_type::<WindZone>().init_resource::<Air>();
+        app.add_feature(crate::feature::Feature::new("Wind", "The day's wind, which flags, ropes, smoke and dust all go with: how fast, which way, how gusty. With none, the sky's wind blows, or a light breeze.").with(Wind::default()))
+            .add_feature(crate::feature::Feature::new("Fan", "Air blown along its forward, four metres of it, over and above the day's wind: a fan, a draught through a door.").with(WindZone::fan()).lifted(1.5));
+        // What bends, swings, breaks and burns: each its own plugin, after the step.
+        app.add_plugins(soft::SoftPlugin);
+    }
+}
+
+impl PhysicsWorld {
+    /// Every collider as the last step saw it, for what steps after it (ropes and cloth, say).
+    pub fn colliders(&self) -> &[ColliderRecord] {
+        &self.colliders
+    }
+}
+
+/// The set the rigid-body step is in, for what steps after it in `Stage::FixedUpdate`.
+pub const STEP: &str = "mira.physics.step";
+
+impl RigidBody {
+    /// Its mass in kilograms with this collider, as a step works it out.
+    pub fn mass_with(&self, collider: &Collider) -> f32 {
+        if self.mass > 0.0 { self.mass } else { collider.mass_properties(self.density).0 }
     }
 }
 
@@ -578,13 +619,15 @@ fn step(
         let mut w = body.angular_velocity;
         if dynamic && !body.sleeping {
             v += (gravity * body.gravity_scale + body.force * inv_mass) * dt + body.impulse * inv_mass;
-            w += Mat3::from_quat(transform.rotation) * (inv_inertia_local * (transform.rotation.inverse() * body.torque)) * dt;
+            let turns = Mat3::from_quat(transform.rotation);
+            w += turns * (inv_inertia_local * (transform.rotation.inverse() * (body.torque * dt + body.angular_impulse)));
             v *= (1.0 - body.linear_damping * dt).max(0.0);
             w *= (1.0 - body.angular_damping * dt).max(0.0);
         }
         body.force = Vec3::ZERO;
         body.torque = Vec3::ZERO;
         body.impulse = Vec3::ZERO;
+        body.angular_impulse = Vec3::ZERO;
         let follows = body.kind == BodyKind::Kinematic && body.follows_transform;
         let (mut at, mut turn) = (transform.translation, transform.rotation);
         if follows {
