@@ -575,7 +575,7 @@ impl TextureGraph {
                 })
                 .collect()
         };
-        let out = surface.filter(|surface| placed.contains(&surface.id)).map(&froms);
+        let out = surface.filter(|surface| placed.contains(&surface.id)).map(froms);
         let order = order.into_iter().map(|node| (node, froms(node), first[&node.id], mix(seed.wrapping_mul(1009) ^ node.id.wrapping_mul(0x9e37_79b9)))).collect();
         Ready { order, slots, out, first }
     }
