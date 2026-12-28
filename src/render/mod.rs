@@ -1141,6 +1141,16 @@ fn prepare(    gpu: Res<Gpu>,
     };
     skinner.bound(&mut renderer, &meshes, &frame.skinned);
     renderer.prepare_draws(&gpu, &mut frame, &from);
+    if from.blended {
+        // A figure a skeleton bends moves though its entity stands still.
+        let still: Vec<motion::Moved> = frame
+            .skinned
+            .iter()
+            .filter(|job| !frame.moved.iter().any(|moved| moved.mesh == job.mesh))
+            .map(|job| motion::Moved { mesh: job.mesh, model: job.model, was: job.model, within: job.within })
+            .collect();
+        frame.moved.extend(still);
+    }
     skinner.prepare(&gpu, &renderer, &meshes, &frame.skinned);
 
     // Everything opaque near enough to matter is in the traced scene, seen or not: what's
@@ -1209,15 +1219,17 @@ fn prepare(    gpu: Res<Gpu>,
 }
 
 /// Collects the skinned meshes to pose this frame.
-fn extract_skins(mut frame: ResMut<RenderFrame>, skinned: Query<(&Mesh3d, &Skinned)>) {
+fn extract_skins(mut frame: ResMut<RenderFrame>, skinned: Query<(&Mesh3d, &Skinned, Option<&GlobalTransform>, Option<&Within>)>) {
     frame.skinned.clear();
-    for (mesh, skin) in &skinned {
+    for (mesh, skin, at, within) in &skinned {
         let palette = skin.palette.lock().unwrap_or_else(|e| e.into_inner()).clone();
         frame.skinned.push(skin::SkinJob {
             mesh: mesh.0.id(),
             source: skin.source.id(),
             weights: skin.weights.clone(),
             palette,
+            model: at.map_or(Mat4::IDENTITY, |at| at.0),
+            within: within.copied().unwrap_or_default(),
         });
     }
 }
@@ -1570,7 +1582,7 @@ fn draw_motion(world: &mut World, cx: &mut PassContext) {
         let frame = world.resource::<RenderFrame>();
         let others: Vec<DrawFn> = world.get_resource::<MotionDrawFunctions>().map_or(Vec::new(), |all| all.0.iter().filter(|other| (other.wanted)(world)).map(|other| other.draw).collect());
         let draw = |pass: &mut wgpu::RenderPass<'_>| others.iter().for_each(|draw| draw(world, pass));
-        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), frame, if others.is_empty() { None } else { Some(&draw) })
+        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), world.get_resource::<skin::Skinner>(), frame, if others.is_empty() { None } else { Some(&draw) })
     });
     if moving {
         cx.note(MOVING);
@@ -1951,6 +1963,119 @@ mod tests {
         // A game that turned rays off isn't falling back from anything.
         let off = ActiveRender::resolve(&RayTracingSettings { enabled: false, ..asked }, false, false);
         assert!(!off.ray_tracing_requested && off.fallback.is_none());
+    }
+
+
+    /// What the motion pass wrote in the last frame, read back by a pass of the test's own.
+    #[derive(Default)]
+    struct MotionSeen(std::sync::Mutex<Option<wgpu::Buffer>>);
+
+    fn read_motion(world: &mut World, cx: &mut PassContext) {
+        if !cx.noted(MOVING) {
+            *world.resource::<MotionSeen>().0.lock().unwrap() = None;
+            return;
+        }
+        let texture = cx.view(slots::MOTION).texture().clone();
+        let size = texture.size();
+        let row = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = world.resource::<Gpu>().device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("motion read back"),
+            size: (row * size.height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        cx.encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            wgpu::Extent3d { depth_or_array_layers: 1, ..size },
+        );
+        *world.resource::<MotionSeen>().0.lock().unwrap() = Some(buffer);
+    }
+
+    fn half(bits: u16) -> f32 {
+        let (exponent, fraction) = (((bits >> 10) & 0x1f) as i32, (bits & 0x3ff) as f32);
+        let magnitude = match exponent {
+            0 => fraction * 2f32.powi(-24),
+            31 => f32::INFINITY,
+            e => (1.0 + fraction / 1024.0) * 2f32.powi(e - 15),
+        };
+        if bits & 0x8000 != 0 { -magnitude } else { magnitude }
+    }
+
+    /// A figure that stands still and waves: the arm moves across the picture, the body does
+    /// not, and the blend over time is told so. Needs a graphics card (software will do).
+    #[test]
+    fn a_waving_arm_moves_though_the_figure_stands_still() {
+        let Some((device, queue)) = card() else { return };
+        let mut app = App::new();
+        app.insert_resource(Multisampling(false));
+        app.insert_resource(RayTracingSettings { enabled: false, ..Default::default() });
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        app.world.init_resource::<MotionSeen>();
+        let readable = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        app.world
+            .resource_mut::<RenderGraph>()
+            .target(slots::MOTION, TargetDesc::new(gpu::MOTION_FORMAT).of_scene().usage(readable))
+            .add(Pass::new("test: read motion", read_motion).reads(&[slots::MOTION]).before("blend over time"));
+        // Two boxes in one mesh: the lower the body, on joint 0; the upper the arm, on joint 1.
+        let mut figure = Mesh::cube(0.9);
+        for corner in &mut figure.vertices {
+            corner.position[1] -= 0.5;
+        }
+        let mut arm = Mesh::cube(0.9);
+        let first = figure.vertices.len() as u32;
+        for corner in &mut arm.vertices {
+            corner.position[1] += 0.5;
+        }
+        figure.vertices.extend(arm.vertices);
+        figure.indices.extend(arm.indices.iter().map(|i| i + first));
+        let joints = figure.vertices.iter().map(|v| if v.position[1] > 0.0 { [1, 0, 0, 0] } else { [0, 0, 0, 0] }).collect();
+        let weights = std::sync::Arc::new(SkinWeights { joints, weights: vec![[1.0, 0.0, 0.0, 0.0]; figure.vertices.len()] });
+        let palette: Palette = std::sync::Arc::new(std::sync::Mutex::new(vec![Mat4::IDENTITY; 2]));
+        let (source, own) = {
+            let meshes = app.world.resource_mut::<Assets<Mesh>>();
+            (meshes.add(figure.clone()), meshes.add(figure))
+        };
+        app.world.spawn((Transform::IDENTITY, Mesh3d(own), Material::default(), Skinned { source, weights, palette: palette.clone() }));
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y), Camera::default()));
+        app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(0.3, -1.0, -0.4), Vec3::Y), DirectionalLight::default()));
+        let mut seen = None;
+        for frame in 0..8 {
+            // The arm swings about the shoulder, a little more each frame; the body holds still.
+            palette.lock().unwrap()[1] = Mat4::from_rotation_z(frame as f32 * 0.15);
+            app.update();
+            seen = app.world.resource::<MotionSeen>().0.lock().unwrap().take();
+        }
+        let buffer = seen.expect("the standing figure was drawn into the motion pass");
+        let gpu = app.world.resource::<Gpu>();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
+        let (width, height) = (gpu.config.width as usize, gpu.config.height as usize);
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+        let moved = |x: usize, y: usize| {
+            let at = y * row + x * 4;
+            let (dx, dy) = (half(u16::from_le_bytes([bytes[at], bytes[at + 1]])), half(u16::from_le_bytes([bytes[at + 2], bytes[at + 3]])));
+            (dx * dx + dy * dy).sqrt()
+        };
+        // Drawn and moving, or drawn and still; what wasn't drawn holds the clear value, 4.
+        let (mut arm, mut body) = (0, 0);
+        for y in 0..height {
+            for x in 0..width {
+                let m = moved(x, y);
+                if m < 2.0 {
+                    if y < height / 2 && m > 1e-3 {
+                        arm += 1;
+                    }
+                    if y > height / 2 + 2 && m < 1e-4 {
+                        body += 1;
+                    }
+                }
+            }
+        }
+        assert!(arm > 20, "only {arm} pixels of the arm moved");
+        assert!(body > 20, "only {body} pixels of the body held still");
     }
 
 }
