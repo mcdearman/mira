@@ -420,7 +420,7 @@ fn fs_main(in: VertexOutput) -> Seen {
     }
     // White water where it runs fast or falls, carried along with it.
     if flowing {
-        much = max(much, clamp(in.flow.z, 0.0, 1.0));
+        much = max(much, clamp(in.flow.z, 0.0, 1.0) * 0.75);
     }
     let froth = froth_there(here_q - carried + sea.froth.xy, much * body.more.x, wide) * film;
 

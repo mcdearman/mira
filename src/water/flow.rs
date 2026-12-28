@@ -405,6 +405,8 @@ impl Flow {
         Vec2::new(u, w)
     }
 
+    // Each side is read where it was carried from, which is not a walk along a row.
+    #[allow(clippy::needless_range_loop)]
     fn carry_along(&mut self, dt: f32) {
         let [x0, x1, z0, z1] = self.live;
         let by = dt / self.cell;
@@ -639,6 +641,7 @@ impl Flow {
 
     /// Froth is made where the water goes fast, where it falls from one square to the next, and
     /// where it is struck; it goes along with the water and thins away.
+    #[allow(clippy::needless_range_loop)]
     fn whiten(&mut self, dt: f32) {
         let [x0, x1, z0, z1] = self.live;
         let (nx, nz) = (self.nx, self.nz);
@@ -646,7 +649,7 @@ impl Flow {
         new.resize(nx * nz, 0.0);
         new.copy_from_slice(&self.froth);
         let by = dt / self.cell;
-        let thins = (-dt * 0.35).exp();
+        let thins = (-dt * 0.9).exp();
         let this = &*self;
         rows(&mut new, nx, z0, z1, |z, row| {
             for x in x0..x1 {
@@ -676,7 +679,7 @@ impl Flow {
                     }
                 }
                 let falling = ((falls / this.cell - 0.5) * 1.5).clamp(0.0, 1.0) * ((falls - 0.15) * 4.0).clamp(0.0, 1.0);
-                let made = (breaks * 2.5 + falling * 4.0) * dt;
+                let made = (breaks * 0.8 + falling * 1.6) * dt;
                 f = (f + made).min(1.0) * thins;
                 row[x] = f;
             }

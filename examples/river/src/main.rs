@@ -46,9 +46,9 @@ fn height(p: Vec2) -> f32 {
     // Down the hill, and less steep toward the bottom.
     let mut h = 0.09 * (40.0 - z).max(0.0) - 0.02 * (z - 40.0).max(0.0);
     // The valley's sides, and the groove in its bed.
-    h += 0.045 * across.abs() * across.abs().min(14.0) - 1.3 * (-(across / 2.6).powi(2)).exp();
+    h += 0.03 * across.abs() * across.abs().min(10.0) - 1.7 * (-(across / 3.0).powi(2)).exp();
     // The step of the fall: all that is above it stands higher.
-    h += 2.4 * smooth((z - FALL) / -1.4);
+    h += 2.6 * smooth((z - FALL) / -0.7);
     // A hollow over which the pond stands, above the dam.
     let pond = Vec2::new(across * 0.8, z - POND).length();
     h -= 1.6 * (1.0 - (pond / 11.0).powi(2)).max(0.0);
@@ -91,7 +91,7 @@ struct Game {
 
 fn build(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: ResMut<Assets<Mesh>>, mut game: ResMut<Game>) {
     commands.spawn((Transform::IDENTITY, Land { clearing: 0.0, far: 260.0, ..Land::new("valley") }));
-    commands.spawn(Sky { hour: 16.2, wind: 3.5, ..Sky::default() });
+    commands.spawn(Sky { hour: 13.4, wind: 3.5, ..Sky::default() });
     if std::env::var_os("RIVER_PLAIN").is_none() {
         commands.spawn((Transform::IDENTITY, Grass::default()));
     }
@@ -104,11 +104,17 @@ fn build(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: Re
     commands.spawn((Transform::from_xyz(middle(DAM - 2.5), pond_bed, DAM - 2.5), Name::new("Pond"), Lake { kind: "clear".into(), across: 44.0, deep: notch - pond_bed - 0.02, bank: String::new(), flows: true, ..Lake::default() }));
     let spring = Vec2::new(middle(-84.0), -84.0);
     commands.spawn((Transform::from_xyz(spring.x, height(spring), spring.y), Name::new("Spring"), Spring { rate: 1.1, wide: 1.2, reach: 60.0, kind: "clear".into() }));
+    // As deep as its rim lets it be: the lowest of the ground just round the bowl, where the
+    // valley goes on below it.
+    // A second spring just below the dam, so that a brook runs over the fall from the first.
+    let below = Vec2::new(middle(DAM + 4.0), DAM + 4.0);
+    commands.spawn((Transform::from_xyz(below.x, height(below), below.y), Name::new("Spring below the dam"), Spring { rate: 0.7, wide: 1.0, reach: 60.0, kind: "clear".into() }));
     let lake_bed = height(LAKE);
-    commands.spawn((Transform::from_xyz(LAKE.x, lake_bed, LAKE.y), Name::new("Lake"), Lake { across: 46.0, deep: 2.6, bank: String::new(), flows: true, ..Lake::default() }));
+    let rim = (0..96).map(|k| LAKE + Vec2::from_angle(k as f32 / 96.0 * std::f32::consts::TAU) * (LAKE_WIDE + 1.5)).map(|p| (-4..=4).map(|j| height(p + Vec2::new(j as f32 * 0.5, 0.0))).fold(f32::MAX, f32::min)).fold(f32::MAX, f32::min);
+    commands.spawn((Transform::from_xyz(LAKE.x, lake_bed, LAKE.y), Name::new("Lake"), Lake { across: 46.0, deep: (rim - lake_bed - 0.25).max(0.5), bank: String::new(), flows: true, ..Lake::default() }));
 
     // The dam, of stone across the valley.
-    let stone = Material { color: Color::rgb(0.42, 0.4, 0.36), roughness: 0.9, ..Default::default() };
+    let stone = Material { color: Color::rgb(0.3, 0.28, 0.25), roughness: 0.9, ..Default::default() };
     let block = server.cube(&mut meshes, 1.0);
     let at = middle(DAM);
     for (from, to, high) in [(-9.0, -0.9, DAM_HIGH), (0.9, 9.0, DAM_HIGH), (-0.9, 0.9, DAM_HIGH - NOTCH)] {
@@ -129,8 +135,7 @@ fn build(mut commands: Commands, mut server: ResMut<AssetServer>, mut meshes: Re
 
     // Whoever walks here, beside the brook below the fall, looking up at it.
     let here = Vec2::new(middle(-16.0) + 3.2, -16.0);
-    let mut player = PlayerWalker::default();
-    player.camera = !matches!(game.doing, Doing::Film { .. } | Doing::Picture(_));
+    let player = PlayerWalker { camera: !matches!(game.doing, Doing::Film { .. } | Doing::Picture(_)), ..Default::default() };
     commands.spawn((Transform::from_xyz(here.x, height(here) + 1.0, here.y).with_rotation(Quat::from_rotation_y(0.2)), Walker::default(), player, Name::new("Walker")));
     commands.spawn((Transform::from_xyz(here.x + 2.0, height(here) + 3.0, here.y + 6.0).looking_at(Vec3::new(middle(FALL), bed(FALL), FALL), Vec3::Y), Camera { fov_y: 0.95, near: 0.1, ..Default::default() }));
 }
@@ -164,27 +169,36 @@ fn breaks(commands: &mut Commands, game: &mut Game, dam: &Query<Entity, With<Dam
     }
 }
 
-fn throw(commands: &mut Commands, game: &mut Game, from: Vec3, velocity: Vec3) {
-    game.thrown += 1;
+/// A log, thrown from a place.
+fn log(thrown: &mut u32, looks: Option<Handle<Mesh>>, from: Vec3, velocity: Vec3) -> Option<(Transform, Mesh3d, Material, RigidBody, Collider, Name)> {
+    *thrown += 1;
     let bark = Material { color: Color::rgb(0.36, 0.27, 0.18), roughness: 0.85, ..Default::default() };
     let mut body = RigidBody::dynamic().with_density(520.0);
     body.linear_velocity = velocity;
-    let Some(looks) = game.looks else { return };
-    commands.spawn((Transform::from_translation(from).with_rotation(Quat::from_rotation_y(game.thrown as f32 * 1.3)).with_scale(LOG), Mesh3d(looks), bark, body, Collider::cuboid(LOG * 0.5), Name::new("Log")));
+    let turn = Quat::from_rotation_y(*thrown as f32 * 1.3);
+    Some((Transform::from_translation(from).with_rotation(turn).with_scale(LOG), Mesh3d(looks?), bark, body, Collider::cuboid(LOG * 0.5), Name::new("Log")))
+}
+
+fn throw(commands: &mut Commands, game: &mut Game, from: Vec3, velocity: Vec3) {
+    if let Some(log) = log(&mut game.thrown, game.looks, from, velocity) {
+        commands.spawn(log);
+    }
 }
 
 /// Where the camera is in a film, at a time, and what it looks at: the brook over the fall, the
-/// dam as it breaks, the flood going down past whoever is there, and the lake as it comes in.
+/// dam as it breaks, the flood going down the valley, and the lake as it comes in.
 fn shot_at(t: f32) -> (Vec3, Vec3) {
     let at = |z: f32, aside: f32, up: f32| Vec3::new(middle(z) + aside, height(Vec2::new(middle(z) + aside, z)) + up, z);
     let look = |z: f32, up: f32| Vec3::new(middle(z), bed(z) + up, z);
-    let keys: [(f32, Vec3, Vec3); 6] = [
-        (0.0, at(-14.0, 7.0, 2.6), look(FALL, 0.6)),
-        (5.0, at(-36.0, 9.0, 4.0), look(DAM, 1.2)),
-        (9.0, at(-38.0, 10.0, 4.5), look(DAM + 2.0, 0.8)),
-        (14.0, at(-20.0, 9.0, 3.5), look(FALL + 4.0, 0.3)),
-        (19.0, at(6.0, 12.0, 5.0), look(14.0, 0.0)),
-        (26.0, Vec3::new(LAKE.x + 22.0, height(LAKE + Vec2::new(22.0, 6.0)) + 6.0, LAKE.y + 6.0), Vec3::new(LAKE.x, height(LAKE) + 2.0, LAKE.y - 6.0)),
+    let keys: [(f32, Vec3, Vec3); 8] = [
+        (0.0, at(FALL + 7.0, 3.5, 1.4), look(FALL - 0.5, 0.6)),
+        (5.0, at(FALL + 5.0, -3.0, 1.8), look(FALL - 2.0, 0.4)),
+        (8.0, at(DAM + 11.0, 5.0, 2.4), look(DAM, 1.4)),
+        (12.0, at(DAM + 12.0, 6.0, 3.0), look(DAM + 3.0, 0.6)),
+        (15.0, at(FALL + 3.0, 6.5, 2.8), look(FALL - 1.0, 0.5)),
+        (19.0, at(6.0, 7.5, 3.0), look(-2.0, 0.2)),
+        (23.0, Vec3::new(LAKE.x + 14.0, height(LAKE + Vec2::new(14.0, -9.0)) + 3.5, LAKE.y - 9.0), Vec3::new(LAKE.x - 2.0, height(LAKE) + 2.4, LAKE.y)),
+        (30.0, Vec3::new(LAKE.x + 16.0, height(LAKE + Vec2::new(16.0, -3.0)) + 4.0, LAKE.y - 3.0), Vec3::new(LAKE.x - 4.0, height(LAKE) + 2.4, LAKE.y - 6.0)),
     ];
     let k = keys.iter().rposition(|(from, _, _)| *from <= t).unwrap_or(0).min(keys.len() - 2);
     let (a, b) = (keys[k], keys[k + 1]);
@@ -193,15 +207,20 @@ fn shot_at(t: f32) -> (Vec3, Vec3) {
     (a.1.lerp(b.1, s), a.2.lerp(b.2, s))
 }
 
+/// When the dam breaks in a film, and when logs are thrown in above the fall.
+const BREAKS: f32 = 10.0;
+const THROWN: [f32; 3] = [1.0, 2.5, 4.0];
+
 /// For a film, a picture or a bench: what the camera does, when the dam breaks and what is
 /// thrown in, and when it is done.
 fn conduct(world: &mut World) {
     let t = world.resource::<Time>().elapsed_secs();
     let frame = world.resource::<Time>().frame_count();
     let mut game = world.remove_resource::<Game>().expect("the game");
-    // Some seconds for the land and the water to be made, before anything is seen.
-    let settle = 4.0;
-    if std::env::var_os("RIVER_SAY").is_some() && frame % 60 == 0 {
+    // Some seconds for the land and the water to be made, and for the brook to come down to the
+    // lake, before anything is seen.
+    let settle = if matches!(game.doing, Doing::Film { .. }) { 17.0 } else { 4.0 };
+    if std::env::var_os("RIVER_SAY").is_some() && frame.is_multiple_of(60) {
         let mut line = format!("t {t:.1}:");
         for z in (-88..=44).step_by(8) {
             let z = z as f32;
@@ -219,10 +238,22 @@ fn conduct(world: &mut World) {
         Doing::Play => {}
         Doing::Film { folder, seconds, shot } => {
             let t = t - settle;
+            // Nobody sees it drawn while it settles, so it may be drawn small.
+            world.resource_mut::<PostProcess>().render_scale = if t >= -0.5 { 1.0 } else { 0.2 };
             if t >= 0.0 {
                 let (from, to) = shot_at(t);
                 set_camera(world, from, to);
-                if t >= 7.0 && !game.broken {
+                let dt = world.resource::<Time>().delta_secs();
+                for when in THROWN {
+                    if t >= when && t - dt < when {
+                        let z = FALL - 9.0 - when;
+                        let from = Vec3::new(middle(z) + 2.5, bed(z) + 1.4, z);
+                        if let Some(log) = log(&mut game.thrown, game.looks, from, Vec3::new(-2.0, 1.0, 1.0)) {
+                            world.spawn(log);
+                        }
+                    }
+                }
+                if t >= BREAKS && !game.broken {
                     game.broken = true;
                     let stones: Vec<Entity> = world.query_filtered::<Entity, With<Dam>>().iter().collect();
                     stones.into_iter().for_each(|stone| {
@@ -245,7 +276,7 @@ fn conduct(world: &mut World) {
         Doing::Picture(path) => {
             let (from, to) = shot_at(0.0);
             set_camera(world, from, to);
-            if t > settle + 6.0 && frame % 2 == 0 && world.resource::<Screenshot>().path.is_none() {
+            if t > settle + 6.0 && frame.is_multiple_of(2) && world.resource::<Screenshot>().path.is_none() {
                 if path.as_os_str().is_empty() {
                     world.resource_mut::<Events<AppExit>>().send(AppExit);
                 } else {
