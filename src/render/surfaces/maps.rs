@@ -128,7 +128,7 @@ impl Maps {
                 let shine = n.dot(half).max(0.0).powf(power.clamp(1.0, 4096.0)) * (power + 8.0) / 8.0 * 0.04_f32.max(t.metal);
                 let base = t.color * (1.0 - t.metal);
                 let tint = Vec3::ONE.lerp(t.color, t.metal);
-                let c = (base * (diffuse * 2.6 + 0.35) * shade + tint * shine * diffuse * 2.6) / (Vec3::ONE + base * 0.3);
+                let c = base * (diffuse * 1.7 + 0.22) * shade + tint * shine * diffuse * 1.7;
                 [encode(c.x), encode(c.y), encode(c.z), 255]
             })
             .collect()

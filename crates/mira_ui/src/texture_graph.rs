@@ -12,7 +12,7 @@
 //! [`TextureBoard::graph`] (after [`TextureBoard::take_changed`] says it has changed, to make
 //! the surface again).
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use armature::{
     App, Color, Cx, DrawCx, Element, Event, EventCx, FontFamily, Image, Limits, Point, PointerButton, Rect, Size, Status, TextLayout, TextStyle, Widget,
@@ -45,7 +45,23 @@ pub enum Message {
     Hold(HeldAt),
     /// Let go, over an input's dot or not.
     Release { onto: Option<(u32, usize)> },
+    /// The wheel or a pinch: nearer (above 1) or further, about a point on the board.
+    Zoom { at: Point, by: f32 },
 }
+
+/// How the board is looked at: where its nought is on the widget, how near, how big the widget
+/// was last laid out, and whether everything is to be brought into view at the next layout.
+/// Shared with the widget, which lays the board out.
+#[derive(Clone, Copy, Debug)]
+struct Look {
+    pan: Point,
+    zoom: f32,
+    size: Size,
+    fit: bool,
+}
+
+const NEAREST: f32 = 1.6;
+const FURTHEST: f32 = 0.3;
 
 /// How big the pictures in the boxes are made, in texels.
 const PREVIEW_TEXELS: u32 = 48;
@@ -61,8 +77,8 @@ pub struct TextureBoard {
     pointer: Point,
     pressed: Point,
     moved: bool,
-    /// Where the board's own nought is, in the widget: moved by dragging the empty board.
-    pan: Point,
+    /// How the board is looked at: moved by dragging the empty board, nearer by the wheel.
+    look: Rc<Cell<Look>>,
     /// The graph has changed since it was last taken: what is made of it is to be made again.
     changed: bool,
     /// Why the last wire was not made, if it wasn't.
@@ -77,7 +93,7 @@ impl Default for TextureBoard {
 
 impl TextureBoard {
     pub fn new(graph: TextureGraph) -> Self {
-        let mut board = Self { graph, previews: HashMap::new(), seed: 0, chosen: None, held: Held::Nothing, pointer: Point::new(0.0, 0.0), pressed: Point::new(0.0, 0.0), moved: false, pan: Point::new(16.0, 16.0), changed: false, refused: None };
+        let mut board = Self { graph, previews: HashMap::new(), seed: 0, chosen: None, held: Held::Nothing, pointer: Point::new(0.0, 0.0), pressed: Point::new(0.0, 0.0), moved: false, look: Rc::new(Cell::new(Look { pan: Point::new(16.0, 16.0), zoom: 1.0, size: Size::new(0.0, 0.0), fit: true })), changed: false, refused: None };
         board.redraw();
         board
     }
@@ -92,8 +108,20 @@ impl TextureBoard {
         self.chosen = None;
         self.held = Held::Nothing;
         self.refused = None;
-        self.pan = Point::new(16.0, 16.0);
+        self.fit();
         self.redraw();
+    }
+
+    /// Brings every box into view, at the next layout.
+    pub fn fit(&mut self) {
+        let mut look = self.look.get();
+        look.fit = true;
+        self.look.set(look);
+    }
+
+    /// How near the board is looked at: 1 as it is drawn, less to see more of it.
+    pub fn zoom(&self) -> f32 {
+        self.look.get().zoom
     }
 
     /// Whether the graph has changed since this was last asked.
@@ -124,11 +152,35 @@ impl TextureBoard {
     pub fn add(&mut self, op: &str) {
         let at = match self.chosen().and_then(|id| self.graph.node(id)) {
             Some(node) => [node.at[0] + WIDTH + 40.0, node.at[1]],
-            None => [40.0 - self.pan.x, 40.0 - self.pan.y],
+            None => {
+                let look = self.look.get();
+                [(40.0 - look.pan.x) / look.zoom, (40.0 - look.pan.y) / look.zoom]
+            }
         };
+        let at = self.free_place(op, at);
         let id = self.graph.add(op, at);
         self.chosen = Some(id);
         self.edited();
+    }
+
+    /// The nearest place at or below `at` where a new box of that kind covers none other.
+    fn free_place(&self, op: &str, at: [f32; 2]) -> [f32; 2] {
+        let mut trial = self.graph.clone();
+        let id = trial.add(op, at);
+        let mut at = at;
+        for _ in 0..40 {
+            if let Some(node) = trial.node_mut(id) {
+                node.at = at;
+            }
+            let plan = Plan::of(&trial, Point::new(0.0, 0.0), 1.0);
+            let mine = plan.boxes[&id].rect;
+            let hit = plan.boxes.iter().filter(|(other, _)| **other != id).map(|(_, laid)| laid.rect).find(|r| mine.x < r.x + r.w + 12.0 && r.x < mine.x + mine.w + 12.0 && mine.y < r.y + r.h + 12.0 && r.y < mine.y + mine.h + 12.0);
+            match hit {
+                Some(r) => at[1] = r.y + r.h + 20.0,
+                None => return at,
+            }
+        }
+        at
     }
 
     /// Takes away the box chosen, and its wires. The Surface box stays.
@@ -192,17 +244,22 @@ impl TextureBoard {
 
     /// Where an input's dot is on the board's widget.
     pub fn input_dot(&self, node: u32, input: usize) -> Option<Point> {
-        Plan::of(&self.graph, self.pan).boxes.get(&node).and_then(|b| b.inputs.get(input).copied())
+        self.plan().boxes.get(&node).and_then(|b| b.inputs.get(input).copied())
     }
 
     /// Where an output's dot is on the board's widget.
     pub fn output_dot(&self, node: u32, output: usize) -> Option<Point> {
-        Plan::of(&self.graph, self.pan).boxes.get(&node).and_then(|b| b.outputs.get(output).copied())
+        self.plan().boxes.get(&node).and_then(|b| b.outputs.get(output).copied())
     }
 
     /// Where a box's title is on the board's widget.
     pub fn title_of(&self, node: u32) -> Option<Point> {
-        Plan::of(&self.graph, self.pan).boxes.get(&node).map(|b| Point::new(b.rect.x + 40.0, b.rect.y + TITLE * 0.5))
+        self.plan().boxes.get(&node).map(|b| Point::new(b.rect.x + 40.0, b.rect.y + 10.0))
+    }
+
+    fn plan(&self) -> Plan {
+        let look = self.look.get();
+        Plan::of(&self.graph, look.pan, look.zoom)
     }
 }
 
@@ -214,14 +271,18 @@ impl App for TextureBoard {
             Message::Pointer(at) => {
                 self.moved |= (at.x - self.pressed.x).abs() > 3.0 || (at.y - self.pressed.y).abs() > 3.0;
                 self.pointer = at;
+                let mut look = self.look.get();
                 match &self.held {
                     Held::Node { id, grip } if self.moved => {
                         let (id, grip) = (*id, *grip);
                         if let Some(node) = self.graph.node_mut(id) {
-                            node.at = [at.x - grip.x - self.pan.x, at.y - grip.y - self.pan.y];
+                            node.at = [(at.x - grip.x - look.pan.x) / look.zoom, (at.y - grip.y - look.pan.y) / look.zoom];
                         }
                     }
-                    Held::Board { grip } => self.pan = Point::new(at.x - grip.x, at.y - grip.y),
+                    Held::Board { grip } => {
+                        look.pan = Point::new(at.x - grip.x, at.y - grip.y);
+                        self.look.set(look);
+                    }
                     _ => {}
                 }
             }
@@ -241,7 +302,10 @@ impl App for TextureBoard {
                         }
                         None => Held::Nothing,
                     },
-                    HeldAt::Board => Held::Board { grip: Point::new(self.pointer.x - self.pan.x, self.pointer.y - self.pan.y) },
+                    HeldAt::Board => {
+                        let pan = self.look.get().pan;
+                        Held::Board { grip: Point::new(self.pointer.x - pan.x, self.pointer.y - pan.y) }
+                    }
                 };
             }
             Message::Release { onto } => match std::mem::take(&mut self.held) {
@@ -255,6 +319,15 @@ impl App for TextureBoard {
                 Held::Board { .. } if !self.moved => self.chosen = None,
                 _ => {}
             },
+            Message::Zoom { at, by } => {
+                let mut look = self.look.get();
+                let zoom = (look.zoom * by).clamp(FURTHEST, NEAREST);
+                // What is under the pointer stays under it.
+                let on_board = Point::new((at.x - look.pan.x) / look.zoom, (at.y - look.pan.y) / look.zoom);
+                look.pan = Point::new(at.x - on_board.x * zoom, at.y - on_board.y * zoom);
+                look.zoom = zoom;
+                self.look.set(look);
+            }
         }
     }
 
@@ -263,7 +336,7 @@ impl App for TextureBoard {
             Held::Wire { from, output } => Some((*from, *output, self.pointer)),
             _ => None,
         };
-        Element::new(Board { plan: Plan::of(&self.graph, self.pan), graph: self.graph.clone(), previews: self.previews.clone(), chosen: self.chosen(), wiring, refused: self.refused.clone(), pan: self.pan, texts: Texts::default() })
+        Element::new(Board { plan: self.plan(), graph: self.graph.clone(), previews: self.previews.clone(), chosen: self.chosen(), wiring, refused: self.refused.clone(), look: self.look.clone(), texts: Texts::default() })
     }
 }
 
@@ -276,6 +349,7 @@ const DOT: f32 = 5.5;
 /// Where each box and its dots are, in the widget's own coordinates.
 #[derive(Clone, Debug, Default)]
 struct Plan {
+    zoom: f32,
     boxes: HashMap<u32, Laid>,
     /// In the order they are drawn.
     order: Vec<u32>,
@@ -290,26 +364,45 @@ struct Laid {
 }
 
 impl Plan {
-    fn of(graph: &TextureGraph, pan: Point) -> Self {
-        let mut plan = Plan::default();
+    fn of(graph: &TextureGraph, pan: Point, zoom: f32) -> Self {
+        let mut plan = Plan { zoom, ..Plan::default() };
+        let z = zoom;
         for node in &graph.nodes {
             let Some(def) = node.def() else { continue };
-            let (x, y) = (node.at[0] + pan.x, node.at[1] + pan.y);
-            let outputs: Vec<Point> = (0..def.outputs.len()).map(|at| Point::new(x + WIDTH, y + TITLE + ROW * (at as f32 + 0.5))).collect();
-            let top = y + TITLE + ROW * def.outputs.len() as f32;
-            let inputs: Vec<Point> = (0..def.inputs.len()).map(|at| Point::new(x, top + ROW * (at as f32 + 0.5))).collect();
-            let below = top + ROW * def.inputs.len() as f32 + 6.0;
-            let picture = Rect::new(x + (WIDTH - PICTURE) * 0.5, below, PICTURE, PICTURE);
-            let rect = Rect::new(x, y, WIDTH, below + PICTURE + 8.0 - y);
+            let (x, y) = (node.at[0] * z + pan.x, node.at[1] * z + pan.y);
+            let outputs: Vec<Point> = (0..def.outputs.len()).map(|at| Point::new(x + WIDTH * z, y + (TITLE + ROW * (at as f32 + 0.5)) * z)).collect();
+            let top = y + (TITLE + ROW * def.outputs.len() as f32) * z;
+            let inputs: Vec<Point> = (0..def.inputs.len()).map(|at| Point::new(x, top + ROW * (at as f32 + 0.5) * z)).collect();
+            let below = top + (ROW * def.inputs.len() as f32 + 6.0) * z;
+            let picture = Rect::new(x + (WIDTH - PICTURE) * 0.5 * z, below, PICTURE * z, PICTURE * z);
+            let rect = Rect::new(x, y, WIDTH * z, below + (PICTURE + 8.0) * z - y);
             plan.boxes.insert(node.id, Laid { rect, inputs, outputs, picture });
             plan.order.push(node.id);
         }
         plan
     }
 
+    /// The look that brings every box into view in a widget of that size, no nearer than 1.
+    fn fitting(graph: &TextureGraph, size: Size) -> (Point, f32) {
+        let all = Plan::of(graph, Point::new(0.0, 0.0), 1.0);
+        let (mut low, mut high) = (Point::new(f32::MAX, f32::MAX), Point::new(f32::MIN, f32::MIN));
+        for laid in all.boxes.values() {
+            let r = laid.rect;
+            (low.x, low.y, high.x, high.y) = (low.x.min(r.x), low.y.min(r.y), high.x.max(r.x + r.w), high.y.max(r.y + r.h));
+        }
+        if all.boxes.is_empty() || size.w < 40.0 || size.h < 40.0 {
+            return (Point::new(16.0, 16.0), 1.0);
+        }
+        let margin = 24.0;
+        let zoom = ((size.w - margin * 2.0) / (high.x - low.x)).min((size.h - margin * 2.0) / (high.y - low.y)).clamp(FURTHEST, 1.0);
+        let pan = Point::new((size.w - (high.x - low.x) * zoom) * 0.5 - low.x * zoom, (size.h - (high.y - low.y) * zoom) * 0.5 - low.y * zoom);
+        (pan, zoom)
+    }
+
     /// The dot under a point: an output or an input, the topmost box first.
     fn dot(&self, at: Point) -> Option<HeldAt> {
-        let near = |p: &Point| (p.x - at.x).powi(2) + (p.y - at.y).powi(2) <= (DOT + 5.0).powi(2);
+        let reach = (DOT + 5.0) * self.zoom.max(0.6);
+        let near = |p: &Point| (p.x - at.x).powi(2) + (p.y - at.y).powi(2) <= reach * reach;
         for id in self.order.iter().rev() {
             let laid = &self.boxes[id];
             if let Some(output) = laid.outputs.iter().position(near) {
@@ -381,7 +474,7 @@ struct Board {
     chosen: Option<u32>,
     wiring: Option<(u32, usize, Point)>,
     refused: Option<String>,
-    pan: Point,
+    look: Rc<Cell<Look>>,
     texts: Texts,
 }
 
@@ -405,9 +498,12 @@ impl Board {
     }
 
     fn paint(&self, cx: &mut DrawCx, size: Size) {
-        // The board: a faint grid of dots, which moves with it.
+        // The board: dark, with a faint grid of dots that moves with it.
+        cx.scene.fill(Rect::new(0.0, 0.0, size.w, size.h), 0.0, Color::hex(0x111216), None);
         let step = 28.0;
-        let (ox, oy) = (self.pan.x.rem_euclid(step), self.pan.y.rem_euclid(step));
+        let look = self.look.get();
+        let step = step * look.zoom;
+        let (ox, oy) = (look.pan.x.rem_euclid(step), look.pan.y.rem_euclid(step));
         let mut y = oy;
         while y < size.h {
             let mut x = ox;
@@ -426,52 +522,53 @@ impl Board {
             Self::wire(cx.scene, *a, *b, if lit { colour } else { colour.with_alpha(0.7) }, if lit { 3.0 } else { 2.0 });
         }
         cx.scene.push_layer();
+        let z = look.zoom;
         for id in &self.plan.order {
             let (Some(node), Some(laid)) = (self.graph.node(*id), self.plan.boxes.get(id)) else { continue };
             let Some(def) = node.def() else { continue };
             let r = laid.rect;
             let edge = if self.chosen == Some(*id) { (2.0, CHOSEN) } else { (1.0, Color::WHITE.with_alpha(0.13)) };
-            cx.scene.fill(Rect::new(r.x + 2.0, r.y + 4.0, r.w, r.h), 10.0, Color::BLACK.with_alpha(0.35), None);
-            cx.scene.fill(r, 10.0, Color::hex(0x1a1c21).with_alpha(0.97), Some(edge));
+            cx.scene.fill(Rect::new(r.x + 2.0 * z, r.y + 4.0 * z, r.w, r.h), 10.0 * z, Color::BLACK.with_alpha(0.35), None);
+            cx.scene.fill(r, 10.0 * z, Color::hex(0x1a1c21).with_alpha(0.97), Some(edge));
             // The title: a dot of the family's colour, and a line under it.
             let family = family_colour(def.family);
-            cx.scene.fill(Rect::new(r.x + 10.0, r.y + TITLE * 0.5 - 4.0, 8.0, 8.0), 4.0, family, None);
-            cx.scene.fill(Rect::new(r.x + 1.0, r.y + TITLE - 1.0, r.w - 2.0, 1.0), 0.0, family.with_alpha(0.45), None);
+            cx.scene.fill(Rect::new(r.x + 10.0 * z, r.y + (TITLE * 0.5 - 4.0) * z, 8.0 * z, 8.0 * z), 4.0 * z, family, None);
+            cx.scene.fill(Rect::new(r.x + 1.0, r.y + TITLE * z - 1.0, r.w - 2.0, 1.0), 0.0, family.with_alpha(0.45), None);
             if let Some(title) = self.texts.titles.get(id) {
-                cx.scene.text(title, Point::new(r.x + 24.0, r.y + 6.0), Color::WHITE.with_alpha(0.93));
+                cx.scene.text(title, Point::new(r.x + 24.0 * z, r.y + (TITLE * z - title.size().h) * 0.5), Color::WHITE.with_alpha(0.93));
             }
             for (at, dot) in laid.outputs.iter().enumerate() {
                 let kind = def.outputs[at].1;
-                cx.scene.fill(Rect::new(dot.x - DOT, dot.y - DOT, DOT * 2.0, DOT * 2.0), DOT, kind_colour(kind), Some((1.5, Color::hex(0x1a1c21))));
+                cx.scene.fill(Rect::new(dot.x - DOT * z, dot.y - DOT * z, DOT * 2.0 * z, DOT * 2.0 * z), DOT * z, kind_colour(kind), Some((1.5, Color::hex(0x1a1c21))));
                 if let Some(label) = self.texts.outs.get(id).and_then(|outs| outs.get(at)) {
-                    cx.scene.text(label, Point::new(dot.x - 12.0 - label.size().w, dot.y - label.size().h * 0.5), Color::WHITE.with_alpha(0.75));
+                    cx.scene.text(label, Point::new(dot.x - 12.0 * z - label.size().w, dot.y - label.size().h * 0.5), Color::WHITE.with_alpha(0.75));
                 }
             }
             for (at, dot) in laid.inputs.iter().enumerate() {
                 let (_, kind, _) = def.inputs[at];
                 let wired = self.graph.wire_to(*id, at).is_some();
                 let fill = if wired { kind_colour(kind) } else { Color::hex(0x1a1c21) };
-                cx.scene.fill(Rect::new(dot.x - DOT, dot.y - DOT, DOT * 2.0, DOT * 2.0), DOT, fill, Some((1.5, kind_colour(kind))));
+                cx.scene.fill(Rect::new(dot.x - DOT * z, dot.y - DOT * z, DOT * 2.0 * z, DOT * 2.0 * z), DOT * z, fill, Some((1.5, kind_colour(kind))));
                 if let Some((label, own)) = self.texts.rows.get(id).and_then(|rows| rows.get(at)) {
-                    cx.scene.text(label, Point::new(dot.x + 12.0, dot.y - label.size().h * 0.5), Color::WHITE.with_alpha(0.75));
+                    cx.scene.text(label, Point::new(dot.x + 12.0 * z, dot.y - label.size().h * 0.5), Color::WHITE.with_alpha(0.75));
                     if !wired {
-                        let swatch_at = Rect::new(r.x + r.w - 34.0, dot.y - 6.0, 24.0, 12.0);
+                        let swatch_at = Rect::new(r.x + r.w - 34.0 * z, dot.y - 6.0 * z, 24.0 * z, 12.0 * z);
                         match (kind, node.inputs.get(at)) {
                             (Kind::Colour, Some(v)) => {
                                 let c = v.colour();
                                 let show = |n: f32| n.clamp(0.0, 1.0).powf(1.0 / 2.2);
-                                cx.scene.fill(swatch_at, 3.0, Color::rgb(show(c.x), show(c.y), show(c.z)), Some((1.0, Color::WHITE.with_alpha(0.2))));
+                                cx.scene.fill(swatch_at, 3.0 * z, Color::rgb(show(c.x), show(c.y), show(c.z)), Some((1.0, Color::WHITE.with_alpha(0.2))));
                             }
                             _ => {
                                 if let Some(own) = own {
-                                    cx.scene.text(own, Point::new(r.x + r.w - 10.0 - own.size().w, dot.y - own.size().h * 0.5), Color::WHITE.with_alpha(0.45));
+                                    cx.scene.text(own, Point::new(r.x + r.w - 10.0 * z - own.size().w, dot.y - own.size().h * 0.5), Color::WHITE.with_alpha(0.45));
                                 }
                             }
                         }
                     }
                 }
             }
-            cx.scene.fill(laid.picture, 4.0, Color::BLACK, Some((1.0, Color::WHITE.with_alpha(0.1))));
+            cx.scene.fill(laid.picture, 4.0 * z, Color::BLACK, Some((1.0, Color::WHITE.with_alpha(0.1))));
             if let Some(picture) = self.previews.get(id) {
                 cx.scene.image(picture, laid.picture);
             }
@@ -514,6 +611,14 @@ impl Board {
                 cx.emit(Message::Release { onto: self.plan.input_under(*pos) });
                 Status::Ignored
             }
+            Event::Wheel { pos, delta } => {
+                cx.emit(Message::Zoom { at: *pos, by: (delta.y * 0.002).clamp(-0.5, 0.5).exp() });
+                Status::Captured
+            }
+            Event::Pinch { pos, factor } => {
+                cx.emit(Message::Zoom { at: *pos, by: *factor });
+                Status::Captured
+            }
             _ => Status::Ignored,
         }
     }
@@ -521,9 +626,19 @@ impl Board {
 
 impl Widget<Message> for Board {
     fn layout(&mut self, cx: &mut Cx, limits: Limits) -> Size {
-        let title = TextStyle { size: 12.5, weight: 650, family: FontFamily::Sans, line_height: 1.25, letter_spacing: 0.0 };
-        let label = TextStyle { size: 11.0, weight: 500, ..title };
-        let own = TextStyle { family: FontFamily::Mono, size: 10.5, ..label };
+        // The board is the whole area it is given. Brought into view now, where that was asked.
+        let mut look = self.look.get();
+        look.size = limits.max;
+        if look.fit && limits.max.w > 40.0 && limits.max.h > 40.0 {
+            (look.pan, look.zoom) = Plan::fitting(&self.graph, limits.max);
+            look.fit = false;
+        }
+        self.look.set(look);
+        self.plan = Plan::of(&self.graph, look.pan, look.zoom);
+        let z = look.zoom;
+        let title = TextStyle { size: 12.5 * z, weight: 650, family: FontFamily::Sans, line_height: 1.25, letter_spacing: 0.0 };
+        let label = TextStyle { size: 11.0 * z, weight: 500, ..title };
+        let own = TextStyle { family: FontFamily::Mono, size: 10.5 * z, ..label };
         for node in &self.graph.nodes {
             let Some(def) = node.def() else { continue };
             self.texts.titles.insert(node.id, cx.text().layout(def.title, &title, None));
@@ -539,7 +654,8 @@ impl Widget<Message> for Board {
                 .collect();
             self.texts.rows.insert(node.id, rows);
         }
-        self.texts.said = self.refused.as_ref().map(|why| cx.text().layout(why, &label, Some(560.0)));
+        let plain = TextStyle { size: 11.5, weight: 500, family: FontFamily::Sans, line_height: 1.25, letter_spacing: 0.0 };
+        self.texts.said = self.refused.as_ref().map(|why| cx.text().layout(why, &plain, Some(560.0)));
         limits.max
     }
 
@@ -554,7 +670,7 @@ impl Widget<Message> for Board {
 
     fn event(&mut self, cx: &mut EventCx<Message>, event: &Event) -> Status {
         let within = cx.bounds();
-        if let Event::PointerPressed { pos, .. } = event {
+        if let Event::PointerPressed { pos, .. } | Event::Wheel { pos, .. } | Event::Pinch { pos, .. } = event {
             if pos.x < within.x || pos.y < within.y || pos.x > within.x + within.w || pos.y > within.y + within.h {
                 return Status::Ignored;
             }
@@ -564,6 +680,8 @@ impl Widget<Message> for Board {
             Event::PointerMoved { pos } => Event::PointerMoved { pos: near(pos) },
             Event::PointerPressed { pos, button } => Event::PointerPressed { pos: near(pos), button: *button },
             Event::PointerReleased { pos, button } => Event::PointerReleased { pos: near(pos), button: *button },
+            Event::Wheel { pos, delta } => Event::Wheel { pos: near(pos), delta: *delta },
+            Event::Pinch { pos, factor } => Event::Pinch { pos: near(pos), factor: *factor },
             other => other.clone(),
         };
         self.heard(cx, &event)
@@ -591,7 +709,7 @@ mod tests {
         let from = board.output_dot(noise, 0).unwrap();
         let to = board.input_dot(surface, 1).unwrap();
         // The board finds the dots where they are drawn.
-        let plan = Plan::of(board.graph(), board.pan);
+        let plan = board.plan();
         assert_eq!(plan.dot(from), Some(HeldAt::Output { node: noise, output: 0 }));
         assert_eq!(plan.input_under(to), Some((surface, 1)));
         board.take_changed();
@@ -625,17 +743,66 @@ mod tests {
         let mut board = TextureBoard::new(TextureGraph::default());
         let surface = id_of(&board, "surface");
         let at = board.title_of(surface).unwrap();
-        press(&mut board, at, HeldAt::Node { id: surface, grip: Point::new(40.0, 13.0) });
+        press(&mut board, at, HeldAt::Node { id: surface, grip: Point::new(40.0, 10.0) });
         board.update(Message::Release { onto: None });
         assert_eq!(board.chosen(), Some(surface));
         let was = board.graph().node(surface).unwrap().at;
-        press(&mut board, at, HeldAt::Node { id: surface, grip: Point::new(40.0, 13.0) });
+        press(&mut board, at, HeldAt::Node { id: surface, grip: Point::new(40.0, 10.0) });
         board.update(Message::Pointer(Point::new(at.x + 50.0, at.y + 20.0)));
         board.update(Message::Release { onto: None });
         let now = board.graph().node(surface).unwrap().at;
         assert_eq!([now[0] - was[0], now[1] - was[1]], [50.0, 20.0]);
         // Moving a box changes nothing a surface is made of.
         assert!(!board.take_changed());
+    }
+
+    #[test]
+    fn zooming_keeps_what_is_under_the_pointer_there() {
+        let mut board = TextureBoard::new(TextureGraph::default());
+        let surface = id_of(&board, "surface");
+        let at = board.input_dot(surface, 1).unwrap();
+        board.update(Message::Zoom { at, by: 0.5 });
+        let now = board.input_dot(surface, 1).unwrap();
+        assert!((now.x - at.x).abs() < 0.01 && (now.y - at.y).abs() < 0.01, "{at:?} {now:?}");
+        assert_eq!(board.zoom(), 0.5);
+        // And a drag at that zoom still moves the box with the pointer.
+        let title = board.title_of(surface).unwrap();
+        let rect = board.plan().boxes[&surface].rect;
+        press(&mut board, title, HeldAt::Node { id: surface, grip: Point::new(title.x - rect.x, title.y - rect.y) });
+        board.update(Message::Pointer(Point::new(title.x + 30.0, title.y)));
+        board.update(Message::Release { onto: None });
+        let moved = board.title_of(surface).unwrap();
+        assert!((moved.x - title.x - 30.0).abs() < 0.01);
+        // Never nearer or further than it can be read.
+        board.update(Message::Zoom { at, by: 100.0 });
+        assert_eq!(board.zoom(), NEAREST);
+    }
+
+    #[test]
+    fn a_fit_brings_every_box_into_view() {
+        let graph = TextureGraph::starter();
+        let size = Size::new(700.0, 300.0);
+        let (pan, zoom) = Plan::fitting(&graph, size);
+        let plan = Plan::of(&graph, pan, zoom);
+        for laid in plan.boxes.values() {
+            let r = laid.rect;
+            assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= size.w + 0.5 && r.y + r.h <= size.h + 0.5, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_box_covers_no_other() {
+        let mut board = TextureBoard::new(TextureGraph::starter());
+        let ramp = id_of(&board, "ramp");
+        board.choose(Some(ramp));
+        board.add("bricks");
+        let plan = board.plan();
+        let new = plan.boxes[&board.chosen().unwrap()].rect;
+        for (id, laid) in &plan.boxes {
+            let r = laid.rect;
+            let apart = new.x >= r.x + r.w || r.x >= new.x + new.w || new.y >= r.y + r.h || r.y >= new.y + new.h;
+            assert!(*id == board.chosen().unwrap() || apart, "the new box covers box {id}");
+        }
     }
 
     #[test]

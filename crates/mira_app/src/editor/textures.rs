@@ -56,6 +56,7 @@ pub enum Asked {
     Family(Family),
     Add(&'static str),
     Delete,
+    Fit,
     Setting(u32, usize, Set),
     Input(u32, usize, Val),
     Across(f32),
@@ -132,6 +133,7 @@ impl Editor {
             Asked::Family(family) => t.family = family,
             Asked::Add(op) => t.board.add(op),
             Asked::Delete => t.board.delete_chosen(),
+            Asked::Fit => t.board.fit(),
             Asked::Setting(node, at, to) => t.board.set_setting(node, at, to),
             Asked::Input(node, at, to) => t.board.set_input(node, at, to),
             Asked::Across(across) => {
@@ -227,18 +229,18 @@ impl Editor {
         // Boxes to add, by family.
         let families = [Family::Input, Family::Pattern, Family::Change];
         let mut adds = row().spacing(4.0).align(Align::Center).push(segmented(families.map(Family::name), families.iter().position(|f| *f == t.family), move |at| Message::Textures(Asked::Family(families[at]))));
-        adds = adds.push(container(Divider::vertical()).padding([2.0, 4.0]));
+        adds = adds.push(Space::new(10.0, 1.0));
         for def in graph::DEFS.iter().filter(|def| def.family == t.family) {
             adds = adds.push(Button::new(row().spacing(4.0).align(Align::Center).push(icon(icons::PLUS).size(12.0)).push(text(def.title))).kind(ButtonKind::Ghost).on_press(asked(Asked::Add(def.name))));
         }
-        adds = adds.push(Space::fill_x()).push(button("Delete box").on_press_maybe(t.board.chosen().map(|_| asked(Asked::Delete))));
+        adds = adds.push(Space::fill_x()).push(button("Show all").on_press(asked(Asked::Fit))).push(button("Delete box").on_press_maybe(t.board.chosen().map(|_| asked(Asked::Delete))));
         let board = container(t.board.view().map(|message| Message::Textures(Asked::Board(message)))).width(Length::Fill).height(Length::Fill);
-        let side = container(scrollable(container(self.texture_side()).padding(10.0))).width(Length::Fixed(300.0)).height(Length::Fill);
+        let side = container(scrollable(container(self.texture_side()).padding(10.0))).width(Length::Fixed(260.0)).height(Length::Fill);
         column()
             .push(container(files).padding([8.0, 8.0, 4.0, 8.0]))
             .push(container(adds).padding([0.0, 8.0, 6.0, 8.0]))
             .push(container(Divider::horizontal()))
-            .push(row().push(board).push(Divider::vertical()).push(side).height(Length::Fill))
+            .push(row().push(board).push(side).height(Length::Fill))
             .into()
     }
 
@@ -251,16 +253,13 @@ impl Editor {
         let mut side = column().spacing(8.0).width(Length::Fill);
         side = side.push(heading("Lit"));
         side = match &t.lit {
-            Some(lit) => side.push(picture(lit).width(Length::Fixed(276.0)).height(Length::Fixed(276.0))),
-            None => side.push(container(text("Making it…").tone(Tone::Muted)).width(Length::Fixed(276.0)).height(Length::Fixed(276.0)).align_x(Align::Center).align_y(Align::Center)),
+            Some(lit) => side.push(picture(lit).width(Length::Fixed(236.0)).height(Length::Fixed(236.0))),
+            None => side.push(container(text("Making it…").tone(Tone::Muted)).width(Length::Fixed(236.0)).height(Length::Fixed(236.0)).align_x(Align::Center).align_y(Align::Center)),
         };
         let chosen = self.chosen.is_some();
-        side = side.push(
-            row()
-                .spacing(6.0)
-                .push(button("Use on chosen").on_press_maybe(chosen.then_some(Message::Textures(Asked::Use))))
-                .push(button("Put on a ball").on_press(Message::Textures(Asked::Ball))),
-        );
+        side = side
+            .push(button("Use on chosen entity").on_press_maybe(chosen.then_some(Message::Textures(Asked::Use))).width(Length::Fill))
+            .push(button("Put on a ball").on_press(Message::Textures(Asked::Ball)).width(Length::Fill));
         if let Some(refused) = t.board.refused() {
             side = side.push(text(refused.to_owned()).size(12.0).tone(Tone::Bad));
         }
