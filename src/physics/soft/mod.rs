@@ -480,22 +480,24 @@ impl Soft {
                     self.positions[i] += *g * lambda * self.inverse_masses[i];
                 }
             }
+            let mut grads = vec![Vec3::ZERO; if self.pressures.is_empty() { 0 } else { n }];
             for pressure in &self.pressures {
-                let mut grads: HashMap<u32, Vec3> = HashMap::new();
+                grads.fill(Vec3::ZERO);
+                let mut volume = 0.0;
                 for t in &pressure.triangles {
                     let [a, b, c] = t.map(|i| self.positions[i as usize]);
-                    *grads.entry(t[0]).or_default() += b.cross(c) / 6.0;
-                    *grads.entry(t[1]).or_default() += c.cross(a) / 6.0;
-                    *grads.entry(t[2]).or_default() += a.cross(b) / 6.0;
+                    grads[t[0] as usize] += b.cross(c) / 6.0;
+                    grads[t[1] as usize] += c.cross(a) / 6.0;
+                    grads[t[2] as usize] += a.cross(b) / 6.0;
+                    volume += a.dot(b.cross(c)) / 6.0;
                 }
-                let weight: f32 = grads.iter().map(|(&i, g)| self.inverse_masses[i as usize] * g.length_squared()).sum();
+                let weight: f32 = grads.iter().zip(&self.inverse_masses).map(|(g, w)| w * g.length_squared()).sum();
                 if weight < 1e-12 {
                     continue;
                 }
-                let volume = self.volume_of(&pressure.triangles);
                 let lambda = -(volume - pressure.rest * pressure.pressure.max(0.0)) / (weight + alpha(pressure.compliance));
-                for (i, g) in grads {
-                    self.positions[i as usize] += g * lambda * self.inverse_masses[i as usize];
+                for ((p, g), w) in self.positions.iter_mut().zip(&grads).zip(&self.inverse_masses) {
+                    *p += *g * lambda * *w;
                 }
             }
 
@@ -588,18 +590,27 @@ impl Soft {
                     if !aabb.overlaps(&here) {
                         continue;
                     }
+                    // The ground is the most touched and the plainest: it is worked out here, and
+                    // whatever else by the collision code.
                     manifolds.clear();
-                    collide::contact(&ball, &Iso::new(*p, Quat::IDENTITY), &c.shape, iso, &mut manifolds);
-                    for m in &manifolds {
-                        let Some(&(_, depth)) = m.points.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
-                        if depth <= 0.0 {
-                            continue;
+                    let plane = match &c.shape {
+                        Shape::HalfSpace { normal } => {
+                            let up = iso.rotation * *normal;
+                            let depth = radius - (*p - iso.position).dot(up);
+                            (depth > 0.0).then_some((-up, depth))
                         }
+                        shape => {
+                            collide::contact(&ball, &Iso::new(*p, Quat::IDENTITY), shape, iso, &mut manifolds);
+                            None
+                        }
+                    };
+                    let found = plane.into_iter().chain(manifolds.iter().filter_map(|m| m.points.iter().map(|point| point.1).max_by(f32::total_cmp).filter(|depth| *depth > 0.0).map(|depth| (m.normal, depth))));
+                    for (normal, depth) in found {
                         // The normal points from the ball into what it touches: out is the other way.
                         // Against a dynamic body, the two of them share the way out as their masses
                         // say (and how easily the body turns about where it is pushed), so that a
                         // light box is pushed away and a heavy one pushes.
-                        let out = -m.normal;
+                        let out = -normal;
                         let held = moving.get(&c.entity).copied().unwrap_or_default();
                         let middle = body.map_or(Vec3::ZERO, |b| b.position + b.linear_velocity * late + held.gone);
                         let arm = *p - middle;

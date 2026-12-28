@@ -36,8 +36,8 @@ const BULK: (f32, f32) = (5.0, 0.3);
 /// How much a soft body holds against being squashed fast, in seconds for each of its
 /// `damping`: what keeps a crate dropped on a cushion from bouncing off it as off a spring.
 const VISCOUS: f32 = 0.0005;
-/// How many cubes of points a block is made of, about.
-const CUBES: f32 = 240.0;
+/// How many cubes of points a block is made of, about, and twice as many for a flat one.
+const CUBES: f32 = 64.0;
 /// How strongly a block is drawn back into its shape as a whole, against its links: enough to
 /// undo what is turned inside out, not so much that it is stiff.
 const SHAPE: f32 = 0.3;
@@ -98,7 +98,7 @@ fn sphere(cuts: u32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 pub(super) fn ball(set: &Set, place: &Transform) -> (Soft, f32) {
     let radius = (set.size.min_element() * 0.02).clamp(0.002, 0.01);
     let (directions, mut faces) = sphere(if set.size.max_element() > 1.5 { 3 } else { 2 });
-    let mut soft = Soft { radius, settings: SoftSettings { lift: 0.5, ..settings(set, 24) }, ..Default::default() };
+    let mut soft = Soft { radius, settings: SoftSettings { lift: 0.5, ..settings(set, 16) }, ..Default::default() };
     let each = set.mass / directions.len() as f32;
     let half = (set.size * 0.5 - Vec3::splat(radius)).max(Vec3::splat(radius));
     for d in &directions {
@@ -132,7 +132,9 @@ pub(super) fn block(set: &Set, place: &Transform) -> (Soft, f32) {
     let radius = (set.size.min_element() * 0.05).clamp(0.002, 0.02);
     // About as many cubes as [`CUBES`] says, as near cubes as they can be: close enough that
     // the corner of a box put on it doesn't go in between them.
-    let spacing = (set.size.x * set.size.y * set.size.z / CUBES).cbrt();
+    // A flat one more, so that it has enough across.
+    let flat = (set.size.max_element() / set.size.min_element() * 0.5).clamp(1.0, 2.0);
+    let spacing = (set.size.x * set.size.y * set.size.z / (CUBES * flat)).cbrt();
     let cells: [u32; 3] = std::array::from_fn(|a| ((set.size[a] / spacing).round() as u32).clamp(2, 16));
     let inner = (set.size - Vec3::splat(radius * 2.0)).max(Vec3::splat(radius));
     let count = (cells[0] + 1) * (cells[1] + 1) * (cells[2] + 1);
@@ -208,8 +210,8 @@ pub(super) fn mesh(set: &Set, place: &Transform, mesh: &Mesh) -> (Soft, f32) {
     let mut spacing = (across / 10.0).max(0.01);
     // Where points may go: its vertices, and across each face as far apart as they are to be.
     let mut places = vertices.clone();
-    for t in mesh.indices.chunks_exact(3) {
-        let [a, b, c] = [t[0], t[1], t[2]].map(|i| vertices.get(i as usize).copied().unwrap_or(low));
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| vertices.get(i as usize).copied().unwrap_or(low));
         let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
         let cuts = ((longest / spacing).ceil() as u32).min(64);
         for i in 0..=cuts {

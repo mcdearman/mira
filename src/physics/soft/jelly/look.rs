@@ -48,8 +48,8 @@ fn bits(body: &SoftBody) -> [u32; 6] {
 /// Normals worked out again from the faces each vertex is in, after the vertices have moved.
 pub(super) fn smooth(mesh: &mut Mesh) {
     let mut normals = vec![Vec3::ZERO; mesh.vertices.len()];
-    for t in mesh.indices.chunks_exact(3) {
-        let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| i as usize);
         let (Some(pa), Some(pb), Some(pc)) = (mesh.vertices.get(a), mesh.vertices.get(b), mesh.vertices.get(c)) else { continue };
         let [pa, pb, pc] = [pa, pb, pc].map(|v| Vec3::from(v.position));
         let normal = (pb - pa).cross(pc - pa);

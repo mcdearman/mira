@@ -159,6 +159,9 @@ pub struct SoftBodyState {
     pub squash: f32,
     /// Metres a second, the middle of its mass.
     pub speed: f32,
+    /// It has been still a while, touching nothing that moves, and is left alone until something
+    /// that moves comes near: it costs next to nothing then.
+    pub asleep: bool,
     #[reflect(skip)]
     built: Option<Built>,
 }
@@ -248,12 +251,22 @@ pub(crate) struct Built {
     /// It has just been made or put somewhere, and may be in something, for this many steps
     /// more: a few, since what it is in may only be found a step or two after it is put down.
     fresh: u32,
+    /// How long it has been still, touching nothing that moves, in seconds; and whether it has
+    /// been still long enough to be left alone until something comes near.
+    still: f32,
+    pub asleep: bool,
 }
 
 /// How far what is plastic may be pressed in, and drawn out, for good, as a part of what it
 /// was: a dent may be deep, but what is only shaken doesn't grow.
 const PRESSED: f32 = 0.4;
 const DRAWN: f32 = 1.05;
+/// A soft body is still when no point goes faster than this, in metres a second, and sleeps once
+/// it has been still this many seconds, until something that moves comes near, or air faster than
+/// this (metres a second) blows on what the air pushes.
+const STILL: f32 = 0.08;
+const SLEEPS: f32 = 1.0;
+const STILL_AIR: f32 = 0.5;
 /// How many steps a soft body is eased out of what it is in, once it is made or moved.
 const FRESH: u32 = 3;
 /// How much of what a soft body pushes back with, as it springs back, is lost for each of its
@@ -304,6 +317,8 @@ impl Built {
             skin_depth,
             across: (bounds.max - bounds.min).max_element().max(1e-3),
             fresh: FRESH,
+            still: 0.0,
+            asleep: false,
         };
         built.skin = own.map(|mesh| built.skin_of(mesh, &place));
         Some(built)
@@ -369,9 +384,7 @@ impl Built {
                 break;
             }
             self.soft.step(1.0 / 60.0, around);
-            for v in &mut self.soft.velocities {
-                *v = Vec3::ZERO;
-            }
+            self.soft.velocities.fill(Vec3::ZERO);
         }
         self.soft.settings = keep;
     }
@@ -480,6 +493,32 @@ impl Built {
         }
     }
 
+    /// Whether something has come near enough to wake it: a body that moves, or wind enough to
+    /// move what the wind moves.
+    fn disturbed(&self, around: &Surroundings) -> bool {
+        let near = self.soft.bounds().expand(0.1);
+        let moving = around.colliders.iter().filter(|c| c.body.is_some() && c.aabb.overlaps(&near)).any(|c| {
+            around.bodies.get(&c.entity).is_none_or(|b| b.inverse_mass > 0.0 || b.linear_velocity.length_squared() > 1e-4 || b.angular_velocity.length_squared() > 1e-4)
+        });
+        let blown = (self.soft.settings.lift > 0.0 || self.soft.settings.drag > 0.0) && around.air.velocity(self.centre, around.time).length() > STILL_AIR;
+        moving || blown
+    }
+
+    pub fn wake(&mut self) {
+        (self.still, self.asleep) = (0.0, false);
+    }
+
+
+    /// After a step: still for long enough, touching nothing that moves, it sleeps.
+    fn rest(&mut self, pushed: bool, dt: f32) {
+        let fastest = self.soft.velocities.iter().map(|v| v.length_squared()).fold(0.0, f32::max).sqrt();
+        self.still = if pushed || fastest > STILL { 0.0 } else { self.still + dt };
+        if self.still > SLEEPS {
+            self.asleep = true;
+            self.soft.velocities.fill(Vec3::ZERO);
+        }
+    }
+
     /// Where its entity is, and how it is turned, as its points lie now.
     pub fn place(&self) -> (Vec3, Quat) {
         (self.centre + self.turn * self.offset, (self.turn * self.first_turn).normalize())
@@ -498,11 +537,10 @@ impl Built {
         }
         self.soft.translate(at - was);
         self.centre += at - was;
-        for v in &mut self.soft.velocities {
-            *v = Vec3::ZERO;
-        }
+        self.soft.velocities.fill(Vec3::ZERO);
         self.placed = (at, turned);
         self.fresh = FRESH;
+        self.wake();
     }
 
     /// Writes how it looks now into `mesh`, in the space of its entity's `place`.
@@ -658,7 +696,16 @@ fn step_one(world: &mut World, entity: Entity, dt: f32, around: &Surroundings) {
         if moved && place.translation.is_finite() && place.rotation.is_finite() {
             built.put(place.translation, place.rotation.normalize());
         }
+        if built.asleep && !built.disturbed(around) {
+            state.asleep = true;
+            world.insert(entity, state);
+            return;
+        }
+        if built.asleep {
+            built.wake();
+        }
         let pushes = built.step(&set, dt, around);
+        built.rest(!pushes.is_empty(), dt);
         // Each body it pushed is pushed, and put where it was pushed back to. What it pushes
         // away from it, as it springs back, it pushes less hard than what pushed into it, as foam
         // does: the more so the more its wobble is damped.
@@ -679,6 +726,7 @@ fn step_one(world: &mut World, entity: Entity, dt: f32, around: &Surroundings) {
         let momentum: Vec3 = built.soft.velocities.iter().zip(&built.soft.inverse_masses).filter(|(_, w)| **w > 0.0).map(|(v, w)| *v / *w).sum();
         state.speed = momentum.length() / set.mass;
         state.squash = built.squash;
+        state.asleep = built.asleep;
         if let Some(transform) = world.get_mut::<Transform>(entity) {
             transform.translation = at;
             transform.rotation = turned;

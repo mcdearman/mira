@@ -15,6 +15,7 @@ game, and how to write one of your own. Which come next, and why, is in
 | Grass | A meadow, a lawn or dry tussocks wherever the ground would have grass, blown by the wind and trodden down | [GRASS.md](GRASS.md) |
 | Wind, Fan | The day's wind, which flags, ropes, smoke and dust go with, and air blown where it is put | [WIND.md](WIND.md) |
 | Water | A pond, a lake or a sea that fills what is lower than it: things float in it, people wade, cars drive through, and all of them stir it | [WATER.md](WATER.md) |
+| Jelly, Ball, Beach ball, Cushion | What squashes, wobbles and springs back: a jelly that wobbles when knocked, balls that bounce and roll, a cushion a crate sinks into; the same on any mesh | [SOFT_BODIES.md](SOFT_BODIES.md) |
 
 ## Putting one down
 
