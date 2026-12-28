@@ -322,7 +322,7 @@ impl Soft {
             false => Vec::new(),
         };
         let air_at: Vec<Vec3> = match s.drag > 0.0 || s.lift > 0.0 {
-            true => self.positions.iter().map(|p| around.air.velocity(*p, around.time)).collect(),
+            true => air_near(&self.positions, around.air, around.time),
             false => Vec::new(),
         };
         let began = self.positions.clone();
@@ -488,6 +488,13 @@ impl Soft {
                     if !c.aabb.overlaps(&here) {
                         continue;
                     }
+                    // The ground reaches everything: what is well above it is passed over
+                    // without asking.
+                    if let Shape::HalfSpace { normal } = &c.shape {
+                        if (*p - c.iso.position).dot(c.iso.rotation * *normal) > radius + collide::MARGIN {
+                            continue;
+                        }
+                    }
                     manifolds.clear();
                     collide::contact(&ball, &Iso::new(*p, Quat::IDENTITY), &c.shape, &c.iso, &mut manifolds);
                     for m in &manifolds {
@@ -581,6 +588,45 @@ impl Soft {
             }
         }
     }
+}
+
+/// How far apart the air is asked how it moves, for what has many points, in metres.
+const AIR_CELL: f32 = 1.0;
+
+/// How the air moves at each point. Where there are many, it is asked only at the corners of
+/// cells a metre across round them, and taken between those for each point: the air changes
+/// over metres, not centimetres, and asking it costs.
+fn air_near(points: &[Vec3], air: &Air, time: f32) -> Vec<Vec3> {
+    let direct = || points.iter().map(|p| air.velocity(*p, time)).collect();
+    if points.len() <= 16 || !points.iter().all(|p| p.is_finite()) {
+        return direct();
+    }
+    let bounds = Aabb::from_points(points.iter().copied());
+    let low = (bounds.min / AIR_CELL).floor();
+    let size = ((bounds.max / AIR_CELL).floor() - low).as_uvec3() + glam::UVec3::splat(2);
+    // Spread too far for cells to be worth it: each point is asked.
+    if size.x * size.y * size.z > points.len() as u32 {
+        return direct();
+    }
+    let index = |c: glam::UVec3| (c.x + size.x * (c.y + size.y * c.z)) as usize;
+    let mut corners: Vec<Option<Vec3>> = vec![None; (size.x * size.y * size.z) as usize];
+    points
+        .iter()
+        .map(|p| {
+            let at = *p / AIR_CELL - low;
+            let cell = at.floor().max(Vec3::ZERO);
+            let f = (at - cell).clamp(Vec3::ZERO, Vec3::ONE);
+            let cell = cell.as_uvec3().min(size - glam::UVec3::splat(2));
+            let mut sum = Vec3::ZERO;
+            for k in 0..8u32 {
+                let step = glam::UVec3::new(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+                let corner = *corners[index(cell + step)].get_or_insert_with(|| air.velocity(((cell + step).as_vec3() + low) * AIR_CELL, time));
+                let w = Vec3::select(step.cmpeq(glam::UVec3::ONE), f, Vec3::ONE - f);
+                sum += corner * (w.x * w.y * w.z);
+            }
+            sum
+        })
+        .collect()
 }
 
 /// The rigid bodies, as soft things see them: where each is, how it moves, and how heavy it is.

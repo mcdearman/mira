@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use glam::{Mat4, Quat, Vec2, Vec3};
 
 use super::{
-    rope::around::{self, within, Drawn},
+    rope::around::{self, within, Drawn, Rest},
     Anchor, Pin, Soft, SoftSettings, Surroundings,
 };
 use crate::{
@@ -39,6 +39,9 @@ use crate::{
 pub const MOST_ACROSS: u32 = 64;
 /// The fastest any point of it goes, in metres a second.
 const FASTEST: f32 = 120.0;
+/// How easily its threads give across their weave, against its stretch along them: woven cloth
+/// is pulled out of square far more easily than it is stretched, which is how it drapes.
+const SHEAR: f32 = 0.01;
 
 /// Which of a cloth's points are held.
 #[derive(Clone, Debug, Default, PartialEq, Reflect)]
@@ -103,7 +106,7 @@ impl Default for Cloth {
         Self {
             width: 1.5,
             height: 1.0,
-            spacing: 0.06,
+            spacing: 0.07,
             mass: 0.15,
             stretch: 1e-6,
             bend: 0.05,
@@ -260,6 +263,11 @@ pub struct ClothState {
     near: Vec<(u32, u32)>,
     #[reflect(skip)]
     cells: Vec<(u64, u32)>,
+    /// Whether it has come to rest, and what it was last asked to be.
+    #[reflect(skip)]
+    rest: Rest,
+    #[reflect(skip)]
+    asked: Option<Cloth>,
 }
 
 impl Component for ClothState {}
@@ -359,8 +367,17 @@ fn lay(set: &Set, place: Mat4) -> (Soft, Vec<[f32; 2]>) {
         }
     }
     soft.add_faces(&faces, set.stretch, set.bend);
-    soft.settings = SoftSettings { substeps: 14, damping: 0.3, friction: set.friction, lift: set.lift, ..SoftSettings::default() };
+    give(&mut soft, set, steps);
+    soft.settings = SoftSettings { substeps: 12, damping: 0.6, friction: set.friction, lift: set.lift, ..SoftSettings::default() };
     (soft, uvs)
+}
+
+/// How easily each thread stretches: those across a square, against the weave, more easily.
+fn give(soft: &mut Soft, set: &Set, steps: Vec2) {
+    let along = steps.max_element() * 1.05;
+    for d in &mut soft.distances {
+        d.compliance = if d.rest > along { set.stretch + SHEAR } else { set.stretch };
+    }
 }
 
 /// Steps every cloth, after the rigid bodies.
@@ -399,17 +416,32 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
     // What may be changed as it goes.
     soft.settings.friction = set.friction;
     soft.settings.lift = set.lift;
-    for d in &mut soft.distances {
-        d.compliance = set.stretch;
-    }
+    give(soft, &set, set.made.steps());
     for b in &mut soft.bends {
         b.compliance = set.bend;
     }
 
     // What its held points are held to, and where that is now. What is gone holds nothing.
     let to = set.on.filter(|other| world.contains_entity(*other)).unwrap_or(entity);
+    let target = around::view_of(world, to);
+
+    // Left be while it is at rest and nothing about it changes.
+    let asked = world.get::<Cloth>(entity).cloned();
+    if state.asked != asked {
+        state.rest.wake();
+        state.asked = asked;
+    }
+    let held = target.map_or(Vec3::ZERO, |view| view.position + view.rotation * Vec3::ONE);
+    let air = now.air.velocity(soft.centre(), now.time);
+    if state.rest.sleeps(world, colliders, soft.bounds().expand(0.05), held, air) {
+        if let Some(slot) = world.get_mut::<ClothState>(entity) {
+            *slot = state;
+        }
+        return;
+    }
+
     let mut bodies = HashMap::new();
-    if let Some(view) = around::view_of(world, to) {
+    if let Some(view) = target {
         bodies.insert(to, view);
         match state.held_to {
             // Held to something new: held where they are on it now.
@@ -458,6 +490,7 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
     for v in &mut soft.velocities {
         *v = v.clamp_length_max(FASTEST);
     }
+    state.rest.after(around::fastest(&soft.velocities), now.dt);
     around::give_pushes(world, &pushes);
 
     state.points.clone_from(&state.soft.positions);

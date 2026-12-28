@@ -294,3 +294,56 @@ fn flag_curtain_and_sheet_are_features_to_put_down() {
     }
 }
 
+
+#[test]
+fn at_rest_it_is_let_be_until_the_wind_blows_or_what_it_lies_on_goes() {
+    let mut app = app();
+    let table = app.world.spawn((Transform::from_xyz(0.0, 0.4, 0.0), Collider::cuboid(Vec3::splat(0.4))));
+    let sheet = app.world.spawn((Transform::from_xyz(0.0, 1.0, 0.0), Cloth { width: 1.0, height: 1.0, ..Cloth::sheet() }));
+    run(&mut app, 10.0, |_| {});
+    assert!(state(&app, sheet).rest.is_asleep(), "lying still, it is let be");
+    // What it lay on taken away, it falls.
+    app.world.despawn(table);
+    run(&mut app, 2.0, |_| {});
+    let highest = state(&app, sheet).points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    assert!(highest < 0.2, "it falls to the ground: {highest}");
+    run(&mut app, 10.0, |_| {});
+    assert!(state(&app, sheet).rest.is_asleep());
+    // And a wind gets up.
+    blowing(&mut app, Wind { speed: 12.0, toward: 90.0, ..Wind::default() });
+    let before = state(&app, sheet).points.clone();
+    run(&mut app, 2.0, |_| {});
+    let moved = state_moved(&before, &state(&app, sheet).points);
+    assert!(moved > 0.05, "it stirs: {moved}");
+}
+
+/// What a cloth costs a step, in release: `cargo test --release -p mira --lib -- --ignored
+/// what_a_cloth_costs`.
+#[test]
+#[ignore]
+fn what_a_cloth_costs() {
+    let flag = Cloth::flag();
+    for (name, cloth, windy) in [("1.5 m by 1 m flag in a 6 m/s wind", flag.clone(), true), ("the same, kept off itself", Cloth { self_collide: true, ..flag }, true), ("2 m sheet on the ground, kept off itself", Cloth::sheet(), false)] {
+        let mut app = app();
+        if windy {
+            blowing(&mut app, Wind { speed: 6.0, toward: 90.0, ..Wind::default() });
+        }
+        let entity = app.world.spawn((Transform::from_xyz(0.0, 0.3, 0.0), cloth));
+        run(&mut app, 3.0, |_| {});
+        let colliders = app.world.resource::<PhysicsWorld>().colliders().to_vec();
+        let colliders = if std::env::var("NOCOLLIDE").is_ok() { Vec::new() } else { colliders };
+        if std::env::var("NOLIFT").is_ok() { app.world.get_mut::<Cloth>(entity).unwrap().lift = 0.0; }
+        let now = around::this_step(&app.world);
+        let steps = std::env::var("STEPS").map_or(300, |s| s.parse().unwrap());
+        let began = std::time::Instant::now();
+        for _ in 0..steps {
+            step_one(&mut app.world, entity, &now, &colliders);
+        }
+        let each = began.elapsed().as_secs_f64() * 1e6 / steps as f64;
+        let state = app.world.get::<ClothState>(entity).unwrap();
+        println!("{name}: {} points, {} substeps: {each:.0} µs a step", state.points.len(), state.soft.settings.substeps);
+        if std::env::var("FIRSTONLY").is_ok() { break; }
+    }
+}
+
+

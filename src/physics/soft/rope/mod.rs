@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Quat, Vec3};
 
-use self::around::{within, Drawn, Heft};
+use self::around::{within, Drawn, Heft, Rest};
 use super::{Distance, Pin, Anchor, Soft, SoftSettings, Surroundings, AIR_DENSITY};
 use crate::{
     app::{App, Plugin, Stage},
@@ -229,6 +229,11 @@ pub struct RopeState {
     anchors: [Option<Vec3>; 2],
     #[reflect(skip)]
     drawn: Drawn,
+    /// Whether it has come to rest, and what it was last asked to be.
+    #[reflect(skip)]
+    rest: Rest,
+    #[reflect(skip)]
+    asked: Option<Rope>,
 }
 
 impl Component for RopeState {}
@@ -474,9 +479,23 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
         _ => None,
     };
 
-    // Dragged by the air as a cylinder is: as the square of how fast the air goes past it.
+    // Left be while it is at rest and nothing about it changes.
     let middle = n / 2;
-    let past = (now.air.velocity(soft.positions[middle], now.time) - soft.velocities[middle]).length();
+    let air = now.air.velocity(soft.positions[middle], now.time);
+    let asked = world.get::<Rope>(entity).cloned();
+    if state.asked != asked {
+        state.rest.wake();
+        state.asked = asked;
+    }
+    let tied: Vec3 = ties.iter().filter_map(Tie::at).sum();
+    if state.rest.sleeps(world, colliders, soft.bounds().expand(0.05), tied, air) {
+        if let Some(slot) = world.get_mut::<RopeState>(entity) {
+            *slot = state;
+        }
+        return;
+    }
+    // Dragged by the air as a cylinder is: as the square of how fast the air goes past it.
+    let past = (air - soft.velocities[middle]).length();
     soft.settings.drag = 0.5 * AIR_DENSITY * 1.2 * set.made.thickness * set.each * (past + 0.5);
     // As far as it is stretched now between its two ends, each point may be from either.
     let stretched = match (ties[0].at(), ties[1].at()) {
@@ -576,6 +595,7 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
     for v in &mut soft.velocities {
         *v = v.clamp_length_max(FASTEST);
     }
+    state.rest.after(around::fastest(&soft.velocities), dt);
 
     // The bodies go where the rope took them, and as fast as that.
     for m in &moving {

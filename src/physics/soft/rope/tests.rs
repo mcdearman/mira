@@ -294,3 +294,46 @@ fn a_rope_turned_with_its_entity_is_drawn_where_it_is() {
     assert!((low - 2.0).abs() < 0.05, "it hangs straight down in the world, whichever way its entity turns: {low}");
 }
 
+
+#[test]
+fn at_rest_it_is_let_be_until_something_bumps_it() {
+    let mut app = app();
+    let rope = app.world.spawn((Transform::from_xyz(0.0, 5.0, 0.0), Rope { weight: 1.0, ..Rope::default() }));
+    run(&mut app, 8.0, |_| {});
+    assert!(app.world.get::<RopeState>(rope).unwrap().rest.is_asleep(), "hanging still, it is let be");
+    // A ball thrown at its weight.
+    let mut body = RigidBody::dynamic().with_mass(2.0).with_velocity(Vec3::new(-6.0, 0.0, 0.0));
+    body.gravity_scale = 0.0;
+    app.world.spawn((Transform::from_xyz(1.5, 2.1, 0.0), body, Collider::sphere(0.15)));
+    let mut furthest = 0.0f32;
+    run(&mut app, 1.0, |world| furthest = furthest.min(world.get::<RopeState>(rope).unwrap().points.last().unwrap().x));
+    assert!(furthest < -0.1, "it swings when it is hit: {furthest}");
+}
+
+/// What a rope costs a step, in release: `cargo test --release -p mira --lib -- --ignored
+/// what_a_rope_costs`.
+#[test]
+#[ignore]
+fn what_a_rope_costs() {
+    for (name, rope, load) in [("3 m rope with a weight", Rope { weight: 1.0, ..Rope::default() }, false), ("3 m chain", Rope::chain(), false), ("25 m rope with a crate", Rope { length: 25.0, ..Rope::default() }, true)] {
+        let mut app = app();
+        let rope = match load {
+            true => {
+                let load = crate_of(&mut app, 50.0, Vec3::new(0.0, 4.75, 0.0));
+                app.world.spawn((Transform::from_xyz(0.0, 30.0, 0.0), Rope { end: RopeEnd::On { entity: load, local: Vec3::Y * 0.25 }, ..rope }))
+            }
+            false => app.world.spawn((Transform::from_xyz(0.0, 5.0, 0.0), rope)),
+        };
+        run(&mut app, 1.0, |_| {});
+        let colliders = app.world.resource::<PhysicsWorld>().colliders().to_vec();
+        let now = around::this_step(&app.world);
+        let steps = 600;
+        let began = std::time::Instant::now();
+        for _ in 0..steps {
+            step_one(&mut app.world, rope, &now, &colliders);
+        }
+        let each = began.elapsed().as_secs_f64() * 1e6 / steps as f64;
+        let state = app.world.get::<RopeState>(rope).unwrap();
+        println!("{name}: {} points, {} substeps: {each:.1} µs a step", state.points.len(), state.soft.settings.substeps);
+    }
+}

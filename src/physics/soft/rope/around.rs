@@ -153,3 +153,59 @@ impl Drawn {
         into.extend(self.before.iter().zip(&self.now).map(|(a, b)| a.lerp(*b, t)));
     }
 }
+
+/// How long a soft thing is still before it is let be, in seconds.
+const ASLEEP_AFTER: f32 = 2.0;
+
+/// Whether a soft thing has come to rest and may be let be, as a rigid body is put to sleep: it
+/// costs nothing then until something about it changes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::physics::soft) struct Rest {
+    /// How long it has been still, in seconds.
+    still: f32,
+    /// What was round it, as one number, and where what holds it was.
+    near: u64,
+    held: Vec3,
+}
+
+impl Rest {
+    /// Whether it may be let be this step: it has been still a while, and nothing round it has
+    /// come or gone or moves, what holds it is where it was, and the air is still.
+    pub fn sleeps(&mut self, world: &World, colliders: &[ColliderRecord], bounds: Aabb, held: Vec3, air: Vec3) -> bool {
+        let mut near = 0u64;
+        let mut moving = false;
+        for c in colliders.iter().filter(|c| c.aabb.overlaps(&bounds)) {
+            // The same whatever order they come in.
+            near = near.wrapping_add((c.entity.to_bits() ^ (c.part as u64) << 48).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            if c.body.is_some() {
+                moving |= world.get::<RigidBody>(c.entity).is_some_and(|b| b.linear_velocity.length_squared() > 1e-4 || b.angular_velocity.length_squared() > 1e-4);
+            }
+        }
+        let same = near == self.near && held.distance_squared(self.held) < 1e-8 && air.length_squared() < 0.09 && !moving;
+        (self.near, self.held) = (near, held);
+        if !same {
+            self.still = 0.0;
+        }
+        same && self.still >= ASLEEP_AFTER
+    }
+
+    /// After a step: how fast its fastest point went.
+    pub fn after(&mut self, fastest: f32, dt: f32) {
+        // Slower than this, what is left of its moving is a creep too small to see.
+        self.still = if fastest < 0.02 { self.still + dt } else { 0.0 };
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.still >= ASLEEP_AFTER
+    }
+
+    /// Woken: it is stepped again from now.
+    pub fn wake(&mut self) {
+        self.still = 0.0;
+    }
+}
+
+/// The fastest any of these goes.
+pub(in crate::physics::soft) fn fastest(velocities: &[Vec3]) -> f32 {
+    velocities.iter().map(|v| v.length_squared()).fold(0.0f32, f32::max).sqrt()
+}
