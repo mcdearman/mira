@@ -1,0 +1,63 @@
+-- A new 3D game. The level, the player and the camera are the scene (scene.json beside this
+-- script), which the editor saves; this script is the game's own rules. It puts a block in
+-- the yard and keeps it turning. Change a number and save: the running game goes on with it.
+--
+-- > mira .
+--
+-- W A S D walk, the mouse looks about, Space jumps, the left button fires.
+
+use Mira as M
+use Mira (Stage, Term, Vec3)
+use Std.Collections.List as L
+use Std.Num.Float as F
+use Std.Ffi as Ffi
+
+-- Turns a second.
+speed : Float = 0.25
+
+-- What the systems are kept, by place.
+transformAt : Int = 0
+
+turnsAt : Int = 1
+
+lookedAt : Int = 2
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let _ = M.setting p "game_mode" M.game3d
+        transform = M.lookupComponent p "mira.Transform"
+        turns = M.registerComponent p "game.Turns" 4 4
+        -- Whether the scene has been looked over yet, and how many it had.
+        looked = M.state p "game.looked" 8 4
+        _ = M.keep p #[M.componentId transform, M.componentId turns, M.address looked]
+        added =
+          #[
+            M.addSystem p "setup" Stage.PostUpdate "game_setup" #[Term.Having turns],
+            M.addSystem p "turn" Stage.Update "game_turn" #[Term.Writes transform, Term.Reads turns]
+          ]
+    in if L.all (\status -> status == 0) added then 0 else 0 - 1)
+
+@export
+game_setup : (s : Int) -> (user : Int) -> () ! Process
+game_setup s user =
+  let sys = M.system s user
+      looked = M.pointer (M.kept sys lookedAt)
+      _ = M.forEach0 sys (\entity -> M.writeInt32 (Ffi.offset looked 4) (M.readInt32 (Ffi.offset looked 4) + 1))
+  in if M.readInt32 looked == 1 or M.readInt32 (Ffi.offset looked 4) > 0 then M.writeInt32 looked 1
+  else
+    -- Once the scene is in, and only if it had none (one saved with it keeps its own).
+    let made = M.place sys "Block" (Vec3 4.0 0.0 (0.0 - 6.0))
+        _ = M.setComponentValue sys made "mira.Name" "\"Turning block\""
+        _ = M.insertFloat32 sys made (M.keptComponent sys turnsAt) 0.0
+    in M.writeInt32 looked 1
+
+-- Each block turns about the upright as time goes on.
+@export
+game_turn : (s : Int) -> (user : Int) -> () ! Process
+game_turn s user =
+  let sys = M.system s user
+      time = M.elapsedSeconds sys
+  in M.forEach2 sys (\entity place turns ->
+      M.setRotation place (M.around (Vec3 0.0 1.0 0.0) (time * speed * 2.0 * F.pi)))

@@ -38,18 +38,19 @@ game's own: the sprite's size is in the mesh, not the scale.
 
 ## New games
 
-`mira new <folder> --2d` (or `--3d`) writes a folder that opens as a game: a starting
-`scene.json` (camera, the mode, a few things placed) and an Idyll script (`Game.idl`) that moves
-something with the keys, so the first run already plays. `mira <folder>` opens a folder's own
-`scene.json` and saves there.
+`mira new <folder> --2d` (or `--3d`) writes a folder that opens as a game: `game.toml` (the
+mode) and an Idyll script (`Game.idl`) of the game's own rules. `mira <folder>` opens it: the
+first time on the mode's starter level, after that on the folder's own `scene.json`, which Save
+writes.
 
 The editor's File menu has New 2D scene and New 3D scene: the scene's entities are replaced by
 the mode's starting ones and the mode is set. It is one change in History, taken back with Undo.
 
 ## Idyll
 
-Two slots at the end of the plugin table (`mira.h`, `api.rs`, `Lib.idl`): `set_game_mode` and
-`set_sprite` (picture, width, height). Older plugins keep working, as the table only grows.
+No new slots in the plugin table: the mode is the load-time setting `"game_mode"` (2 or 3,
+`M.game2d` and `M.game3d` in the bindings), and `M.setSprite` writes the component as JSON
+through `setComponentValue`.
 
 ## Not now
 

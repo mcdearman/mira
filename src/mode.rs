@@ -219,6 +219,13 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_writes_the_mode_by_its_name() {
+        use crate::reflect::Reflect;
+        let written = crate::reflect::json::to_string(&GameMode::TwoD.to_value());
+        assert_eq!(written.trim(), "\"TwoD\"");
+    }
+
+    #[test]
     fn a_2d_camera_looks_down_the_plane() {
         let (place, camera) = camera_2d(12.0);
         assert_eq!(camera.orthographic_height, Some(12.0));
