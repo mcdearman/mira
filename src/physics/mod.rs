@@ -513,11 +513,15 @@ impl Body {
         self.inv_mass == 0.0
     }
 
-    /// Woken in the middle of a step: it falls as one awake would.
-    fn rouse(&mut self) {
+    /// Woken in the middle of a step. Before its contacts are found, it falls as one awake
+    /// would (`falls`); once they have been found without it (a sleeper's contacts with what is
+    /// still are not looked for), it is given no gravity this step, which nothing would hold up.
+    fn rouse(&mut self, falls: bool) {
         if self.sleeping {
             self.sleeping = false;
-            self.v += self.held;
+            if falls {
+                self.v += self.held;
+            }
         }
     }
 }
@@ -749,7 +753,7 @@ fn step(
         .iter()
         .filter_map(|(_, joint, _)| joint.b.map(|b| if joint.a < b { (joint.a, b) } else { (b, joint.a) }))
         .collect();
-    wake_together(&mut list, &joined);
+    wake_together(&mut list, &joined, true);
 
     // ---- Broad phase: sweep and prune along X.
     let mut order: Vec<usize> = (0..records.len()).collect();
@@ -830,7 +834,7 @@ fn step(
         for (x, y) in [(bi, bj), (bj, bi)] {
             if let (Some(x), Some(y)) = (x, y) {
                 if list[x].sleeping && !list[y].sleeping && (moving(&list[y]).length() + list[y].w.length()) > 0.05 {
-                    list[x].rouse();
+                    list[x].rouse(false);
                 }
             }
         }
@@ -896,12 +900,12 @@ fn step(
     }
 
     // ---- Joints. One to the world keeps its body awake; two bodies asleep together are left.
-    wake_together(&mut list, &joined);
+    wake_together(&mut list, &joined, false);
     let rests = &mut world.weld_rest;
     rests.retain(|joint, _| joints.get(*joint).is_some());
     for (_, joint, _) in &joints {
         if let (Some(&a), None) = (index.get(&joint.a), joint.b) {
-            list[a].rouse();
+            list[a].rouse(false);
         }
     }
     let mut joint_rows: Vec<JointRow> = joints
@@ -990,6 +994,11 @@ fn step(
         }
     }
 
+    let mut in_joint = vec![false; list.len()];
+    for &(a, b) in &joined {
+        (in_joint[a], in_joint[b]) = (true, true);
+    }
+
     // ---- Integrate positions and write back.
     for (entity, mut transform, mut body, ..) in &mut bodies {
         let Some(&i) = index.get(&entity) else { continue };
@@ -998,8 +1007,9 @@ fn step(
             body.sleeping = true;
             continue;
         }
-        // Woken this step by what touches it or is joined to it.
-        if body.sleeping {
+        // Woken this step with what it is joined to: awake, until all of them may sleep. (One
+        // woken only by a touch it hardly felt sleeps on, as it would have.)
+        if body.sleeping && in_joint[i] {
             (body.sleeping, body.slept_at) = (false, None);
         }
         let moving = (b.kind == BodyKind::Kinematic && !b.follows) || b.inv_mass > 0.0;
@@ -1121,14 +1131,14 @@ fn hold_joints(list: &mut [Body], rows: &[JointRow], dt: f32) {
 }
 
 /// Wakes every body joined, by however many joints, to one that is awake.
-fn wake_together(list: &mut [Body], joined: &[(usize, usize)]) {
+fn wake_together(list: &mut [Body], joined: &[(usize, usize)], falls: bool) {
     // Each pass wakes one more joint along every chain; a chain is no longer than its joints.
     for _ in 0..=joined.len() {
         let mut woke = false;
         for &(a, b) in joined {
             if list[a].sleeping != list[b].sleeping {
-                list[a].rouse();
-                list[b].rouse();
+                list[a].rouse(falls);
+                list[b].rouse(falls);
                 woke = true;
             }
         }
