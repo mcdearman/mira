@@ -999,3 +999,162 @@ fn a_tree_on_its_bank_leaves_no_gap_behind_it() {
         assert!((a - b).abs() < 0.03 || *b > 4.0, "{n}: {a} and {b}");
     }
 }
+
+// ---- Water that flows.
+
+fn flowing(app: &App, lake: Entity) -> bool {
+    app.world.has::<stream::Stream>(lake)
+}
+
+/// How high the water stands most and least over a stretch, where there is any.
+fn highest_and_lowest(app: &App, from: Vec2, to: Vec2) -> (f32, f32) {
+    let (mut high, mut low) = (f32::MIN, f32::MAX);
+    for z in 0..=20 {
+        for x in 0..=20 {
+            let p = from + (to - from) * Vec2::new(x as f32, z as f32) / 20.0;
+            if let Some(level) = water(app, p.x, p.y) {
+                high = high.max(level);
+                low = low.min(level);
+            }
+        }
+    }
+    (high, low)
+}
+
+#[test]
+fn a_lake_that_flows_lies_as_still_as_one_that_does_not() {
+    let mut app = app();
+    level(&mut app);
+    let lake = put(&mut app, Vec3::ZERO, Lake { deep: 1.0, flows: true, ..Lake::default() });
+    until(&mut app, "flowing", |app| flowing(app, lake));
+    let own = state(&app, lake);
+    run(&mut app, 6.0);
+    let (high, low) = highest_and_lowest(&app, Vec2::splat(-6.0), Vec2::splat(6.0));
+    assert!((high - own.level).abs() < 0.01 && (low - own.level).abs() < 0.01, "{low} to {high}, and not {}", own.level);
+    assert!(moving(&app.world, Vec3::new(1.0, own.level - 0.5, 2.0)).length() < 0.01);
+    // It is drawn as it stands, by a sheet of its own.
+    let drawn = sheets(&mut app);
+    assert!(drawn.iter().any(|sheet| over(sheet, 0.0, 0.0) && !sheet.1.vertices.is_empty()), "no sheet over it");
+}
+
+#[test]
+fn what_falls_into_water_that_flows_sends_waves_out_and_floats() {
+    let mut app = app();
+    level(&mut app);
+    let lake = put(&mut app, Vec3::ZERO, Lake { deep: 1.2, across: 20.0, flows: true, ..Lake::default() });
+    until(&mut app, "flowing", |app| flowing(app, lake));
+    let still = state(&app, lake).level;
+    let crate_ = app.world.spawn((Transform::from_xyz(0.0, still + 1.5, 0.0), RigidBody::dynamic().with_density(500.0), Collider::cuboid(Vec3::new(0.6, 0.3, 0.6))));
+    let mut highest = f32::MIN;
+    for _ in 0..90 {
+        app.update();
+        highest = highest.max(highest_and_lowest(&app, Vec2::new(1.5, -3.0), Vec2::new(4.0, 3.0)).0);
+    }
+    assert!(highest > still + 0.01, "the water about it rose no higher than {highest}, from {still}");
+    run(&mut app, 10.0);
+    let at = place(&app, crate_);
+    // It floats half under, as wood that is half as heavy as water.
+    assert!((at.y - still).abs() < 0.08, "{at} on water at {still}");
+    assert!(app.world.get::<InWater>(crate_).is_some());
+}
+
+#[test]
+fn a_spring_on_a_hillside_runs_down_it_and_bears_things_along() {
+    let mut app = app();
+    // A hillside that goes down toward -x, with a groove down it.
+    app.add_land("valley", |place: Vec2, _: u32| place.x * 0.08 + (place.y.abs() - 3.0).min(0.0) * 0.25);
+    app.world.spawn((Transform::IDENTITY, Land { clearing: 0.0, far: 120.0, ..Land::new("valley") }));
+    app.update();
+    let top = ground::at(&app.world, Vec2::new(24.0, 0.0)).unwrap().height;
+    let spring = app.world.spawn((Transform::from_xyz(24.0, top, 0.0), Spring { rate: 0.6, reach: 60.0, ..Spring::default() }));
+    until(&mut app, "a stream", |app| app.world.has::<stream::Stream>(spring));
+    run(&mut app, 25.0);
+    let below = ground::at(&app.world, Vec2::new(4.0, 0.0)).unwrap().height;
+    let there = at(&app.world, Vec3::new(4.0, below, 0.0));
+    assert!(there.is_some_and(|level| level > below + 0.01), "no water came down, {there:?} over {below}");
+    let flow = moving(&app.world, Vec3::new(10.0, ground::at(&app.world, Vec2::new(10.0, 0.0)).unwrap().height, 0.0));
+    assert!(flow.x < -0.2, "it goes {flow} down the hill");
+    // And it keeps to its groove.
+    let beside = ground::at(&app.world, Vec2::new(10.0, 7.0)).unwrap().height;
+    assert!(at(&app.world, Vec3::new(10.0, beside, 7.0)).is_none(), "it spilled out of its groove");
+
+    // A ball that floats, put in it, goes down with it.
+    let from = Vec3::new(14.0, ground::at(&app.world, Vec2::new(14.0, 0.0)).unwrap().height + 0.05, 0.0);
+    let ball = app.world.spawn((Transform::from_translation(from), RigidBody::dynamic().with_density(300.0), Collider::sphere(0.12)));
+    run(&mut app, 3.0);
+    let to = place(&app, ball);
+    assert!(to.x < from.x - 1.0, "it went from {from} to {to}");
+    assert!(app.world.get::<InWater>(ball).is_some_and(|water| water.moving.x < -0.1), "{:?}", app.world.get::<InWater>(ball));
+}
+
+#[test]
+fn walls_that_hold_water_that_flows_let_it_out_where_one_is_taken_away() {
+    let mut app = app();
+    level(&mut app);
+    app.world.spawn((Transform::from_xyz(0.0, 0.5, 0.0), Collider::cuboid(Vec3::new(4.0, 0.5, 2.5))));
+    let mut walls = Vec::new();
+    for (at, half) in [((4.05, 0.0), (0.05, 2.6)), ((-4.05, 0.0), (0.05, 2.6)), ((0.0, 2.55), (4.1, 0.05)), ((0.0, -2.55), (4.1, 0.05))] {
+        walls.push(app.world.spawn((Transform::from_xyz(at.0, 1.0, at.1), Collider::cuboid(Vec3::new(half.0, 1.0, half.1)))));
+    }
+    let lake = put(&mut app, Vec3::new(0.0, 1.0, 0.0), Lake { deep: 0.7, flows: true, ..Lake::default() });
+    until(&mut app, "flowing", |app| flowing(app, lake));
+    run(&mut app, 3.0);
+    for (x, z) in [(3.5, 2.1), (-3.8, -2.3), (1.0, 0.0)] {
+        assert!(water(&app, x, z).is_some_and(|level| (level - 1.7).abs() < 0.01), "{x} {z}: {:?}", water(&app, x, z));
+    }
+    for (x, z) in [(4.4, 0.0), (0.0, 3.0), (-4.3, 0.0), (6.0, 6.0)] {
+        assert!(water(&app, x, z).is_none(), "out at {x} {z}");
+    }
+    // The wall on the right goes: the water runs out over the floor's edge and down onto the ground.
+    app.world.despawn(walls[0]);
+    run(&mut app, 8.0);
+    assert!(water(&app, -3.0, 0.0).is_none_or(|level| level < 1.6), "it stayed in: {:?}", water(&app, -3.0, 0.0));
+    assert!(water(&app, 5.5, 0.0).is_some(), "none ran out");
+}
+
+#[test]
+fn a_spring_in_a_lake_that_flows_fills_it_and_a_drain_empties_it() {
+    let mut app = app();
+    level(&mut app);
+    let lake = put(&mut app, Vec3::ZERO, Lake { deep: 0.8, across: 16.0, flows: true, ..Lake::default() });
+    until(&mut app, "flowing", |app| flowing(app, lake));
+    let still = state(&app, lake).level;
+    let spring = app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Spring { rate: 2.0, ..Spring::default() }));
+    run(&mut app, 10.0);
+    // It has none of its own.
+    assert!(!app.world.has::<stream::Stream>(spring));
+    let risen = water(&app, 3.0, 0.0).unwrap();
+    assert!(risen > still + 0.03, "{risen} from {still}");
+    app.world.get_mut::<Spring>(spring).unwrap().rate = -4.0;
+    run(&mut app, 10.0);
+    assert!(water(&app, 3.0, 0.0).is_none_or(|level| level < risen - 0.05));
+}
+
+#[test]
+fn who_wades_in_a_current_is_borne_along_by_it() {
+    let mut app = app();
+    app.add_land("valley", |place: Vec2, _: u32| place.x * 0.05 + (place.y.abs() - 4.0).min(0.0) * 0.3);
+    app.world.spawn((Transform::IDENTITY, Land { clearing: 0.0, far: 120.0, ..Land::new("valley") }));
+    app.update();
+    let top = ground::at(&app.world, Vec2::new(26.0, 0.0)).unwrap().height;
+    let spring = app.world.spawn((Transform::from_xyz(26.0, top, 0.0), Spring { rate: 6.0, wide: 2.0, reach: 64.0, ..Spring::default() }));
+    until(&mut app, "a stream", |app| app.world.has::<stream::Stream>(spring));
+    run(&mut app, 20.0);
+    let ground_there = ground::at(&app.world, Vec2::new(12.0, 0.0)).unwrap().height;
+    let who = app.world.spawn((Transform::from_xyz(12.0, ground_there + 0.95, 0.0), CharacterController::new(1.8, 0.3)));
+    run(&mut app, 2.0);
+    let went = place(&app, who);
+    assert!(app.world.get::<InWater>(who).is_some(), "not in it");
+    assert!(went.x < 11.7, "stood where it was, at {went}");
+}
+
+#[test]
+fn a_scene_keeps_springs_and_whether_lakes_flow() {
+    let mut app = app();
+    level(&mut app);
+    app.world.spawn((Transform::from_xyz(2.0, 0.0, 0.0), Spring { rate: 0.2, ..Spring::default() }));
+    app.world.spawn((Transform::IDENTITY, Lake { flows: true, ..Lake::default() }));
+    app.update();
+    let saved = Scene::capture(&app.world, app.world.resource::<TypeRegistry>()).to_json();
+    assert!(saved.contains("mira.Spring") && saved.contains("\"flows\": true") && !saved.contains("Flowing water"), "{saved}");
+}
