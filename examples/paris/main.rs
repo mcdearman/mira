@@ -28,7 +28,7 @@ use std::{collections::HashMap, f32::consts::PI};
 use mira::{
     glam::Vec2,
     prelude::*,
-    render::{GltfScene, Image, ProbeGrid, Screenshot},
+    render::{Glass, GltfScene, Image, ProbeGrid, Screenshot},
 };
 
 fn main() -> anyhow::Result<()> {
@@ -219,6 +219,16 @@ fn build(world: &mut World) {
         }
         let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
         world.spawn((Transform::IDENTITY, Mesh3d(handle), material));
+    }
+    // Shop windows of old crown glass: a little uneven, a little dusty, the shelves seen
+    // through them.
+    if !square.shop_panes.is_empty() {
+        let pane = world.resource_mut::<Assets<Mesh>>().add(Mesh::cube(1.0));
+        let crown = Glass { tint: Color::rgb(0.55, 0.78, 0.7), thickness: 0.006, ripple: 0.45, dust: 0.4, roughness: 0.03, ..Glass::new(pane) };
+        for (center, size) in &square.shop_panes {
+            world.spawn((Transform::from_translation(*center).with_scale(*size), crown));
+        }
+        log::info!("{} shop windows of clear glass", square.shop_panes.len());
     }
     log::info!("the square built in {:.1?}", started.elapsed());
 

@@ -31,6 +31,9 @@ pub struct Builder {
     /// start at the corner and fall on the floor lines rather than running on from the
     /// neighbour.
     pub frame: Option<(Vec3, Vec3, Vec3)>,
+    /// Shop windows of clear glass, as boxes (middle, size), where the scene can draw clear
+    /// glass; see [`Builder::shop_pane`].
+    pub shop_panes: Vec<(Vec3, Vec3)>,
 }
 
 impl Builder {
@@ -40,6 +43,18 @@ impl Builder {
             suffix: String::new(),
             chimneys: Vec::new(),
             frame: None,
+            shop_panes: Vec::new(),
+        }
+    }
+
+    /// A shop window, through which the shelves inside are seen. Clear glass is drawn only in a
+    /// scene that is not multisampled (`MIRA_MSAA=0`); elsewhere the pane is old dark glass,
+    /// as the upper windows are.
+    pub fn shop_pane(&mut self, pal: &Palette, center: Vec3, size: Vec3) {
+        if mira::render::samples() == 1 {
+            self.shop_panes.push((center, size));
+        } else {
+            self.block("glass", pal.glass, 1.0, center, size);
         }
     }
 
@@ -198,6 +213,13 @@ impl House {
         let a = self.at(u.0, v.0, d.0);
         let c = self.at(u.1, v.1, d.1);
         b.block(name, material, tile, (a + c) * 0.5, (c - a).abs());
+    }
+
+    /// A shop window, given in facade terms as [`slab`](Self::slab) is.
+    fn pane(&self, b: &mut Builder, pal: &Palette, u: (f32, f32), v: (f32, f32), d: (f32, f32)) {
+        let a = self.at(u.0, v.0, d.0);
+        let c = self.at(u.1, v.1, d.1);
+        b.shop_pane(pal, (a + c) * 0.5, (c - a).abs());
     }
 
     /// A box turned in the facade's plane: `size` is (out, across, length), the length lying
@@ -543,7 +565,7 @@ impl House {
             if i == door {
                 // A panelled door, half glazed.
                 self.slab(b, "shopfront", painted, WOOD_TILE, (l + 0.09, r), (0.0, 1.3), (-0.12, -0.07));
-                self.slab(b, "glass", pal.glass, 1.0, (l + 0.09, r), (1.3, 2.95), (-0.1, -0.095));
+                self.pane(b, pal, (l + 0.09, r), (1.3, 2.95), (-0.1, -0.095));
                 continue;
             }
             // Big panes in a light frame, and the shop's shelves glimpsed inside.
@@ -553,7 +575,7 @@ impl House {
                 self.slab(b, "shopfront", painted, WOOD_TILE, (u - 0.02, u + 0.02), (0.75, 3.0), (-0.02, 0.04));
             }
             self.slab(b, "shopfront", painted, WOOD_TILE, (l, r), (1.9, 1.94), (-0.02, 0.04));
-            self.slab(b, "glass", pal.glass, 1.0, (l, r), (0.75, 3.0), (0.0, 0.005));
+            self.pane(b, pal, (l, r), (0.75, 3.0), (0.0, 0.005));
             let warm = Material { color: Color::rgb(0.1, 0.07, 0.045), roughness: 0.8, ..Default::default() };
             for v in [1.0, 1.45, 1.95, 2.45] {
                 self.slab(b, "shelves", warm, 1.0, (l + 0.05, r - 0.05), (v, v + 0.03), (-0.6, -0.2));
