@@ -21,6 +21,7 @@
 pub mod agent;
 mod output;
 mod panels;
+mod textures;
 pub mod scene;
 
 use std::{
@@ -123,6 +124,8 @@ pub enum Message {
     Graph(mira_ui::signal_graph::Message),
     /// Something done in the picture of a script: a box moved or chosen.
     Script(mira_ui::script_graph::Message),
+    /// Something asked of the Textures panel.
+    Textures(textures::Asked),
     /// Another of the game's scripts is shown in the Script panel.
     ShowScript(std::path::PathBuf),
     /// A new name is being typed for the box chosen in the Script panel.
@@ -324,6 +327,7 @@ const PLUGINS: &str = "Plugins";
 const STATISTICS: &str = "Statistics";
 const GRAPH: &str = "Signal graph";
 const SCRIPT: &str = "Script";
+const TEXTURES: &str = "Textures";
 const PLACE: &str = "Place";
 const ASSETS: &str = "Assets";
 const CHANGES: &str = "Changes";
@@ -334,8 +338,8 @@ const PHYSICS: &str = "Physics";
 const PLAYER: &str = "Player view";
 
 /// Every panel there is, in the order the Window menu lists them.
-const PANELS: [&str; 25] = [
-    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, SCRIPT, AGENT, LOG, MCP, PROFILER,
+const PANELS: [&str; 26] = [
+    GAME, PLAYER, ENTITIES, PLACE, ASSETS, INSPECTOR, WORLD, SIGNALS, GRAPH, SCRIPT, TEXTURES, AGENT, LOG, MCP, PROFILER,
     SYSTEMS, PHYSICS, HISTORY, TIME, FAILURES, PLUGINS, STATISTICS, REFERENCES, CHANGES, TESTS,
     BUILD,
 ];
@@ -532,6 +536,7 @@ pub struct Editor {
     graph: mira_ui::signal_graph::SignalGraph,
     /// A script of the game's as boxes and wires, and how it is read.
     script: mira_ui::script_graph::ScriptGraph,
+    textures: textures::Textures,
     script_read: ScriptRead,
     script_rename: ScriptRename,
     /// Programs run for panels (git, cargo), by panel, and where what they say comes in.
@@ -633,6 +638,7 @@ impl Editor {
             asset_typed: None,
             graph: Default::default(),
             script: Default::default(),
+            textures: textures::Textures::default(),
             script_read: ScriptRead::default(),
             script_rename: ScriptRename::default(),
             runs: Vec::new(),
@@ -1924,6 +1930,7 @@ impl Editor {
                 self.graph.view().map(Message::Graph)
             }
             SCRIPT => self.script_panel(),
+            TEXTURES => self.textures_panel(),
             PLACE => self.place_panel(),
             ASSETS => self.assets_panel(),
             CHANGES => self.run_panel(CHANGES),
@@ -2653,6 +2660,9 @@ impl App for Editor {
             changed |= self.keep_script_read();
         }
         changed |= self.keep_script_renames();
+        if self.layout.shown().contains(&TEXTURES) {
+            changed |= self.keep_textures();
+        }
         let handles = self.handled();
         changed |= std::mem::replace(&mut self.handles, handles) != handles;
         let outline = self.outlined();
@@ -2795,6 +2805,7 @@ impl App for Editor {
                 self.keep_script_read();
             }
             Message::ScriptNewName(name) => self.script_rename.name = name,
+            Message::Textures(asked) => self.texture_asked(asked),
             Message::RenameInScript => self.rename_in_script(),
             Message::SceneView(own) => self.look_through(own),
             Message::Place(what) => self.put_in(what),
