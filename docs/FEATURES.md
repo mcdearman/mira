@@ -13,6 +13,7 @@ game, and how to write one of your own. Which come next, and why, is in
 | Person | Someone on foot, who walks, runs, jumps and takes stairs as people do | [WALKING.md](WALKING.md) |
 | Land | Ground without end, solid and made as one goes: hills, mountains, mesas, dunes, plains, islands or a shape of the game's own | [LAND.md](LAND.md) |
 | Grass | A meadow, a lawn or dry tussocks wherever the ground would have grass, blown by the wind and trodden down | [GRASS.md](GRASS.md) |
+| Wind, Fan | The day's wind, which flags, ropes, smoke and dust go with, and air blown where it is put | [WIND.md](WIND.md) |
 | Water | A pond, a lake or a sea that fills what is lower than it: things float in it, people wade, cars drive through, and all of them stir it | [WATER.md](WATER.md) |
 
 ## Putting one down
