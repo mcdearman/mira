@@ -514,7 +514,7 @@ draw sys =
       kept = setBoard sys board
       have = seti sys haveBoardI 1
       seen = fit sys
-      back = tile sys board (Vec3.Vec3 0.0 0.0 0.0) 7.2 9.2 (M.rgb 0.03 0.035 0.05)
+      back = tile sys board (Vec3.Vec3 0.0 0.0 0.0) 7.2 9.2 (M.rgb 0.0 0.0 0.005)
       squares = L.forEach (\i -> drawSquare sys board i) (upTo cells)
       words = drawWords sys board
   in seti sys dirtyI 0
@@ -536,15 +536,15 @@ drawSquare sys board i
     tile sys board (placeAt i 0.2) 0.9 0.9 (M.rgb 0.95 0.75 0.15)
   | i == geti sys nextStartI and geti sys phaseI == playing = ring sys board i (M.rgb 0.2 0.75 0.35)
   | i == geti sys nextExitI and geti sys phaseI == playing = ring sys board i (M.rgb 0.95 0.75 0.15)
-  | geti sys i == wall = tile sys board (placeAt i 0.1) 0.96 0.96 (M.rgb 0.32 0.34 0.42)
+  | geti sys i == wall = tile sys board (placeAt i 0.1) 0.96 0.96 (M.rgb 0.22 0.24 0.3)
   | geti sys i == trail = tile sys board (placeAt i 0.1) 0.6 0.6 (M.rgb 0.45 0.65 1.0)
-  | otherwise = tile sys board (placeAt i 0.1) 0.9 0.9 (M.rgb 0.1 0.11 0.15)
+  | otherwise = tile sys board (placeAt i 0.1) 0.9 0.9 (M.rgb 0.012 0.014 0.022)
 
 -- A square drawn as a ring: a coloured square with the board's colour inside.
 ring : M.System -> M.Entity -> Int -> M.Color -> () ! Process
 ring sys board i color =
   let outer = tile sys board (placeAt i 0.15) 0.9 0.9 color
-  in tile sys board (placeAt i 0.2) 0.62 0.62 (M.rgb 0.1 0.11 0.15)
+  in tile sys board (placeAt i 0.2) 0.62 0.62 (M.rgb 0.012 0.014 0.022)
 
 -- A flat coloured rectangle under the board, `wide` across and `deep` down the screen.
 tile : M.System -> M.Entity -> Vec3 -> Float -> Float -> M.Color -> () ! Process
@@ -561,7 +561,7 @@ drawWords : M.System -> M.Entity -> () ! Process
 drawWords sys board =
   let transform = M.keptComponent sys transformAt
       small = M.textLook 0.42 (M.rgb 0.75 0.8 0.9)
-      large = M.textLook 0.9 (M.rgb 1.0 1.0 1.0)
+      large = M.textLook 0.75 (M.rgb 1.0 1.0 1.0)
       round = "ROUND " ++ S.fromInt (geti sys roundI)
       best = "BEST " ++ S.fromInt (geti sys bestI)
       left = M.writeText sys transform small (Vec3.Vec3 (0.0 - 3.5) 0.5 (0.0 - 5.6)) round
@@ -598,7 +598,7 @@ banner sys large small title lines =
       placed =
         M.insertTransform sys panel transform (Vec3.Vec3 0.0 0.4 0.0) M.unturned (Vec3.Vec3 6.6 1.0 4.6)
       shaped = M.setMesh sys panel (M.meshPlane sys 1.0)
-      colored = M.setColor sys panel (M.rgb 0.02 0.02 0.03)
+      colored = M.setColor sys panel (M.rgb 0.0 0.0 0.004)
       top =
         M.writeText sys transform (M.aligned Align.Centre large) (Vec3.Vec3 0.0 0.6 (0.0 - 1.8)) title
       under =
