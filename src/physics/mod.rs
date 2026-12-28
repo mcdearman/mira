@@ -20,6 +20,7 @@ mod debug;
 pub(crate) mod field;
 pub mod fluid;
 pub mod ragdoll;
+pub mod smoke;
 pub mod soft;
 pub mod vehicle;
 pub mod wind;
