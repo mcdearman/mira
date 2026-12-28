@@ -18,7 +18,7 @@ mod tests;
 use glam::Vec3;
 
 use super::{
-    breakable::{wake_round, Breaking, Hit},
+    breakable::{wake_round, would_break, Breaking, Hit},
     convex::ConvexHull,
     Aabb, BodyKind, Collider, PhysicsWorld, RigidBody, Shape, WindKind, WindShape, WindZone,
 };
@@ -217,7 +217,8 @@ pub fn explode_as(world: &mut World, at: Vec3, blast: &Blast, own: Option<Entity
         if push <= 0.0 {
             continue;
         }
-        if pushed {
+        // What it breaks, its pieces are pushed for, and not the whole as well.
+        if pushed && !would_break(world, entity, push) {
             let mass = world.get::<Collider>(entity).zip(world.get::<RigidBody>(entity)).map_or(1.0, |(c, b)| b.mass_with(c));
             if let Some(body) = world.get_mut::<RigidBody>(entity) {
                 let impulse = dir * push.min(mass * FASTEST);

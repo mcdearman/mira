@@ -15,10 +15,10 @@
 mod fracture;
 mod look;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod wall;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use self::fracture::{shatter, solid_of, Cut, Pattern, Side, Solid};
 use super::{
@@ -211,6 +211,11 @@ pub struct Piece {
     pub linger: f32,
     /// Litres.
     pub litres: f32,
+    /// How far its furthest corner is from its middle, in metres.
+    pub reach: f32,
+    /// Where it was when it last moved, and how long it has been as good as there since.
+    #[reflect(skip)]
+    still: (Vec3, Quat, f32),
     #[reflect(skip)]
     mesh: Option<crate::assets::Handle<crate::render::Mesh>>,
 }
@@ -225,7 +230,11 @@ const SMALL: f32 = 0.002;
 /// The fastest the pieces of what was run into are sent off, and of what was blown up, in metres
 /// a second.
 const FASTEST_KNOCKED: f32 = 14.0;
-const FASTEST_BLOWN: f32 = 35.0;
+const FASTEST_BLOWN: f32 = 20.0;
+/// The fastest a piece's corners go round its middle, in metres a second. A solver that steps
+/// sixty times a second can't hold a long splinter spun faster than this out of what it hits: it
+/// swings into the ground within a step, is pushed out, and spins the faster for it.
+const FASTEST_TURNING: f32 = 9.0;
 
 /// Gives a new breakable what it lacks.
 fn arrive(world: &mut World, entity: Entity) {
@@ -345,6 +354,12 @@ pub(crate) fn break_up(world: &mut World) {
     }
 }
 
+/// Whether a push this hard would break it, when breakables next break.
+pub(crate) fn would_break(world: &World, entity: Entity, impulse: f32) -> bool {
+    let (Some(breakable), Some(breaking)) = (world.get::<Breakable>(entity), world.get::<Breaking>(entity)) else { return false };
+    impulse > Set::of(breakable).strength && breaking.age >= SETTLING
+}
+
 /// Breaks one now, as `hit` says, whoever hit it. `gone` are those breaking with it.
 pub(crate) fn break_one(world: &mut World, entity: Entity, hit: Hit, gone: &[Entity]) {
     let (Some(breakable), Some(collider)) = (world.get::<Breakable>(entity).cloned(), world.get::<Collider>(entity).cloned()) else { return };
@@ -376,13 +391,24 @@ pub(crate) fn break_one(world: &mut World, entity: Entity, hit: Hit, gone: &[Ent
     if cuts.is_empty() {
         return;
     }
-    let (v, w) = world.get::<RigidBody>(entity).map_or((Vec3::ZERO, Vec3::ZERO), |body| (body.linear_velocity, body.angular_velocity));
+    let body = world.get::<RigidBody>(entity).filter(|body| body.kind == super::BodyKind::Dynamic);
+    let (v, w) = body.map_or((Vec3::ZERO, Vec3::ZERO), |body| (body.linear_velocity, body.angular_velocity));
+    let moves = body.is_some();
     let volume: f32 = cuts.iter().map(|c| c.volume).sum();
     let mass = (volume * kind.density).max(1e-3);
-    // What it took to break it is taken from the push; a blast's all goes to the pieces.
-    let push = if hit.blast { hit.impulse } else { (hit.impulse - set.strength).max(0.0) + set.strength * 0.25 };
+    let push_dir = hit.push.normalize_or(Vec3::Y);
+    // What ran into it goes on through, less what it took to break it (see below): the pieces keep
+    // only that much of the push. A body has had the push already in this step; what stood still
+    // has not, and its pieces are given it now. A blast's push has not been given yet, and all of
+    // it goes to the pieces.
+    let striker = (!hit.blast).then_some(hit.by).flatten().filter(|by| !gone.contains(by)).filter(|by| world.get::<RigidBody>(*by).is_some_and(|b| b.kind == super::BodyKind::Dynamic));
+    let through = if striker.is_some() { (hit.impulse - set.strength).max(0.0) * 0.85 } else { 0.0 };
+    let given = if hit.blast || !moves { hit.impulse - through } else { -through };
     let fastest = if hit.blast { FASTEST_BLOWN } else { FASTEST_KNOCKED };
-    let speed = (push / mass).min(fastest);
+    let along = (given / mass).clamp(-fastest, fastest);
+    let v = v + push_dir * along;
+    // And they burst apart a little, out from where it was hit.
+    let burst = if hit.blast { (hit.impulse / mass * 0.15).min(4.0) } else { (0.4 + (hit.impulse - set.strength).max(0.0) / mass * 0.25).min(3.0) };
     let reach = set.size.max_element().max(0.05);
     let name = world.get::<Name>(entity).map_or("Breakable".to_owned(), |name| name.0.clone());
     let push_dir = hit.push.normalize_or(Vec3::Y);
@@ -395,13 +421,18 @@ pub(crate) fn break_one(world: &mut World, entity: Entity, hit: Hit, gone: &[Ent
         let centre = base.transform_point(piece.centre);
         let turn = (base.rotation * piece.turn).normalize();
         let away = centre - hit.at;
-        let near = (1.0 - away.length() / reach).clamp(0.15, 1.0) * 1.6;
-        let dir = (away.normalize_or(push_dir) * 0.6 + push_dir * 0.8).normalize_or(push_dir);
-        let velocity = v + w.cross(centre - translation) + dir * speed * near * dice.between(0.8, 1.2);
-        let spin = w + Vec3::new(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0), dice.between(-1.0, 1.0)) * speed.min(10.0) * 1.5;
+        // Knocked, those nearest the hit go fastest; blown, all go alike.
+        let near = if hit.blast { 1.0 } else { (1.0 - away.length() / reach).clamp(0.15, 1.0) * 1.6 };
+        let velocity = v + w.cross(centre - translation) + away.normalize_or(push_dir) * burst * near * dice.between(0.7, 1.3);
+        // Tumbling, but no faster than its ends go at a few metres a second: a long splinter
+        // spun fast would swing through the ground within a step.
+        let long = piece.hull.radius().max(0.02);
+        let spin = w + Vec3::new(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0), dice.between(-1.0, 1.0)) * (burst + along.abs() * 0.2).min(8.0);
+        let spin = spin.clamp_length_max(FASTEST_TURNING * 0.5 / long);
         let small = piece.volume < SMALL;
         let mut body = RigidBody::dynamic().with_density(kind.density).with_velocity(velocity);
-        body.angular_velocity = spin;
+        // Rubble loses its tumbling to the air and the ground sooner than a ball does.
+        (body.angular_velocity, body.angular_damping, body.linear_damping) = (spin, 0.4, 0.05);
         let mesh = look::piece_mesh(world, &piece.hull, &piece.cut, &kind);
         let collider = Collider::new(Shape::convex(piece.hull.clone())).with_friction(kind.friction).with_restitution(kind.restitution);
         let made = world.spawn((
@@ -411,7 +442,7 @@ pub(crate) fn break_one(world: &mut World, entity: Entity, hit: Hit, gone: &[Ent
             Interpolate::default(),
             NotSaved,
             Name::new(format!("{name} piece")),
-            Piece { age: 0.0, linger: if small { set.linger } else { 0.0 }, litres: piece.volume * 1000.0, mesh },
+            Piece { age: 0.0, linger: if small { set.linger } else { 0.0 }, litres: piece.volume * 1000.0, reach: long, still: (centre, turn, 0.0), mesh },
         ));
         if let Some(mesh) = mesh {
             look::dress_piece(world, made, mesh, &kind);
@@ -425,12 +456,8 @@ pub(crate) fn break_one(world: &mut World, entity: Entity, hit: Hit, gone: &[Ent
         }
     }
     // What ran into it goes on through, less what it took to break it.
-    if !hit.blast {
-        if let Some(by) = hit.by.filter(|by| !gone.contains(by)) {
-            if let Some(body) = world.get_mut::<RigidBody>(by).filter(|body| body.kind == super::BodyKind::Dynamic) {
-                body.apply_impulse(push_dir * (hit.impulse - set.strength).max(0.0) * 0.85);
-            }
-        }
+    if let Some(body) = striker.and_then(|by| world.get_mut::<RigidBody>(by)) {
+        body.apply_impulse(push_dir * through);
     }
     wake_round(world, Some(entity), collider_bounds(&collider, &whole).expand(0.3));
     look::dust(world, hit.at, set.stuff, reach);
@@ -467,14 +494,40 @@ pub(crate) fn wake_round(world: &mut World, not: Option<Entity>, bounds: Aabb) {
     }
 }
 
-/// Small pieces go when their time is up, shrinking away over their last second.
+/// Each step: no piece turns faster than it can be held (see [`FASTEST_TURNING`]); pieces that
+/// have lain still a while are put to sleep together (see [`STILL`]); and small pieces go when
+/// their time is up, shrinking away over their last second.
 pub(crate) fn fade(world: &mut World) {
     let Some(all) = world.storage::<Piece>().map(|all| all.entities().to_vec()) else { return };
     let dt = world.get_resource::<FixedTime>().map_or(1.0 / 60.0, |fixed| fixed.timestep_secs());
     let mut done = Vec::new();
+    let mut still = Vec::new();
+    let mut stirring = false;
     for entity in all {
+        let Some(reach) = world.get::<Piece>(entity).map(|piece| piece.reach.max(0.02)) else { continue };
+        let Some((at, turn)) = world.get::<Transform>(entity).map(|t| (t.translation, t.rotation)) else { continue };
+        let mut asleep = true;
+        if let Some(body) = world.get_mut::<RigidBody>(entity) {
+            if body.angular_velocity.length() > FASTEST_TURNING / reach {
+                body.angular_velocity = body.angular_velocity.clamp_length_max(FASTEST_TURNING / reach);
+            }
+            asleep = body.is_sleeping();
+        }
         let Some(piece) = world.get_mut::<Piece>(entity) else { continue };
         piece.age += dt;
+        if !asleep {
+            let (was, facing, for_how_long) = &mut piece.still;
+            if was.distance(at) < STILL.0 && facing.angle_between(turn) * reach < STILL.0 {
+                *for_how_long += dt;
+            } else {
+                (*was, *facing, *for_how_long) = (at, turn, 0.0);
+            }
+            if *for_how_long >= STILL.1 {
+                still.push(entity);
+            } else {
+                stirring = true;
+            }
+        }
         if piece.linger <= 0.0 {
             continue;
         }
@@ -487,10 +540,26 @@ pub(crate) fn fade(world: &mut World) {
             }
         }
     }
+    // The physics puts a body to sleep when it has gone slowly a while, but a piece in a heap is
+    // jolted each time one beside it goes to sleep, and one that rests on another that sleeps
+    // wakes it. So once none of them is moving, all that are still are put to sleep at once.
+    if !stirring {
+        for entity in still {
+            let Some((at, turn)) = world.get::<Transform>(entity).map(|t| (t.translation, t.rotation)) else { continue };
+            if let Some(body) = world.get_mut::<RigidBody>(entity) {
+                (body.sleeping, body.idle, body.slept_at) = (true, 0.0, Some((at, turn)));
+                (body.linear_velocity, body.angular_velocity) = (Vec3::ZERO, Vec3::ZERO);
+            }
+        }
+    }
     for entity in done {
         world.despawn(entity);
     }
 }
+
+/// Pieces that have gone no further than this (metres, at their furthest corner) for this long
+/// (seconds) are still.
+const STILL: (f32, f32) = (0.004, 0.5);
 
 /// The set breakables break in, after blasts have gone off.
 pub const BREAKING: &str = "mira.physics.breaking";

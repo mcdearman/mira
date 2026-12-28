@@ -130,26 +130,44 @@ fn a_gentle_touch_does_not_break_a_pane() {
 }
 
 #[test]
-fn pieces_go_on_as_the_whole_was_going_and_out_from_where_it_was_hit() {
+fn pieces_go_on_as_the_whole_was_going_and_burst_out_from_where_it_was_hit() {
     let mut app = app();
     let block = put(&mut app, Breakable { strength: 500.0, again: 0, ..Breakable::default() }, Vec3::new(0.0, 5.0, 0.0));
     run(&mut app, 0.05);
     app.world.get_mut::<RigidBody>(block).unwrap().linear_velocity = Vec3::new(3.0, 0.0, 0.0);
     let mass = mass_of(&app, block);
-    let hit = Hit { impulse: 500.0 + mass * 2.0, at: Vec3::new(0.0, 5.5, 0.0), push: Vec3::NEG_Y, by: None, blast: false };
+    let top = Vec3::new(0.0, 5.5, 0.0);
+    let hit = Hit { impulse: 500.0 + mass * 4.0, at: top, push: Vec3::NEG_Y, by: None, blast: false };
     break_one(&mut app.world, block, hit, &[]);
     let all = pieces(&app);
-    let momentum: Vec3 = all.iter().map(|p| app.world.get::<RigidBody>(*p).unwrap().linear_velocity * mass_of(&app, *p)).sum();
+    let velocity = |p: &Entity| app.world.get::<RigidBody>(*p).unwrap().linear_velocity;
+    let momentum: Vec3 = all.iter().map(|p| velocity(p) * mass_of(&app, *p)).sum();
     let total: f32 = all.iter().map(|p| mass_of(&app, *p)).sum();
     let mean = momentum / total;
     assert!((total - mass).abs() < mass * 0.01, "{total} {mass}");
-    assert!(mean.x > 2.5 && mean.x < 3.5, "going on its way: {mean}");
-    assert!(mean.y < -0.5, "pushed down, as it was hit from above: {mean}");
-    // Those near the top go down fastest.
+    assert!(mean.x > 2.7 && mean.x < 3.3, "going on its way: {mean}");
+    let out = all.iter().filter(|p| (velocity(p) - Vec3::new(3.0, 0.0, 0.0)).dot(app.world.get::<Transform>(**p).unwrap().translation - top) > 0.0).count();
+    assert!(out * 10 >= all.len() * 9, "bursting out from the hit: {out} of {}", all.len());
+    // Those nearest the hit go fastest.
+    let burst = |p: &Entity| (velocity(p) - Vec3::new(3.0, 0.0, 0.0)).length();
     let by_height = |a: &&Entity, b: &&Entity| y(&app, **a).total_cmp(&y(&app, **b));
-    let (top, bottom) = (all.iter().max_by(by_height).unwrap(), all.iter().min_by(by_height).unwrap());
-    let down = |p: &Entity| -app.world.get::<RigidBody>(*p).unwrap().linear_velocity.y;
-    assert!(down(top) > down(bottom), "{} {}", down(top), down(bottom));
+    let (high, low) = (all.iter().max_by(by_height).unwrap(), all.iter().min_by(by_height).unwrap());
+    assert!(burst(high) > burst(low), "{} {}", burst(high), burst(low));
+}
+
+#[test]
+fn what_runs_into_it_goes_on_through_and_nothing_is_made_from_nothing() {
+    let mut app = app();
+    let block = put(&mut app, Breakable { strength: 300.0, again: 0, moves: true, ..Breakable::brick(Vec3::new(0.5, 0.4, 0.25)) }, Vec3::new(0.0, 0.2, 0.0));
+    run(&mut app, 1.0);
+    let ram = app.world.spawn((Transform::from_xyz(0.0, 0.2, 2.0), Collider::cuboid(Vec3::splat(0.15)), RigidBody::dynamic().with_mass(400.0).with_velocity(Vec3::new(0.0, 0.0, -10.0))));
+    let before = 400.0 * 10.0;
+    run(&mut app, 0.3);
+    assert!(!app.world.contains_entity(block));
+    let ram_v = app.world.get::<RigidBody>(ram).unwrap().linear_velocity;
+    assert!(ram_v.z < -5.0, "it goes on through, slowed: {ram_v}");
+    let after = -ram_v.z * 400.0 + pieces(&app).iter().map(|p| -app.world.get::<RigidBody>(*p).unwrap().linear_velocity.z * mass_of(&app, *p)).sum::<f32>();
+    assert!(after < before * 1.05, "no more is going that way than came: {after} of {before}");
 }
 
 #[test]

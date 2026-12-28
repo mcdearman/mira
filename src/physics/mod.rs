@@ -602,7 +602,9 @@ fn step(
         // it: awake.
         if body.sleeping {
             let moved = body.slept_at.is_some_and(|(at, facing)| {
-                at.distance_squared(transform.translation) > 1e-8 || facing.angle_between(transform.rotation) > 1e-4
+                // Turned by a tenth of a degree or more: the angle between a turn and itself can come
+                // to more than nothing where its length is not quite one.
+                at.distance_squared(transform.translation) > 1e-8 || facing.dot(transform.rotation).abs() < 0.999_999
             });
             if changed_under || moved || body.linear_velocity != Vec3::ZERO || body.angular_velocity != Vec3::ZERO {
                 body.wake();

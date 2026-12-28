@@ -364,7 +364,13 @@ fn against_plane(shape: &Shape, iso: &Iso, n: Vec3, point: Vec3) -> Option<Manif
                 points.push((p, -height(p)));
             }
         }
-        Shape::Convex(hull) => points.extend(convex::hull_points(hull, iso).map(|p| (p, -height(p)))),
+        Shape::Convex(hull) => {
+            points.extend(convex::hull_points(hull, iso).map(|p| (p, -height(p))));
+            // Only its lowest: what pushes up on one side of a piece sunk into the ground and
+            // not the other turns it to and fro instead of lifting it out.
+            let deepest = points.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+            points.retain(|p| p.1 >= deepest - 0.01);
+        }
         _ => {}
     }
     points.retain(|p| p.1 >= -MARGIN);

@@ -229,6 +229,11 @@ impl ConvexHull {
         hull
     }
 
+    /// How far its furthest point is from its origin.
+    pub fn radius(&self) -> f32 {
+        self.radius
+    }
+
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }
