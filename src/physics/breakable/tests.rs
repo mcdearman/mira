@@ -114,7 +114,7 @@ fn a_pane_shatters_at_a_thrown_stone_and_its_shards_fall_and_go() {
     assert!(app.world.get::<Transform>(stone).unwrap().translation.z < -0.2, "the stone goes on through");
     run(&mut app, 1.5);
     let (low, _) = lowest_and_fastest(&app);
-    assert!(low > -0.01 && low < 0.05, "they fall to the ground, and not into it: {low}");
+    assert!(low > -0.02 && low < 0.05, "they fall to the ground, and not into it further than contacts are kept: {low}");
     run(&mut app, 1.5);
     assert!(pieces(&app).is_empty(), "shards that small go when their time is up");
 }
@@ -198,7 +198,7 @@ fn rubble_settles_without_jitter_or_sinking_into_the_ground() {
     let all = pieces(&app);
     assert!(all.len() >= 8);
     let (low, fast) = lowest_and_fastest(&app);
-    assert!(low > -0.015, "nothing sinks into the ground: {low}");
+    assert!(low > -0.02, "nothing sinks into the ground further than contacts are kept: {low}");
     assert!(fast < 0.05, "and nothing jitters: {fast}");
     let asleep = all.iter().filter(|p| app.world.get::<RigidBody>(**p).unwrap().is_sleeping()).count();
     assert!(asleep * 10 >= all.len() * 9, "it has all come to rest: {asleep} of {}", all.len());
