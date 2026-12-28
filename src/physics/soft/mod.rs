@@ -11,6 +11,9 @@
 //!   doesn't fold as easily as it stretches.
 //! - [`Tet`]: four points keeping the volume between them, for what is solid all through.
 //! - [`Pressure`]: a closed surface keeping what it holds, for balls and cushions.
+//! - [`ShapeMatch`]: points kept in the shape they had, however they have turned as a whole
+//!   (Müller, Heidelberger, Teschner and Gross, "Meshless Deformations Based on Shape Matching",
+//!   2005): what springs back into shape.
 //! - [`Pin`]: a point held to a place in the world, or to a spot on a rigid body that it pulls on
 //!   in turn.
 //!
@@ -89,6 +92,18 @@ pub struct Pressure {
     pub compliance: f32,
 }
 
+/// Points kept in the shape they had: each is drawn toward where it would be if all of them had
+/// only moved and turned together since they were at `rest`, as stiff as its compliance says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeMatch {
+    pub points: Vec<u32>,
+    /// Where each was from the middle of their mass, at rest.
+    pub rest: Vec<Vec3>,
+    pub compliance: f32,
+    /// How they have turned since, as last found: where the next finding starts.
+    pub turn: Quat,
+}
+
 /// What a pinned point is held to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Anchor {
@@ -148,6 +163,7 @@ pub struct Soft {
     pub bends: Vec<Bend>,
     pub tets: Vec<Tet>,
     pub pressures: Vec<Pressure>,
+    pub shapes: Vec<ShapeMatch>,
     pub pins: Vec<Pin>,
     /// Triangles, wound counter-clockwise from the front: what the air pushes on, and what is drawn.
     pub faces: Vec<[u32; 3]>,
@@ -246,6 +262,13 @@ impl Soft {
     pub fn add_pressure(&mut self, triangles: Vec<[u32; 3]>, pressure: f32, compliance: f32) {
         let rest = self.volume_of(&triangles);
         self.pressures.push(Pressure { triangles, rest, pressure, compliance });
+    }
+
+    /// Points kept in the shape they are in now (see [`ShapeMatch`]).
+    pub fn add_shape(&mut self, points: Vec<u32>, compliance: f32) {
+        let (middle, _) = fit(&self.positions, &self.inverse_masses, &points, &[], Quat::IDENTITY);
+        let rest = points.iter().map(|&i| self.positions[i as usize] - middle).collect();
+        self.shapes.push(ShapeMatch { points, rest, compliance, turn: Quat::IDENTITY });
     }
 
     /// A tetrahedron keeping the volume it has now.
@@ -436,6 +459,30 @@ impl Soft {
                 }
             }
 
+            for shape in &mut self.shapes {
+                let (middle, turn) = fit(&self.positions, &self.inverse_masses, &shape.points, &shape.rest, shape.turn);
+                shape.turn = turn;
+                let give = alpha(shape.compliance);
+                // Each point's way toward its place; what of that would move the whole is taken
+                // out of it, so that rounding moves nothing as a whole.
+                let (mut moves, mut sum, mut weight) = (Vec::with_capacity(shape.points.len()), Vec3::ZERO, 0.0);
+                for (&i, rest) in shape.points.iter().zip(&shape.rest) {
+                    let w = self.inverse_masses[i as usize];
+                    let toward = if w > 0.0 { (middle + turn * *rest - self.positions[i as usize]) * (w / (w + give)) } else { Vec3::ZERO };
+                    if w > 0.0 {
+                        sum += toward / w;
+                        weight += 1.0 / w;
+                    }
+                    moves.push(toward);
+                }
+                let whole = if weight > 0.0 { sum / weight } else { Vec3::ZERO };
+                for (&i, toward) in shape.points.iter().zip(moves) {
+                    if self.inverse_masses[i as usize] > 0.0 {
+                        self.positions[i as usize] += toward - whole;
+                    }
+                }
+            }
+
             // Pins last, so what is tied stays where it is tied.
             for pin in &self.pins {
                 let i = pin.point as usize;
@@ -572,6 +619,52 @@ impl Soft {
             }
         }
     }
+}
+
+/// What a point that doesn't move weighs, to find a middle: much more than any that does.
+const HELD_MASS: f32 = 1e4;
+
+/// Where the middle of the mass of `points` is now, and how they have turned as a whole since
+/// they were at `rest` about it (one place for each point; none to find the middle alone), found
+/// from `guess` (Müller, Bender, Chentanez and Macklin, "A Robust Method to Extract the
+/// Rotational Part of Deformations", 2016). Points that have come to one place are no turn.
+pub fn fit(positions: &[Vec3], inverse_masses: &[f32], points: &[u32], rest: &[Vec3], guess: Quat) -> (Vec3, Quat) {
+    let mass = |i: u32| match inverse_masses.get(i as usize).copied().unwrap_or(0.0) {
+        w if w > 0.0 => 1.0 / w,
+        _ => HELD_MASS,
+    };
+    let (sum, weight) = points.iter().fold((Vec3::ZERO, 0.0), |(sum, weight), &i| (sum + positions[i as usize] * mass(i), weight + mass(i)));
+    let middle = if weight > 0.0 { sum / weight } else { Vec3::ZERO };
+    if rest.len() != points.len() || !middle.is_finite() {
+        return (middle, guess);
+    }
+    // How the points lie now against how they lay, and how they lay: the change that takes one
+    // to the other most nearly is the first over the second, and its turn is what is wanted. A
+    // squash alone is then no turn, however the mass lies.
+    let (mut now, mut was) = (glam::Mat3::ZERO, glam::Mat3::ZERO);
+    for (&i, r) in points.iter().zip(rest) {
+        let (d, q) = ((positions[i as usize] - middle) * mass(i), *r * mass(i));
+        now += glam::Mat3::from_cols(d * r.x, d * r.y, d * r.z);
+        was += glam::Mat3::from_cols(q * r.x, q * r.y, q * r.z);
+    }
+    // Points that lay flat or in a line have no such change: their own lie alone is used.
+    let spread = was.x_axis.length_squared() + was.y_axis.length_squared() + was.z_axis.length_squared();
+    let a = match was.determinant().abs() > 1e-6 * spread.powf(1.5) {
+        true => now * was.inverse(),
+        false => now,
+    };
+    let mut turn = if guess.is_finite() && guess.length_squared() > 0.5 { guess.normalize() } else { Quat::IDENTITY };
+    for _ in 0..24 {
+        let r = glam::Mat3::from_quat(turn);
+        let along = r.x_axis.dot(a.x_axis) + r.y_axis.dot(a.y_axis) + r.z_axis.dot(a.z_axis);
+        let omega = (r.x_axis.cross(a.x_axis) + r.y_axis.cross(a.y_axis) + r.z_axis.cross(a.z_axis)) / (along.abs() + 1e-9);
+        let angle = omega.length();
+        if !angle.is_finite() || angle < 1e-7 {
+            break;
+        }
+        turn = (Quat::from_axis_angle(omega / angle, angle.min(1.0)) * turn).normalize();
+    }
+    (middle, turn)
 }
 
 /// The rigid bodies, as soft things see them: where each is, how it moves, and how heavy it is.
