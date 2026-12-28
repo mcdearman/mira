@@ -246,11 +246,18 @@ fn sample_cascade(cascade: u32, world_position: vec3<f32>) -> f32 {
 // The light arriving at a surface from everything around it, divided by π (so albedo times it
 // is the light the surface gives back), blended from the eight probes around it.
 fn probe_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return probe_irradiance_from(p, n, view.probe_dims.w > 0.5);
+}
+
+// As `probe_irradiance`, but told whether the probes hold light worth reading. The view's flag
+// says only whether a bake is finished; a bake's second bounce reads its first, which is in the
+// probes before the bake is done.
+fn probe_irradiance_from(p: vec3<f32>, n: vec3<f32>, ready: bool) -> vec3<f32> {
     let spacing = view.probe_origin.w;
     let dims = vec3<i32>(view.probe_dims.xyz);
     // Nudged off the surface, toward the probes in front of it.
     let g = (p + n * 0.3 * spacing - view.probe_origin.xyz) / spacing;
-    if (view.probe_dims.w < 0.5 || any(g < vec3<f32>(-0.5)) || any(g > vec3<f32>(dims) - 0.5)) && here < 0.5 {
+    if (!ready || any(g < vec3<f32>(-0.5)) || any(g > vec3<f32>(dims) - 0.5)) && here < 0.5 {
         return sky_irradiance(n) * select(0.6, 0.0, here > 0.5);
     }
     let base = vec3<i32>(floor(g));
