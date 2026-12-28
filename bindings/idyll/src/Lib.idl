@@ -1867,11 +1867,40 @@ fontCodes code
 glyphPicture : System -> String -> Int -> Image ! Process
 glyphPicture sys name code =
   let rows = A.getOr Nil fontGlyphs (code - 33)
-      pixels =
-        L.concatMap (\row ->
-          L.concatMap (\c ->
-            if c == '#' then #[255, 255, 255, 255] else #[0, 0, 0, 0]) (S.chars row)) rows
-  in createImage sys "${name}.${S.fromInt code}" fontWide fontTall pixels imagePixelated
+      edge = L.replicate 2 glyphEdgeRow
+      pixels = L.concat #[edge, rows |> L.concatMap (\row -> L.replicate 4 (glyphLine row)), edge] |> L.concat
+  in createImage sys "${name}.${S.fromInt code}" (4 * glyphWide) (4 * glyphTall) pixels 0
+
+-- A letter's picture is half a pixel of the font bigger than the letter all round, clear
+-- there, so that nothing of one edge is smoothed into the other.
+@pub
+glyphWide : Int
+glyphWide = fontWide + 1
+
+@pub
+glyphTall : Int
+glyphTall = fontTall + 1
+
+-- A row of a letter four times as wide, each of its pixels four of the picture's: drawn
+-- smooth, a letter keeps its shape at any size, where one pixel a pixel would lose or
+-- double a column at sizes between.
+glyphLine : String -> List Int
+glyphLine row = L.concat #[glyphClear 2, row |> S.chars |> L.concatMap (\c -> if c == '#' then glyphInk 4 else glyphClear 4), glyphClear 2]
+
+glyphEdgeRow : List Int
+glyphEdgeRow = glyphClear (4 * glyphWide)
+
+@terminating
+glyphInk : Int -> List Int
+glyphInk n
+  | n <= 0 = Nil
+  | otherwise = 255 :: 255 :: 255 :: 255 :: glyphInk (n - 1)
+
+@terminating
+glyphClear : Int -> List Int
+glyphClear n
+  | n <= 0 = Nil
+  | otherwise = 0 :: 0 :: 0 :: 0 :: glyphClear (n - 1)
 
 -- A letter's picture, from a font's block: `Image 0` for a space, or for a letter the
 -- font hasn't.
@@ -1928,7 +1957,7 @@ letterAt : System -> Component -> Ptr -> Vec3 -> Float -> Color -> Char -> Entit
 letterAt sys transform block at pixel color c =
   let e = spawn sys
       _ =
-        insertTransform sys e transform at (around (Vec3.Vec3 0.0 1.0 0.0) (F.pi / 2.0)) (Vec3.Vec3 (toFloat fontTall * pixel) 1.0 (toFloat fontWide * pixel))
+        insertTransform sys e transform at (around (Vec3.Vec3 0.0 1.0 0.0) (F.pi / 2.0)) (Vec3.Vec3 (toFloat glyphTall * pixel) 1.0 (toFloat glyphWide * pixel))
       _ = setMesh sys e (Mesh.Mesh (readInt32At block 95))
       _ = setMaterial sys e color (Color.Color 0.0 0.0 0.0 1.0) 1.0 0.0
       _ = setTextures sys e (glyphImage block c) noImage noImage
