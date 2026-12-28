@@ -21,6 +21,7 @@ game, and how to write one of your own. Which come next, and why, is in
 | Ragdoll | A limp body, as a person's is, that falls on whatever is there; anyone on foot goes limp so when they are knocked down, and gets up again | [RAGDOLLS.md](RAGDOLLS.md) |
 | Glass pane, Crate, Wall | Glass that shatters, a crate that bursts into boards, a brick wall a car goes through: things that break into pieces when hit hard | [BREAKING.md](BREAKING.md) |
 | Explosion, Barrel | A blast that throws what is near it about, breaks what breaks and blows cloth away; barrels that go off when knocked, one after another | [BLASTS.md](BLASTS.md) |
+| Campfire, Smoke, Fire | Smoke and fire that rise, curl, drift with the wind and go round what is in their way: a campfire of logs whose flames light what is round, a column from a chimney or a smouldering heap, an area burning | [SMOKE.md](SMOKE.md) |
 
 ## Putting one down
 

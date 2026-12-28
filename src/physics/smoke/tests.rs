@@ -375,7 +375,9 @@ fn a_puff_lets_out_smoke_that_rises_thins_and_goes() {
     puff(&mut app.world, rising, 0.5, 0.0);
     run(&mut app, 0.1);
     assert_eq!(app.world.storage::<SmokePuff>().unwrap().entities().len(), 1);
-    run(&mut app, 60.0);
+    // Made to thin fast, so as not to wait for it.
+    app.world.get_mut::<Smoke>(entity).unwrap().fade = 6.0;
+    run(&mut app, 4.0);
     assert!(!app.world.contains_entity(entity), "gone once it has thinned away");
     // Nothing is let out for nothing.
     puff(&mut app.world, Vec3::ZERO, 0.0, 100.0);
@@ -398,27 +400,5 @@ fn a_step_takes() {
         scene.run(&mut volume, &smoke.behaviour(), &[source], steps as f32 / 60.0);
         let each = began.elapsed().as_secs_f64() * 1e3 / steps as f64;
         println!("{name}: {} cells, {each:.2} ms a step on {} workers and this thread", volume.len(), crate::ecs::Pool::global().workers());
-    }
-}
-
-#[test]
-#[ignore]
-fn debug_fire() {
-    for (name, fire) in [("campfire", Smoke::campfire()), ("fire", Smoke::fire())] {
-        let mut volume = Volume::new(fire.cells(), fire.cell, fire.home(Vec3::ZERO, Vec3::ZERO));
-        let scene = Scene::on_the_ground(still());
-        let show = |volume: &Volume, what: &str| {
-            let hottest = volume.heat.iter().fold(0.0f32, |a, b| a.max(*b));
-            println!("{name} {what}: glow {:.4} kelvin {:.0} at {} hottest {:.0} smoke {:.3} fuel {:.4}", volume.glow.power, volume.glow.kelvin, volume.glow.centre, hottest + 290.0, volume.total_smoke(), volume.fuel.iter().sum::<f32>() * volume.cell.powi(3));
-        };
-        for _ in 0..4 {
-            scene.run(&mut volume, &fire.behaviour(), &[fire.source(Vec3::ZERO)], 0.5);
-            show(&volume, "on");
-        }
-        let source = Source { smoke: 0.0, heat: 0.0, fuel: 0.0, ..fire.source(Vec3::ZERO) };
-        for _ in 0..6 {
-            scene.run(&mut volume, &fire.behaviour(), &[source], 0.25);
-            show(&volume, "out");
-        }
     }
 }

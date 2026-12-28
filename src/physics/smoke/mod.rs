@@ -329,7 +329,7 @@ const LIGHT_PER_GLOW: f32 = 200.0;
 /// the air where it is thickest (some hundreds rise fast). Into the box of air that it is in, if
 /// it is in one, or else in a box of its own, which goes once the smoke has thinned away.
 pub fn puff(world: &mut World, at: Vec3, amount: f32, heat: f32) {
-    if !at.is_finite() || !(amount > 0.0) {
+    if !at.is_finite() || amount.is_nan() || amount <= 0.0 {
         return;
     }
     let amount = amount.min(1e4);
@@ -417,7 +417,8 @@ pub(crate) fn rise(world: &mut World) {
         light_up(world, &mut plume);
         if let Some(passing) = world.get_mut::<SmokePuff>(entity) {
             passing.age += dt;
-            if passing.age > 1.0 && plume.volume.empty {
+            // Warm air that holds no smoke is nothing to see.
+            if passing.age > 1.0 && plume.smoke < 1e-4 {
                 gone.push(entity);
             }
         }
@@ -458,7 +459,9 @@ fn light_up(world: &mut World, plume: &mut Plume) {
         return;
     }
     let intensity = bright.min(5000.0);
-    let colour = blackbody(glow.kelvin);
+    // Firelight on what it lights is the colour of some 1900 kelvin, yellower than the flames'
+    // average heat: the hottest of them give most of the light.
+    let colour = blackbody(glow.kelvin * 1.35);
     let lamp = PointLight { color: Color::rgb(colour.x, colour.y, colour.z), intensity, range: (3.0 + intensity.sqrt() * 1.5).min(60.0), shadows: false };
     match plume.light.filter(|light| world.has::<PointLight>(*light)) {
         Some(light) => {
