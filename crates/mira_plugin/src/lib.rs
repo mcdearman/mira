@@ -1056,6 +1056,15 @@ impl System {
         unsafe { (api().elapsed_seconds)(self.raw) }
     }
 
+    /// The date and time where the game is played: milliseconds since 1970-01-01 UTC, and
+    /// how far the local time zone is ahead of UTC, in seconds.
+    pub fn clock(&self) -> (i64, i32) {
+        let mut out = [0i64; 2];
+        // SAFETY: as above, and `out` holds the two numbers written.
+        unsafe { (api().clock_now)(self.raw, out.as_mut_ptr()) };
+        (out[0], out[1] as i32)
+    }
+
     fn check<const N: usize>(&self) {
         assert!(
             N == self.pointers,

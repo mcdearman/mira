@@ -120,7 +120,8 @@ Inside a system a plugin can also:
   a `state` block.
 - **Make an entity visible:** `set_mesh` and `set_material`, together with a
   `mira.Transform`.
-- **Read time:** `delta_seconds` and `elapsed_seconds`.
+- **Read time:** `delta_seconds` and `elapsed_seconds`, and the calendar's: `clock_now`
+  (see [The calendar](#the-calendar)).
 - **Set up the scene:** `set_camera` and `set_light` on an entity with a transform,
   `set_ambient`, and `set_window_title`.
 - **Use physics:** `set_collider` makes an entity solid and `set_body` makes it move;
@@ -242,6 +243,24 @@ they come ("Car"), standing on the ground at `ground`, and gives its entity at o
 made of is on it when the system's work is applied. `place`, `placeTurned`,
 `drive` for a vehicle and `walk` for a person in Idyll; `place` in Rust. See [FEATURES.md](FEATURES.md),
 [VEHICLES.md](VEHICLES.md) and [WALKING.md](WALKING.md).
+
+## The calendar
+
+`clock_now(system, out)` writes the date and time where the game is played: milliseconds since
+1970-01-01 UTC to `out[0]`, and how far the local time zone is ahead of UTC, in seconds, to
+`out[1]`. It is the machine's clock and zone, or what a `WallClock` resource holds, so a test has
+the same day every time. In Idyll, `wallClock`, `localTime` (the date and time of day taken
+apart, as `Std.Time.utc` does) and `dayNumber`, the local day counted from 1970-01-01, which is
+one number all day for everyone on a date: a daily puzzle's seed. `clock` in Rust.
+
+## Text in Idyll
+
+The engine draws no text, so the Idyll bindings carry a font of their own: 5 pixels by 8, every
+printable ASCII letter. `makeFont` makes its pictures once, white on clear for a material's colour
+to tint, and keeps their numbers in a block of `fontBlock` bytes from `state`; `writeText` puts
+words down flat, a sprite a letter, for a camera looking straight down ([FLAT.md](FLAT.md));
+`textLayout`, `textWidth` and `glyphImage` are for a game that places its letters itself, and
+`wrapText` breaks words onto lines.
 
 ## Hierarchy
 

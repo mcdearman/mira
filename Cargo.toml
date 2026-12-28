@@ -14,6 +14,8 @@ mira_derive = { path = "crates/mira_derive" }
 mira_ecs = { path = "crates/mira_ecs" }
 libloading = "0.8"
 anyhow = "1"
+# The local time zone, for the date a script reads (`clock_now`).
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 bytemuck = { version = "1.13", features = ["derive"] }
 # Sound: the machine's output, and reading Ogg Vorbis. WAV files are read by hand.
 cpal = "0.15"

@@ -85,6 +85,7 @@ Keys by name ([INPUT.md](INPUT.md)), sound ([AUDIO.md](AUDIO.md)), saved games
 
 ## What there is not yet
 
-- Text: `tail_lights` writes its score with a font of its own, a quad a letter.
+- Text from the engine. A script in Idyll has the bindings' font (`writeText`, a sprite a letter,
+  [PLUGINS.md](PLUGINS.md#text-in-idyll)); `tail_lights` writes its score with a font of its own.
 - Tiles drawn as one mesh.
 - A flat world's own physics and lighting.
