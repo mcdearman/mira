@@ -3306,6 +3306,87 @@ fn retro_dunk_plays_a_game_from_its_script() {
     drop(kept);
 }
 
+/// Urbs, the Rome city builder, grows a city from its script: it reads the day from the save
+/// of the clock it makes as it starts, lays out a city already grown when told to, and as the
+/// months pass its plebs live there, its rents come in and what it has come to is told in
+/// signals. What it keeps in the player's own files is put back after.
+#[test]
+fn rome_grows_a_city_from_its_script() {
+    use crate::{
+        assets::Assets,
+        audio::SilentAudioPlugin,
+        input::InputPlugin,
+        render::{Image, Mesh},
+        save::SaveGames,
+        signal::Signals,
+        time::Time,
+    };
+    if !have_idyll() {
+        return;
+    }
+    struct PutBack(Vec<(PathBuf, Option<Vec<u8>>)>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            for (path, bytes) in &self.0 {
+                match bytes {
+                    Some(bytes) => drop(std::fs::write(path, bytes)),
+                    None => drop(std::fs::remove_file(path)),
+                }
+            }
+        }
+    }
+    let saves = SaveGames::for_game("Rome");
+    let kept: Vec<PathBuf> = vec![saves.folder().join("city.txt"), saves.folder().join("clock.save.json")];
+    let _put_back = PutBack(kept.iter().map(|path| (path.clone(), std::fs::read(path).ok())).collect());
+    let _ = std::fs::remove_file(&kept[0]);
+
+    let workspace = Workspace::new("rome");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/rome/Rome.idl");
+    std::fs::copy(script, workspace.dir.join("Rome.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 30.0)));
+    let said = |app: &App, what: &str| app.world.resource::<Signals>().number(what);
+
+    let mut frames = 0;
+    while said(&app, "rome.today") == 0.0 {
+        assert!(frames < 900, "the day was never known");
+        app.update();
+        frames += 1;
+    }
+    // A new city opens on its first page, 60 BC, with nothing built.
+    app.update();
+    assert_eq!((said(&app, "rome.page"), said(&app, "rome.chapter"), said(&app, "rome.plebs")), (1.0, 1.0, 0.0));
+
+    app.world.resource_mut::<Signals>().set("rome.demo", 1.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(said(&app, "rome.page"), 0.0, "the city laid out, the page is put away");
+    assert_eq!(said(&app, "rome.chapter"), 6.0, "55 BC");
+    let (plebs, denarii, months) = (said(&app, "rome.plebs"), said(&app, "rome.denarii"), said(&app, "rome.months"));
+    assert!(plebs > 2000.0, "{plebs} plebs");
+    // Two seconds a month: ten months more, and the rents come in.
+    for _ in 0..600 {
+        app.update();
+    }
+    assert!(said(&app, "rome.months") >= months + 9.0, "{} months", said(&app, "rome.months"));
+    assert!(said(&app, "rome.denarii") > denarii, "rent: {} after {denarii}", said(&app, "rome.denarii"));
+
+    // A day on, the next year's page opens: 54 BC, and Caesar's Gallic gold.
+    let before = said(&app, "rome.denarii");
+    app.world.resource_mut::<Signals>().set("rome.days", 1.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!((said(&app, "rome.page"), said(&app, "rome.chapter")), (7.0, 7.0));
+    assert!(said(&app, "rome.denarii") >= before + 300.0);
+    // The city is kept in the player's files, to be read back the next day.
+    assert!(std::fs::read_to_string(&kept[0]).is_ok_and(|text| text.starts_with("1 ")));
+}
+
 /// RetroDunk aimed with the mouse: held on empty floor and let go, nothing is thrown; on a
 /// teammate, the ball is passed to them; on the rim, it is a shot.
 #[test]

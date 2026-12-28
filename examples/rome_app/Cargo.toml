@@ -1,0 +1,16 @@
+# Urbs, the Rome city builder (examples/rome/Rome.idl), as one program to give away: the
+# script built ahead of time and carried inside it. See docs/ROME.md.
+[package]
+name = "urbs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "Urbs"
+path = "src/main.rs"
+
+[dependencies]
+mira = { path = "../.." }
+anyhow = "1"
+env_logger = "0.11"
