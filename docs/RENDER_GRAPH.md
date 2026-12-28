@@ -59,6 +59,11 @@ Adding a pass with the name of one that is there replaces it, so a plugin can pu
 | `debug lines` | `depth`, `frame` | `frame` |
 | `overlays` | `frame` | `frame` |
 
+`motion` draws again the meshes whose places have changed, so that the blend over time finds each
+where it was. A plugin whose own pipeline draws things that move by themselves, as blades of
+[grass](GRASS.md) do, adds a `MotionDraw` to the resource `MotionDrawFunctions` to have them followed
+too.
+
 `glass` does nothing unless something is made of [`Glass`](ROOMS.md#glass), nor `keep depth`
 unless the screen is traced; both read what the last frame kept.
 

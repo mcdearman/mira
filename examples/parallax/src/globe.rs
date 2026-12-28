@@ -197,7 +197,7 @@ mod tests {
     fn anywhere(dice: &mut Dice) -> Spot {
         let half = EARTH.half();
         let c = |d: &mut Dice| (d.unit() as f64 * 2.0 - 1.0) * half;
-        Spot::new((dice.next() % 6) as u8, DVec2::new(c(dice), c(dice)))
+        Spot::new((dice.roll() % 6) as u8, DVec2::new(c(dice), c(dice)))
     }
 
     #[test]

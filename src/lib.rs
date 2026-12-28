@@ -13,12 +13,16 @@ pub mod assets;
 pub use mira_ecs as ecs;
 pub mod feature;
 pub mod gamepad;
+pub mod grass;
+pub mod ground;
 pub mod input;
+pub mod land;
 pub mod live;
 pub mod logging;
 pub mod mcp;
 pub mod mcp_http;
 pub mod nav;
+pub mod noise;
 pub mod package;
 pub mod panes;
 pub mod private_temp;
@@ -38,6 +42,7 @@ pub mod time;
 pub mod touch;
 pub mod transform;
 pub mod voxel;
+pub mod water;
 pub mod window;
 
 pub use glam;
@@ -52,12 +57,16 @@ pub mod prelude {
         ecs::prelude::*,
         feature::{Feature, Features},
         gamepad::{Gamepads, PadAxis, PadButton},
+        grass::{Grass, GrassState, GrassStyle, Growth, Trodden},
+        ground::{GroundKind, Grounds},
         input::{ButtonInput, KeyCode, Mouse, MouseButton},
+        land::{Land, LandShape, LandState, LandViewer},
         live::{Failure, FrameStats, History, Live},
         nav::{NavGrid, Navigator, Walker},
         physics::{
             fluid::{Emitter, ParticleFluid, WaterSurface},
             vehicle::{Axle, Footing, PlayerDriver, Vehicle, VehicleControls, VehicleState, VehicleWheel},
+            walker::{BodyPart, PlayerWalker, WalkerControls, WalkerPart, WalkerState},
             BodyKind, CharacterController, Collider, Joint, JointKind, PhysicsPlugin, PhysicsWorld,
             RigidBody,
         },
@@ -67,7 +76,7 @@ pub mod prelude {
         render::{
             AmbientLight, Animator, Camera, Color, DebugLines, DirectionalLight, Environment, Fog, Gait,
             GltfScene, Image, Leg, Limb, LodLevel, Lods, Material, Mesh, Mesh3d, NotShadowCaster,
-            Multisampling, Particle, ParticleEmitter, Particles, Pattern, Playing, PointLight, PostProcess, RayTracingSettings, Reach, ShadowSettings, SpotLight, Surface, ViewMode, ViewTarget,
+            Multisampling, Particle, ParticleEmitter, Particles, Pattern, Playing, PointLight, PostProcess, RayTracingSettings, Reach, ShadowSettings, Sky, SkyNeighbour, SkyState, SpotLight, Surface, ViewMode, ViewTarget,
             VolumetricLight,
         },
         relation::{Related, Relation, WhenTargetGoes},
@@ -81,6 +90,7 @@ pub mod prelude {
         transform::{
             Children, GlobalTransform, HierarchyCommands, Interpolate, Name, Parent, Transform,
         },
+        water::{InWater, Lake, LakeState},
         voxel::{BlockId, BlockRegistry, ChunkViewer, VoxelPlugin, VoxelSettings, VoxelWorld},
         window::{Lifecycle, Window, WindowFocused, WindowResized, WindowSettings},
     };

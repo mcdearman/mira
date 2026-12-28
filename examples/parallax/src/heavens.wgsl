@@ -41,7 +41,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         far += view.game[7].rgb * (smoothstep(size * 1.1, size * 0.9, off) * min(0.32 / (size * size * 400.0), 60.0) + exp(-off / (size + 0.02) * 3.0) * 0.12 + exp(-off * 9.0) * 0.012);
         let air = air_along(eye, d, 1.0e9);
         light = far * air.clear + air.light;
-        light = clouds_before(light, eye, d, 1.0e9);
+        light = weather_before(light, eye, d, 1.0e9);
     }
     if above < 1.0 {
         light = mix(sample_sky(d, 0.0), light, above);

@@ -497,10 +497,10 @@ mod tests {
             let round = land.globe.radius;
             let mut left_out = 0;
             for _ in 0..4000 {
-                let eye = eye(&land, Spot::new(0, DVec2::ZERO), [2.0, 3000.0, 2.0e5, 1.2e6][dice.next() as usize % 4]);
+                let eye = eye(&land, Spot::new(0, DVec2::ZERO), [2.0, 3000.0, 2.0e5, 1.2e6][dice.roll() as usize % 4]);
                 let way = DVec3::new(dice.between(-1.0, 1.0) as f64, dice.between(-1.0, 1.0) as f64, dice.between(-1.0, 1.0) as f64).normalize();
                 let spot = land.globe.spot(way);
-                let shape = guess(&land, Key::of(&land, spot, dice.next() as u8 % 9));
+                let shape = guess(&land, Key::of(&land, spot, dice.roll() as u8 % 9));
                 let top = way * (round + land.height(spot, 500.0) as f64);
                 // Whether the line from the eye to the top there goes clear of the planet.
                 let along = (top - eye).normalize();

@@ -1,9 +1,11 @@
-//! How people's legs go, joint by joint, through one stride: the curves the traveller's walk is
-//! made from. A stride runs from one landing of a foot to its next, 0 to 1.
+//! How people's legs go, joint by joint, through one stride: the curves a walk is made from. A
+//! stride runs from one landing of a foot to its next, 0 to 1.
 //!
 //! Degrees; a hip or knee bent is more than nought, and so is a foot with its toes drawn up. The
 //! shapes are those of the usual charts of adult gait, and the peaks those of the studies named
-//! in `docs/superpowers/specs/2026-12-26-parallax-movement.md`.
+//! in `docs/superpowers/specs/2026-12-26-parallax-movement.md`, for which they were first drawn.
+//! Speeds and lengths are those of a person whose thigh and shin are 0.85 metres together: who
+//! uses them for another scales both.
 
 use crate::noise::{lerp, smoothstep};
 
@@ -57,7 +59,7 @@ fn on(round: &Round, phase: f32) -> f32 {
 
 /// How one goes, for a speed and a slope.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Gait {
+pub struct Going {
     pub speed: f32,
     /// How much of it is a run, 0 to 1.
     pub run: f32,
@@ -75,7 +77,7 @@ pub struct Leg {
     pub sole: f32,
 }
 
-impl Gait {
+impl Going {
     pub fn new(speed: f32, up: f32, down: f32) -> Self {
         Self { speed, run: smoothstep(1.95, 2.6, speed) * (1.0 - 0.8 * up.max(down)), up, down }
     }
@@ -134,7 +136,7 @@ impl Leg {
 mod tests {
     use super::*;
 
-    fn most(gait: Gait, of: impl Fn(Leg) -> f32) -> (f32, f32) {
+    fn most(gait: Going, of: impl Fn(Leg) -> f32) -> (f32, f32) {
         (0..200).map(|i| of(gait.leg(i as f32 / 200.0)).to_degrees()).fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)))
     }
 
@@ -143,7 +145,7 @@ mod tests {
     #[test]
     fn knees_bend_as_peoples_do() {
         for (speed, want, near) in [(1.35, 65.0, 6.0), (2.7, 95.0, 9.0), (3.5, 108.0, 5.0), (4.5, 119.0, 8.0)] {
-            let (least, bent) = most(Gait::new(speed, 0.0, 0.0), |l| l.knee);
+            let (least, bent) = most(Going::new(speed, 0.0, 0.0), |l| l.knee);
             assert!((bent - want).abs() < near, "at {speed} the knee bends {bent}, not {want}");
             assert!(least > 0.0, "at {speed} the knee bends backward, {least}");
         }
@@ -152,7 +154,7 @@ mod tests {
     #[test]
     fn strides_are_as_long_as_peoples() {
         for (speed, want) in [(1.35, 1.41), (2.7, 2.0), (3.5, 2.46), (4.5, 2.96)] {
-            let stride = Gait::new(speed, 0.0, 0.0).stride();
+            let stride = Going::new(speed, 0.0, 0.0).stride();
             assert!((stride - want).abs() < 0.12, "{stride} at {speed}");
         }
     }
@@ -161,15 +163,30 @@ mod tests {
     #[test]
     fn a_foot_rolls_from_heel_to_toe() {
         for speed in [1.0, 1.6, 4.0] {
-            let gait = Gait::new(speed, 0.0, 0.0);
+            let gait = Going::new(speed, 0.0, 0.0);
             assert!(gait.leg(0.0).sole > 0.06, "at {speed} {}", gait.leg(0.0).sole);
             assert!(gait.leg(gait.bears()).sole < -0.5, "at {speed} {}", gait.leg(gait.bears()).sole);
         }
     }
 
+    /// The very numbers of the game they come from, so that it can take these for its own.
+    #[test]
+    fn they_are_the_curves_of_the_game_they_come_from() {
+        let near = |gait: Going, phase: f32, [thigh, knee, sole]: [f32; 3]| {
+            let leg = gait.leg(phase);
+            assert!((leg.thigh - thigh).abs() < 1e-5 && (leg.knee - knee).abs() < 1e-5 && (leg.sole - sole).abs() < 1e-5, "{gait:?} at {phase}: {leg:?}");
+        };
+        near(Going::new(1.35, 0.0, 0.0), 0.1, [0.34551, 0.2830557, -0.022325521]);
+        near(Going::new(1.35, 0.0, 0.0), 0.75, [0.361251, 1.0954217, -0.7206245]);
+        near(Going::new(3.5, 0.0, 0.0), 0.6, [0.3439989, 1.6439312, -1.2802712]);
+        near(Going::new(4.4, 0.0, 0.0), 0.02, [0.44252324, 0.35595408, 0.2055459]);
+        near(Going::new(0.7, 1.0, 0.0), 0.8, [1.0128781, 1.7103598, -0.4006604]);
+        near(Going::new(0.7, 0.0, 1.0), 0.3, [0.19022676, 0.50903803, 0.06795172]);
+    }
+
     #[test]
     fn a_stride_ends_where_it_begins() {
-        for gait in [Gait::new(1.4, 0.0, 0.0), Gait::new(4.0, 0.0, 0.0), Gait::new(0.7, 1.0, 0.0), Gait::new(0.7, 0.0, 1.0)] {
+        for gait in [Going::new(1.4, 0.0, 0.0), Going::new(4.0, 0.0, 0.0), Going::new(0.7, 1.0, 0.0), Going::new(0.7, 0.0, 1.0)] {
             let (a, b) = (gait.leg(0.0), gait.leg(0.9999));
             assert!((a.thigh - b.thigh).abs() < 0.01 && (a.knee - b.knee).abs() < 0.01 && (a.sole - b.sole).abs() < 0.02, "{a:?} {b:?}");
             // And nowhere does a joint jump.

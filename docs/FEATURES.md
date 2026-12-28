@@ -1,13 +1,19 @@
 # Features: things that work as they come
 
-A feature is something you put down once and it works: a car that drives, and in time water,
-land without end, a sky with the time of day in it. This is what there is, how each is put in a
+A feature is something you put down once and it works: a car that drives, someone who walks, land
+without end, a sky with the time of day in it. This is what there is, how each is put in a
 game, and how to write one of your own. Which come next, and why, is in
 [the design](superpowers/specs/2026-12-26-features-design.md).
 
 | Feature | What it is | More |
 |---|---|---|
 | Car, Van, Bus | A vehicle on sprung wheels, for the player or a script to drive | [VEHICLES.md](VEHICLES.md) |
+| Block | A metre of rock, wood, earth, bronze or cloth, worked out and not photographed; the same can be put on any mesh | [SURFACES.md](SURFACES.md) |
+| Sky | Air, a sun that goes round, clouds, stars and a moon by the time of day, and the light that comes of them | [SKY.md](SKY.md) |
+| Person | Someone on foot, who walks, runs, jumps and takes stairs as people do | [WALKING.md](WALKING.md) |
+| Land | Ground without end, solid and made as one goes: hills, mountains, mesas, dunes, plains, islands or a shape of the game's own | [LAND.md](LAND.md) |
+| Grass | A meadow, a lawn or dry tussocks wherever the ground would have grass, blown by the wind and trodden down | [GRASS.md](GRASS.md) |
+| Water | A pond, a lake or a sea that fills what is lower than it: things float in it, people wade, cars drive through, and all of them stir it | [WATER.md](WATER.md) |
 
 ## Putting one down
 
@@ -20,7 +26,9 @@ game, and how to write one of your own. Which come next, and why, is in
 | C | `api->feature_place(system, MIRA_STR("Car"), &ground)` |
 | A scene file | Its component, by name: `"mira.Vehicle": {}` |
 
-A place is where on the ground it stands; the feature knows how far above that its entity is.
+A place is where on the ground it stands; the feature knows how far above that its entity is. Where
+[land](LAND.md) is higher than the place that is given, it stands on the land. A
+sky is everywhere, wherever it is put.
 
 ## What they have in common
 
@@ -39,11 +47,13 @@ Whatever a game puts down more than once can be listed beside the engine's:
 app.add_feature(
     Feature::new("Hearse", "Long, black and in no hurry.")
         .with(Vehicle { top_speed: 12.0, paint: Color::rgb(0.01, 0.01, 0.012), ..Vehicle::van() })
-        .lifted(0.9),
+        .lifted(0.9)
+        .leaning(),
 );
 ```
 
 `with` gives a component to each one that is put down, and `with_first` to the first only, as a
-player's controls are. `lifted` is how far above the ground its entity is. The components have to
+player's controls are. `lifted` is how far above the ground its entity is (`standing` for
+at its height), and `leaning` has it lie along a hillside, as what has wheels must. The components have to
 be registered (`App::register_type`). One of the same name as another takes its place in the
 list, so a game can have a "Car" of its own.

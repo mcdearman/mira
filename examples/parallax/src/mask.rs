@@ -9,7 +9,10 @@
 use mira::{
     glam::{Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{LodLevel, Lods, Mesh, Surface},
+    render::{
+        surfaces::{Maps, Pictures, Texel},
+        LodLevel, Lods, Mesh, Surface,
+    },
 };
 
 use crate::{
@@ -17,7 +20,6 @@ use crate::{
     noise::{cells2, fractal2, gradient2, gradient3, mix, on_every_core, smoothstep, unit, Dice},
     shapes::{self, sheet, skin, slab, smooth, tapered, tube, vertex, TAU},
     stuff::{Stuff, Stuffs},
-    textures::{Maps, Pictures, Texel},
 };
 
 /// Gold, as light comes back off it: the body's, and the paler alloy of the face.

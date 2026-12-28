@@ -12,7 +12,8 @@ The `AssetServer` gives assets **names**, and a name is how an asset is asked fo
 | `models/house.glb` | A glTF model file |
 | `models/house.glb#mesh2` | The third mesh in that file |
 | `models/house.glb#image0` | The first texture in that file |
-| `shape:cube:1` | A cube with edges of 1, made in code. Also `shape:sphere:<radius>` and `shape:plane:<edge>` |
+| `shape:cube:1` | A cube with edges of 1, made in code. Also `shape:sphere:<radius>`, `shape:plane:<edge>` and `shape:block:<edge>`, a cube with its edges taken off |
+| `made:limestone:0:1024:color` | A picture of a surface worked out from noise: which, its seed, its texels along each side, and `color`, `normal` or `finish` (see [SURFACES.md](SURFACES.md)) |
 
 File names are relative to the server's root (`AssetServer::set_root`; the working directory
 by default). Asking for the same name twice gives the same handle.
@@ -49,6 +50,8 @@ which does not survive; give it one with `AssetServer::name` if it should.
   asks for the file to be read on a worker thread instead: the entity is there at once, and
   the model's parts appear under it as children when the file has been read.
 - **Shapes** are made when first asked for.
+- **Made surfaces** are worked out on worker threads, a surface's three pictures together
+  (`made_image`, or `load_image` with such a name), and appear under their handles as images do.
 
 ```rust
 commands.spawn((Transform::from_xyz(4.0, 0.0, 0.0), Model::new("models/house.glb")));
@@ -122,7 +125,8 @@ A named image or mesh is in use if a registered component on some entity refers 
 `Mesh3d`, a `Material`'s textures, a `Lods` level), or if something in use needs it: a model
 stays or goes whole, and what a prefab in the scene needs stays with it. Everything else is removed, from the
 GPU too. Unloading loses nothing for good, because asking for the name loads it again, which
-is what spawning a scene or a prefab does.
+is what spawning a scene or a prefab does. Pictures still being made for a `mira.MadeOf` count as in
+use.
 
 A handle held where the engine can't see it, in a resource of yours or a component that isn't
 registered, goes stale when its asset is unloaded. Protect those with `server.keep(handle)`

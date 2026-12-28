@@ -1,13 +1,15 @@
 //! How the traveller moves: on foot, in the air, and on the pack's two jets. Nothing is played
 //! back. A foot stays where it is set down until it is lifted, rolls from heel to toe there, and
-//! swings the way people's legs do (`gait.rs`); the rest hangs from springs, so that it lags,
+//! swings the way people's legs do (by the engine's curves); the rest hangs from springs, so that it lags,
 //! gives and settles. When one way of moving becomes another, the pose is at once the new one's,
 //! and what lay between the two is carried over and dies away (inertialization).
 
-use mira::glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+use mira::{
+    glam::{Mat3, Mat4, Quat, Vec2, Vec3},
+    render::gait::people::{Going, Leg},
+};
 
 use crate::{
-    gait::Gait,
     swim,
     noise::{lerp, smoothstep},
     shapes::{PI, TAU},
@@ -210,7 +212,7 @@ pub struct Traveller {
     phase: f32,
     /// How much of a gait there is, 0 standing to 1.
     going: f32,
-    gait: Gait,
+    gait: Going,
     slope: f32,
     clock: f32,
     /// Seconds into the crouch before a jump.
@@ -350,7 +352,7 @@ impl Traveller {
             feet: [foot(1.0), foot(-1.0)],
             phase: 0.0,
             going: 0.0,
-            gait: Gait::default(),
+            gait: Going::default(),
             slope: 0.0,
             clock: 0.0,
             crouch: None,
@@ -561,7 +563,7 @@ impl Traveller {
         let much = if stair { 1.0 } else { 0.55 };
         // In shallow water the feet are lifted clear of it; in deeper it is not worth it.
         let clears = 0.5 * smoothstep(0.05, 0.26, deep) * smoothstep(0.8, 0.45, deep);
-        self.gait = Gait::new(speed, (smoothstep(0.18, 0.5, self.slope) * much).max(clears), smoothstep(0.18, 0.5, -self.slope) * much);
+        self.gait = Going::new(speed, (smoothstep(0.18, 0.5, self.slope) * much).max(clears), smoothstep(0.18, 0.5, -self.slope) * much);
         if deep > AFLOAT && self.level.is_some_and(|water| water - under > AFLOAT) {
             // The ground is gone from under the feet.
             self.climb = 0.0;
@@ -1301,7 +1303,7 @@ impl Traveller {
         let floats = self.flying();
         for k in 0..2 {
             let side = if k == 0 { 1.0 } else { -1.0 };
-            let leg = crate::gait::Leg { thigh: self.legs[k][0].x, knee: self.legs[k][1].x, sole: 0.0 };
+            let leg = Leg { thigh: self.legs[k][0].x, knee: self.legs[k][1].x, sole: 0.0 };
             let (z, y) = leg.ankle(THIGH, SHIN);
             let out = if floats { 0.05 } else { 0.02 };
             // Legs hang more upright than the body that is tipped forward.

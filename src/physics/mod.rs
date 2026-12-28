@@ -5,7 +5,8 @@
 //! Put a `Collider` on an entity to make it solid. Add a `RigidBody` to make it move: dynamic
 //! bodies are moved by forces and collisions; kinematic ones by setting their velocity, pushing
 //! dynamic ones aside and never pushed back. Colliders without a body are static. Bodies must
-//! be root entities (no `Parent`); add `Interpolate` for smooth motion between steps.
+//! be root entities (no `Parent`), but for those the game moves by their `Transform`; add
+//! `Interpolate` for smooth motion between steps.
 //!
 //! Each fixed step gathers every collider, finds candidate pairs by sweep and prune along X,
 //! finds contacts (see `collide`), and solves contacts and joints together with sequential
@@ -13,10 +14,15 @@
 
 mod collide;
 mod debug;
+pub(crate) mod field;
 pub mod fluid;
 pub mod vehicle;
+pub mod walker;
 mod query;
+pub(crate) mod things;
 mod shape;
+#[cfg(test)]
+mod field_tests;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +31,7 @@ use std::collections::HashMap;
 use glam::{Mat3, Quat, Vec3};
 
 pub use debug::PhysicsDebug;
+pub use field::{Block, Field, BLOCK};
 pub use collide::{closest_on_segment, closest_on_triangle, closest_segments, Manifold, MARGIN};
 pub use query::{CharacterController, RayHit};
 pub use shape::{ray_triangle, Aabb, Iso, Shape, TriMesh};
@@ -34,7 +41,7 @@ use crate::{
     ecs::{Component, Entity, Query, Res, ResMut, Without},
     reflect::Reflect,
     time::FixedTime,
-    transform::{GlobalTransform, Parent, Transform},
+    transform::{GlobalTransform, Parent, Placed, Transform, Within},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
@@ -157,6 +164,12 @@ impl RigidBody {
         self.wake();
     }
 
+    /// A force and a turning that are there all the while, as water's are: it may still come to rest.
+    pub(crate) fn bear(&mut self, force: Vec3, torque: Vec3) {
+        self.force += force;
+        self.torque += torque;
+    }
+
     pub fn wake(&mut self) {
         self.sleeping = false;
         self.idle = 0.0;
@@ -184,6 +197,17 @@ pub struct Collider {
 }
 
 impl Component for Collider {}
+
+/// A collider that a feature worked out for its entity from its settings, and will again: solid
+/// as any other that stays where it is, and in no scene that is saved.
+#[derive(Clone, Debug)]
+pub(crate) struct Grown {
+    pub collider: Collider,
+    /// Where it is in the world, whatever its entity is under and however that is turned.
+    pub at: Vec3,
+}
+
+impl Component for Grown {}
 
 impl Collider {
     pub fn new(shape: Shape) -> Self {
@@ -462,7 +486,7 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Collider>()
             .register_type::<Joint>()
             .register_type::<CharacterController>();
-        app.add_plugins(vehicle::VehiclePlugin);
+        app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin).add_plugins(crate::grass::GrassPlugin).add_plugins(crate::water::WaterPlugin);
         app.init_resource::<PhysicsDebug>()
             .register_resource_type::<PhysicsDebug>()
             .init_resource::<PhysicsSettings>()
@@ -470,7 +494,7 @@ impl Plugin for PhysicsPlugin {
         app.init_resource::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
-                (vehicle::drive, step, publish_contacts, query::move_characters, fluid::step_water, fluid::step_particles),
+                (vehicle::drive, crate::water::bear, step, publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
             )
             .add_systems(Stage::PostUpdate, (fluid::update_fluid_meshes, debug::draw));
     }
@@ -501,19 +525,22 @@ struct ContactConstraint {
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn step(
     fixed: Res<FixedTime>,
     settings: Option<Res<PhysicsSettings>>,
     mut world: ResMut<PhysicsWorld>,
-    mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider)>,
+    placed: Placed,
+    mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider, Option<&Parent>)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
+    grown: Query<(Entity, &Grown)>,
     joints: Query<(Entity, &Joint)>,
 ) {
     let dt = fixed.timestep_secs();
     let settings = PhysicsSettings::of(settings.as_deref());
     let gravity = settings.gravity;
     // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
-    let statics_now = statics.iter().count();
+    let statics_now = statics.iter().count() + grown.iter().count();
     let changed_under = statics_now < world.last_world.0 || gravity != world.last_world.1;
     world.last_world = (statics_now, gravity);
 
@@ -521,7 +548,7 @@ fn step(
     let mut list: Vec<Body> = Vec::new();
     let mut index: HashMap<Entity, usize> = HashMap::new();
     let mut records: Vec<ColliderRecord> = Vec::new();
-    for (entity, mut transform, mut body, collider) in &mut bodies {
+    for (entity, mut transform, mut body, collider, parent) in &mut bodies {
         // A rotation that is not one (all zeros, or scaled) is made one.
         let length = transform.rotation.length();
         if !(length.is_finite() && (length - 1.0).abs() < 1e-3) {
@@ -559,22 +586,26 @@ fn step(
         body.torque = Vec3::ZERO;
         body.impulse = Vec3::ZERO;
         let follows = body.kind == BodyKind::Kinematic && body.follows_transform;
+        let (mut at, mut turn) = (transform.translation, transform.rotation);
         if follows {
+            // Wherever it hangs, it is where it is seen to be; and nowhere until that is known.
+            let Some(within) = Within::of(parent, &placed) else { continue };
+            (at, turn) = (within.out(at), within.turn_out(turn));
             // Smoothed, as the game may move it once for several steps (or several for one).
-            let measured = body.last_position.map_or(Vec3::ZERO, |last| (transform.translation - last) / dt);
+            let measured = body.last_position.map_or(Vec3::ZERO, |last| (at - last) / dt);
             let measured = if measured.length() > 30.0 { Vec3::ZERO } else { measured };
             v = body.linear_velocity * 0.5 + measured * 0.5;
             body.linear_velocity = v;
-            body.last_position = Some(transform.translation);
+            body.last_position = Some(at);
             w = Vec3::ZERO;
         }
         let i = list.len();
         index.insert(entity, i);
-        let r = Mat3::from_quat(transform.rotation);
+        let r = Mat3::from_quat(turn);
         list.push(Body {
             kind: body.kind,
-            position: transform.translation,
-            rotation: transform.rotation,
+            position: at,
+            rotation: turn,
             v,
             w,
             inv_mass,
@@ -582,7 +613,7 @@ fn step(
             sleeping: body.sleeping && body.kind == BodyKind::Dynamic,
             follows,
         });
-        let base = Iso::new(transform.translation, transform.rotation);
+        let base = Iso::new(at, turn);
         push_records(&mut records, entity, collider, &base, Some(i), v, dt);
     }
     for (entity, transform, global, parent, collider) in &statics {
@@ -594,13 +625,16 @@ fn step(
         };
         push_records(&mut records, entity, collider, &base, None, Vec3::ZERO, dt);
     }
+    for (entity, Grown { collider, at }) in &grown {
+        push_records(&mut records, entity, collider, &Iso::new(*at, Quat::IDENTITY), None, Vec3::ZERO, dt);
+    }
 
     // ---- Broad phase: sweep and prune along X.
     let mut order: Vec<usize> = (0..records.len()).collect();
     order.sort_by(|&a, &b| records[a].aabb.min.x.total_cmp(&records[b].aabb.min.x));
     let mut pairs = Vec::new();
-    // Half spaces span everything; keep them out of the sweep.
-    let (planes, sweep): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| matches!(records[i].shape, Shape::HalfSpace { .. }));
+    // Half spaces and worked-out ground span everything; keep them out of the sweep.
+    let (planes, sweep): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| records[i].shape.is_endless());
     for (k, &i) in sweep.iter().enumerate() {
         for &j in &sweep[k + 1..] {
             if records[j].aabb.min.x > records[i].aabb.max.x {
@@ -788,17 +822,12 @@ fn step(
     for c in &constraints {
         let mut total = 0.0;
         let mut point = Vec3::ZERO;
-        new_cache.insert(
-            c.key,
-            c.points
-                .iter()
-                .map(|p| {
-                    total += p.normal_impulse;
-                    point += p.world;
-                    CachedPoint { local: p.local, normal: p.normal_impulse, tangent: p.tangent_impulse }
-                })
-                .collect(),
-        );
+        // Two things may touch in more ways than one: on a slope and the level beside it.
+        new_cache.entry(c.key).or_default().extend(c.points.iter().map(|p| {
+            total += p.normal_impulse;
+            point += p.world;
+            CachedPoint { local: p.local, normal: p.normal_impulse, tangent: p.tangent_impulse }
+        }));
         if !c.points.is_empty() {
             world.contacts.push(ContactReport {
                 a: c.entities.0,
@@ -812,7 +841,7 @@ fn step(
     world.cache = new_cache;
 
     // ---- Integrate positions and write back.
-    for (entity, mut transform, mut body, _) in &mut bodies {
+    for (entity, mut transform, mut body, ..) in &mut bodies {
         let Some(&i) = index.get(&entity) else { continue };
         let b = &list[i];
         if b.sleeping {

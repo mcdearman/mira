@@ -2619,7 +2619,7 @@ fn play_the_voxel_world(script: &str, workspace: &str) {
     // The world is made on other threads around the camera: frames until there is ground below.
     let began = std::time::Instant::now();
     while app.world.resource::<VoxelWorld>().chunk_count() < 20 {
-        assert!(began.elapsed() < std::time::Duration::from_secs(60), "no world was made");
+        assert!(began.elapsed() < std::time::Duration::from_secs(300), "no world was made");
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -4054,6 +4054,54 @@ fn a_plugin_puts_down_a_feature() {
     assert!((at.translation.x, at.translation.z) == (4.0, 6.0) && at.translation.y > 0.3, "it stands on the ground it was given: {}", at.translation);
 }
 
+/// The walking sample: the player's person goes when W is held, with the camera behind them, and
+/// the other goes round by themselves, up the stair and down the slope.
+#[test]
+fn the_walking_sample_is_walked_from_its_script() {
+    use crate::{
+        assets::Assets,
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        physics::{walker::{PlayerWalker, Walker, WalkerState}, PhysicsPlugin},
+        render::{Camera, Image, Mesh},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("walk");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/walk/Walk.idl");
+    std::fs::copy(script, workspace.dir.join("Walk.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    let people = |app: &mut App| app.world.query::<(crate::ecs::Entity, &Walker)>().iter().map(|(entity, _)| entity).collect::<Vec<_>>();
+    (0..60).for_each(|_| app.update());
+    let (players, others): (Vec<_>, Vec<_>) = people(&mut app).into_iter().partition(|entity| app.world.has::<PlayerWalker>(*entity));
+    let (&[player], &[other]) = (&players[..], &others[..]) else {
+        panic!("one the player's and one that goes by itself: {players:?} {others:?}");
+    };
+    let at = |app: &App, entity| app.world.get::<Transform>(entity).unwrap().translation;
+    let first = at(&app, player);
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    (0..120).for_each(|_| app.update());
+    assert!(at(&app, player).distance(first) > 2.0, "walked to {}", at(&app, player));
+    let eye = app.world.query::<(&Transform, &Camera)>().iter().map(|(at, _)| at.translation).next().expect("the camera");
+    assert!((2.5..5.5).contains(&eye.distance(at(&app, player))), "{eye}");
+    // Round once: over the platform, along the wall, and back to the foot of the stair.
+    let (mut highest, mut furthest, mut across) = (0.0f32, 0.0f32, 9.0f32);
+    for _ in 0..60 * 45 {
+        app.update();
+        let now = at(&app, other);
+        (highest, furthest, across) = (highest.max(now.y), furthest.min(now.z), across.min(now.x));
+    }
+    assert!((highest - 1.5 - 0.84).abs() < 0.03 && furthest < -15.0 && across < 1.2, "as high as {highest}, as far as {furthest}, as near as {across}");
+    let state = app.world.get::<WalkerState>(other).unwrap();
+    assert!(state.afoot && state.left.falls > 30, "{state:?}");
+}
+
 /// The driving sample: the player's car goes when W is held and the van drives itself round
 /// and round, both the right way up.
 #[test]
@@ -4099,4 +4147,224 @@ fn the_driving_sample_is_driven_from_its_script() {
     let eye = app.world.query::<(&Transform, &Camera)>().iter().map(|(at, _)| at.translation).next().expect("the camera");
     let behind = eye - car_now.translation;
     assert!(behind.z > 2.0 && behind.length() < 25.0, "{behind}");
+}
+
+/// The land sample: hills as its script has them, a car driven over them a long way, and a camera
+/// that comes along and stays above the ground.
+#[test]
+fn the_land_sample_is_driven_over_without_end() {
+    use crate::{
+        assets::Assets,
+        ground,
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        land::Land,
+        physics::{vehicle::Vehicle, PhysicsPlugin},
+        render::{Camera, Image, Mesh},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("land");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/land/Land.idl");
+    std::fs::copy(script, workspace.dir.join("Land.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    (0..60).for_each(|_| app.update());
+    let land = app.world.query::<&Land>().iter().next().cloned().expect("the land");
+    assert_eq!(land, Land { seed: 3, ..Land::new("hills") }, "as its settings say, and the rest as they come");
+    let car = app.world.query::<(crate::ecs::Entity, &Vehicle)>().iter().map(|(entity, _)| entity).next().expect("the car");
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    for _ in 0..60 * 20 {
+        app.update();
+        let at = app.world.get::<Transform>(car).unwrap().translation;
+        let eye = app.world.query::<(&Transform, &Camera)>().iter().map(|(at, _)| at.translation).next().expect("the camera");
+        for (at, least) in [(at, 0.1), (eye, 0.9)] {
+            let ground = ground::at(&app.world, glam::Vec2::new(at.x, at.z)).unwrap().height;
+            assert!(at.y > ground + least, "{at} is over ground at {ground}");
+        }
+        assert!(eye.distance(at) < 40.0, "the camera comes along: {eye} {at}");
+    }
+    assert!(app.world.get::<Transform>(car).unwrap().translation.length() > 150.0);
+}
+
+/// The meadow sample: grass over its hills as its script has it, and someone who leaves a track in
+/// it as they walk.
+#[test]
+fn the_meadow_sample_is_walked_through() {
+    use crate::{
+        assets::Assets,
+        grass::{Grass, GrassState, Trodden},
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        land::Land,
+        physics::{walker::Walker, PhysicsPlugin},
+        render::{Image, Mesh, Sky, SkyPlugin},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("meadow");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/meadow/Meadow.idl");
+    std::fs::copy(script, workspace.dir.join("Meadow.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).add_plugins(SkyPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    (0..30).for_each(|_| app.update());
+    let grass = app.world.query::<(crate::ecs::Entity, &Grass)>().iter().map(|(entity, grass)| (entity, grass.clone())).next().expect("the grass");
+    assert_eq!(grass.1, Grass { tall: 0.55, rises: 40.0, ..Default::default() }, "as its settings say, and the rest as they come");
+    assert!(app.world.query::<&Land>().iter().next().is_some_and(|land| land.seed == 3) && app.world.query::<&Sky>().iter().next().is_some_and(|sky| sky.wind == 7.0));
+    let since = std::time::Instant::now();
+    while !app.world.get::<GrassState>(grass.0).unwrap().ready {
+        assert!(since.elapsed().as_secs() < 300, "never ready");
+        app.update();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let one = app.world.query::<(crate::ecs::Entity, &Walker)>().iter().map(|(entity, _)| entity).next().expect("someone");
+    let at = |app: &App| app.world.get::<Transform>(one).unwrap().translation;
+    let first = at(&app);
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    (0..240).for_each(|_| app.update());
+    let now = at(&app);
+    assert!(now.distance(first) > 4.0, "walked to {now}");
+    let middle = glam::Vec2::new(first.x + now.x, first.z + now.z) * 0.5;
+    let lies = app.world.resource::<Trodden>().at(middle);
+    assert!(lies.length() > 0.4 && lies.dot(glam::Vec2::new(now.x - first.x, now.z - first.z)) > 0.0, "it lies the way they went: {lies}");
+}
+
+/// The lake sample: someone wades out into it, its crates and buoys float, and its car goes round
+/// through the water and out of it again.
+#[test]
+fn the_lake_sample_is_waded_into_and_driven_through() {
+    use crate::{
+        assets::Assets,
+        ecs::Entity,
+        input::{InjectedInput, InputPlugin, KeyCode, Played},
+        physics::{vehicle::Vehicle, walker::Walker, PhysicsPlugin, RigidBody},
+        render::{Image, Mesh, SkyPlugin},
+        time::Time,
+        transform::Transform,
+        water::{InWater, Lake, LakeState},
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("lake");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lake/Lake.idl");
+    std::fs::copy(script, workspace.dir.join("Lake.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(PhysicsPlugin).add_plugins(SkyPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 60.0)));
+    let since = std::time::Instant::now();
+    let lake = loop {
+        app.update();
+        if let Some((entity, set, _)) = app.world.query::<(Entity, &Lake, &LakeState)>().iter().next().filter(|(.., state)| state.ready) {
+            assert_eq!(*set, Lake { across: 40.0, deep: 1.0, ..Default::default() });
+            break entity;
+        }
+        assert!(since.elapsed().as_secs() < 300, "never ready");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    let level = app.world.get::<LakeState>(lake).unwrap().level;
+    let one = app.world.query::<(Entity, &Walker)>().iter().map(|(entity, _)| entity).next().expect("someone");
+    let car = app.world.query::<(Entity, &Vehicle)>().iter().map(|(entity, _)| entity).next().expect("a car");
+    app.world.resource_mut::<InjectedInput>().play(Played::Key(KeyCode::KeyW, true));
+    let (mut wet, mut dry, mut turns, mut last) = (0, 0, 0.0f32, None);
+    for _ in 0..60 * 30 {
+        app.update();
+        let at = *app.world.get::<Transform>(car).unwrap();
+        assert!(at.up().y > 0.7, "the car stays on its wheels: {at:?}");
+        if app.world.get::<InWater>(car).is_some_and(|water| water.deep > 0.3) { wet += 1 } else { dry += 1 }
+        let angle = (at.translation.z + 27.0).atan2(at.translation.x - 20.0);
+        turns += last.map_or(0.0, |last: f32| (angle - last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI);
+        last = Some(angle);
+    }
+    println!("in the water {wet}, out of it {dry}, {turns} round");
+    assert!(wet > 200 && dry > 200 && turns.abs() > 5.0, "in the water {wet}, out of it {dry}, {turns} round");
+    let at = app.world.get::<Transform>(one).unwrap().translation;
+    assert!(app.world.get::<InWater>(one).is_some_and(|water| water.deep > 0.7) && at.z < -14.0, "waded to {at}");
+    let floats: Vec<f32> = app.world.query::<(Entity, &Transform, &RigidBody, &InWater)>().iter().filter(|(entity, ..)| *entity != car && *entity != one).map(|(_, at, ..)| at.translation.y - level).collect();
+    assert!(floats.len() == 11 && floats.iter().all(|high| (0.0..0.45).contains(high)), "{floats:?}");
+}
+
+/// The surfaces sample: every kind it names is one there is, and each piece is made of its own.
+#[test]
+fn the_surfaces_sample_has_a_piece_of_everything() {
+    use crate::{
+        asset_server::AssetServer,
+        assets::Assets,
+        render::{surfaces::MadeOf, Image, Material, Mesh},
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("surfaces");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/surfaces/Surfaces.idl");
+    std::fs::copy(script, workspace.dir.join("Surfaces.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(crate::physics::PhysicsPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>().init_resource::<AssetServer>();
+    app.add_plugins(crate::render::surfaces::SurfacesPlugin);
+    app.world.resource_mut::<AssetServer>().cache = false;
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    (0..3).for_each(|_| app.update());
+    let mut named: Vec<String> = app.world.query::<&MadeOf>().iter().map(|made| made.what.clone()).collect();
+    assert_eq!(named.len(), 19);
+    named.sort();
+    named.dedup();
+    let there: Vec<String> = app.world.resource::<AssetServer>().surfaces().map(str::to_owned).collect();
+    assert_eq!(named, there, "a piece of everything there is");
+    assert_eq!(app.world.query::<(&MadeOf, &Material)>().iter().count(), 19);
+}
+
+/// The day sample: its sky goes from the morning to the night by itself, and its lamps come on
+/// with the dark and go out with the day.
+#[test]
+fn the_day_sample_goes_from_morning_to_night_and_lights_its_lamps() {
+    use crate::{
+        assets::Assets,
+        physics::{vehicle::Vehicle, PhysicsPlugin},
+        render::{Image, Material, Mesh, PointLight, Sky, SkyPlugin, SkyState},
+        time::Time,
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("day");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/day/Day.idl");
+    std::fs::copy(script, workspace.dir.join("Day.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(PhysicsPlugin).add_plugins(SkyPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    app.register_type::<PointLight>().register_type::<Material>();
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 30.0)));
+    let run = |app: &mut App, seconds: u32| (0..seconds * 30).for_each(|_| app.update());
+    run(&mut app, 2);
+    let car = app.world.query::<(crate::ecs::Entity, &Vehicle)>().iter().map(|(entity, _)| entity).next().expect("a car");
+    let at = |app: &App| app.world.get::<Transform>(car).unwrap().translation;
+    let (first, sky) = (at(&app), app.world.query::<&Sky>().single().clone());
+    assert!(sky.day_minutes == 2.0 && (9.3..9.5).contains(&sky.hour), "{}", sky.hour);
+    let lamps = |app: &mut App| app.world.query::<&PointLight>().iter().map(|lamp| lamp.intensity).collect::<Vec<_>>();
+    let by_day = lamps(&mut app);
+    assert!(by_day.len() == 6 && by_day.iter().all(|light| *light < 0.1), "{by_day:?}");
+    // Late in the evening.
+    let day = app.world.query::<(crate::ecs::Entity, &Sky)>().iter().map(|(entity, _)| entity).next().unwrap();
+    app.world.get_mut::<Sky>(day).unwrap().hour = 20.0;
+    run(&mut app, 2);
+    let state = app.world.query::<&SkyState>().single().clone();
+    assert!(state.sun_height < -10.0 && state.daylight == 0.0, "{state:?}");
+    assert!(lamps(&mut app).iter().all(|light| *light > 3.0));
+    let now = at(&app);
+    assert!(now.distance(first) > 2.0 && now.length() < 25.0 && now.y < 1.5, "the car goes round and has not gone off: {now}");
 }

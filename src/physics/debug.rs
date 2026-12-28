@@ -70,6 +70,8 @@ pub(crate) fn outline(lines: &mut DebugLines, shape: &Shape, position: Vec3, rot
             lines.grid(position, normal, 2.0, 4, color);
             lines.arrow(position, position + normal.normalize_or_zero(), color);
         }
+        // The ground is drawn already, in these very triangles.
+        Shape::Field(_) => {}
         Shape::TriMesh(mesh) => {
             let at = |index: u32| position + rotation * mesh.vertices[index as usize];
             if mesh.triangles.len() > MOST_TRIANGLES {

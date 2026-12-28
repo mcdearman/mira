@@ -352,7 +352,7 @@ fn follow(
         let (axle, hub) = vehicle.hub(part.n);
         let axle = vehicle.spec.axles[axle];
         let left = part.n.is_multiple_of(2);
-        let steer = if axle.steers { -vehicle.steer } else { 0.0 };
+        let steer = if axle.steers { -vehicle.state.steer } else { 0.0 };
         at.translation = hub + Vec3::Y * (wheel.up - if part.flat { 0.09 } else { 0.0 });
         at.rotation = Quat::from_rotation_y(steer) * Quat::from_rotation_x(-wheel.turned) * Quat::from_rotation_y(if left { PI } else { 0.0 });
         let flat = wheel.whole(axle.twin) <= 0.0;

@@ -35,6 +35,15 @@ impl TaskPool {
         });
     }
 
+    /// As [`spawn`](Self::spawn), for work that takes a second or more, such as making a picture
+    /// from nothing: all other work is begun before it.
+    pub fn spawn_later<T: Send + 'static>(&self, results: &Sender<T>, work: impl FnOnce() -> T + Send + 'static) {
+        let results = results.clone();
+        crate::ecs::Pool::global().spawn_later(move || {
+            let _ = results.send(work());
+        });
+    }
+
     /// As [`spawn`](Self::spawn), for work that may fail: its result, or what it panicked
     /// with, is delivered, so that whoever waits for it is never left waiting.
     pub fn spawn_fallible<T: Send + 'static>(
@@ -44,18 +53,22 @@ impl TaskPool {
     ) {
         let results = results.clone();
         crate::ecs::Pool::global().spawn(move || {
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|panic| {
-                let why = panic
-                    .downcast_ref::<&str>()
-                    .map(|said| (*said).to_owned())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "a task failed".to_owned());
-                log::error!("a background task failed: {why}");
-                why
-            });
-            let _ = results.send(done);
+            let _ = results.send(fallible(work));
         });
     }
+}
+
+/// What some work came to, or what it panicked with, which the log is told too.
+pub fn fallible<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|panic| {
+        let why = panic
+            .downcast_ref::<&str>()
+            .map(|said| (*said).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a task failed".to_owned());
+        log::error!("a background task failed: {why}");
+        why
+    })
 }
 
 /// Both ends of a result channel, for storing in a resource.

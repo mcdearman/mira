@@ -5,6 +5,9 @@
 A `DirectionalLight` is the sun: one direction for the whole scene, with shadows in four
 cascades, and the sky that goes with where it stands.
 
+For a sun that goes round with the hour, with clouds, a moon and stars, put a `mira.Sky` in the scene
+([SKY.md](SKY.md)): it is the light there is while it is there.
+
 ## Lamps, fires and torches
 
 A `PointLight` shines all round from where its entity is, and a `SpotLight` in a cone the way

@@ -12,7 +12,10 @@
 
 use std::f32::consts::TAU;
 
-use mira::glam::{Vec2, Vec3};
+use mira::{
+    glam::{Vec2, Vec3},
+    noise::smoothstep as smooth,
+};
 
 /// About how far apart the roads are.
 pub const SECTION: f32 = 480.0;
@@ -41,11 +44,6 @@ pub fn hash(a: i32, b: i32, k: u32) -> u32 {
 /// The same, from nought up to one.
 pub fn chance(a: i32, b: i32, k: u32) -> f32 {
     (hash(a, b, k) >> 8) as f32 / 16_777_216.0
-}
-
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -59,8 +59,9 @@ planet all the while. Step out of the door in space and you float, on a line sev
 
 There is not one picture, model or recording in `examples/parallax`.
 
-- **Materials** (`textures.rs`, `lith.rs`): stone, brass, wood, cloth, sand, snow and the rest are worked
-  out texel by texel, with their heights, normals, roughness and shade.
+- **Materials**: stone, brass, wood, cloth, sand, snow and the rest are worked out texel by texel, with
+  their heights, normals, roughness and shade. They are the engine's ([SURFACES.md](SURFACES.md)), in the
+  colours that `worlds.rs` and `stuff.rs` ask for; the ship's own plating is in `textures.rs`.
 - **Shapes** (`shapes.rs`, `case.rs`, `hall.rs`): turned, swept and cut in code. The case is
   only in `case.rs`, for whoever wants the ship to look like something else.
 - **The mask** (`mask.rs`, `burnished.wgsl`): Tutankhamun's, at its true size. The face is a
@@ -79,7 +80,7 @@ There is not one picture, model or recording in `examples/parallax`.
 - **Space** (`flight.rs`, `heavens.wgsl`, `air.wgsl`): the planet seen from above is the same land as the
   one walked on, in larger pieces. Its seas, weather and air are worked out for each point of the picture
   once one is a kilometre or more up, where they take over from the haze and the painted sky.
-- **Skies** (`sky.rs`): light scattered in air and dust, clouds lit by their sun, stars, a
+- **Skies** (`worlds.rs`, painted by the engine's `SkySpec`, [SKY.md](SKY.md)): light scattered in air and dust, clouds lit by their sun, stars, a
   ringed neighbour. The land and the glass are lit by the same picture.
 - **The traveller** (`traveller.rs`): one skin drawn over a solid, with 28 bones, the pack's
   among them.
@@ -87,8 +88,8 @@ There is not one picture, model or recording in `examples/parallax`.
   colour and a wind for each world. It slows a wader by how deep they stand, and carries them
   where they cannot stand; feet, arms and the pack's jets stir it, and clothes stay dark for a
   minute or two after.
-- **How they move** (`gait.rs`, `motion.rs`): nothing is played back. A leg in the air goes by
-  curves of how people's hips, knees and ankles bend at a walk, at a run and on a stair; a foot
+- **How they move** (`motion.rs`): nothing is played back. A leg in the air goes by the engine's
+  curves ([WALKING.md](WALKING.md)) of how people's hips, knees and ankles bend at a walk, at a run and on a stair; a foot
   that is down stays where it is and rolls from heel to toe; the body leans as its push and its
   weight need, and arms, coat and head follow on springs. See
   [how people move, and how this does](superpowers/specs/2026-12-26-parallax-movement.md).
