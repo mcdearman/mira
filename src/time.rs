@@ -192,6 +192,32 @@ impl Plugin for TimePlugin {
     }
 }
 
+/// The date and time of day where the game is played: the calendar's, not the frame's, for
+/// daily puzzles and waits measured in real days. Read from the system's clock and time zone,
+/// unless a [`WallClock`] resource says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallTime {
+    /// Milliseconds since 1970-01-01 00:00 UTC.
+    pub unix_millis: i64,
+    /// How far the local time zone is ahead of UTC, in seconds (west of Greenwich, behind).
+    pub offset_seconds: i32,
+}
+
+impl WallTime {
+    /// The clock and time zone of the machine the game runs on.
+    pub fn now() -> Self {
+        let unix_millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
+        let offset_seconds = chrono::Local::now().offset().local_minus_utc();
+        Self { unix_millis, offset_seconds }
+    }
+}
+
+/// A wall clock held where it is told: when this resource is there, scripts read their date and
+/// time from it rather than from the machine, so a test (or a replay) has the same day every
+/// time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallClock(pub WallTime);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,29 +252,3 @@ mod tests {
         assert_eq!(fixed.accumulate(Duration::from_secs(1)), 1);
     }
 }
-
-/// The date and time of day where the game is played: the calendar's, not the frame's, for
-/// daily puzzles and waits measured in real days. Read from the system's clock and time zone,
-/// unless a [`WallClock`] resource says otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WallTime {
-    /// Milliseconds since 1970-01-01 00:00 UTC.
-    pub unix_millis: i64,
-    /// How far the local time zone is ahead of UTC, in seconds (west of Greenwich, behind).
-    pub offset_seconds: i32,
-}
-
-impl WallTime {
-    /// The clock and time zone of the machine the game runs on.
-    pub fn now() -> Self {
-        let unix_millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
-        let offset_seconds = chrono::Local::now().offset().local_minus_utc();
-        Self { unix_millis, offset_seconds }
-    }
-}
-
-/// A wall clock held where it is told: when this resource is there, scripts read their date and
-/// time from it rather than from the machine, so a test (or a replay) has the same day every
-/// time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WallClock(pub WallTime);
