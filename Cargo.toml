@@ -24,6 +24,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 gltf = { version = "1", default-features = false, features = ["import", "utils", "names", "KHR_materials_emissive_strength", "KHR_texture_transform"] }
 half = { version = "2", features = ["bytemuck"] }
 log = "0.4"
+# The date and time a person reads where they are, for `wall_clock`.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 pollster = "0.3"
 wgpu = "30.0.1"
 winit = "0.30.12"

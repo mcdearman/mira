@@ -579,3 +579,21 @@ animations (`mira.Playing`, `mira.AnimationGraph`, `mira.Reach`, `mira.Gait`), r
 They cannot yet draw text or UI, or use joints. Queries have no optional terms or change
 filters. A plugin cannot be removed while the app runs. The table of functions is
 versioned and carries its own size, so these can be added without breaking existing plugins.
+
+## The clock on the wall, the screen, and words
+
+`wall_clock(system, &utc_offset_minutes)` is the time by the machine's clock, in milliseconds
+since 1970 UTC, and writes how many minutes the place it is set to is ahead of UTC: added, they
+give the date and time a person there reads, for a puzzle a day. A test sets it with the
+`WallClock` resource. `screen_size(system, out)` writes the width and height in pixels of what
+the game is drawn into, and pixels a point, or returns 0 with no window: the camera's picture
+is fitted to its height, so a game laid out for any screen reads its width from this. In Idyll,
+`wallClock`, `localTime` (a `Std.Time` `DateTime`), `dayNumber`, `dateText`, `screenSize` and
+`screenAspect`; in Rust, `wall_clock` and `screen_size`.
+
+The Idyll bindings also carry a pixel font of the printable ASCII letters, 5 pixels by 7, for
+words in a game seen from above: `writeText sys transform look at words` lays them on the
+level plane, a line to each `\n`, and gives the entity they are under (`despawnTree` takes
+them away); `textLook height colour`, `aligned Align.Centre look`, `textWidth` and
+`textHeight` set and measure them. Each letter is a picture made by name, so writing the same
+words again sends nothing new to the graphics card.

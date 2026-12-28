@@ -4368,3 +4368,100 @@ fn the_day_sample_goes_from_morning_to_night_and_lights_its_lamps() {
     let now = at(&app);
     assert!(now.distance(first) > 2.0 && now.length() < 25.0 && now.y < 1.5, "the car goes round and has not gone off: {now}");
 }
+
+/// What an Idyll script does with words, the clock on the wall and the screen, through mira's
+/// bindings: two lines in the bindings' font, today's date where the game is played, and no
+/// screen with no window. What it found it says as signals.
+const IDYLL_WORDS: &str = r#"
+use Mira as M
+use Mira (Stage, Term, Vec3, Align)
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        kept = M.keep p #[M.componentId transform]
+        setup = M.addSystem p "setup" Stage.Startup "words_setup" Nil
+    in if setup == 0 then 0 else 0 - 4)
+
+say : M.System -> String -> Bool -> () ! Process
+say sys name so = M.setSignalNumber sys name (if so then 1.0 else 0.0)
+
+none : Maybe M.Screen -> Bool
+none Nothing = True
+none (Just screen) = False
+
+@export
+words_setup : (s : Int) -> (user : Int) -> () ! Process
+words_setup s user =
+  let sys = M.system s user
+      transform = M.keptComponent sys 0
+      look = M.textLook 7.0 (M.rgb 1.0 0.5 0.0)
+      words = M.writeText sys transform (M.aligned Align.Centre look) (Vec3.Vec3 1.0 2.0 3.0) "Hi!\nok"
+      wide = say sys "words.wide" (M.textWidth look "Hi!\nok" == 17.0)
+      tall = say sys "words.tall" (M.textHeight look "Hi!\nok" == 16.0)
+      kept = M.setSignalNumber sys "words.root" (if M.entityId words == M.entityId M.noEntity then 0.0 else 1.0)
+      clock = M.wallClock sys
+      millis = (case clock of M.WallClock.WallClock ms offset -> say sys "clock.millis" (ms == 1798511400000))
+      offset = (case clock of M.WallClock.WallClock ms minutes -> M.setSignalNumber sys "clock.offset" (toFloat minutes))
+      today = M.localTime sys
+      date = M.setSignalNumber sys "clock.date" (toFloat (today.year * 10000 + today.month * 100 + today.day))
+      hour = M.setSignalNumber sys "clock.hour" (toFloat today.hour)
+      weekday = M.setSignalNumber sys "clock.weekday" (toFloat today.weekday)
+      day = M.setSignalNumber sys "clock.day" (toFloat (M.dayNumber sys))
+      text = say sys "clock.text" (M.dateText sys == "2026-12-28")
+      screen = say sys "screen.none" (none (M.screenSize sys))
+  in say sys "screen.aspect" (M.screenAspect sys == 16.0 / 9.0)
+"#;
+
+#[test]
+fn an_idyll_script_writes_words_and_reads_the_clock_on_the_wall_and_the_screen() {
+    use crate::{
+        assets::Assets,
+        render::{Image, Material, Mesh},
+        transform::Transform,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let workspace = Workspace::new("idyll-words");
+    let scripts = workspace.dir.join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("Words.idl"), IDYLL_WORDS).unwrap();
+    let mut app = app();
+    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    // Half past two in the morning of 29 December in UTC, which in New York is the evening
+    // of Monday the 28th.
+    app.world.insert_resource(super::WallClock { millis: 1_798_511_400_000, utc_offset_minutes: -300 });
+    app.load_scripts(&scripts).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.update();
+    app.update();
+    let said = |what: &str| app.world.resource::<crate::signal::Signals>().number(what);
+    for what in ["words.wide", "words.tall", "words.root", "clock.millis", "clock.text", "screen.none", "screen.aspect"] {
+        assert_eq!(said(what), 1.0, "{what}");
+    }
+    assert_eq!((said("clock.offset"), said("clock.date"), said("clock.hour")), (-300.0, 20261228.0, 21.0));
+    assert_eq!((said("clock.weekday"), said("clock.day")), (1.0, 20815.0), "a Monday, 20815 days after 1 January 1970");
+
+    // Five letters, the spaces between lines being nothing: each a picture of the font's,
+    // tinted, cut out where it is clear, lying under the words' own entity.
+    let letters: Vec<(Material, Transform)> = app.world.query::<(&Material, &Transform)>().iter().map(|(m, t)| (*m, *t)).collect();
+    assert_eq!(letters.len(), 5);
+    let images = app.world.resource::<Assets<Image>>();
+    for (material, _) in &letters {
+        assert_eq!(material.alpha_cutoff, Some(0.5));
+        assert_eq!((material.color.r, material.color.g, material.color.b), (1.0, 0.5, 0.0));
+        let image = images.get(material.base_color_texture.expect("a letter's picture")).unwrap();
+        assert_eq!((image.width, image.height, image.pixelated), (5, 7, true));
+    }
+    // The H's top row, `#...#`: inked, clear, clear, clear, inked.
+    let h = letters.iter().map(|(m, _)| images.get(m.base_color_texture.unwrap()).unwrap()).find(|image| image.data[..20].iter().skip(3).step_by(4).copied().eq([255, 0, 0, 0, 255])).is_some();
+    assert!(h, "the H, as the font has it");
+    // The first line, `Hi!`, centred on the words' point: 17 pixels of a metre wide, so its
+    // first letter's middle is 8.5 - 2.5 to the left.
+    let mut across: Vec<f32> = letters.iter().map(|(_, t)| t.translation.x).collect();
+    across.sort_by(f32::total_cmp);
+    assert!((across[0] + 6.0).abs() < 1e-5, "{across:?}");
+}

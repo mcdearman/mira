@@ -31,6 +31,11 @@ use Std.Collections.List as L
 use Std.Num.Float as F
 use Std.Num.Int as I
 use Std.String as S
+use Std.Char as C
+use Std.Collections.Vector (Vector)
+use Std.Collections.Vector as V
+use Std.Time (DateTime)
+use Std.Time as T
 
 -- --- handles ------------------------------------------------------------------
 
@@ -155,7 +160,7 @@ mira_plugin_abi_version u = fromInt 1
 
 -- The last place in the engine's table of functions that these bindings call.
 lastSlot : Int
-lastSlot = 89
+lastSlot = 91
 
 -- Sets a plugin up: `body` registers its components and systems, and answers
 -- 0, or anything else to refuse to load.
@@ -2012,3 +2017,321 @@ walk sys person (Vec3.Vec3 x y z) speed jump =
       _ =
         setComponentValue sys person "mira.WalkerControls" ("{" ++ way ++ ", \"jump\": " ++ leap ++ "}")
   in ()
+
+-- --- the clock on the wall, and the screen -----------------------------------------
+
+-- What the machine's clock says: milliseconds since 1970-01-01 UTC, and how many
+-- minutes the place it is set to is ahead of UTC (60 for Paris in winter, -300
+-- for New York). A person can set the clock back or forward, so a game that
+-- waits for a day to pass should not trust it with more than a puzzle.
+@pub
+data WallClock = WallClock Int Int
+
+@pub
+wallClock : System -> WallClock ! Process
+wallClock sys =
+  Ffi.withBuffer 4 (\offset ->
+    let millis = call sys 90 (Arg.Ptr offset :: Nil)
+    in WallClock.WallClock millis (readInt32At offset 0))
+
+-- The milliseconds since 1970-01-01 UTC that a clock on the wall where the
+-- game is played would show, as if that place were UTC: what `Std.Time`
+-- takes apart.
+localMillis : WallClock -> Int
+localMillis (WallClock.WallClock millis offset) = millis + offset * 60000
+
+-- The date and time a person reads where the game is played: the year, month
+-- and day (from 1), the hour, minute, second and milliseconds, and the ISO
+-- weekday (1 Monday, 7 Sunday).
+@pub
+localTime : System -> DateTime ! Process
+localTime sys = sys |> wallClock |> localMillis |> T.utc
+
+-- Today where the game is played, as the days since 1970-01-01 there: the same
+-- number all day, one more tomorrow. A puzzle a day is seeded with it, so
+-- that everyone in one place has the same one.
+@pub
+dayNumber : System -> Int ! Process
+dayNumber sys = sys |> wallClock |> localMillis |> daysIn
+
+-- The whole days in a count of milliseconds, rounded down, before 1970 too.
+daysIn : Int -> Int
+daysIn millis
+  | millis >= 0 = millis / 86400000
+  | otherwise = 0 - (86399999 - millis) / 86400000
+
+-- Today where the game is played, as `2026-12-28`.
+@pub
+dateText : System -> String ! Process
+dateText sys = sys |> wallClock |> localMillis |> T.formatDate
+
+-- What the game is drawn into, as of the start of the frame: its width and
+-- height in pixels, and how many pixels a point is (2 on most phones).
+@pub
+data Screen = Screen Float Float Float
+
+-- The screen, or none with no window. The camera's picture is fitted to its
+-- height, so a game laid out for any shape of screen reads how wide it is from
+-- this (`screenAspect`).
+@pub
+screenSize : System -> Maybe Screen ! Process
+screenSize sys =
+  Ffi.withBuffer 12 (\out ->
+    if truth (call sys 91 (Arg.Ptr out :: Nil))
+      then Just (Screen.Screen (readFloat32 out 0) (readFloat32 out 1) (readFloat32 out 2))
+      else Nothing)
+
+-- How many times wider than tall the screen is: below 1 for a phone held
+-- upright. With no window, 16 by 9.
+@pub
+screenAspect : System -> Float ! Process
+screenAspect sys =
+  case screenSize sys of
+    Just (Screen.Screen w h scale)
+      | h > 0.0 -> w / h
+      | otherwise -> 16.0 / 9.0
+    Nothing -> 16.0 / 9.0
+
+-- --- words, in a pixel font that comes with the bindings ---------------------------
+--
+-- Every printable ASCII letter, 5 pixels wide and 7 tall, drawn as pictures
+-- lying on the level plane for a game seen from above (x across, z down the
+-- screen): one entity for the words and one under it for each letter, so that
+-- `despawnTree` takes them away. A letter that isn't in the font is drawn as
+-- `?`.
+
+-- How a line of words is set on its point: starting there, centred on it, or
+-- ending there.
+@pub
+data Align = Left | Centre | Right
+
+-- How words are drawn: how tall a letter is in metres (a capital's 7 pixels;
+-- a letter takes 6 pixels across with the gap after it, and a line 9 down),
+-- their colour, and how each line is set on its point.
+@pub
+record TextLook = { height : Float, color : Color, align : Align }
+
+-- Letters `height` tall in a colour, each line starting at its point.
+@pub
+textLook : Float -> Color -> TextLook
+textLook height color = TextLook { height = height, color = color, align = Align.Left }
+
+-- The same letters, each line set on its point another way.
+@pub
+aligned : Align -> TextLook -> TextLook
+aligned align look = TextLook { height = look.height, color = look.color, align = align }
+
+-- How wide the longest line of `words` is, in metres.
+@pub
+textWidth : TextLook -> String -> Float
+textWidth look words = words |> S.lines |> L.map (lineWidth look) |> L.foldl F.max 0.0
+
+-- How far down from the top of the first line to the bottom of the last.
+@pub
+textHeight : TextLook -> String -> Float
+textHeight look words = toFloat (9 * L.length (S.lines words) - 2) * look.height / 7.0
+
+lineWidth : TextLook -> String -> Float
+lineWidth look line
+  | S.isEmpty line = 0.0
+  | otherwise = toFloat (6 * L.length (S.chars line) - 1) * look.height / 7.0
+
+-- Words at a point: the top of the first line at `at`, its height above the
+-- plane at `at`'s y. Lines are broken at `\n`. Gives the entity the letters
+-- are under, made when the system returns.
+@pub
+writeText : System -> Component -> TextLook -> Vec3 -> String -> Entity ! Process
+writeText sys transform look at words =
+  let root = spawn sys
+      plane = meshPlane sys 1.0
+      placed = insertAt sys root transform at
+  in writeLines sys transform look plane root 0 (S.lines words)
+
+writeLines
+   : System
+  -> Component
+  -> TextLook
+  -> Mesh
+  -> Entity
+  -> Int
+  -> List String
+  -> Entity ! Process
+writeLines sys transform look plane root row lines =
+  case lines of
+    Nil -> root
+    line :: rest ->
+      let pixel = look.height / 7.0
+          start = lineStart look (lineWidth look line)
+          top = toFloat (9 * row) * pixel
+          done = writeLetters sys transform look plane root (start, top) 0 (S.chars line)
+      in writeLines sys transform look plane root (row + 1) rest
+
+-- Where a line of a width begins, from its point.
+lineStart : TextLook -> Float -> Float
+lineStart look width =
+  case look.align of
+    Align.Left -> 0.0
+    Align.Centre -> 0.0 - width / 2.0
+    Align.Right -> 0.0 - width
+
+writeLetters
+   : System
+  -> Component
+  -> TextLook
+  -> Mesh
+  -> Entity
+  -> (Float, Float)
+  -> Int
+  -> List Char
+  -> () ! Process
+writeLetters sys transform look plane root (x, top) column letters =
+  case letters of
+    Nil -> ()
+    letter :: rest ->
+      let pixel = look.height / 7.0
+          middle =
+            Vec3.Vec3 (x + toFloat (6 * column) * pixel + 2.5 * pixel) 0.0 (top + 3.5 * pixel)
+          drawn = writeLetter sys transform look plane root middle (C.code letter)
+      in writeLetters sys transform look plane root (x, top) (column + 1) rest
+
+-- One letter, its middle at `middle` under `root`. A space is nothing.
+writeLetter : System -> Component -> TextLook -> Mesh -> Entity -> Vec3 -> Int -> () ! Process
+writeLetter sys transform look plane root middle code
+  | code == 32 = ()
+  | otherwise =
+    let pixel = look.height / 7.0
+        letter = spawn sys
+        turned = around (Vec3.Vec3 0.0 1.0 0.0) (F.pi / 2.0)
+        placed =
+          insertTransform sys letter transform middle turned (Vec3.Vec3 (7.0 * pixel) 1.0 (5.0 * pixel))
+        shaped = setMesh sys letter plane
+        colored = setColor sys letter look.color
+        textured = setTextures sys letter (letterImage sys code) noImage noImage
+        cut = setAlphaCutoff sys letter 0.5
+    in setParent sys letter root
+
+-- The picture of a letter, by its code: white where it is inked and clear
+-- elsewhere, for its entity's colour to tint. `?` for one the font hasn't.
+@pub
+letterImage : System -> Int -> Image ! Process
+letterImage sys code =
+  let known = fontCode code
+  in createImage sys ("mira.font." ++ S.fromInt known) 5 7 (letterPixels (V.getOr 0 fontGlyphs (known - 32))) imagePixelated
+
+-- A code the font has: itself, or `?`.
+fontCode : Int -> Int
+fontCode code
+  | code > 32 and code < 127 = code
+  | otherwise = 63
+
+-- A letter's 35 pixels, from its glyph's bits: the top left pixel the highest.
+letterPixels : Int -> List Int
+letterPixels glyph = pixelsOf glyph 35 Nil
+
+pixelsOf : Int -> Int -> List Int -> List Int
+pixelsOf glyph count after
+  | count <= 0 = after
+  | glyph % 2 == 1 = pixelsOf (glyph / 2) (count - 1) (255 :: 255 :: 255 :: 255 :: after)
+  | otherwise = pixelsOf (glyph / 2) (count - 1) (255 :: 255 :: 255 :: 0 :: after)
+
+-- The font: a letter a number, from the space (32) to `~` (126), each the 35
+-- pixels of its 7 rows of 5, top left first, a bit each.
+fontGlyphs : Vector Int
+fontGlyphs =
+  V.fromList #[
+    0,
+    4433514500,
+    11083448320,
+    11105828170,
+    4819720132,
+    26610901603,
+    13510137421,
+    4433379328,
+    2290360450,
+    8726317192,
+    156718208,
+    139432064,
+    12424,
+    1015808,
+    396,
+    35791360,
+    15623448110,
+    4701950094,
+    15603929375,
+    33357366830,
+    2359917634,
+    33854359086,
+    6728664622,
+    33321787656,
+    15621113390,
+    15621129292,
+    415248768,
+    415248520,
+    2290622594,
+    32537600,
+    8726284424,
+    15603929092,
+    15604307630,
+    15621670449,
+    32801506878,
+    15620129326,
+    30687151708,
+    33840644639,
+    33840644624,
+    15620359727,
+    18842895921,
+    15170932878,
+    7585466956,
+    18879369809,
+    17734058527,
+    19182306865,
+    18850958897,
+    15621211694,
+    32801505808,
+    15621215821,
+    32801509969,
+    16660235326,
+    33424543876,
+    18842437166,
+    18842436932,
+    18842572458,
+    18834663985,
+    18842194052,
+    33321787935,
+    15309480206,
+    545392672,
+    15101659214,
+    4648337408,
+    31,
+    8726249472,
+    14728751,
+    17740645950,
+    15221294,
+    1121568303,
+    15269390,
+    6753755400,
+    521714734,
+    17740645937,
+    4307685518,
+    2153843276,
+    17736295058,
+    13023449230,
+    27973169,
+    23905841,
+    15255086,
+    32045584,
+    14269473,
+    23904784,
+    15218750,
+    8888000806,
+    18400877,
+    18400580,
+    18405034,
+    18157905,
+    18398254,
+    32575775,
+    2286162050,
+    4433514628,
+    8728416392,
+    9078784
+  ]

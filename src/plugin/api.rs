@@ -182,6 +182,8 @@ pub(crate) static API: MiraApi = MiraApi {
     saved_games,
     nav_path,
     feature_place,
+    wall_clock,
+    screen_size,
 };
 
 /// Runs `body`, turning a panic into `fallback` so it never unwinds into the plugin.
@@ -2434,6 +2436,50 @@ unsafe extern "C" fn nav_path(system: *mut MiraSystem, from: *const f32, to: *co
             }
         }
         way.len() as i64
+    })
+}
+
+/// What the clock on the wall says, for a test or a recording to set: milliseconds since
+/// 1970 UTC, and the minutes the place is ahead of UTC. With none, the machine's own clock and
+/// the place it is set to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallClock {
+    pub millis: i64,
+    pub utc_offset_minutes: i32,
+}
+
+impl WallClock {
+    /// The machine's clock, and its place's offset from UTC then.
+    pub fn now() -> Self {
+        let local = chrono::Local::now();
+        WallClock { millis: local.timestamp_millis(), utc_offset_minutes: local.offset().local_minus_utc() / 60 }
+    }
+}
+
+unsafe extern "C" fn wall_clock(system: *mut MiraSystem, utc_offset_minutes: *mut i32) -> i64 {
+    guard("wall_clock", 0, || {
+        let set = context(system).and_then(|context| context.world().get_resource::<WallClock>().copied());
+        let clock = set.unwrap_or_else(WallClock::now);
+        if !utc_offset_minutes.is_null() {
+            utc_offset_minutes.write(clock.utc_offset_minutes);
+        }
+        clock.millis
+    })
+}
+
+unsafe extern "C" fn screen_size(system: *mut MiraSystem, out: *mut f32) -> u8 {
+    guard("screen_size", 0, || {
+        if out.is_null() {
+            return 0;
+        }
+        let Some(window) = context(system).and_then(|context| context.world().get_resource::<crate::window::Window>()) else {
+            return 0;
+        };
+        let size = window.size();
+        out.write(size.x as f32);
+        out.add(1).write(size.y as f32);
+        out.add(2).write(window.handle().scale_factor() as f32);
+        1
     })
 }
 
