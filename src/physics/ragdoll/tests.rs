@@ -241,6 +241,16 @@ fn it_lies_still_on_land() {
     let entity = doll(&mut app, Vec3::new(12.0, -100.0, 40.0));
     let (apart, _) = watch(&mut app, entity, 8.0);
     assert!(apart < 0.06, "a joint came {apart} m apart");
+    // On a hillside it may slide a little further before it comes to rest: up to twelve seconds
+    // more, by the game's clock, until all of it sleeps.
+    let asleep = |app: &App| built(app, entity).parts.iter().all(|part| app.world.get::<RigidBody>(*part).unwrap().is_sleeping());
+    for _ in 0..12 * 60 {
+        if asleep(&app) {
+            break;
+        }
+        app.update();
+    }
+    assert!(asleep(&app), "it comes to rest on the land");
     let moved = lies_still(&mut app, entity);
     assert!(moved < 0.005, "a part moved {moved} m as it lay on the land");
     let hips = at(&app, entity);
