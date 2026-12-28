@@ -4465,3 +4465,84 @@ fn an_idyll_script_writes_words_and_reads_the_clock_on_the_wall_and_the_screen()
     across.sort_by(f32::total_cmp);
     assert!((across[0] + 6.0).abs() < 1e-5, "{across:?}");
 }
+
+/// Boxed In, a small puzzle written in Idyll, plays itself from its script: it goes through
+/// rounds, boxes itself in, and keeps its best score; today's puzzle, seeded by the date where
+/// it is played, has one try and is the same puzzle on another machine that day.
+#[test]
+fn boxed_in_plays_itself_from_its_script() {
+    use crate::{
+        assets::Assets,
+        audio::SilentAudioPlugin,
+        input::{InjectedInput, InputPlugin, KeyCode},
+        render::{Image, Mesh},
+        save::SaveGames,
+        signal::Signals,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let kept = SaveGames::for_game("BoxedIn").folder().to_path_buf();
+    let _ = std::fs::remove_dir_all(&kept);
+    let workspace = Workspace::new("boxed-in");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/boxed_in/BoxedIn.idl");
+    std::fs::copy(script, workspace.dir.join("BoxedIn.idl")).unwrap();
+    let game = |clock: super::WallClock| {
+        let mut app = app();
+        app.add_plugins(InputPlugin).add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+        app.world.insert_resource(clock);
+        app.load_scripts(&workspace.dir).unwrap();
+        assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+        app.world.resource_mut::<crate::time::Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 30.0)));
+        app.update();
+        app
+    };
+    let said = |app: &App, what: &str| app.world.resource::<Signals>().number(what);
+    let monday = super::WallClock { millis: 1_798_511_400_000, utc_offset_minutes: -300 };
+
+    // By itself it begins, plays rounds and is boxed in at last.
+    let mut app = game(monday);
+    app.world.resource_mut::<Signals>().set("boxed.autoplay", 1.0);
+    let (mut rounds, mut frames) = (0.0f32, 0);
+    while said(&app, "boxed.games") < 1.0 {
+        assert!(frames < 20_000, "no game was over in {frames} frames, at round {rounds}");
+        app.update();
+        frames += 1;
+        rounds = rounds.max(said(&app, "boxed.round"));
+    }
+    assert!(rounds >= 2.0, "it got through {rounds} rounds");
+    assert_eq!(said(&app, "boxed.phase"), 2.0);
+    assert_eq!(said(&app, "boxed.best"), rounds);
+    assert_eq!(std::fs::read_to_string(kept.join("best.txt")).unwrap(), format!("{rounds}"));
+    assert_eq!(said(&app, "boxed.today"), 20815.0, "today, where it is played, is Monday the 28th");
+
+    // Today's puzzle, played by hand with the keys: it begins, and its first round's squares
+    // are the same on two machines that day.
+    let today = |app: &mut App| {
+        app.world.resource_mut::<Signals>().set("boxed.autoplay", 0.0);
+        app.world.resource_mut::<InjectedInput>().tap(KeyCode::KeyT, 2);
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!((said(app, "boxed.phase"), said(app, "boxed.daily")), (1.0, 1.0));
+    };
+    let mut other = game(monday);
+    today(&mut app);
+    today(&mut other);
+    let squares = |app: &App| ["boxed.start", "boxed.exit", "boxed.next_start", "boxed.next_exit"].map(|what| said(app, what));
+    assert_eq!(squares(&app), squares(&other));
+    assert!(squares(&app).iter().all(|&i| (0.0..63.0).contains(&i)), "{:?}", squares(&app));
+    // And it has one try: once it is over, T begins nothing.
+    app.world.resource_mut::<Signals>().set("boxed.autoplay", 1.0);
+    while said(&app, "boxed.phase") == 1.0 {
+        app.update();
+    }
+    app.world.resource_mut::<Signals>().set("boxed.autoplay", 0.0);
+    let games = said(&app, "boxed.games");
+    app.world.resource_mut::<InjectedInput>().tap(KeyCode::KeyT, 2);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!((said(&app, "boxed.phase"), said(&app, "boxed.games")), (2.0, games), "today's is played once");
+    let _ = std::fs::remove_dir_all(&kept);
+}
