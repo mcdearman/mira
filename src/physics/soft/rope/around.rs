@@ -74,9 +74,9 @@ pub(in crate::physics::soft) fn view_of(world: &World, entity: Entity) -> Option
 /// it along, and what it presses on is pushed.
 pub(in crate::physics::soft) fn bodies_near(world: &World, colliders: &[ColliderRecord], bounds: Aabb, into: &mut HashMap<Entity, BodyView>) {
     for c in colliders.iter().filter(|c| c.body.is_some() && c.aabb.overlaps(&bounds)) {
-        if !into.contains_key(&c.entity) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = into.entry(c.entity) {
             if let Some(view) = view_of(world, c.entity) {
-                into.insert(c.entity, view);
+                slot.insert(view);
             }
         }
     }
@@ -195,6 +195,7 @@ impl Rest {
         self.still = if fastest < 0.02 { self.still + dt } else { 0.0 };
     }
 
+    #[cfg(test)]
     pub fn is_asleep(&self) -> bool {
         self.still >= ASLEEP_AFTER
     }

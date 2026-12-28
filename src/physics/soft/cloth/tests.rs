@@ -157,7 +157,7 @@ fn a_sheet_folded_in_two_that_falls_keeps_off_itself() {
         // Folded over on itself, its far half a grid above its near half, and dropped.
         let state = app.world.get_mut::<ClothState>(sheet).unwrap();
         let (across, down) = (state.across as usize, state.down as usize);
-        let half = (down + 1) / 2;
+        let half = down.div_ceil(2);
         let rows: Vec<Vec3> = state.soft.positions.clone();
         for j in half..down {
             for i in 0..across {
@@ -222,6 +222,31 @@ fn what_it_is_held_to_takes_it_along() {
     let top = state.points[state.across as usize / 2];
     assert!((top - rail_at).length() < 0.02, "its top goes where what it is held to goes: {top} and {rail_at}");
     assert!(state.points.iter().all(|p| p.x > 0.5), "and the rest of it after");
+}
+
+#[test]
+fn held_to_what_is_gone_it_falls() {
+    let mut app = app();
+    let rail = app.world.spawn((Transform::from_xyz(0.0, 2.0, 0.0), RigidBody::kinematic(), Collider::sphere(0.01)));
+    let cloth = app.world.spawn((Transform::from_xyz(0.0, 2.0, 0.0), Cloth { width: 0.6, height: 0.6, on: Some(rail), ..Cloth::default() }));
+    run(&mut app, 1.0, |_| {});
+    app.world.despawn(rail);
+    run(&mut app, 2.0, |_| {});
+    let highest = state(&app, cloth).points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    assert!(highest < 0.3, "{highest}");
+}
+
+#[test]
+fn hung_on_a_body_it_weighs_on_it() {
+    let mut app = app();
+    // A body that floats, with nothing but the cloth to pull it down.
+    let mut body = RigidBody::dynamic().with_mass(0.5);
+    (body.gravity_scale, body.linear_damping) = (0.0, 0.0);
+    let hook = app.world.spawn((Transform::from_xyz(0.0, 3.0, 0.0), body, Collider::sphere(0.05)));
+    app.world.spawn((Transform::from_xyz(0.0, 2.9, 0.0), Cloth { width: 0.6, height: 0.6, mass: 0.4, on: Some(hook), ..Cloth::default() }));
+    run(&mut app, 1.0, |_| {});
+    let fallen = 3.0 - app.world.get::<Transform>(hook).unwrap().translation.y;
+    assert!(fallen > 0.5, "it is pulled down by the cloth's weight: {fallen}");
 }
 
 #[test]
@@ -331,17 +356,21 @@ fn what_a_cloth_costs() {
         let entity = app.world.spawn((Transform::from_xyz(0.0, 0.3, 0.0), cloth));
         run(&mut app, 3.0, |_| {});
         let colliders = app.world.resource::<PhysicsWorld>().colliders().to_vec();
-        let colliders = if std::env::var("NOCOLLIDE").is_ok() { Vec::new() } else { colliders };
-        if std::env::var("NOLIFT").is_ok() { app.world.get_mut::<Cloth>(entity).unwrap().lift = 0.0; }
         let now = around::this_step(&app.world);
         let steps = std::env::var("STEPS").map_or(300, |s| s.parse().unwrap());
-        let began = std::time::Instant::now();
-        for _ in 0..steps {
-            step_one(&mut app.world, entity, &now, &colliders);
-        }
-        let each = began.elapsed().as_secs_f64() * 1e6 / steps as f64;
+        let mut cost = |awake: bool| {
+            let began = std::time::Instant::now();
+            for _ in 0..steps {
+                if awake {
+                    app.world.get_mut::<ClothState>(entity).unwrap().rest.wake();
+                }
+                step_one(&mut app.world, entity, &now, &colliders);
+            }
+            began.elapsed().as_secs_f64() * 1e6 / steps as f64
+        };
+        let (awake, asleep) = (cost(true), cost(false));
         let state = app.world.get::<ClothState>(entity).unwrap();
-        println!("{name}: {} points, {} substeps: {each:.0} µs a step", state.points.len(), state.soft.settings.substeps);
+        println!("{name}: {} points, {} substeps: {awake:.0} µs a step, {asleep:.1} µs at rest", state.points.len(), state.soft.settings.substeps);
         if std::env::var("FIRSTONLY").is_ok() { break; }
     }
 }

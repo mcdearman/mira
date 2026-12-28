@@ -328,12 +328,18 @@ fn what_a_rope_costs() {
         let colliders = app.world.resource::<PhysicsWorld>().colliders().to_vec();
         let now = around::this_step(&app.world);
         let steps = 600;
-        let began = std::time::Instant::now();
-        for _ in 0..steps {
-            step_one(&mut app.world, rope, &now, &colliders);
-        }
-        let each = began.elapsed().as_secs_f64() * 1e6 / steps as f64;
+        let mut cost = |awake: bool| {
+            let began = std::time::Instant::now();
+            for _ in 0..steps {
+                if awake {
+                    app.world.get_mut::<RopeState>(rope).unwrap().rest.wake();
+                }
+                step_one(&mut app.world, rope, &now, &colliders);
+            }
+            began.elapsed().as_secs_f64() * 1e6 / steps as f64
+        };
+        let (each, asleep) = (cost(true), cost(false));
         let state = app.world.get::<RopeState>(rope).unwrap();
-        println!("{name}: {} points, {} substeps: {each:.1} µs a step", state.points.len(), state.soft.settings.substeps);
+        println!("{name}: {} points, {} substeps: {each:.1} µs a step, {asleep:.1} µs at rest", state.points.len(), state.soft.settings.substeps);
     }
 }

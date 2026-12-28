@@ -127,7 +127,7 @@ impl Default for Cloth {
 impl Cloth {
     /// A flag a metre and a half across and a metre down on a five-metre pole.
     pub fn flag() -> Self {
-        Self { held: ClothHeld::Pole, pole: 5.0, mass: 0.12, color: Color::rgb(0.55, 0.035, 0.03), ..Self::default() }
+        Self { held: ClothHeld::Pole, pole: 5.0, spacing: 0.08, mass: 0.12, color: Color::rgb(0.55, 0.035, 0.03), ..Self::default() }
     }
 
     /// A heavy curtain, held along its top, that hangs to just above the floor.
@@ -367,6 +367,10 @@ fn lay(set: &Set, place: Mat4) -> (Soft, Vec<[f32; 2]>) {
         }
     }
     soft.add_faces(&faces, set.stretch, set.bend);
+    // A fold across a square's diagonal is held by the threads either side of it as well: the
+    // bends across the diagonals are left out, which costs a third less and lets it drape.
+    let across_diagonal = steps.length() * 1.1;
+    soft.bends.retain(|bend| bend.rest > across_diagonal);
     give(&mut soft, set, steps);
     soft.settings = SoftSettings { substeps: 12, damping: 0.6, friction: set.friction, lift: set.lift, ..SoftSettings::default() };
     (soft, uvs)
@@ -422,8 +426,11 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
     }
 
     // What its held points are held to, and where that is now. What is gone holds nothing.
-    let to = set.on.filter(|other| world.contains_entity(*other)).unwrap_or(entity);
-    let target = around::view_of(world, to);
+    let to = match set.on {
+        Some(other) => world.contains_entity(other).then_some(other),
+        None => Some(entity),
+    };
+    let target = to.and_then(|to| around::view_of(world, to).map(|view| (to, view)));
 
     // Left be while it is at rest and nothing about it changes.
     let asked = world.get::<Cloth>(entity).cloned();
@@ -431,7 +438,7 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
         state.rest.wake();
         state.asked = asked;
     }
-    let held = target.map_or(Vec3::ZERO, |view| view.position + view.rotation * Vec3::ONE);
+    let held = target.map_or(Vec3::ZERO, |(_, view)| view.position + view.rotation * Vec3::ONE);
     let air = now.air.velocity(soft.centre(), now.time);
     if state.rest.sleeps(world, colliders, soft.bounds().expand(0.05), held, air) {
         if let Some(slot) = world.get_mut::<ClothState>(entity) {
@@ -441,7 +448,11 @@ fn step_one(world: &mut World, entity: Entity, now: &around::ThisStep, colliders
     }
 
     let mut bodies = HashMap::new();
-    if let Some(view) = target {
+    if target.is_none() {
+        soft.pins.clear();
+        state.held_to = None;
+    }
+    if let Some((to, view)) = target {
         bodies.insert(to, view);
         match state.held_to {
             // Held to something new: held where they are on it now.
