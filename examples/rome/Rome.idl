@@ -1892,9 +1892,7 @@ rome_setup s user =
                 rows = letterRows key
             in if L.isEmpty rows
               then ()
-              else M.writeInt32At letters slot (image "letter.${slot}" 3 5 (drawn (L.map (\line ->
-                S.join "" (L.map (\c ->
-                  if c == 'w' then inkKey ink else ".") (S.chars line))) rows))))
+              else M.writeInt32At letters slot (image "letter.${slot}" 5 7 (drawn (inked ink rows))))
           (A.range 0 (64 * inks))
 
       -- Sounds: a block set down, a refusal, a call of brass for a new year, a building
@@ -1961,6 +1959,17 @@ rome_setup s user =
       _ = M.defineTruth sys "rome.demo" False
   in M.defineNumber sys "rome.days" 0.0
 
+-- A letter in an ink, with a clear pixel round it: a picture is read wrapped round at its
+-- edges, and a letter drawn small would show its far edge on its near one.
+inked : Int -> List String -> List String
+inked ink rows =
+  let edge = "....."
+      body =
+        L.map (\line ->
+          "." ++ S.join "" (L.map (\c ->
+            if c == 'w' then inkKey ink else ".") (S.chars line)) ++ ".") rows
+  in edge :: L.append body #[edge]
+
 inkKey : Int -> String
 inkKey ink =
   case ink of
@@ -2010,7 +2019,7 @@ write sys group ink (x0, z0) pixel words =
                then ()
                else let x = x0 + toFloat (i * 4) * pixel + 1.5 * pixel
                         entity =
-                          flat sys (M.Image.Image picture) (x, height, z0) (3.0 * pixel, 5.0 * pixel)
+                          flat sys (M.Image.Image picture) (x, height, z0) (5.0 * pixel, 7.0 * pixel)
                         _ = setTextSlot sys (group * groupRoom + 1 + shown) (M.entityId entity)
                     in setTextSlot sys (group * groupRoom) (shown + 1))
        (A.fromList (L.zip (A.toList (A.range 0 (S.charLength words))) (S.chars words)))
@@ -2343,7 +2352,9 @@ showInfo sys =
              city = cityOf sys
              wet = watered city
              lines =
-               A.fromList (L.append (tileLines city wet hover) (L.append (toolLines city tool hover) (armyLines city)))
+               L.append (tileLines city wet hover) (L.append (toolLines city tool hover) (armyLines city))
+                 |> L.concatMap (\(ink, words) -> L.map (\line -> (ink, line)) (wrapped 18 words))
+                 |> A.fromList
          in A.forEach
               (\slot ->
                 case A.getOr (light, "") lines slot of
@@ -2378,9 +2389,10 @@ tileLines city wet i
 statusOf : City -> Array Bool -> Int -> List (Int, String)
 statusOf city wet i
   | not (roadOk city i) = #[(warning, "NO ROAD: IDLE")]
+  | isHouse (kindAt city i) = Nil
   | needsWater (kindAt city i) and not (waterOk city wet i) = #[(warning, "NO WATER: IDLE")]
   | kindAt city i == aquaeductus and not (A.getOr False wet i) =
-    #[(warning, "DRY: NOT FED BY")] |> (\l -> L.append l #[(warning, "THE TIBER")])
+    #[(warning, "DRY: NOT FED BY THE TIBER")]
   | otherwise = #[(light, "WORKING")]
 
 -- What the panel says of the building in hand, and why it can't go where it is pointed.
@@ -2393,23 +2405,36 @@ toolLines city tool i
           if i < 0
             then Nil
             else case refusal city.ground city.buildings city.denarii tool i of
-              Just words -> L.map (\w -> (warning, w)) (wrapped 19 words)
-              Nothing -> Nil
+              Just words -> #[(warning, words)]
+              Nothing -> idleHere city tool i
     in (gold, "BUILD: " ++ nameOf tool ++ price) :: L.append (L.map (\w ->
       (light, w)) (glossOf tool)) (L.append why #[(light, "")])
+
+-- What a building would lack on a tile it may go on.
+idleHere : City -> Int -> Int -> List (Int, String)
+idleHere city tool i
+  | tool == dele or isLine tool = Nil
+  | not (roadOk city i) = #[(warning, "NO ROAD BESIDE IT: IT WOULD STAND IDLE.")]
+  | needsWater tool and not (waterOk city (watered city) i) =
+    #[(warning, "NO WATER HERE: IT WOULD STAND IDLE.")]
+  | otherwise = Nil
 
 -- The army the city has raised: the door to the battles.
 armyLines : City -> List (Int, String)
 armyLines city =
   #[
     (gold, "THE LEGIONS"),
-    (light, "COHORTS " ++ S.fromInt city.cohorts ++ "  LEGIONS " ++ S.fromInt (city.cohorts / 10)),
+    (light, "COHORTS " ++ S.fromInt city.cohorts),
+    (light, "LEGIONS " ++ S.fromInt (city.cohorts / 10)),
     (light, "MEN TO LEVY " ++ grouped (men city)),
-    (light, if city.training > 0
-      then "TRAINING: " ++ S.fromInt city.training ++ " MONTHS"
-      else "COHORT: 480 MEN, 20"),
-    (light, if city.training > 0 then "" else "IRON, 40 GRAIN, 100 D.")
+    (light, training city.training)
   ]
+
+-- What the castra is doing.
+training : Int -> String
+training months
+  | months > 0 = "A COHORT IN TRAINING: " ++ S.fromInt months ++ " MONTHS LEFT."
+  | otherwise = "A COHORT TAKES 480 MEN, 20 IRON, 40 GRAIN AND 100 DENARII, AT A CASTRA."
 
 -- The tiles a building in hand would reach, marked over the map: green where it helps,
 -- red where it harms, and the tile pointed at framed.
@@ -2479,9 +2504,10 @@ demo : M.System -> () ! Process
 demo sys =
   let _ = seti sys demoI 1
       plan =
-        L.append (L.map (\x -> (via, x, 7)) (L.range 5 19)) (L.append (L.map (\z ->
-          (via, 12, z)) (L.range 1 14)) (L.append (L.map (\x ->
-          (via, x, 3)) (L.range 3 12)) (L.map (\z -> (via, 7, z)) (L.range 4 14))))
+        L.append (L.map (\x -> (via, x, 7)) (A.toList (A.range 5 19))) (L.append (L.map (\z ->
+          (via, 12, z)) (A.toList (A.range 2 14))) (L.append (L.map (\x ->
+          (via, x, 3)) (A.toList (A.range 3 12))) (L.map (\z ->
+          (via, 7, z)) (A.toList (A.range 4 14)))))
       buildings =
         #[
           (insula, 13, 6),
@@ -2525,10 +2551,10 @@ demo sys =
           (aquaeductus, 5, 4),
           (aquaeductus, 6, 4),
           (aquaeductus, 6, 5),
-          (aquaeductus, 7, 2),
-          (aquaeductus, 8, 2),
-          (aquaeductus, 9, 2),
-          (aquaeductus, 10, 2),
+          (aquaeductus, 15, 2),
+          (aquaeductus, 15, 3),
+          (aquaeductus, 15, 4),
+          (macellum, 13, 5),
           (horreum, 14, 10),
           (ager, 18, 10),
           (ager, 18, 11),
@@ -2537,14 +2563,15 @@ demo sys =
           (insula, 14, 12)
         ]
       start = { founded () | denarii = 99999, chapter = 6 }
+      arches = L.map (\x -> (aquaeductus, x, 1)) (A.toList (A.range 2 19))
       placed =
         L.foldl (\city (k, x, z) ->
           if refusal city.ground city.buildings city.denarii k (at x z) == Nothing
             then build k (at x z) city
-            else city) start (L.append plan buildings)
+            else city) start (L.append plan (L.append arches buildings))
       grown =
         L.foldl (\city n ->
-          month city) { placed | denarii = 1200, grain = 300, iron = 30 } (L.range 0 24)
+          month city) { placed | denarii = 1200, grain = 300, iron = 30 } (A.toList (A.range 0 24))
       _ = keepCity sys grown
       _ = seti sys pageI 0
       _ = seti sys shownI 6
