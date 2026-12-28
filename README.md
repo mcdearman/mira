@@ -116,6 +116,17 @@ it, the court, the players and the sounds, is made in its script,
 [`examples/retro_dunk/Dunk.idl`](examples/retro_dunk/Dunk.idl).
 
 ```
+cargo run --release --bin mira-play -- examples/live_wire
+```
+
+Live Wire is a small tower defense: drag wires from a light bulb to power turrets, and the
+bugs crawl back in along those same wires from every dead end, so more firepower means more
+ways in. Tap a wire between waves to take it back, or in a wave to cut it and drop the bugs
+on it. Its rules are a web demo's, ported to Idyll step for step and checked against a game
+the demo recorded ([docs/LIVE_WIRE.md](docs/LIVE_WIRE.md));
+[`examples/live_wire/LiveWire.idl`](examples/live_wire/LiveWire.idl) is all of it.
+
+```
 cargo run --release --bin mira-play -- examples/nine_greens
 ```
 
