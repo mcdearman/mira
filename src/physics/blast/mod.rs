@@ -262,6 +262,10 @@ pub fn explode_as(world: &mut World, at: Vec3, blast: &Blast, own: Option<Entity
             Name::new("Blast flash"),
         ));
         show(world, at, &blast);
+        // And smoke that rises, curls and goes with the wind: a ball of it as wide as a fifth of
+        // the blast's reach, hot at its middle.
+        let scale = (blast.radius / 8.0).clamp(0.3, 4.0);
+        crate::physics::smoke::puff(world, at + Vec3::Y * 0.4 * scale, 4.0 * scale * scale * scale, 400.0);
     }
 }
 
