@@ -9,8 +9,8 @@ struct Body {
     absorbs: vec4<f32>,
     // rgb: what a metre of it gives back, w: how much of the waves there is on it
     scatters: vec4<f32>,
-    // x: froth, y: how far it runs up a shore, in metres of height, z: caustics, w: whether it is as
-    // deep as its mesh says
+    // x: froth, y: how far it runs up a shore, in metres of height, z: caustics, w: 1 if it is as
+    // deep as its mesh says, and 2 more if it flows
     more: vec4<f32>,
 };
 
@@ -47,6 +47,7 @@ struct Sea {
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
     @location(11) color: vec3<f32>,
 };
 
@@ -57,7 +58,13 @@ struct VertexOutput {
     // How far off, along the way the camera faces, and how deep the water is by its mesh.
     @location(2) far_deep: vec2<f32>,
     @location(3) @interpolate(flat) body: u32,
+    // Where it flows: how fast over x and z, and how white it is.
+    @location(4) flow: vec3<f32>,
 };
+
+fn flows(body: Body) -> bool {
+    return (u32(body.more.w + 0.5) & 2u) != 0u;
+}
 
 @vertex
 fn vs_main(vertex: VertexInput, @builtin(instance_index) which: u32) -> VertexOutput {
@@ -74,6 +81,7 @@ fn vs_main(vertex: VertexInput, @builtin(instance_index) which: u32) -> VertexOu
     out.world_normal = up;
     out.far_deep = vec2<f32>(out.clip_position.w, vertex.color.r);
     out.body = which;
+    out.flow = select(vec3<f32>(0.0), vec3<f32>(vertex.color.g, vertex.color.b, vertex.uv.x), flows(body));
     return out;
 }
 
@@ -245,8 +253,10 @@ fn fs_main(in: VertexOutput) -> Seen {
         discard;
     }
     let up = normalize(in.world_normal);
-    // Where the sheet goes down from one pool to the next there is a wall, and no water.
-    if far < 90.0 && abs(dot(normalize(cross(level_x, level_y)), up)) < 0.97 {
+    let flowing = flows(body);
+    // Where the sheet goes down from one pool to the next there is a wall, and no water; but water
+    // that flows goes down slopes of its own.
+    if !flowing && far < 90.0 && abs(dot(normalize(cross(level_x, level_y)), up)) < 0.97 {
         discard;
     }
     let away = length(to_p);
@@ -270,7 +280,35 @@ fn fs_main(in: VertexOutput) -> Seen {
         let high = textureSampleGrad(waves, tiled, tile_place(q, 2), 2, dqx * often.z, dqy * often.z).w + textureSampleGrad(waves, tiled, tile_place(q, 3), 3, dqx * often.w, dqy * often.w).w;
         here_q += to_sea(v.xz) / max(dot(v, up), 0.22) * high * calm * shoal * smoothstep(160.0, 60.0, away);
     }
-    let lean = wind_waves(here_q, dqx, dqy, calm, shoal);
+    var lean = wind_waves(here_q, dqx, dqy, calm, shoal);
+    // Where it flows, what is on it goes along with it: the waves are read where they were, in two
+    // rounds that each begin again when the other is at its strongest (a flow map, as Vlachos
+    // has it), and the faster the rougher.
+    let moving = to_sea(in.flow.xy);
+    let speed = length(in.flow.xy);
+    var carried = vec2<f32>(0.0);
+    if flowing && speed > 0.01 {
+        let round = 1.6;
+        let t = time() / round;
+        let a = fract(t);
+        let b = fract(t + 0.5);
+        let first = wind_waves(here_q - moving * a * round, dqx, dqy, calm, shoal);
+        let second = wind_waves(here_q - moving * b * round, dqx, dqy, calm, shoal);
+        let w = abs(1.0 - 2.0 * a);
+        let much = smoothstep(0.01, 0.15, speed);
+        lean.slope = mix(lean.slope, mix(first.slope, second.slope, w), much);
+        lean.rough = mix(lean.rough, mix(first.rough, second.rough, w), much);
+        carried = moving * mix(a, b, w) * round * much;
+        // Water that runs is broken by its bed: boils and swirls the bigger the faster.
+        let churn = clamp(speed * 0.06, 0.0, 0.35) * smoothstep(0.3, 0.02, wide);
+        let p1 = vec3<f32>((here_q - moving * a * round) * 1.7, time() * 0.6);
+        let p2 = vec3<f32>((here_q - moving * b * round) * 1.7 + 11.0, time() * 0.6);
+        let e = 0.08;
+        let g1 = vec2<f32>(noise3d(p1 + vec3<f32>(e, 0.0, 0.0)) - noise3d(p1 - vec3<f32>(e, 0.0, 0.0)), noise3d(p1 + vec3<f32>(0.0, e, 0.0)) - noise3d(p1 - vec3<f32>(0.0, e, 0.0)));
+        let g2 = vec2<f32>(noise3d(p2 + vec3<f32>(e, 0.0, 0.0)) - noise3d(p2 - vec3<f32>(e, 0.0, 0.0)), noise3d(p2 + vec3<f32>(0.0, e, 0.0)) - noise3d(p2 - vec3<f32>(0.0, e, 0.0)));
+        lean.slope += mix(g1, g2, w) / (2.0 * e) * churn * 0.25;
+        lean.rough += churn * churn * 0.05;
+    }
     let stir = stirred(q);
     let slope = from_sea(lean.slope + stir.slope * smoothstep(0.25, 0.05, wide));
     var n = normalize(up - vec3<f32>(slope.x, 0.0, slope.y));
@@ -294,7 +332,7 @@ fn fs_main(in: VertexOutput) -> Seen {
     // Through the surface the line of sight is bent, and goes on to the bottom.
     let turned = refract(-v, n, 0.75);
     let steep = max(-dot(turned, up), 0.3);
-    let sounded = body.more.w > 0.0;
+    let sounded = (u32(body.more.w + 0.5) & 1u) != 0u;
     let own_deep = max(in.far_deep.y, 0.02);
     let aim = p + turned * (min(select(under_own, min(under_own, own_deep), sounded), 5.0) / steep);
     let aim_clip = view.view_proj * vec4<f32>(aim, 1.0);
@@ -380,7 +418,11 @@ fn fs_main(in: VertexOutput) -> Seen {
     if body.more.y > 0.0 {
         much = max(much, smoothstep(0.16, 0.0, thin) * 0.55 * smoothstep(0.0, 0.02, thin) * shore);
     }
-    let froth = froth_there(here_q + sea.froth.xy, much * body.more.x, wide) * film;
+    // White water where it runs fast or falls, carried along with it.
+    if flowing {
+        much = max(much, clamp(in.flow.z, 0.0, 1.0) * 0.75);
+    }
+    let froth = froth_there(here_q - carried + sea.froth.xy, much * body.more.x, wide) * film;
 
     // What it mirrors. The rougher, the more of what one sees leans toward one: near the horizon
     // the sky is mirrored from higher up than a flat sheet would have it.

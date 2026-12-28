@@ -65,6 +65,11 @@ pub struct Water {
     /// further off and may be over an edge.
     #[reflect(skip)]
     pub sounded: bool,
+    /// Whether its mesh is that of water that flows, which says in the green and blue of its
+    /// colour how fast it goes over `x` and `z`, in metres a second, and in the first of its
+    /// texture places how white it is; and whose surface is not level.
+    #[reflect(skip)]
+    pub flowing: bool,
 }
 
 impl Component for Water {}
@@ -72,7 +77,7 @@ impl Component for Water {}
 impl Water {
     /// Clear water: a brook, a spring, a tank.
     pub fn clear(mesh: Handle<Mesh>) -> Self {
-        Self { mesh, absorbs: Color::rgb(0.38, 0.075, 0.045), scatters: Color::rgb(0.004, 0.012, 0.016), waves: 1.0, froth: 1.0, laps: 0.0, caustics: 1.0, sounded: false }
+        Self { mesh, absorbs: Color::rgb(0.38, 0.075, 0.045), scatters: Color::rgb(0.004, 0.012, 0.016), waves: 1.0, froth: 1.0, laps: 0.0, caustics: 1.0, sounded: false, flowing: false }
     }
 
     /// A lake: a little green, and one sees down some metres.
@@ -131,7 +136,7 @@ impl BodyRaw {
             rows: rows(&sheet.model),
             absorbs: color(w.absorbs, sheet.within.number()),
             scatters: color(w.scatters, sound(w.waves, 4.0)),
-            more: [sound(w.froth, 4.0), sound(w.laps, 2.0), sound(w.caustics, 4.0), f32::from(u8::from(w.sounded))],
+            more: [sound(w.froth, 4.0), sound(w.laps, 2.0), sound(w.caustics, 4.0), f32::from(u8::from(w.sounded) + 2 * u8::from(w.flowing))],
         }
     }
 }

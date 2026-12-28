@@ -90,7 +90,7 @@ pub mod prelude {
         transform::{
             Children, GlobalTransform, HierarchyCommands, Interpolate, Name, Parent, Transform,
         },
-        water::{InWater, Lake, LakeState},
+        water::{InWater, Lake, LakeState, Spring},
         voxel::{BlockId, BlockRegistry, ChunkViewer, VoxelPlugin, VoxelSettings, VoxelWorld},
         window::{Lifecycle, Window, WindowFocused, WindowResized, WindowSettings},
     };

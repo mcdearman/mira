@@ -8,6 +8,8 @@
 //! [`Ripples`](crate::render::Ripples) alone, and none of this.
 
 mod fill;
+pub(crate) mod flow;
+mod stream;
 #[cfg(test)]
 mod tests;
 mod touch;
@@ -16,8 +18,10 @@ use std::{sync::Arc, time::Instant};
 
 use glam::{Vec2, Vec3};
 
+pub use stream::Spring;
 pub(crate) use touch::{bear, wades, FLOATS};
 pub use touch::InWater;
+use touch::pieces;
 
 use self::fill::{Filled, Laid, Level, Made, Wanted};
 use crate::{
@@ -58,6 +62,9 @@ pub struct Lake {
     /// an alpha of 0 they are its kind's own.
     pub shallow: Color,
     pub bottomless: Color,
+    /// Whether it flows, as water does: it sloshes, runs out where its bank is broken, is fed by a
+    /// [`Spring`] in it, and is heaped up and borne away by what goes through it.
+    pub flows: bool,
 }
 
 impl Component for Lake {}
@@ -65,7 +72,7 @@ impl Component for Lake {}
 impl Default for Lake {
     fn default() -> Self {
         let own = Color { a: 0.0, ..Color::BLACK };
-        Self { kind: "lake".into(), across: 26.0, deep: 0.6, bank: "soil".into(), seed: 0, rough: 1.0, clear: 1.0, shallow: own, bottomless: own }
+        Self { kind: "lake".into(), across: 26.0, deep: 0.6, bank: "soil".into(), seed: 0, rough: 1.0, clear: 1.0, shallow: own, bottomless: own, flows: false }
     }
 }
 
@@ -95,6 +102,7 @@ impl Lake {
             clear: within(self.clear, 0.02, 50.0, 1.0),
             shallow: color(self.shallow),
             bottomless: color(self.bottomless),
+            flows: self.flows && self.across > 0.0,
         }
     }
 
@@ -119,7 +127,7 @@ impl Lake {
         let less = |c: Color| Color::rgb(c.r / self.clear, c.g / self.clear, c.b / self.clear);
         // On a pond the wind has no room to raise much.
         let room = if self.across > 0.0 { 0.3 + 0.7 * crate::noise::smoothstep(8.0, 400.0, self.across) } else { 1.0 };
-        Water { absorbs: less(water.absorbs), scatters: less(water.scatters), waves: self.rough * room, sounded: true, ..water }
+        Water { absorbs: less(water.absorbs), scatters: less(water.scatters), waves: self.rough * room, sounded: true, flowing: self.flows, ..water }
     }
 }
 
@@ -154,6 +162,8 @@ enum There {
     Lake(Arc<Filled>),
     /// Everywhere, at a height, but where the ground is higher.
     Sea(f32, Grounds),
+    /// Where it flows, as high as it now stands.
+    Flow(Arc<flow::Flow>),
 }
 
 impl There {
@@ -163,6 +173,15 @@ impl There {
         match self {
             Self::Lake(filled) => (filled.is_at(place) && filled.is_over_bed(place, at.y)).then_some(filled.level),
             Self::Sea(level, grounds) => grounds.height(place).is_none_or(|high| high < *level).then_some(*level),
+            Self::Flow(flow) => flow.here(place).filter(|here| here.depth > flow::WET && at.y > here.level - here.depth - 0.4 - flow.cell).map(|here| here.level),
+        }
+    }
+
+    /// How fast it goes at a place, over `x` and `z`.
+    fn moving(&self, at: Vec3) -> Vec2 {
+        match self {
+            Self::Flow(flow) => flow.here(Vec2::new(at.x, at.z)).filter(|here| here.depth > flow::WET).map_or(Vec2::ZERO, |here| here.moving),
+            _ => Vec2::ZERO,
         }
     }
 }
@@ -178,6 +197,19 @@ impl Waters {
         }
         self.0.iter().filter_map(|(_, there)| there.at(at)).max_by(f32::total_cmp)
     }
+
+    /// Whether any of it flows.
+    fn flows(&self) -> bool {
+        self.0.iter().any(|(_, there)| matches!(there, There::Flow(_)))
+    }
+
+    /// How fast the water goes at a place, where it flows: of the highest, as for [`Waters::at`].
+    fn moving(&self, at: Vec3) -> Vec2 {
+        if !at.is_finite() {
+            return Vec2::ZERO;
+        }
+        self.0.iter().filter_map(|(_, there)| Some((there.at(at)?, there.moving(at)))).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(Vec2::ZERO, |(_, moving)| moving)
+    }
 }
 
 /// How high the water of any [`Lake`] stands over or under a place, if there is any there: where
@@ -185,6 +217,12 @@ impl Waters {
 /// What is beneath the bed of a lake, as a room under a pool on a roof is, has none of it.
 pub fn at(world: &World, at: Vec3) -> Option<f32> {
     world.get_resource::<Waters>()?.at(at)
+}
+
+/// How fast the water goes at a place, over `x` and `z`, in metres a second: nought where it does
+/// not flow, or there is none.
+pub fn moving(world: &World, at: Vec3) -> Vec2 {
+    world.get_resource::<Waters>().map_or(Vec2::ZERO, |waters| waters.moving(at))
 }
 
 /// The solid things of the scene, as this last looked them over.
@@ -203,7 +241,7 @@ struct Asked {
 
 /// What comes of it.
 enum Done {
-    Lake(Box<Filled>, Made),
+    Lake(Box<Filled>, Made, Option<Box<flow::Flow>>),
     Sea(Vec2, Mesh),
 }
 
@@ -248,6 +286,9 @@ fn told(set: &Lake) {
 }
 
 fn leave(world: &mut World, entity: Entity) {
+    if let Some(stream) = world.remove::<stream::Stream>(entity) {
+        stream::let_go(world, entity, stream);
+    }
     let Some(mut works) = world.remove::<Works>(entity) else { return };
     world.remove::<LakeState>(entity);
     works.dry(world, entity);
@@ -266,7 +307,8 @@ fn eye(world: &World) -> Option<Vec3> {
 /// Every frame, just before it is worked out where everything is.
 fn follow(world: &mut World) {
     let all: Vec<Entity> = world.storage::<Lake>().map_or(Vec::new(), |all| all.entities().to_vec());
-    if all.is_empty() {
+    let springs = world.storage::<Spring>().is_some_and(|all| !all.entities().is_empty());
+    if all.is_empty() && !springs {
         // This is there as soon as there is a lake, and may be when no water is yet.
         if world.contains_resource::<Looked>() {
             world.remove_resource::<Waters>();
@@ -284,6 +326,8 @@ fn follow(world: &mut World) {
         works.follow(world, entity, eye, &looked.0);
         world.insert(entity, works);
     }
+    stream::follow_springs(world, &looked.0);
+    stream::draw(world);
     world.insert_resource(looked);
 }
 
@@ -321,7 +365,15 @@ impl Works {
             self.asked.take_if(|asked| asked.made);
         }
         self.ask(world, entity, at, eye, things);
-        self.show(world);
+        // Told to flow, or no longer, it is made again.
+        if self.set.flows != world.has::<stream::Stream>(entity) && self.asked.as_ref().is_some_and(|asked| asked.made) && self.filled.is_some() {
+            if self.set.flows {
+                self.asked = None;
+            } else {
+                self.flow(world, entity, None);
+            }
+        }
+        self.show(world, entity);
         self.tell(world, entity, at);
     }
 
@@ -372,14 +424,17 @@ impl Works {
         let near = |thing: &&Thing| !matches!(thing.shape, Shape::Field(_)) && thing.bounds.min.x < at.x + half && thing.bounds.max.x > at.x - half && thing.bounds.min.z < at.z + half && thing.bounds.max.z > at.z - half;
         let level = Level { grounds: grounds.clone(), things: things.settled.iter().filter(near).cloned().collect() };
         let far = world.get::<OfLand>(entity).map_or(6000.0, |land| land.far);
+        let flows = set.flows;
         self.asked = Some(Asked { wanted, grounds, things: things.number, about, made: false });
         TaskPool.spawn(&self.next.sender, move || {
             let since = Instant::now();
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match about {
                 Some(about) => Done::Sea(about, fill::sea(about, wanted.at.y + wanted.deep, far, &level)),
                 None => {
+                    let again = flows.then(|| Level { grounds: level.grounds.clone(), things: level.things.clone() });
                     let (filled, made) = Filled::new(&wanted, level);
-                    Done::Lake(Box::new(filled), made)
+                    let flow = again.map(|level| Box::new(flowing(&wanted, &filled, level)));
+                    Done::Lake(Box::new(filled), made, flow)
                 }
             }));
             let made = made.map_err(|_| log::error!("there is no water at {at}: the ground failed there")).ok();
@@ -418,7 +473,7 @@ impl Works {
             let Some(done) = done else { continue };
             let (wanted, grounds) = (asked.wanted, asked.grounds.clone());
             match done {
-                Done::Lake(filled, made) => {
+                Done::Lake(filled, made, flow) => {
                     let filled: Arc<Filled> = Arc::from(filled);
                     self.at = wanted.at.with_y(filled.level);
                     self.filled = Some(filled.clone());
@@ -426,7 +481,10 @@ impl Works {
                     world.init_resource::<Grounds>();
                     self.stand(world, filled.solid.as_ref());
                     world.resource_mut::<Grounds>().put(called(entity), Arc::new(Laid { grounds, filled }));
-                    self.draw(world, Some(made.sheet), made.bank);
+                    // Water that flows is drawn as it stands, by itself.
+                    let sheet = if flow.is_some() { Mesh::default() } else { made.sheet };
+                    self.draw(world, Some(sheet), made.bank);
+                    self.flow(world, entity, flow);
                 }
                 Done::Sea(about, mesh) => {
                     self.filled = None;
@@ -436,6 +494,49 @@ impl Works {
                 }
             }
         }
+    }
+
+    /// Has its water flow, from as it stands, or not.
+    fn flow(&mut self, world: &mut World, entity: Entity, made: Option<Box<flow::Flow>>) {
+        let Some(mut made) = made else {
+            if let Some(stream) = world.remove::<stream::Stream>(entity) {
+                stream::let_go(world, entity, stream);
+                self.fill_again(world, entity);
+            }
+            return;
+        };
+        // What has been flowing goes on as it was, over the bed as it now is, where it is the same
+        // stretch: a bank that is broken lets it out.
+        if let Some(had) = world.get::<stream::Stream>(entity).map(|stream| stream.flow.clone()) {
+            if had.origin == made.origin && had.nx == made.nx && had.nz == made.nz {
+                let bed = std::mem::take(&mut made.bed);
+                *made = (*had).clone();
+                made.bed = bed;
+            }
+        }
+        let flow = Arc::new(*made);
+        world.init_resource::<Waters>();
+        let waters = world.resource_mut::<Waters>();
+        waters.0.retain(|(had, _)| *had != entity);
+        waters.0.push((entity, There::Flow(flow.clone())));
+        let look = self.set.water(Handle::from_id(u32::MAX));
+        match world.get_mut::<stream::Stream>(entity) {
+            Some(stream) => {
+                stream.flow = flow;
+                stream.look = Some(look);
+            }
+            None => {
+                world.insert(entity, stream::Stream { flow, sheet: None, look: Some(look), own: false });
+            }
+        }
+    }
+
+    /// Where it no longer flows, it stands again where it was filled to.
+    fn fill_again(&mut self, world: &mut World, entity: Entity) {
+        if let Some(filled) = self.filled.clone() {
+            self.fill(world, entity, There::Lake(filled));
+        }
+        self.asked.take_if(|asked| asked.made);
     }
 
     /// Has its bank be solid as this is, or not at all.
@@ -480,7 +581,13 @@ impl Works {
     }
 
     /// Has them look as the settings say.
-    fn show(&mut self, world: &mut World) {
+    fn show(&mut self, world: &mut World, own: Entity) {
+        if let Some(stream) = world.get_mut::<stream::Stream>(own) {
+            let look = self.set.water(Handle::from_id(u32::MAX));
+            if stream.look != Some(look) {
+                stream.look = Some(look);
+            }
+        }
         if let Some((entity, mesh)) = self.sheet {
             let water = self.set.water(mesh);
             if world.get::<Water>(entity) != Some(&water) {
@@ -549,6 +656,29 @@ impl crate::ground::Ground for Under {
     }
 }
 
+/// The stretch of ground a lake that flows is worked out over: itself and some way round it, for
+/// what runs out of it; with the water in it as it was filled.
+fn flowing(wanted: &fill::Wanted, filled: &Filled, level: Level) -> flow::Flow {
+    let across = wanted.across + 2.0 * (12.0 + wanted.across * 0.25).min(40.0);
+    let cell = stream::square_for(across);
+    let n = (across / cell).ceil() as usize;
+    let origin = ((Vec2::new(wanted.at.x, wanted.at.z) - across * 0.5) / cell).floor() * cell;
+    let top = filled.level + 3.0;
+    // Its bed and its bank, and what stands in it or about it.
+    let bed = |p: Vec2| {
+        let ground = level.grounds.height(p).filter(|high| high.is_finite());
+        let own = filled.bed(p, ground).or(ground);
+        let things = level.under(p, top);
+        match (own, things) {
+            (Some(a), Some(b)) => a.max(b),
+            (a, b) => a.or(b).unwrap_or(-1e4),
+        }
+    };
+    let mut flow = flow::Flow::new(origin, n, n, cell, bed);
+    flow.fill_to(filled.level, |p| filled.is_at(p));
+    flow
+}
+
 /// What lay still looks whether it still can.
 fn wake(world: &mut World) {
     let bodies: Vec<Entity> = world.storage::<RigidBody>().map_or(Vec::new(), |all| all.entities().to_vec());
@@ -565,12 +695,15 @@ pub(crate) struct WaterPlugin;
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<Lake>()
+            .register_type::<Spring>()
             .register_unsaved_type::<LakeState>()
             .register_unsaved_type::<InWater>()
             .init_resource::<Grounds>()
             .init_resource::<Placing>()
             .on_add::<Lake>(arrive)
             .on_remove::<Lake>(leave)
+            .on_add::<Spring>(stream::arrive)
+            .on_remove::<Spring>(stream::leave)
             .add_systems(Stage::PostUpdate, touch::stir);
         app.world.resource_mut::<Placing>().0.push(follow);
         app.add_feature(

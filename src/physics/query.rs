@@ -349,6 +349,13 @@ pub(super) fn move_characters(
             c.vertical_velocity -= gravity.y * dt * part / FLOATS;
             c.vertical_velocity /= 1.0 + part * (1.6 + 1.2 * c.vertical_velocity.abs()) * dt;
             horizontal = horizontal.clamp_length_max(wades(part, c.height) * dt);
+            // Where the water flows it bears them along: one who stands keeps some footing against
+            // it, the less the deeper; one who floats goes with it.
+            let moving = water.map_or(glam::Vec2::ZERO, |water| water.moving);
+            if moving != glam::Vec2::ZERO {
+                let footing = if c.grounded { 0.65 } else { 1.0 };
+                horizontal += Vec3::new(moving.x, 0.0, moving.y) * dt * part.powf(1.5) * footing;
+            }
         }
         // In the very place of another there is no way out from between them: a hair aside there
         // is, and each goes its own way there.
