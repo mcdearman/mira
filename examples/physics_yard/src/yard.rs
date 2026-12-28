@@ -189,7 +189,7 @@ pub fn build(world: &mut World, drops: bool) -> Yard {
     // ---- Smoke: a campfire in the middle, and a chimney.
     let fire = put(world, "Campfire", FIRE_AT);
     look::solid(world, "Chimney", Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH * 0.5), Vec3::new(0.5, CHIMNEY_HIGH * 0.5, 0.5), BRICK);
-    let chimney = world.spawn((Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH), Name::new("Chimney smoke"), Smoke { smoke: 3.0, tall: 32, rate: 20.0, ..Smoke::chimney() }));
+    let chimney = world.spawn((Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH), Name::new("Chimney smoke"), Smoke { smoke: 6.0, rate: 20.0, ..Smoke::chimney() }));
 
     // ---- The car, waiting at the foot of its lane, facing up it.
     let car = put(world, "Car", CAR_AT);

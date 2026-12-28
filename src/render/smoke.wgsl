@@ -36,7 +36,7 @@ struct Plume {
 @group(1) @binding(5) var lit_out: texture_storage_3d<rgba16float, write>;
 
 // How bright the light of a metre of flame is, at 1500 kelvin, in the sun's units.
-const FLAME = 14.0;
+const FLAME = 60.0;
 
 fn extent() -> vec3<f32> {
     return plume.size.xyz * plume.origin.w;

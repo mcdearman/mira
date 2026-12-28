@@ -103,19 +103,19 @@ impl Smoke {
     pub fn chimney() -> Self {
         Self {
             on: true,
-            across: 16,
-            tall: 40,
-            cell: 0.18,
+            across: 20,
+            tall: 32,
+            cell: 0.22,
             above: 0.2,
             radius: 0.3,
             height: 0.25,
-            smoke: 2.0,
+            smoke: 5.0,
             heat: 140.0,
             fuel: 0.0,
             jet: 1.0,
             lift: 1.0,
             curl: 0.5,
-            fade: 0.12,
+            fade: 0.05,
             cooling: 0.5,
             drag: 0.5,
             burn: 8.0,
@@ -123,7 +123,7 @@ impl Smoke {
             colour: Color::rgb(0.42, 0.42, 0.43),
             thickness: 6.0,
             glow: 1.0,
-            lean: 0.6,
+            lean: 1.0,
             rate: 30.0,
         }
     }
@@ -132,23 +132,23 @@ impl Smoke {
     /// smoke going up from it.
     pub fn campfire() -> Self {
         Self {
-            across: 16,
+            across: 24,
             tall: 32,
-            cell: 0.075,
+            cell: 0.1,
             above: 0.12,
             radius: 0.25,
             height: 0.15,
-            smoke: 0.4,
+            smoke: 1.5,
             heat: 700.0,
             fuel: 8.0,
             jet: 0.6,
             curl: 0.8,
             burn: 14.0,
-            fade: 0.2,
+            fade: 0.08,
             cooling: 1.6,
             drag: 0.6,
             soot: 0.5,
-            thickness: 5.0,
+            thickness: 8.0,
             colour: Color::rgb(0.36, 0.35, 0.34),
             ..Self::chimney()
         }
@@ -252,7 +252,7 @@ impl Smoke {
         let flat = Vec3::new(wind.x, 0.0, wind.z);
         let flat = if flat.is_finite() { flat } else { Vec3::ZERO };
         // A breeze of four metres a second leans it as far as it goes.
-        let lean = (flat / 4.0).clamp_length_max(1.0) * s.lean * 0.3;
+        let lean = (flat / 4.0).clamp_length_max(1.0) * s.lean * 0.4;
         let below = (s.height.max(s.cell) + 3.0 * s.cell - s.above).max(3.0 * s.cell);
         Vec3::new(at.x - extent.x * (0.5 - lean.x), at.y - below, at.z - extent.z * (0.5 - lean.z))
     }

@@ -402,3 +402,35 @@ fn a_step_takes() {
         println!("{name}: {} cells, {each:.2} ms a step on {} workers and this thread", volume.len(), crate::ecs::Pool::global().workers());
     }
 }
+
+#[test]
+#[ignore]
+fn where_the_smoke_is_in_a_wind() {
+    for (name, smoke) in [("campfire", Smoke::campfire()), ("chimney", Smoke::chimney())] {
+        let mut app = app();
+        let speed: f32 = std::env::var("WIND").ok().and_then(|w| w.parse().ok()).unwrap_or(6.0);
+        app.world.spawn(Wind { speed, toward: 70.0, ..Wind::default() });
+        let entity = app.world.spawn((Transform::from_xyz(0.0, 0.0, 0.0), smoke));
+        run(&mut app, 6.0);
+        let v = &plume(&app, entity).volume;
+        let size = v.size;
+        let mut layers = vec![0.0f32; size.y as usize];
+        let mut columns = vec![0.0f32; size.x as usize];
+        let mut edge = 0.0f32;
+        for z in 0..size.z {
+            for y in 0..size.y {
+                for x in 0..size.x {
+                    let s = v.smoke[v.index(UVec3::new(x, y, z))];
+                    layers[y as usize] += s;
+                    columns[x as usize] += s;
+                    if x < 2 || z < 2 || x + 2 >= size.x || z + 2 >= size.z || y + 2 >= size.y {
+                        edge += s;
+                    }
+                }
+            }
+        }
+        println!("{name}: origin {} cell {} total {:.2} on the edges {:.2}", v.origin, v.cell, v.total_smoke(), edge);
+        println!("  by height: {:?}", layers.iter().map(|s| (s * 100.0).round() / 100.0).collect::<Vec<_>>());
+        println!("  by x: {:?}", columns.iter().map(|s| (s * 100.0).round() / 100.0).collect::<Vec<_>>());
+    }
+}
