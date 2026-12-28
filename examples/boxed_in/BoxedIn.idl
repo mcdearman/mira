@@ -54,6 +54,7 @@ dirtyI : Int = 74
 gamesI : Int = 75
 todayI : Int = 76
 todaysScoreI : Int = 77
+haveBoardI : Int = 78
 
 -- What the game is doing.
 ready : Int = 0
@@ -506,10 +507,12 @@ placeAt i height = Vec3.Vec3 (toFloat (columnOf i) - 3.0) height (toFloat (rowOf
 draw : M.System -> () ! Process
 draw sys =
   let transform = M.keptComponent sys transformAt
-      gone = M.despawnTree sys (boardOf sys)
+      -- (none the first time: an entity of 0 is the first one made, the camera)
+      gone = if geti sys haveBoardI == 1 then M.despawnTree sys (boardOf sys) else ()
       board = M.spawn sys
       placed = M.insertAt sys board transform (Vec3.Vec3 0.0 0.0 0.0)
       kept = setBoard sys board
+      have = seti sys haveBoardI 1
       seen = fit sys
       back = tile sys board (Vec3.Vec3 0.0 0.0 0.0) 7.2 9.2 (M.rgb 0.03 0.035 0.05)
       squares = L.forEach (\i -> drawSquare sys board i) (upTo cells)

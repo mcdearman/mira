@@ -4511,6 +4511,8 @@ fn boxed_in_plays_itself_from_its_script() {
         rounds = rounds.max(said(&app, "boxed.round"));
     }
     assert!(rounds >= 2.0, "it got through {rounds} rounds");
+    // Its camera is there still, though the board has been drawn again and again.
+    assert_eq!(app.world.query::<&crate::render::Camera>().iter().count(), 1, "the camera");
     assert_eq!(said(&app, "boxed.phase"), 2.0);
     assert_eq!(said(&app, "boxed.best"), rounds);
     assert_eq!(std::fs::read_to_string(kept.join("best.txt")).unwrap(), format!("{rounds}"));
