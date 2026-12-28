@@ -3315,7 +3315,7 @@ mod tests {
         assert_eq!(editor.script.parts()[1].uses, ["value:area"]);
         assert_eq!(editor.script.parts()[0].signature.as_deref(), Some("area : Float -> Float"));
         assert_eq!(editor.script.parts()[0].ty.as_deref(), Some("Float -> Float"), "typed by Idyll");
-        assert!(folder.join(".mira").join("names").join("script_shapes").join("src").join("Main.idl").exists());
+        assert!(folder.join(".mira").join("names").join("ScriptShapes").join("src").join("Main.idl").exists());
         // Saved with one more, and a mistake: read again, round it.
         std::fs::write(&file, "area : Float -> Float\narea r = r * r\n\ntwice : Float -> Float\ntwice x = x + x\n\nbroken = )\n\nrun : () -> Float\nrun () = twice (area 2.0)\n").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
