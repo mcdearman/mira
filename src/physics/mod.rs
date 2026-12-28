@@ -31,7 +31,10 @@ mod field_tests;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    f32::consts::{PI, TAU},
+};
 
 use glam::{Mat3, Quat, Vec3};
 
@@ -321,10 +324,48 @@ pub enum JointKind {
     Distance { min: f32, max: f32 },
     /// Welded: the anchors held together and the relative orientation kept.
     Fixed,
+    /// A shoulder or a hip: the anchors held together, `axis_b` (in b's own space) kept within
+    /// `swing` radians of `axis_a` (in a's), and b turned about it no further than `twist`
+    /// (radians, least and most) from how it is when the two bodies are turned alike. With a
+    /// cone about a's axis and b's axis down the limb, b swings as it likes inside the cone.
+    Socket { axis_a: Vec3, axis_b: Vec3, swing: f32, twist: (f32, f32) },
+}
+
+/// Turns a joint's second body toward a turn relative to its first, as a muscle does: put it
+/// beside a [`Joint`]. With no quickness it only holds the joint still, as stiffness does.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.JointMotor", default)]
+pub struct JointMotor {
+    /// How b is to be turned in a's own space: none, to be turned as a is.
+    pub target: Quat,
+    /// The most it can turn with, in newton-metres; nought for none.
+    pub strength: f32,
+    /// How fast it closes what lies between, each second: 10 takes a tenth of a second.
+    pub quickness: f32,
+}
+
+impl Component for JointMotor {}
+
+impl Default for JointMotor {
+    fn default() -> Self {
+        Self { target: Quat::IDENTITY, strength: 0.0, quickness: 0.0 }
+    }
+}
+
+impl JointMotor {
+    /// As a step takes it: a turn that is one, and numbers in reason.
+    fn within_reason(&self) -> Option<Self> {
+        let number = |value: f32, most: f32| if value.is_finite() { value.clamp(0.0, most) } else { 0.0 };
+        let strength = number(self.strength, 1e7);
+        let length = self.target.length();
+        let target = if length.is_finite() && length > 1e-6 { self.target / length } else { Quat::IDENTITY };
+        (strength > 0.0).then_some(Self { target, strength, quickness: number(self.quickness, 200.0) })
+    }
 }
 
 /// Joins two bodies (or a body to the world, with `b` none). Anchors are in each body's own
-/// space; with no `b`, `anchor_b` is a point in the world.
+/// space; with no `b`, `anchor_b` is a point in the world. Two bodies joined to each other do
+/// not collide with each other, and sleep and wake together.
 #[derive(Clone, Copy, Debug, Reflect)]
 #[reflect(name = "mira.Joint")]
 pub struct Joint {
@@ -456,11 +497,21 @@ struct Body {
     inv_inertia: Mat3,
     sleeping: bool,
     follows: bool,
+    /// What gravity would have given it this step, had it been awake: given it if it is woken.
+    held: Vec3,
 }
 
 impl Body {
     fn is_static(&self) -> bool {
         self.inv_mass == 0.0
+    }
+
+    /// Woken in the middle of a step: it falls as one awake would.
+    fn rouse(&mut self) {
+        if self.sleeping {
+            self.sleeping = false;
+            self.v += self.held;
+        }
     }
 }
 
@@ -504,6 +555,7 @@ impl Plugin for PhysicsPlugin {
         app.register_type::<RigidBody>()
             .register_type::<Collider>()
             .register_type::<Joint>()
+            .register_type::<JointMotor>()
             .register_type::<CharacterController>();
         app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin).add_plugins(crate::grass::GrassPlugin).add_plugins(crate::water::WaterPlugin);
         app.init_resource::<PhysicsDebug>()
@@ -575,7 +627,7 @@ fn step(
     mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider, Option<&Parent>)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
     grown: Query<(Entity, &Grown)>,
-    joints: Query<(Entity, &Joint)>,
+    joints: Query<(Entity, &Joint, Option<&JointMotor>)>,
 ) {
     let dt = fixed.timestep_secs();
     let settings = PhysicsSettings::of(settings.as_deref());
@@ -655,6 +707,7 @@ fn step(
             inv_inertia: r * Mat3::from_diagonal(inv_inertia_local) * r.transpose(),
             sleeping: body.sleeping && body.kind == BodyKind::Dynamic,
             follows,
+            held: if dynamic && body.sleeping { gravity * body.gravity_scale * dt } else { Vec3::ZERO },
         });
         let base = Iso::new(at, turn);
         push_records(&mut records, entity, collider, &base, Some(i), v, dt);
@@ -671,6 +724,20 @@ fn step(
     for (entity, Grown { collider, at }) in &grown {
         push_records(&mut records, entity, collider, &Iso::new(*at, Quat::IDENTITY), None, Vec3::ZERO, dt);
     }
+
+    // Bodies joined to each other are one thing: what wakes one wakes the rest, and they don't
+    // collide.
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (_, joint, _) in &joints {
+        if let (Some(&a), Some(&b)) = (index.get(&joint.a), joint.b.and_then(|b| index.get(&b))) {
+            joined.push((a, b));
+        }
+    }
+    let unjoined: std::collections::HashSet<(Entity, Entity)> = joints
+        .iter()
+        .filter_map(|(_, joint, _)| joint.b.map(|b| if joint.a < b { (joint.a, b) } else { (b, joint.a) }))
+        .collect();
+    wake_together(&mut list, &joined);
 
     // ---- Broad phase: sweep and prune along X.
     let mut order: Vec<usize> = (0..records.len()).collect();
@@ -702,6 +769,9 @@ fn step(
             continue;
         }
         if ra.layers & rb.mask == 0 || rb.layers & ra.mask == 0 {
+            continue;
+        }
+        if !unjoined.is_empty() && unjoined.contains(&if ra.entity < rb.entity { (ra.entity, rb.entity) } else { (rb.entity, ra.entity) }) {
             continue;
         }
         // Static: no body, or a dynamic one with no mass. Resting: static, asleep, or a
@@ -746,7 +816,7 @@ fn step(
         for (x, y) in [(bi, bj), (bj, bi)] {
             if let (Some(x), Some(y)) = (x, y) {
                 if list[x].sleeping && !list[y].sleeping && (list[y].v.length() + list[y].w.length()) > 0.05 {
-                    list[x].sleeping = false;
+                    list[x].rouse();
                 }
             }
         }
@@ -811,21 +881,20 @@ fn step(
         }
     }
 
-    // ---- Joints.
+    // ---- Joints. One to the world keeps its body awake; two bodies asleep together are left.
+    wake_together(&mut list, &joined);
     let rests = &mut world.weld_rest;
     rests.retain(|joint, _| joints.get(*joint).is_some());
-    let mut joint_rows: Vec<JointRow> = joints
-        .iter()
-        .filter_map(|(entity, j)| JointRow::new(j, entity, rests, &index, &list, dt))
-        .collect();
-    for row in &mut joint_rows {
-        if let Some(a) = row.a {
-            list[a].sleeping = false;
-        }
-        if let Some(b) = row.b {
-            list[b].sleeping = false;
+    for (_, joint, _) in &joints {
+        if let (Some(&a), None) = (index.get(&joint.a), joint.b) {
+            list[a].rouse();
         }
     }
+    let mut joint_rows: Vec<JointRow> = joints
+        .iter()
+        .filter_map(|(entity, j, motor)| JointRow::new(j, motor, entity, rests, &index, &list, dt))
+        .filter(|row| !row.a.is_some_and(|a| list[a].sleeping) || !row.b.is_some_and(|b| list[b].sleeping))
+        .collect();
 
     // ---- Solve.
     for _ in 0..settings.iterations {
@@ -890,6 +959,10 @@ fn step(
         if b.sleeping {
             body.sleeping = true;
             continue;
+        }
+        // Woken this step by what touches it or is joined to it: it is still a while before it sleeps.
+        if body.sleeping {
+            body.wake();
         }
         let moving = (b.kind == BodyKind::Kinematic && !b.follows) || b.inv_mass > 0.0;
         if !moving {
@@ -965,6 +1038,24 @@ fn apply(list: &mut [Body], body: Option<usize>, impulse: Vec3, r: Vec3) {
     }
 }
 
+/// Wakes every body joined, by however many joints, to one that is awake.
+fn wake_together(list: &mut [Body], joined: &[(usize, usize)]) {
+    // Each pass wakes one more joint along every chain; a chain is no longer than its joints.
+    for _ in 0..=joined.len() {
+        let mut woke = false;
+        for &(a, b) in joined {
+            if list[a].sleeping != list[b].sleeping {
+                list[a].rouse();
+                list[b].rouse();
+                woke = true;
+            }
+        }
+        if !woke {
+            return;
+        }
+    }
+}
+
 fn skew(v: Vec3) -> Mat3 {
     Mat3::from_cols(Vec3::new(0.0, v.z, -v.y), Vec3::new(-v.z, 0.0, v.x), Vec3::new(v.y, -v.x, 0.0))
 }
@@ -986,10 +1077,55 @@ struct JointRow {
     limit: Option<(f32, f32, f32)>,
     distance_dir: Vec3,
     distance_target: Option<f32>,
+    /// For sockets: the cone, and the twist each way.
+    swing: Option<Limit>,
+    twist: [Option<Limit>; 2],
+    motor: Option<Motor>,
+}
+
+/// A turning that one way is held back at an angle: a socket's cone, or the end of its twist.
+struct Limit {
+    /// Turning b about it, and a the other way, goes further past.
+    axis: Vec3,
+    /// The fastest it may turn that way, in radians a second: back toward the limit, as much as
+    /// it is past it, or up to it, as much as it is short.
+    bound: f32,
+    mass: f32,
+    /// What it has pushed back with, this step.
+    impulse: f32,
+}
+
+impl Limit {
+    fn new(axis: Vec3, past: f32, angular: Mat3, dt: f32) -> Option<Self> {
+        // Far inside, nothing could come of it this step.
+        if !(past > -0.4) {
+            return None;
+        }
+        let k = axis.dot(angular * axis);
+        let bound = if past > 0.0 { -past * 0.2 / dt } else { -past / dt };
+        (k > 1e-12).then_some(Self { axis, bound, mass: 1.0 / k, impulse: 0.0 })
+    }
+
+    fn solve(&mut self, dw: Vec3) -> Vec3 {
+        let lambda = -(dw.dot(self.axis) - self.bound) * self.mass;
+        let new = (self.impulse + lambda).min(0.0);
+        let delta = new - self.impulse;
+        self.impulse = new;
+        self.axis * delta
+    }
+}
+
+/// A joint's motor, as a step solves it.
+struct Motor {
+    /// How fast b is to turn against a, and the most it may be pushed with.
+    wanted: Vec3,
+    most: f32,
+    impulse: Vec3,
 }
 
 impl JointRow {
-    fn new(j: &Joint, entity: Entity, rests: &mut HashMap<Entity, Quat>, index: &HashMap<Entity, usize>, list: &[Body], dt: f32) -> Option<Self> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(j: &Joint, motor: Option<&JointMotor>, entity: Entity, rests: &mut HashMap<Entity, Quat>, index: &HashMap<Entity, usize>, list: &[Body], dt: f32) -> Option<Self> {
         let a = Some(*index.get(&j.a)?);
         let b = match j.b {
             Some(e) => Some(*index.get(&e)?),
@@ -1006,8 +1142,8 @@ impl JointRow {
         let inv_m = |body: Option<usize>| body.map_or(0.0, |b| list[b].inv_mass);
         let k = Mat3::from_diagonal(Vec3::splat(inv_m(a) + inv_m(b))) - skew(ra) * inv_i(a) * skew(ra) - skew(rb) * inv_i(b) * skew(rb);
         let point_mass = if k.determinant().abs() > 1e-12 { k.inverse() } else { Mat3::ZERO };
-        let ang = inv_i(a) + inv_i(b);
-        let angular_mass = if ang.determinant().abs() > 1e-12 { ang.inverse() } else { Mat3::ZERO };
+        let angular = inv_i(a) + inv_i(b);
+        let angular_mass = if angular.determinant().abs() > 1e-12 { angular.inverse() } else { Mat3::ZERO };
         let mut row = JointRow {
             a,
             b,
@@ -1022,7 +1158,19 @@ impl JointRow {
             limit: None,
             distance_dir: Vec3::ZERO,
             distance_target: None,
+            swing: None,
+            twist: [None, None],
+            motor: None,
         };
+        if let Some(motor) = motor.and_then(JointMotor::within_reason) {
+            // What lies between how b is turned and how it is to be, in the world.
+            let mut off = qb * (qa * motor.target).inverse();
+            if off.w < 0.0 {
+                off = -off;
+            }
+            let wanted = (-off.to_scaled_axis() * motor.quickness).clamp_length_max(50.0);
+            row.motor = wanted.is_finite().then_some(Motor { wanted, most: motor.strength * dt, impulse: Vec3::ZERO });
+        }
         match j.kind {
             JointKind::Hinge { axis_a, axis_b, limits } => {
                 // An axis that is no direction (zero, or not a number) makes no hinge.
@@ -1057,6 +1205,31 @@ impl JointRow {
                 let d = error.length();
                 row.distance_dir = if d > 1e-6 { error / d } else { Vec3::Y };
                 row.distance_target = if d > max { Some(d - max) } else if d < min { Some(d - min) } else { None };
+            }
+            JointKind::Socket { axis_a, axis_b, swing, twist } => {
+                let (Some(na), Some(nb)) = (axis_a.try_normalize(), axis_b.try_normalize()) else {
+                    log::error!("a socket has an axis that is no direction ({axis_a}, {axis_b}); it holds nothing");
+                    return None;
+                };
+                let (wa, wb) = (qa * na, qb * nb);
+                let number = |x: f32, otherwise: f32| if x.is_finite() { x } else { otherwise };
+                let swing = number(swing, PI).clamp(0.0, PI);
+                let (lo, hi) = (number(twist.0, -PI), number(twist.1, PI));
+                let (lo, hi) = (lo.min(hi).max(-PI), hi.max(lo).min(PI));
+                // How far b's axis is out from a's, and about what.
+                let out = wa.cross(wb);
+                if let Some(about) = out.try_normalize() {
+                    row.swing = Limit::new(about, out.length().atan2(wa.dot(wb)) - swing, angular, dt);
+                }
+                // The twist: b's way across its axis, its axis turned back onto a's, against a's.
+                let across = na.any_orthonormal_vector();
+                let refa = qa * across;
+                let refb = Quat::from_rotation_arc(wb, wa) * (qb * (Quat::from_rotation_arc(na, nb) * across));
+                let angle = wa.dot(refa.cross(refb)).atan2(refa.dot(refb));
+                let about = (wa + wb).normalize_or(wa);
+                if hi - lo < TAU - 1e-3 {
+                    row.twist = [Limit::new(about, angle - hi, angular, dt), Limit::new(-about, lo - angle, angular, dt)];
+                }
             }
             JointKind::Ball => {}
         }
@@ -1128,6 +1301,20 @@ impl JointRow {
                         self.push(list, Vec3::ZERO, angular);
                     }
                     _ => {}
+                }
+                let mut limits = [self.swing.take(), self.twist[0].take(), self.twist[1].take()];
+                for limit in limits.iter_mut().flatten() {
+                    let (_, dw) = self.velocity(list);
+                    let angular = limit.solve(dw);
+                    self.push(list, Vec3::ZERO, angular);
+                }
+                [self.swing, self.twist[0], self.twist[1]] = limits;
+                if let Some(mut motor) = self.motor.take() {
+                    let (_, dw) = self.velocity(list);
+                    let new = (motor.impulse + self.angular_mass * (motor.wanted - dw)).clamp_length_max(motor.most);
+                    self.push(list, Vec3::ZERO, new - motor.impulse);
+                    motor.impulse = new;
+                    self.motor = Some(motor);
                 }
             }
         }
