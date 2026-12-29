@@ -55,7 +55,7 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
 
         let hit = nearest(p, dir, 0.0, 400.0, 0u);
         var light: vec3<f32>;
-        if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        if trace_missed(hit) {
             light = sample_sky(dir, view.fog.w - 3.0);
         } else {
             // Seeing the back of a surface means being inside something.

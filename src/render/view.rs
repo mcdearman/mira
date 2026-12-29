@@ -197,7 +197,21 @@ impl ViewBinding {
             ),
             entry(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
         ];
-        if scene.is_some() {
+        if scene.is_some_and(|rt| rt.is_soft()) {
+            // Traced in software, by the light probes alone: the scene's hierarchies, its
+            // triangles and instances, and the materials of what a ray hits.
+            let compute = |binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            entries.extend([compute(5), compute(18), compute(23), compute(9)]);
+        } else if scene.is_some() {
             let fragment = |binding, ty, count| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
@@ -338,16 +352,27 @@ impl ViewBinding {
                 resource: wgpu::BindingResource::TextureView(&shadows.light_array_view),
             },
         ]);
-        let views = scene.map(|rt| rt.texture_views()).unwrap_or_default();
-        if let Some(rt) = scene {
+        let views = scene.filter(|rt| !rt.is_soft()).map(|rt| rt.texture_views()).unwrap_or_default();
+        if let Some(soft) = scene.and_then(|rt| rt.soft.as_ref()) {
+            let rt = scene.unwrap();
+            entries.extend([
+                wgpu::BindGroupEntry { binding: 5, resource: soft.nodes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 18, resource: soft.triangles.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 23, resource: soft.instances.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: rt.instance_buffer.as_entire_binding() },
+            ]);
+        } else if let Some(rt) = scene {
+            let (Some(still), Some(moving)) = (&rt.still.tlas, &rt.moving.tlas) else {
+                unreachable!("a scene traced by the card has its structures");
+            };
             entries.extend([
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: rt.still.tlas.as_binding(),
+                    resource: still.as_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 18,
-                    resource: rt.moving.tlas.as_binding(),
+                    resource: moving.as_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,

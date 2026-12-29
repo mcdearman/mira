@@ -39,6 +39,8 @@ struct SoftHit {
     instance: u32,
     // The instance's custom data, as the hardware's instance_custom_data.
     custom: u32,
+    // Where the triangle's first vec4 is in `soft_triangles`, to read its edges.
+    triangle: u32,
 };
 
 @group(0) @binding(5) var<storage, read> soft_nodes: array<SoftNode>;
@@ -92,7 +94,7 @@ fn soft_object_to_world(instance: u32) -> mat4x3<f32> {
 // found (enough for a shadow). Triangles are hit from either side. The direction needn't be
 // normalised; t is counted in it.
 fn soft_trace(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, any_hit: bool) -> SoftHit {
-    var result = SoftHit(false, tmax, vec2<f32>(0.0), 0u, 0u, 0u);
+    var result = SoftHit(false, tmax, vec2<f32>(0.0), 0u, 0u, 0u, 0u);
     var stack: array<u32, SOFT_STACK>;
     var sp = 0u;
     var node = soft_nodes[0].a;
@@ -154,7 +156,7 @@ fn soft_trace(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, any_hit: 
                 let t = dot(e2, q) * inv_det;
                 if t >= tmin && t < best {
                     best = t;
-                    result = SoftHit(true, t, vec2<f32>(u, v), bitcast<u32>(v0.w), inst, soft_instances[inst].custom);
+                    result = SoftHit(true, t, vec2<f32>(u, v), bitcast<u32>(v0.w), inst, soft_instances[inst].custom, k * 3u);
                     if any_hit {
                         return result;
                     }

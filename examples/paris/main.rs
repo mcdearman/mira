@@ -86,6 +86,7 @@ fn main() -> anyhow::Result<()> {
             enabled: true,
             max_distance: 500.0,
             probes: Some(probe_grid()),
+            ..Default::default()
         })
         .add_plugins(DefaultPlugins)
         .add_plugins(PhysicsPlugin)

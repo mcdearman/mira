@@ -694,20 +694,39 @@ fn init_gpu(world: &mut World) {
             let vsync = world
                 .get_resource::<WindowSettings>()
                 .is_none_or(|s| s.vsync);
-            pollster::block_on(Gpu::new(window, vsync, rt_settings.enabled))
+            // `MIRA_SOFT_TRACE=force` opens the card without ray queries, to see the software
+            // tracing a card without them gets.
+            let queries = rt_settings.enabled && !matches!(std::env::var("MIRA_SOFT_TRACE").as_deref(), Ok("force" | "none"));
+            pollster::block_on(Gpu::new(window, vsync, queries))
                 .expect("failed to initialize the GPU")
         }
     };
     // A host's device may trace rays the game didn't ask for.
     gpu.ray_tracing &= rt_settings.enabled;
-    let active = ActiveRender::resolve(&rt_settings, gpu.ray_tracing, hosted);
+    // Without ray queries, light probes asked for trace rays in software, where allowed.
+    // `MIRA_SOFT_TRACE=0` turns that off, `=1` on (on a phone, say), `=force` on and the
+    // card's ray queries off, `=none` both off, as on a card without them before.
+    let soft_allowed = match std::env::var("MIRA_SOFT_TRACE").as_deref() {
+        Ok("0" | "none") => false,
+        Ok("1" | "force") => true,
+        _ => rt_settings.software,
+    };
+    gpu.soft_tracing = !gpu.ray_tracing && rt_settings.enabled && soft_allowed && rt_settings.probes.is_some();
+    let active = ActiveRender::resolve(&rt_settings, gpu.ray_tracing, gpu.soft_tracing, hosted);
     if let Some(why) = &active.fallback {
         log::info!("lit without ray tracing: {why}");
     }
+    if gpu.soft_tracing {
+        log::info!("light probes trace rays in software");
+    }
     world.insert_resource(active);
-    let rt = gpu.ray_tracing.then(|| {
+    let rt = (gpu.ray_tracing || gpu.soft_tracing).then(|| {
         let white = Image::solid([255, 255, 255, 255], true).upload(&gpu.device, &gpu.queue);
-        RayTracing::new(&gpu, rt_settings, white)
+        if gpu.ray_tracing {
+            RayTracing::new(&gpu, rt_settings, white)
+        } else {
+            RayTracing::software(&gpu, rt_settings, white)
+        }
     });
     // Pictures loaded by name are compressed for the card, where it can hold them so.
     // `MIRA_COMPRESS=0` leaves them as plain pixels.
@@ -831,6 +850,8 @@ pub struct ActiveRender {
     pub ray_tracing: bool,
     /// Light probes are baked: asked for, and rays are traced.
     pub probes: bool,
+    /// The light probes trace their rays in software, the card having no ray queries.
+    pub soft_probes: bool,
     /// This frame is traced against the last one on screen instead (`ScreenTracing`).
     pub screen_tracing: bool,
     /// Why rays the game asked for aren't traced, if they aren't.
@@ -838,7 +859,7 @@ pub struct ActiveRender {
 }
 
 impl ActiveRender {
-    fn resolve(asked: &RayTracingSettings, traced: bool, hosted: bool) -> Self {
+    fn resolve(asked: &RayTracingSettings, traced: bool, soft: bool, hosted: bool) -> Self {
         let fallback = match (asked.enabled, traced) {
             (true, false) if hosted => Some("the program showing the game opened its graphics device without ray queries".to_string()),
             (true, false) => Some("this graphics card or its driver has no ray queries (Mira traces rays on Vulkan only)".to_string()),
@@ -847,7 +868,8 @@ impl ActiveRender {
         Self {
             ray_tracing_requested: asked.enabled,
             ray_tracing: traced,
-            probes: traced && asked.probes.is_some(),
+            probes: (traced || soft) && asked.probes.is_some(),
+            soft_probes: soft && !traced && asked.probes.is_some(),
             screen_tracing: false,
             fallback,
         }
@@ -1177,7 +1199,14 @@ fn prepare(    gpu: Res<Gpu>,
                 continue;
             }
             let id = object.mesh;
-            let geometry = if frame.skinned.iter().any(|job| job.mesh == id) {
+            let skinned = frame.skinned.iter().any(|job| job.mesh == id);
+            // A scene traced in software can't follow vertices the card poses: figures stay
+            // out of it, as small as they are beside the walls the light bounces from.
+            if skinned && rt.is_soft() {
+                rt.leave_out(number, true);
+                continue;
+            }
+            let geometry = if skinned {
                 match (meshes.get_by_id(id), renderer.vertex_buffer(id), renderer.index_buffer(id)) {
                     (Some(mesh), Some(vertices), Some(indices)) => Some(rt.skinned_geometry(&gpu, id, mesh, vertices, indices)),
                     _ => None,
@@ -1195,6 +1224,21 @@ fn prepare(    gpu: Res<Gpu>,
                 continue;
             };
             let m = object.material;
+            // Traced in software, a surface is its colour times its texture's mean colour.
+            if rt.is_soft() {
+                let mean = m.base_color_texture.map_or([1.0; 3], |t| raytrace::mean_color(&images, t.id()));
+                let color = [m.color.r * mean[0], m.color.g * mean[1], m.color.b * mean[2], m.color.a];
+                let material = raytrace::HitMaterial {
+                    color,
+                    emissive: [m.emissive.r, m.emissive.g, m.emissive.b, 0.0],
+                    texture: 0,
+                    roughness: m.roughness,
+                    metallic: m.metallic,
+                    ..raytrace::HitMaterial::plain(m.color)
+                };
+                rt.place(number, geometry, object.model, material);
+                continue;
+            }
             let texture = m.base_color_texture.map_or(0, |t| rt.texture_slot(t.id(), renderer.image_view(t.id())));
             // Shown plain until its texture is on the card, and looked at again then.
             if m.base_color_texture.is_some_and(|t| renderer.image_view(t.id()).is_none()) {
@@ -2045,18 +2089,46 @@ mod tests {
         );
     }
 
+    /// On a card without ray queries, live probes trace their rays in software and gather
+    /// about the light that probes traced by the card's own rays do, and follow the sun as
+    /// they do. Needs a card (software Vulkan, opened without ray queries, will do) and, for
+    /// the comparison, one that traces rays.
+    #[test]
+    fn probes_traced_in_software_see_what_the_cards_rays_see() {
+        let Some((device, queue)) = card() else { return };
+        let mut app = probe_box(device, queue, true);
+        let active = app.world.resource::<ActiveRender>().clone();
+        assert!(active.soft_probes && active.probes && !active.ray_tracing, "{active:?}");
+        assert!(app.world.resource::<RayTracing>().is_soft());
+        let soft = trace_passes(&mut app, 24);
+        assert!(red_glow(&soft) > 0.0, "no probe traced in software sees the red wall in the sun");
+        turn_sun(&mut app);
+        let soft_turned = trace_passes(&mut app, 24);
+        assert!(red_glow(&soft_turned) < red_glow(&soft) * 0.5, "the glow stayed when the sun turned");
+
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut hardware = probe_box(device, queue, true);
+        let traced = trace_passes(&mut hardware, 24);
+        let (a, b) = (total_light(&soft), total_light(&traced));
+        let apart = (a - b).abs() / b;
+        assert!(apart < 0.05, "probes traced in software gather {a}, by the card's rays {b}: {:.1}% apart", apart * 100.0);
+    }
+
     /// When rays a game asked for aren't traced, it can be told why, hosted or not.
     #[test]
     fn the_renderer_says_why_it_lights_without_rays() {
         let asked = RayTracingSettings { probes: Some(probes::ProbeGrid::new(Vec3::ZERO, Vec3::ONE, 1.0)), ..Default::default() };
-        let traced = ActiveRender::resolve(&asked, true, true);
+        let traced = ActiveRender::resolve(&asked, true, false, true);
         assert!(traced.ray_tracing && traced.probes && traced.fallback.is_none());
-        let hosted = ActiveRender::resolve(&asked, false, true);
+        let hosted = ActiveRender::resolve(&asked, false, false, true);
         assert!(!hosted.probes && hosted.fallback.as_deref().is_some_and(|why| why.contains("opened its graphics device")));
-        let alone = ActiveRender::resolve(&asked, false, false);
+        let alone = ActiveRender::resolve(&asked, false, false, false);
         assert!(alone.fallback.as_deref().is_some_and(|why| why.contains("no ray queries")));
+        // Without ray queries the probes can still trace in software.
+        let soft = ActiveRender::resolve(&asked, false, true, false);
+        assert!(soft.probes && soft.soft_probes && !soft.ray_tracing);
         // A game that turned rays off isn't falling back from anything.
-        let off = ActiveRender::resolve(&RayTracingSettings { enabled: false, ..asked }, false, false);
+        let off = ActiveRender::resolve(&RayTracingSettings { enabled: false, ..asked }, false, false, false);
         assert!(!off.ray_tracing_requested && off.fallback.is_none());
     }
 
