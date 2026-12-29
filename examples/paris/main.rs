@@ -112,20 +112,24 @@ fn probe_grid() -> ProbeGrid {
     grid
 }
 
-/// `MIRA_SUN_LATER=elevation_degrees,frame` lowers or raises the sun to that elevation (from
-/// the same side) once that many frames are drawn: to see the light follow it, for scripted
-/// screenshots.
+/// `MIRA_SUN_LATER=elevation_degrees,frame[,turn_degrees]` lowers or raises the sun to that
+/// elevation once that many frames are drawn, turned that far round from where it was: to see
+/// the light follow it, for scripted screenshots.
 fn turn_sun_later(time: Res<Time>, mut suns: Query<(&DirectionalLight, &mut Transform)>, mut done: Local<bool>) {
     let Ok(later) = std::env::var("MIRA_SUN_LATER") else { return };
     let v: Vec<f32> = later.split(',').filter_map(|s| s.trim().parse().ok()).collect();
-    let [elevation, frame] = v[..] else { return };
+    let (elevation, frame, turn) = match v[..] {
+        [elevation, frame] => (elevation, frame, 0.0),
+        [elevation, frame, turn] => (elevation, frame, turn),
+        _ => return,
+    };
     if *done || (time.frame_count() as f32) < frame {
         return;
     }
     *done = true;
     for (_, mut transform) in &mut suns {
         let toward = -transform.forward();
-        let across = Vec3::new(toward.x, 0.0, toward.z).normalize_or(Vec3::NEG_Z);
+        let across = Quat::from_rotation_y(turn.to_radians()) * Vec3::new(toward.x, 0.0, toward.z).normalize_or(Vec3::NEG_Z);
         let elevation = elevation.to_radians();
         let toward = across * elevation.cos() + Vec3::Y * elevation.sin();
         *transform = Transform::from_translation(transform.translation).looking_at(transform.translation - toward, Vec3::Y);
