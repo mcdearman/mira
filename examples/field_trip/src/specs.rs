@@ -102,7 +102,7 @@ pub const BUS: Spec = Spec {
     height: 3.15,
     clearance: 0.45,
     mass: 10_400.0,
-    weight_at: 1.28,
+    weight_at: 1.18,
     axles: [axle(-3.7, 1.02, true, false, false), axle(2.5, 0.93, false, true, true)],
     wheel_radius: 0.5,
     wheel_width: 0.28,
