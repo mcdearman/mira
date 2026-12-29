@@ -19,6 +19,20 @@ for i in $(seq 1 80); do
 done
 alive() {
     if is=$(timeout 20 adb shell pidof "$app"); then echo "$1: still running, as $is"; else echo "$1: NOT RUNNING"; lost=1; fi
+    # Begun again by Android it runs too, and what it was at is lost.
+    if [ -n "$2" ] && [ "$is" != "$2" ]; then echo "$1: NOT THE ONE THAT BEGAN, $2"; lost=1; fi
+}
+# While the shaders are made no frame is, and on a slow machine that is longer than Android waits
+# before it asks. It is told to wait, as whoever has the phone would.
+asked() {
+    timeout 30 adb shell dumpsys window windows | grep -q "Application Not Responding" || return 0
+    echo "Android asks whether to wait"
+    timeout 60 adb shell uiautomator dump /sdcard/asked.xml >/dev/null
+    at=$(adb shell cat /sdcard/asked.xml | tr '>' '\n' | sed -n 's/.*text="Wait".*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' | head -n 1)
+    [ -n "$at" ] || { echo "nothing there says to wait"; return 0; }
+    set -- $at
+    adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
+    sleep 5
 }
 keep() {
     timeout 60 adb exec-out screencap -p >"tried-$1.png" || echo "no picture: $1"
@@ -26,7 +40,9 @@ keep() {
     python3 "$(dirname "$0")/look.py" "tried-$1.png"
 }
 sleep 60
+asked
 alive "begun"
+first=$is
 keep begun
 # A phone on its side: the long way is across.
 size=$(adb shell wm size | sed -n 's/.*: *\([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -n 1)
@@ -34,7 +50,8 @@ a=${size% *}; b=${size#* }
 if [ "$a" -gt "$b" ]; then w=$a; h=$b; else w=$b; h=$a; fi
 timeout 60 adb shell input swipe $((w / 6)) $((h * 3 / 4)) $((w / 6)) $((h / 2)) 4000
 sleep 5
-alive "walked"
+asked
+alive "walked" "$first"
 keep walked
 timeout 60 adb shell input swipe $((w * 3 / 4)) $((h / 3)) $((w / 2)) $((h / 3)) 4000
 sleep 10
@@ -43,7 +60,8 @@ timeout 30 adb shell input keyevent KEYCODE_HOME
 sleep 5
 adb shell am start -n "$app/android.app.NativeActivity"
 sleep 30
-alive "brought back"
+asked
+alive "brought back" "$first"
 keep back
 # And that it says why, where it stopped as it was starting: it is asked to, and begun again.
 adb shell am force-stop "$app"
