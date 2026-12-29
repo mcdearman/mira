@@ -15,6 +15,7 @@ while it runs, with an AI agent beside it that can do the same.
 ```
 cargo run                         # the app, on a small scene to start from
 cargo run -- chase scoreboard     # the app, on a game made of plugins
+cargo run -- new my_game --2d     # a new 2D game (or --3d), opened with `cargo run -- my_game`
 ```
 
 The game is in one panel; around it are its entities as a tree, an inspector that edits the
@@ -262,7 +263,8 @@ on: [docs/WATER.md](docs/WATER.md); a sky with the time of day in it: [docs/SKY.
 [docs/SURFACES.md](docs/SURFACES.md). What to make a world of your own from:
 [docs/NOISE.md](docs/NOISE.md).
 
-Flat games and pixel art: [docs/FLAT.md](docs/FLAT.md).
+2D and 3D games, sprites and 2D physics: [docs/MODES.md](docs/MODES.md). Flat games and pixel
+art by hand: [docs/FLAT.md](docs/FLAT.md).
 
 AI agents driving a running game over MCP: [docs/MCP.md](docs/MCP.md).
 

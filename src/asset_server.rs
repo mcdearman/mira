@@ -765,7 +765,8 @@ impl AssetServer {
         self.recipes.keys().map(String::as_str)
     }
 
-    pub(crate) fn recipe(&self, what: &str) -> Option<&Recipe> {
+    /// The recipe for things made of `what`, if there is one.
+    pub fn recipe(&self, what: &str) -> Option<&Recipe> {
         self.recipes.get(what)
     }
 

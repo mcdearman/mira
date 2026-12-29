@@ -6,7 +6,7 @@ edition = "2021"
 [workspace]
 # Bare `cargo run` is the engine app; `cargo run --example <name>` finds the engine's examples.
 default-members = [".", "crates/mira_app"]
-members = ["crates/mira_app", "crates/mira_ecs", "crates/mira_plugin", "crates/mira_derive", "crates/mira_ui", "plugins/wave", "plugins/scoreboard", "android/tail_lights", "android/retro_dunk", "android/nine_greens", "ios/retro_dunk", "examples/parallax", "examples/field_trip", "examples/river"]
+members = ["crates/mira_app", "crates/mira_ecs", "crates/mira_plugin", "crates/mira_derive", "crates/mira_ui", "plugins/wave", "plugins/scoreboard", "android/tail_lights", "android/retro_dunk", "android/nine_greens", "android/boxed_in", "ios/retro_dunk", "examples/parallax", "examples/field_trip", "examples/river"]
 
 [dependencies]
 mira_plugin = { path = "crates/mira_plugin" }
@@ -24,6 +24,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 gltf = { version = "1", default-features = false, features = ["import", "utils", "names", "KHR_materials_emissive_strength", "KHR_texture_transform"] }
 half = { version = "2", features = ["bytemuck"] }
 log = "0.4"
+# The date and time a person reads where they are, for `wall_clock`.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 pollster = "0.3"
 wgpu = "30.0.1"
 winit = "0.30.12"

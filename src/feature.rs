@@ -40,11 +40,13 @@ pub struct Feature {
     /// Whether it leans as the ground does where it is put down, as what has wheels must: put
     /// level on a hillside it would have its nose in the hill, and be thrown out of it.
     pub leans: bool,
+    /// Whether it is one for a 2D game (a sprite), which the editor offers first in one.
+    pub flat: bool,
 }
 
 impl Feature {
     pub fn new(name: impl Into<String>, about: impl Into<String>) -> Self {
-        Self { name: name.into(), about: about.into(), components: Vec::new(), once: Vec::new(), lift: 0.0, stands: false, leans: false }
+        Self { name: name.into(), about: about.into(), components: Vec::new(), once: Vec::new(), lift: 0.0, stands: false, leans: false, flat: false }
     }
 
     pub fn with<C: Component + Reflect>(mut self, component: C) -> Self {
@@ -72,6 +74,12 @@ impl Feature {
     /// It leans as the ground does where it is put down on a hillside.
     pub fn leaning(mut self) -> Self {
         self.leans = true;
+        self
+    }
+
+    /// It is one for a 2D game.
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
         self
     }
 }

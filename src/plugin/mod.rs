@@ -32,6 +32,7 @@ pub mod names;
 pub mod syntax;
 mod system;
 
+pub use api::WallClock;
 pub use events::PluginEvents;
 pub use mira_plugin::sys::{MiraApi, MiraApp};
 pub(crate) use system::ImageNames;

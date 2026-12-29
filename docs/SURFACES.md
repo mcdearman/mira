@@ -87,6 +87,40 @@ app.add_surface("rust", |size, seed| {
 
 For pictures from files, use the `Material` as it is, without `MadeOf`.
 
+## Made with boxes and wires
+
+A surface can also be drawn as a graph, in the engine app's **Textures** panel (see
+[EDITOR.md](EDITOR.md)): boxes that each work something out for every texel, wired into a
+**Surface** box that says the colour, height, roughness and metal. Saved, it is
+`textures/<name>.texture.json`; the game adds every graph in that folder when it starts, by its
+file's name, so `MadeOf::new("<name>")` and `"what": "<name>"` use it as they use `limestone`.
+A game can add one itself too:
+
+```rust
+use mira::render::surfaces::graph::TextureGraph;
+
+let graph = TextureGraph::from_json(&std::fs::read_to_string("textures/moss.texture.json")?)?;
+app.add_texture_graph("moss", graph);
+```
+
+| Family | Boxes |
+|---|---|
+| Input | `Place` (where the texel is, 0 to 1 each way), `Number`, `Colour` |
+| Pattern | `Noise` (smooth, ridged or billows), `Cells` (distance, edges, each cell's number and colour), `Waves` (bands or rings), `Bricks`, `Checker`, `Scratches` |
+| Change | `Math`, `Mix` (mix, add, multiply, screen, overlay, darken, lighten, difference), `Range`, `Ramp` (a number to a colour by stops), `Invert`, `Split`, `Join`, `Warp` (a place pushed about by noise), `Repeat` (a place repeated, moved, turned by quarters) |
+| Output | `Surface` |
+
+- A wire carries a number, a colour or a place, and an input fed another kind takes it as its
+  own: a number is a grey, a colour's number is its average, a number's place is that far both
+  ways. An input with no wire has a value of its own; a place with no wire is the texel's.
+- **Every graph tiles.** Patterns are laid on a whole number of times across, and a place is only
+  pushed by noise that tiles, repeated a whole number of times, moved and turned by quarters.
+  `Bricks` and `Checker` keep an even count, so the rows meet.
+- A wire that would make a loop is refused. A graph with no Surface box is a plain grey.
+- The graph's own settings are how many metres the picture covers and how deep its relief is.
+- A thing's `seed` goes into every box's own, so two things made of one graph are two pieces of
+  it, as with the engine's surfaces.
+
 ## Pictures by name
 
 The three pictures of a surface are assets like any others, and can be asked for wherever a

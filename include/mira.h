@@ -656,6 +656,7 @@ typedef struct MiraApi {
 
     /* Sets one of the engine's settings by name, before the game runs: how it looks, and how
      * it is played. Returns 0, or -1 if there is no such setting or the app has none.
+     *   game_mode       2 for a 2D game, 3 for a 3D one, with that mode's look (docs/MODES.md)
      *   view_mode       MIRA_VIEW_ values: lit, or each surface in its own colour, unlit
      *   ray_tracing     0 or 1: whether light is traced, where the graphics can
      *   multisampling   0 or 1: whether edges are smoothed
@@ -778,6 +779,21 @@ typedef struct MiraApi {
      * no such feature. */
     MiraEntity (*feature_place)(MiraSystem *system, const char *name, size_t len,
                                 const MiraTransform *ground);
+
+    /* ---- the clock on the wall, and the screen ---- */
+
+    /* The time now by the clock of the machine the game runs on, in milliseconds since
+     * 1970-01-01 UTC, which a person can set back or forward. If `utc_offset_minutes` is not
+     * null, writes how far the place the machine is set to is ahead of UTC there and then, in
+     * minutes (60 for Paris in winter, -300 for New York): add it to have the date and time a
+     * person there reads, for a puzzle a day, say. */
+    int64_t (*wall_clock)(MiraSystem *system, int32_t *utc_offset_minutes);
+
+    /* What the game is drawn into, as of the start of the frame: writes its width and height
+     * in pixels, and how many pixels a point is (2 on most phones), and returns 1; or returns
+     * 0, writing nothing, with no window. The camera's picture is fitted to its height, so a
+     * game laid out for any screen reads the width it gets from this. */
+    uint8_t (*screen_size)(MiraSystem *system, float *out);
 } MiraApi;
 
 /* ---- conveniences for C and C++ ---- */

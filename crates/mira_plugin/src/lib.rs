@@ -1044,6 +1044,24 @@ impl System {
         }
     }
 
+    /// The machine's clock, in milliseconds since 1970 UTC, and how many minutes the place it
+    /// is set to is ahead of UTC: add them for the date and time a person there reads.
+    pub fn wall_clock(&self) -> (i64, i32) {
+        let mut offset = 0i32;
+        // SAFETY: called inside the system; the engine writes one integer into `offset`.
+        let millis = unsafe { (api().wall_clock)(self.raw, &mut offset) };
+        (millis, offset)
+    }
+
+    /// What the game is drawn into: its width and height in pixels, and pixels a point.
+    /// `None` with no window.
+    pub fn screen_size(&self) -> Option<[f32; 3]> {
+        let mut size = [0.0f32; 3];
+        // SAFETY: called inside the system; the engine writes three floats into `size`.
+        let found = unsafe { (api().screen_size)(self.raw, size.as_mut_ptr()) };
+        (found != 0).then_some(size)
+    }
+
     /// Seconds since the last frame (or the fixed timestep, in `FixedUpdate`).
     pub fn delta(&self) -> f32 {
         // SAFETY: called inside the system with the engine's pointer.

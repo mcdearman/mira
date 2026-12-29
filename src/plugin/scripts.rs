@@ -195,7 +195,7 @@ pub(crate) fn with_bindings_told(said: &str, idyll: &Path) -> String {
 }
 
 /// Lays out the script `name`, whose text is `text`, as a package of its own under the
-/// folder `idyll` (`idyll/script_<name>`, its text as `src/Main.idl`), with the bindings
+/// folder `idyll` (`idyll/Script<Name>`, its text as `src/Main.idl`), with the bindings
 /// beside it as the package it depends on, `Mira`: what Idyll builds. Gives the package's
 /// folder, its name, and the turn at it, held until it is let go.
 pub(crate) fn idyll_package(name: &str, idyll: &Path, text: &str) -> Result<(PathBuf, String, impl Drop), String> {
@@ -206,17 +206,6 @@ pub(crate) fn idyll_package(name: &str, idyll: &Path, text: &str) -> Result<(Pat
     // A script called `mira` is not the bindings: Idyll would take it for the package it
     // depends on.
     let own = if plain.eq_ignore_ascii_case("mira") { format!("{plain}_script") } else { plain };
-    // Its folder is always `script_` and letters, digits and `_`: never the bindings' (on
-    // Windows `mira.` is `Mira`), a folder above (`..`), nor a name Windows keeps (`con`).
-    let package = idyll.join(format!("script_{own}"));
-    let bindings = idyll.join("Mira");
-    for folder in [package.join("src"), bindings.join("src")] {
-        std::fs::create_dir_all(&folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
-    }
-    let turn = Turn::take(&package.join("building"))?;
-    for (file, text) in IDYLL_BINDINGS {
-        written(&bindings.join(file), text)?;
-    }
     // A package's name is written where a module's is: in PascalCase (`two_words` is
     // `TwoWords`).
     let title: String = own
@@ -230,6 +219,19 @@ pub(crate) fn idyll_package(name: &str, idyll: &Path, text: &str) -> Result<(Pat
     };
     // Nor the bindings' name, however the script's was written (`mira.` is `Mira` too).
     let title = if title.eq_ignore_ascii_case("mira") { "MiraScript".to_owned() } else { title };
+    // Its folder is always `Script` and its name, letters and digits: never the bindings'
+    // (on Windows `mira.` is `Mira`), a folder above (`..`), nor a name Windows keeps
+    // (`con`). And PascalCase, as Idyll asks of a package's folder inside a git repository
+    // (a game's folder in a checkout of mira is one): it refuses `script_green` there.
+    let package = idyll.join(format!("Script{title}"));
+    let bindings = idyll.join("Mira");
+    for folder in [package.join("src"), bindings.join("src")] {
+        std::fs::create_dir_all(&folder).map_err(|err| format!("can't make {}: {err}", folder.display()))?;
+    }
+    let turn = Turn::take(&package.join("building"))?;
+    for (file, text) in IDYLL_BINDINGS {
+        written(&bindings.join(file), text)?;
+    }
     written(&package.join("Idyll.toml"), &format!("[package]\nname = \"{title}\"\nversion = \"0.1.0\"\n\n[dependencies]\nMira = {{ path = \"../Mira\" }}\n"))?;
     written(&package.join("src").join("Main.idl"), text)?;
     Ok((package, title, turn))
@@ -741,7 +743,7 @@ area r = r * r
             drop(turn);
             assert_eq!(package.parent(), Some(out.as_path()), "{name:?}: {}", package.display());
             let folder = package.file_name().unwrap().to_str().unwrap().to_owned();
-            assert!(folder.starts_with("script_") && folder.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{name:?}: {folder}");
+            assert!(folder.starts_with("Script") && folder.chars().all(|c| c.is_ascii_alphanumeric()), "{name:?}: {folder}");
             assert!(!title.eq_ignore_ascii_case("mira"), "{name:?}: {title}");
             assert!(title.starts_with(|c: char| c.is_ascii_uppercase()) && title.chars().all(|c| c.is_ascii_alphanumeric()), "{name:?}: {title}");
             assert_eq!(std::fs::read_to_string(package.join("src").join("Main.idl")).unwrap(), text, "{name:?}");
@@ -753,7 +755,7 @@ area r = r * r
             assert!(!out.join("Mira").join("src").join("Main.idl").exists(), "{name:?}");
             assert!(!out.join("Main.idl").exists() && !out.join("src").exists() && !out.join("Idyll.toml").exists(), "{name:?}");
         }
-        assert!(folders.contains("script_green") && folders.contains("script_mira_script"), "{folders:?}");
+        assert!(folders.contains("ScriptGreen") && folders.contains("ScriptMiraScript"), "{folders:?}");
         let _ = std::fs::remove_dir_all(&out);
     }
 

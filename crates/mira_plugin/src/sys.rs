@@ -622,6 +622,8 @@ pub struct MiraApi {
     pub saved_games: unsafe extern "C" fn(system: *mut MiraSystem, game: *const u8, game_len: usize, out: *mut u8, capacity: usize) -> i64,
     pub nav_path: unsafe extern "C" fn(system: *mut MiraSystem, from: *const f32, to: *const f32, out: *mut f32, capacity: usize) -> i64,
     pub feature_place: unsafe extern "C" fn(system: *mut MiraSystem, name: *const u8, len: usize, ground: *const MiraTransform) -> MiraEntity,
+    pub wall_clock: unsafe extern "C" fn(system: *mut MiraSystem, utc_offset_minutes: *mut i32) -> i64,
+    pub screen_size: unsafe extern "C" fn(system: *mut MiraSystem, out: *mut f32) -> u8,
 }
 
 /// `mira.Transform`: 48 bytes, 16-byte aligned.

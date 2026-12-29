@@ -437,6 +437,8 @@ impl Plugin for DefaultPlugins {
             .add_plugins(TransformPlugin)
             .add_plugins(crate::prefab::PrefabPlugin)
             .add_plugins(RenderPlugin)
+            .add_plugins(crate::mode::ModePlugin)
+            .add_plugins(crate::sprite::SpritePlugin)
             .add_plugins(crate::audio::AudioPlugin)
             .add_plugins(crate::nav::NavPlugin)
             .add_plugins(crate::actor::ActorPlugin);

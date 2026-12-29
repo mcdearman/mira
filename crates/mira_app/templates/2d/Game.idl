@@ -1,0 +1,71 @@
+-- A new 2D game. The level, the player and the camera are the scene (scene.json beside this
+-- script), which the editor saves; this script is the game's own rules. It puts a gold gem in
+-- the air and keeps it bobbing. Change a number and save: the running game goes on with it.
+--
+-- > mira .
+--
+-- A or D (or the arrows) run, Space jumps. In 2D, x is across, y is up and z is what is in
+-- front of what (docs/MODES.md).
+
+use Mira as M
+use Mira (Stage, Term, Vec3)
+use Std.Collections.List as L
+use Std.Num.Float as F
+use Std.Ffi as Ffi
+
+-- How high the gem bobs, in metres, and how many times a second.
+bob : Float = 0.25
+
+often : Float = 0.8
+
+-- What the systems are kept, by place.
+transformAt : Int = 0
+
+coinAt : Int = 1
+
+lookedAt : Int = 2
+
+@export
+mira_plugin_load : (api : Int) -> (app : Int) -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let _ = M.setting p "game_mode" M.game2d
+        transform = M.lookupComponent p "mira.Transform"
+        coin = M.registerComponent p "game.Coin" 4 4
+        -- Whether the scene has been looked over yet, and how many it had.
+        looked = M.state p "game.looked" 8 4
+        _ = M.keep p #[M.componentId transform, M.componentId coin, M.address looked]
+        added =
+          #[
+            M.addSystem p "setup" Stage.PostUpdate "game_setup" #[Term.Having coin],
+            M.addSystem p "bob" Stage.Update "game_bob" #[Term.Writes transform, Term.Reads coin]
+          ]
+    in if L.all (\status -> status == 0) added then 0 else 0 - 1)
+
+@export
+game_setup : (s : Int) -> (user : Int) -> () ! Process
+game_setup s user =
+  let sys = M.system s user
+      looked = M.pointer (M.kept sys lookedAt)
+      _ = M.forEach0 sys (\entity -> M.writeInt32 (Ffi.offset looked 4) (M.readInt32 (Ffi.offset looked 4) + 1))
+  in if M.readInt32 looked == 1 or M.readInt32 (Ffi.offset looked 4) > 0 then M.writeInt32 looked 1
+  else
+    -- Once the scene is in, and only if it had none (one saved with it keeps its own).
+    let made = M.spawn sys
+        -- A gold square turned on its corner.
+        _ = M.insertTransform sys made (M.keptComponent sys transformAt) (Vec3 2.0 0.5 0.0) (M.around (Vec3 0.0 0.0 1.0) (F.pi / 4.0)) (Vec3 1.0 1.0 1.0)
+        _ = M.setSprite sys made M.noImage 0.5 0.5 (M.rgb 1.0 0.78 0.1)
+        _ = M.setComponentValue sys made "mira.Name" "\"Gem\""
+        _ = M.insertFloat32 sys made (M.keptComponent sys coinAt) 0.5
+    in M.writeInt32 looked 1
+
+-- Each gem goes up and down about the height it was put at.
+@export
+game_bob : (s : Int) -> (user : Int) -> () ! Process
+game_bob s user =
+  let sys = M.system s user
+      time = M.elapsedSeconds sys
+  in M.forEach2 sys (\entity place coin ->
+      let rest = M.readFloat32 coin 0 in
+      case M.translation place of
+        Vec3 x y z -> M.setTranslation place (Vec3 x (rest + bob * F.sin (time * often * 2.0 * F.pi)) z))

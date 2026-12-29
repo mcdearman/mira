@@ -109,6 +109,7 @@ pub fn bind(mut actions: ResMut<Actions>) {
     actions.bind_stick("gas", PadAxis::RightPull).bind_stick("brake", PadAxis::LeftPull);
     actions.bind("handbrake", KeyCode::Space).bind("handbrake", PadButton::South);
     actions.bind("boost", KeyCode::ShiftLeft).bind("boost", KeyCode::ShiftRight).bind("boost", PadButton::East);
+    actions.bind("heave", KeyCode::KeyE).bind("heave", PadButton::LeftBumper);
     actions.bind("camera", KeyCode::KeyC).bind("camera", PadButton::North);
     actions.bind("horn", KeyCode::KeyH).bind("horn", PadButton::West);
     actions.bind("behind", KeyCode::KeyB).bind("behind", PadButton::RightBumper);
@@ -200,7 +201,7 @@ fn step(world: &mut World, game: &mut Game) {
     let did = |name: &str| actions.just_pressed(name);
     let (mut pause, again, enter, view, figures) = (did("pause"), did("again"), did("begin"), did("camera"), did("figures"));
     let (steer, gas, brake, go) = (actions.value("steer"), actions.value("gas"), actions.value("brake"), actions.value("go"));
-    let (handbrake, behind, boost) = (actions.pressed("handbrake"), actions.pressed("behind"), actions.pressed("boost"));
+    let (handbrake, behind, boost, heave) = (actions.pressed("handbrake"), actions.pressed("behind"), actions.pressed("boost"), actions.just_pressed("heave"));
     let escape = world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Escape);
     let away = world.resource::<Away>().0;
     game.figures ^= figures;
@@ -232,6 +233,7 @@ fn step(world: &mut World, game: &mut Game) {
             for mut vehicle in world.query_filtered::<&mut Vehicle, With<Bus>>().iter_mut() {
                 vehicle.input = Input { throttle, steer, handbrake, boost };
             }
+            world.resource_mut::<Chase>().heave.asked |= heave;
             game.hint = (game.hint - real / 14.0).max(0.0);
             if again {
                 begin(world, game, Mode::Playing);
@@ -441,6 +443,7 @@ pub fn report(world: &mut World) {
         tips_at: 0.62,
         boxed: chase.boxed,
         rolled: chase.rolled,
+        heave: chase.heave.told(chase.boxed).filter(|_| chase.on && chase.over.is_none()),
         messages: chase.messages.clone(),
         banner: chase.banner.map(|(stage, age)| (STAGES[stage as usize - 1].0.into(), STAGES[stage as usize - 1].1.into(), age)),
         spikes_ahead,
