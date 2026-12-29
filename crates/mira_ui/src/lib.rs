@@ -37,6 +37,7 @@ use winit::{
 pub mod kit;
 pub mod script_graph;
 pub mod signal_graph;
+pub mod texture_graph;
 
 /// Brings game state into the interface each frame, before it is drawn.
 pub type Sync<A> = fn(&World, &mut A);

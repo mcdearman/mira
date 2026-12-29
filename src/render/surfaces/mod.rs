@@ -33,6 +33,9 @@ use crate::{
     transform::{Children, Transform},
 };
 
+pub mod graph;
+#[cfg(test)]
+mod graph_tests;
 pub mod maps;
 pub mod stone;
 pub mod stuff;
@@ -423,6 +426,19 @@ impl App {
     }
 }
 
+/// At startup: the project's texture graphs (`textures/*.texture.json`) are added as surfaces,
+/// each by its file's name, in place of a surface of that name; one that does not read is said
+/// in the log.
+pub(crate) fn add_graphs_in_folder(world: &mut World) {
+    let Some(server) = world.get_resource::<AssetServer>() else { return };
+    for (name, graph) in graph::in_folder(server.root()) {
+        match graph {
+            Ok(graph) => world.resource_mut::<AssetServer>().add_surface(name, graph.recipe()),
+            Err(why) => log::warn!("{}/{name}{}: {why}", graph::FOLDER, graph::ENDING),
+        }
+    }
+}
+
 fn load_shader(world: &mut World) {
     if let Some(gpu) = world.get_resource_mut::<Gpu>() {
         gpu.shaders.add(SHADER, crate::shader!("made.wgsl"));
@@ -438,6 +454,7 @@ impl Plugin for SurfacesPlugin {
             .on_remove::<MadeOf>(leave)
             .on_change::<MadeOf>(written)
             .add_systems(Stage::PreStartup, load_shader)
+            .add_systems(Stage::PreStartup, add_graphs_in_folder)
             .add_systems(Stage::First, dress);
         app.add_feature(
             Feature::new("Block", "A metre of stone, wood, soil, bronze or whatever its mira.MadeOf says; scale it to any size and it is not stretched.")

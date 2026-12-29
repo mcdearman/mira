@@ -131,7 +131,8 @@ Needs the visibility buffer or deferred shading from Phase 3.
 - [ ] A physical sky and atmosphere with aerial perspective; volumetric clouds; volumetric fog
       lit by every light, grown from today's light shafts
 - [ ] Transparency: order-independent, refraction, rough glass
-- [ ] The material editor from Phase 5 as a graph; scanned texture sets and UDIMs
+- [ ] The material editor from Phase 5 as a graph (textures are one already: the Textures
+      panel); scanned texture sets and UDIMs
 - [ ] Calibration scenes kept in the tests: a colour chart, grey and chrome balls, a white
       furnace; each compared, pixel by pixel, with the path tracer (`frame_diff`)
 

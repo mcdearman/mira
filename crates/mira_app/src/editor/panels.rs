@@ -273,6 +273,11 @@ impl Editor {
         let next = if layout.contains(panel) {
             layout.without(panel)
         } else {
+            // The Textures panel's board wants room: it opens under the game, which stays in
+            // view to show what is made of the surface.
+            if panel == super::TEXTURES {
+                return self.update(Message::Arranged(layout.with(panel, GAME, Side::Bottom)));
+            }
             let beside = if layout.contains(super::INSPECTOR) {
                 super::INSPECTOR
             } else {
