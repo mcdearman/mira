@@ -15,7 +15,7 @@ that, System Settings, Privacy & Security, Open Anyway (or `xattr -dr com.apple.
 
 ## What is in it
 
-North is away from where one comes in. The wind blows at 6 m/s in gusts, from the west-south-west
+North is away from where one comes in. The wind blows at 3.5 m/s in gusts, from the west-south-west
 toward the east, and everything that is blown goes that way.
 
 | Where | What | More |

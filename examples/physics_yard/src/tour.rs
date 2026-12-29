@@ -66,7 +66,7 @@ const KEYS: [(f32, Vec3, Vec3); 17] = [
 
 /// The parts of the tour, by when each begins, for the frame rates and the words on the screen.
 const PARTS: [(f32, &str, &str); 8] = [
-    (0.0, "yard", "The yard, in a gusty wind of 6 m/s"),
+    (0.0, "yard", "The yard, in a gusty wind of 3.5 m/s"),
     (5.0, "cloth", "Cloth: flags, a curtain in a doorway, a sheet falling on a table"),
     (15.0, "soft", "Soft bodies: a jelly, balls, a cushion"),
     (25.0, "ropes", "Ropes: a crate on a swing, a chain"),
