@@ -367,4 +367,34 @@ mod tests {
         }
         assert_eq!(bloom_levels(1920, 1080), BLOOM_LEVELS);
     }
+
+    /// One point of a scene that came out as no number, or as one without end, spoils itself at the
+    /// most: the glow round bright things spread it into a black square over a third of the picture.
+    #[test]
+    fn a_point_that_is_no_number_does_not_spread() {
+        let Some((device, queue)) = crate::render::card() else {
+            return eprintln!("no card here to try the picture on");
+        };
+        let (w, h) = (640u32, 360u32);
+        let gpu = Gpu::hosted(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, w, h);
+        let texture = |format, usage| gpu.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] });
+        let scene = texture(HDR_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let shown = texture(gpu.config.format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let at = (300, 170);
+            let points: Vec<[half::f16; 4]> = (0..w * h).map(|i| if (i % w, i / w) == at { [half::f16::from_f32(bad); 4] } else { [half::f16::from_f32(0.4); 4] }).collect();
+            gpu.queue.write_texture(scene.as_image_copy(), bytemuck::cast_slice(&points), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: None }, scene.size());
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            PostRenderer::new(&gpu).render(&gpu, &mut encoder, &scene.create_view(&Default::default()), &shown.create_view(&Default::default()), &PostProcess::default(), 0.0, false);
+            let row = (w * 4).next_multiple_of(256);
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            encoder.copy_texture_to_buffer(shown.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, shown.size());
+            gpu.queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |done| done.unwrap());
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let data = buffer.slice(..).get_mapped_range().unwrap();
+            let black = (0..w * h).filter(|i| data[(i / w * row + i % w * 4) as usize + 1] < 40).count();
+            assert!(black <= 9, "{bad} blacked out {black} points");
+        }
+    }
 }
