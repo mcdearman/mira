@@ -959,6 +959,39 @@ fn a_box_in_the_corner_of_a_mesh_lies_still() {
     assert!(most < 0.01 && quickest < 0.02, "it went {most} m, {quickest} m/s");
 }
 
+/// In a 2D game a body stays in its plane and turns only about z, however it is knocked:
+/// a tilted box dropped on a slope turns in the plane, not out of it.
+#[test]
+fn in_2d_bodies_stay_in_their_plane() {
+    let mut sim = Sim::new();
+    sim.world.insert_resource(crate::mode::GameMode::TwoD);
+    sim.ground();
+    let tilted = Quat::from_rotation_z(0.4);
+    let mut body = RigidBody::dynamic();
+    body.linear_velocity = Vec3::new(1.0, 0.0, 3.0);
+    body.angular_velocity = Vec3::new(2.0, 1.0, 0.5);
+    let crate_ = sim.world.spawn((
+        Transform::from_translation(Vec3::new(0.0, 3.0, 0.25)).with_rotation(tilted),
+        GlobalTransform::default(),
+        Collider::rect(1.0, 1.0),
+        body,
+    ));
+    sim.run(3.0);
+    let place = *sim.world.get::<Transform>(crate_).unwrap();
+    assert!((place.translation.z - 0.25).abs() < 1e-4, "left its plane: {}", place.translation);
+    assert!(place.translation.y < 1.0, "should have fallen: {}", place.translation);
+    let (axis, angle) = place.rotation.to_axis_angle();
+    assert!(angle.abs() < 1e-3 || axis.x.abs() + axis.y.abs() < 1e-3, "turned out of the plane: {axis} {angle}");
+    // In 3D the same throw leaves the plane.
+    let mut sim = Sim::new();
+    sim.ground();
+    let mut body = RigidBody::dynamic();
+    body.linear_velocity = Vec3::new(1.0, 0.0, 3.0);
+    let thrown = sim.body(Vec3::new(0.0, 3.0, 0.25), Collider::rect(1.0, 1.0), body);
+    sim.run(0.5);
+    assert!(sim.at(thrown).z > 1.0);
+}
+
 // ---- Sockets, motors, and what is joined.
 
 /// An arm in a shoulder: a rod hung from a body that is held still, by a socket whose cone is

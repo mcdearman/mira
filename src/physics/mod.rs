@@ -245,6 +245,16 @@ impl Collider {
         Self::new(Shape::cuboid(half))
     }
 
+    /// A rectangle `width` across and `height` tall, for a 2D game: a box a metre deep.
+    pub fn rect(width: f32, height: f32) -> Self {
+        Self::cuboid(Vec3::new(width * 0.5, height * 0.5, 0.5))
+    }
+
+    /// A circle, for a 2D game: a ball, which in the plane is one.
+    pub fn circle(radius: f32) -> Self {
+        Self::sphere(radius)
+    }
+
     /// A capsule standing `height` tall.
     pub fn capsule(height: f32, radius: f32) -> Self {
         Self::new(Shape::capsule(height, radius))
@@ -639,8 +649,11 @@ fn step(
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
     grown: Query<(Entity, &Grown)>,
     joints: Query<(Entity, &Joint, Option<&JointMotor>)>,
+    mode: Option<Res<crate::mode::GameMode>>,
 ) {
     let dt = fixed.timestep_secs();
+    // In a 2D game bodies stay in their plane and turn only about the axis out of it.
+    let flat = mode.is_some_and(|mode| mode.is_2d());
     let settings = PhysicsSettings::of(settings.as_deref());
     let gravity = settings.gravity;
     // Fewer things to rest on, or gravity another way: everything asleep wakes and looks.
@@ -710,6 +723,11 @@ fn step(
         let i = list.len();
         index.insert(entity, i);
         let r = Mat3::from_quat(turn);
+        let mut inv_inertia = r * Mat3::from_diagonal(inv_inertia_local) * r.transpose();
+        if flat {
+            crate::mode::flatten(&mut v, &mut w);
+            inv_inertia = Mat3::from_diagonal(Vec3::new(0.0, 0.0, inv_inertia.z_axis.z));
+        }
         list.push(Body {
             kind: body.kind,
             position: at,
@@ -717,7 +735,7 @@ fn step(
             v,
             w,
             inv_mass,
-            inv_inertia: r * Mat3::from_diagonal(inv_inertia_local) * r.transpose(),
+            inv_inertia,
             sleeping: body.sleeping && body.kind == BodyKind::Dynamic,
             follows,
             held: if dynamic && body.sleeping { gravity * body.gravity_scale * dt } else { Vec3::ZERO },
@@ -999,6 +1017,15 @@ fn step(
         (in_joint[a], in_joint[b]) = (true, true);
     }
 
+    // In 2D what the contacts and joints did out of the plane is let go, here where both the
+    // bodies and the colliders kept for queries are moved on.
+    if flat {
+        for b in list.iter_mut().filter(|b| b.kind == BodyKind::Dynamic) {
+            crate::mode::flatten(&mut b.v, &mut b.w);
+            b.shift.z = 0.0;
+        }
+    }
+
     // ---- Integrate positions and write back.
     for (entity, mut transform, mut body, ..) in &mut bodies {
         let Some(&i) = index.get(&entity) else { continue };
@@ -1016,16 +1043,17 @@ fn step(
         if !moving {
             continue;
         }
-        transform.translation += b.v * dt + b.shift;
-        if b.w.length_squared() > 1e-12 && !body.lock_rotation {
-            let spin = Quat::from_scaled_axis(b.w * dt);
+        let (bv, bw) = (b.v, b.w);
+        transform.translation += bv * dt + b.shift;
+        if bw.length_squared() > 1e-12 && !body.lock_rotation {
+            let spin = Quat::from_scaled_axis(bw * dt);
             transform.rotation = (spin * transform.rotation).normalize();
         }
         if b.kind == BodyKind::Dynamic {
-            body.linear_velocity = b.v;
-            body.angular_velocity = if body.lock_rotation { Vec3::ZERO } else { b.w };
+            body.linear_velocity = bv;
+            body.angular_velocity = if body.lock_rotation { Vec3::ZERO } else { bw };
             // Sleep when it has been still a while.
-            if b.v.length() < 0.06 && b.w.length() < 0.08 {
+            if bv.length() < 0.06 && bw.length() < 0.08 {
                 body.idle += dt;
                 if body.idle > 0.6 && ready[i] {
                     body.sleeping = true;

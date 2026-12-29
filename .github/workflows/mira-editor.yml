@@ -1,0 +1,98 @@
+name: Mira editor
+
+# Builds the engine app (crates/mira_app, `mira`) for macOS on Apple silicon and for Windows,
+# and keeps each as something to download and run: the editor, `mira new <folder> --2d` and
+# `mira <folder>` (docs/MODES.md). The scripts of a game made with `new` are built with Idyll,
+# which is installed beside it here as anywhere (docs/PLUGINS.md#getting-idyll).
+on:
+  pull_request:
+    paths:
+    - 'src/**'
+    - 'crates/**'
+    - 'bindings/**'
+    - 'Cargo.*'
+    - '.github/workflows/mira-editor.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: mira-editor-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: macos-latest
+          target: macos-apple-silicon
+        - os: windows-latest
+          target: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: mira-editor
+    - name: Xcode
+      if: runner.os == 'macOS'
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
+    - name: Build
+      run: cargo build --release -p mira_app --bin mira
+    - name: A new game of each kind
+      shell: bash
+      run: |
+        exe=target/release/mira
+        [ "$RUNNER_OS" = Windows ] && exe=target/release/mira.exe
+        "$exe" new games/two --2d
+        "$exe" new games/three --3d
+        grep -q 'mode = "2d"' games/two/game.toml
+        grep -q 'mode = "3d"' games/three/game.toml
+    - name: Package (macOS)
+      if: runner.os == 'macOS'
+      run: |
+        app="dist/Mira.app"
+        mkdir -p "$app/Contents/MacOS"
+        cp target/release/mira "$app/Contents/MacOS/mira"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>Mira</string>
+          <key>CFBundleIdentifier</key><string>dev.mira.Editor</string>
+          <key>CFBundleExecutable</key><string>mira</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.1</string>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        PLIST
+        # Signed for this machine only (ad hoc): Apple silicon runs nothing unsigned.
+        codesign --force --deep --sign - "$app"
+        cp target/release/mira dist/mira
+        (cd dist && ditto -c -k --keepParent "Mira.app" "mira-${{ matrix.target }}.zip")
+    - name: Package (Windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        mkdir -p dist
+        cp target/release/mira.exe dist/
+        (cd dist && 7z a "mira-${{ matrix.target }}.zip" mira.exe)
+    - uses: actions/upload-artifact@v4
+      with:
+        name: mira-${{ matrix.target }}
+        path: |
+          dist/*.zip
+          dist/mira.exe
+          dist/mira
+        if-no-files-found: error

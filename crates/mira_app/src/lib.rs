@@ -4,5 +4,7 @@
 
 pub mod editor;
 pub mod live;
+pub mod new_game;
 pub mod rehearsal;
 pub mod starter;
+pub mod starter_2d;

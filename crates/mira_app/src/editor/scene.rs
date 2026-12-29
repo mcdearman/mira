@@ -87,6 +87,16 @@ pub fn on_ground(ray: Ray, height: f32) -> Option<Vec3> {
     (along > 0.0).then(|| ray.from + ray.along * along)
 }
 
+/// Where a ray meets the upright plane at a depth `z`, if it is heading for it: the plane a 2D
+/// game is played in, X across and Y up.
+pub fn on_plane(ray: Ray, z: f32) -> Option<Vec3> {
+    if ray.along.z.abs() < 1e-6 {
+        return None;
+    }
+    let along = (z - ray.from.z) / ray.along.z;
+    (along > 0.0).then(|| ray.from + ray.along * along)
+}
+
 /// How far along a line (from `start`, in the direction `axis`, in lengths of `axis`) the
 /// point is that comes nearest a ray: where on a handle the pointer is. Nothing if the
 /// line runs straight at the eye, where the pointer can't say how far along it is.
@@ -220,6 +230,17 @@ mod tests {
             along: Vec3::Y,
         };
         assert_eq!(on_ground(up, -1.0), None, "the ground is behind it");
+    }
+
+    #[test]
+    fn a_ray_finds_the_2d_plane() {
+        let ahead = Ray { from: Vec3::new(1.0, 2.0, 10.0), along: Vec3::new(0.0, 0.0, -1.0) };
+        assert!(close(on_plane(ahead, 0.0).unwrap(), Vec3::new(1.0, 2.0, 0.0)));
+        assert!(close(on_plane(ahead, 0.5).unwrap(), Vec3::new(1.0, 2.0, 0.5)));
+        let slanted = Ray { from: Vec3::new(0.0, 0.0, 4.0), along: Vec3::new(1.0, 0.0, -2.0) };
+        assert!(close(on_plane(slanted, 0.0).unwrap(), Vec3::new(2.0, 0.0, 0.0)));
+        assert_eq!(on_plane(Ray { from: Vec3::Z, along: Vec3::X }, 0.0), None, "alongside it");
+        assert_eq!(on_plane(ahead, 20.0), None, "behind the eye");
     }
 
     #[test]

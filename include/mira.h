@@ -656,6 +656,7 @@ typedef struct MiraApi {
 
     /* Sets one of the engine's settings by name, before the game runs: how it looks, and how
      * it is played. Returns 0, or -1 if there is no such setting or the app has none.
+     *   game_mode       2 for a 2D game, 3 for a 3D one, with that mode's look (docs/MODES.md)
      *   view_mode       MIRA_VIEW_ values: lit, or each surface in its own colour, unlit
      *   ray_tracing     0 or 1: whether light is traced, where the graphics can
      *   multisampling   0 or 1: whether edges are smoothed

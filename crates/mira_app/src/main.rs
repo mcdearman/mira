@@ -6,6 +6,8 @@
 //! cargo run -- plugins/chase        # the app, on a game that is a folder of scripts
 //! cargo run -- chase scoreboard     # the app, on a game made of plugins built already
 //! cargo run -- level.json           # the app, on a scene saved from it (Save writes there)
+//! cargo run -- new my_game --2d     # a new 2D game in a folder (or --3d), to open with:
+//! cargo run -- my_game              # the app, on a game made with `new`: its scene and scripts
 //! ```
 //!
 //! An argument is a folder of scripts or one script (`Chase.idl`), which the app builds and
@@ -22,11 +24,20 @@ use mira::{
 };
 
 fn main() -> anyhow::Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|first| first == "new") {
+        return mira_app::new_game::from_arguments(&arguments[1..]);
+    }
     // A scene file to open (and to save to) is told from a plugin by how it ends.
-    let (scenes, plugins): (Vec<String>, Vec<String>) = std::env::args()
-        .skip(1)
-        .partition(|argument| argument.ends_with(".json"));
-    let scene = PathBuf::from(scenes.first().map_or("scene.json", String::as_str));
+    let (scenes, plugins): (Vec<String>, Vec<String>) =
+        arguments.into_iter().partition(|argument| argument.ends_with(".json"));
+    // A game made with `new` is a folder that says whether it is 2D or 3D, and keeps its scene.
+    let made = plugins.iter().find_map(|plugin| mira_app::new_game::Made::read(plugin.as_ref()));
+    let scene = match (scenes.first(), &made) {
+        (Some(scene), _) => PathBuf::from(scene),
+        (None, Some(made)) => made.scene(),
+        (None, None) => PathBuf::from("scene.json"),
+    };
     // The scene file is opened if there is one, named or not: one saved last time is the
     // level, not something to put the starter scene over.
     let opening = scene.exists();
@@ -35,10 +46,21 @@ fn main() -> anyhow::Result<()> {
     // The starter scene's walker and gun are there for scenes saved from it too.
     game.add_plugins(DefaultPlugins)
         .add_plugins(PhysicsPlugin)
-        .add_plugins(mira_app::starter::StarterPlugin);
+        .add_plugins(mira_app::starter::StarterPlugin)
+        .add_plugins(mira_app::starter_2d::Starter2dPlugin);
+    if let Some(made) = &made {
+        game.game_mode(made.mode);
+    }
     if opening {
         game.insert_resource(Opening(scene.clone()))
             .add_systems(Stage::Startup, open_scene);
+    } else if let Some(made) = &made {
+        // A new game opened for the first time: its mode's starter level, saved to its folder
+        // when Save is pressed.
+        match made.mode {
+            GameMode::TwoD => game.add_systems(Stage::Startup, mira_app::starter_2d::scene),
+            GameMode::ThreeD => game.add_systems(Stage::Startup, mira_app::starter::scene),
+        };
     } else if plugins.is_empty() {
         // Nothing asked for: a level to walk about in, and take apart.
         game.add_systems(Stage::Startup, mira_app::starter::scene);

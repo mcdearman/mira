@@ -1,6 +1,11 @@
 # Flat games
 
 mira draws in three dimensions, and a flat game is one seen from where depth does not show.
+
+A new flat game is best made a **2D game** ([MODES.md](MODES.md)): `mira new my_game --2d`, or
+`GameMode::TwoD`, which sets the camera, the look and the physics at once and draws
+[sprites](MODES.md#sprites) upright in the plane of X and Y. This page is the older way, by
+hand, with pictures lying on the ground seen from above; it goes on working.
 `examples/tail_lights` is one: a road crossed from above, in pixels.
 
 ```sh

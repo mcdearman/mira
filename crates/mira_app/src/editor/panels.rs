@@ -19,6 +19,10 @@ use mira::{
     time::Time,
 };
 
+/// The Place panel's headings: the features for a 2D game, and the rest.
+const FLAT_GROUP: &str = "2D";
+const READY_GROUP: &str = "Ready to play with";
+
 fn milliseconds(time: Duration) -> f32 {
     time.as_secs_f32() * 1000.0
 }
@@ -285,6 +289,23 @@ impl Editor {
         }
     }
 
+    /// The game's features by the heading the Place panel lists them under, in its order:
+    /// those for a 2D game (sprites) under "2D", first in a 2D game and last in a 3D one, and
+    /// the rest under "Ready to play with".
+    pub(super) fn offered(&self) -> Vec<(&'static str, Vec<String>)> {
+        let Some(features) = self.game.world.get_resource::<mira::feature::Features>() else {
+            return Vec::new();
+        };
+        let (flat, deep): (Vec<_>, Vec<_>) = features.iter().partition(|feature| feature.flat);
+        let names = |features: Vec<&mira::feature::Feature>| features.into_iter().map(|feature| feature.name.clone()).collect::<Vec<_>>();
+        let (flat, deep) = ((FLAT_GROUP, names(flat)), (READY_GROUP, names(deep)));
+        let groups = match mira::mode::is_2d(&self.game.world) {
+            true => [flat, deep],
+            false => [deep, flat],
+        };
+        groups.into_iter().filter(|(_, names)| !names.is_empty()).collect()
+    }
+
     /// Things to put in the scene, and what can be done with the chosen one.
     pub(super) fn place_panel(&self) -> Element<Message> {
         let put = |glyph, name: &str, message: Message| {
@@ -301,23 +322,45 @@ impl Editor {
         };
         let thing = |glyph, name: &str, what: Placed| put(glyph, name, Message::Place(what));
         let chosen = self.chosen.is_some();
-        let mut rows = column()
-            .spacing(2.0)
-            .push(heading("Put in the scene"))
-            .push(thing(icons::BOX, "Cube", Placed::Cube))
-            .push(thing(icons::CIRCLE_DOT, "Ball", Placed::Ball))
-            .push(thing(icons::SQUARE_DASHED, "Floor", Placed::Floor))
-            .push(thing(icons::SUN, "Sun", Placed::Sun))
-            .push(thing(icons::VIDEO, "Camera", Placed::Camera))
-            .push(thing(icons::LAYERS, "Empty", Placed::Empty));
-        // What the engine and the game offer that works as it comes: a car, say.
-        if let Some(features) = self.game.world.get_resource::<mira::feature::Features>() {
-            rows = rows.push(heading("Ready to play with"));
-            for feature in features.iter() {
-                let message = Message::PlaceFeature(feature.name.clone());
-                rows = rows.push(put(icons::PACKAGE, &feature.name, message));
+        let built_in = |rows: Column<Message>| {
+            rows.push(heading("Put in the scene"))
+                .push(thing(icons::BOX, "Cube", Placed::Cube))
+                .push(thing(icons::CIRCLE_DOT, "Ball", Placed::Ball))
+                .push(thing(icons::SQUARE_DASHED, "Floor", Placed::Floor))
+                .push(thing(icons::SUN, "Sun", Placed::Sun))
+                .push(thing(icons::VIDEO, "Camera", Placed::Camera))
+                .push(thing(icons::LAYERS, "Empty", Placed::Empty))
+        };
+        // What the engine and the game offer that works as it comes: a car, say; and the
+        // pictures of a 2D game, first of all in one (before the shapes) and last otherwise.
+        let offered = self.offered();
+        let two_d = mira::mode::is_2d(&self.game.world);
+        let shapes_at = match two_d {
+            true => offered.iter().position(|(group, _)| *group == FLAT_GROUP).map_or(0, |at| at + 1),
+            false => 0,
+        };
+        let groups = offered.len();
+        let mut rows = column().spacing(2.0);
+        for (at, (group, names)) in offered.into_iter().enumerate() {
+            if at == shapes_at {
+                rows = built_in(rows);
+            }
+            rows = rows.push(heading(group));
+            for name in names {
+                let glyph = if group == FLAT_GROUP { icons::IMAGE } else { icons::PACKAGE };
+                let message = Message::PlaceFeature(name.clone());
+                rows = rows.push(put(glyph, &name, message));
             }
         }
+        // With nothing after them, the shapes are still there.
+        if shapes_at >= groups {
+            rows = built_in(rows);
+        }
+        let where_ = if self.works_flat() {
+            "New things go in the middle of the picture, at z = 0."
+        } else {
+            "New things go on the ground in the middle of the picture."
+        };
         let rows = rows
             .push(container(Divider::horizontal()).padding([0.0, 6.0]))
             .push(heading("The chosen one"))
@@ -332,7 +375,7 @@ impl Editor {
                     ),
             )
             .push(
-                text("New things go on the ground in the middle of the picture. Delete or Backspace takes the chosen one away; Cmd or Ctrl+D copies it.")
+                text(format!("{where_} Delete or Backspace takes the chosen one away; Cmd or Ctrl+D copies it."))
                     .size(12.0)
                     .tone(Tone::Faint),
             );
@@ -959,6 +1002,14 @@ impl Editor {
                     }),
                 None => "the world".to_owned(),
             };
+            if change.component == super::SCENE {
+                let mode = change.after.as_ref().and_then(|after| after.field("mode"));
+                let kind = match mode {
+                    Some(Value::Text(kind)) => kind.as_str(),
+                    _ => "",
+                };
+                return format!("new {kind} scene");
+            }
             if change.component == super::WHOLE {
                 let did = if change.after.is_some() {
                     "made"

@@ -1950,7 +1950,8 @@ unsafe extern "C" fn sound_create(
 }
 
 /// The names `setting` knows.
-const SETTINGS: [&str; 14] = [
+const SETTINGS: [&str; 15] = [
+    "game_mode",
     "view_mode",
     "ray_tracing",
     "multisampling",
@@ -1982,6 +1983,18 @@ unsafe extern "C" fn setting(app: *mut MiraApp, name: *const u8, len: usize, val
             change(world.resource_mut::<PostProcess>());
         };
         match name {
+            // 2 for a 2D game, 3 for a 3D one: see `mira::mode`.
+            "game_mode" => {
+                let mode = match value {
+                    2.0 => crate::mode::GameMode::TwoD,
+                    3.0 => crate::mode::GameMode::ThreeD,
+                    _ => {
+                        log::error!(target: "plugin", "setting: game_mode is 2 (a 2D game) or 3 (a 3D one), not {value}");
+                        return -1;
+                    }
+                };
+                crate::mode::set(world, mode);
+            }
             "view_mode" => {
                 let Some(mode) = ViewMode::ALL.get(value as usize).filter(|_| value >= 0.0) else {
                     log::error!(target: "plugin", "setting: there is no view mode {value}");
