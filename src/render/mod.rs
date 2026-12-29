@@ -34,6 +34,7 @@ mod shaders;
 mod shift;
 mod shadow;
 mod skin;
+mod smoke;
 pub mod surfaces;
 mod sky;
 mod taa;
@@ -1439,6 +1440,8 @@ fn frame_graph() -> RenderGraph {
         // Over the scene and before the glass, which shows it.
         .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR_MSAA, HDR, DEPTH, BENEATH]))
         .add(Pass::new("glass", glass::draw_glass).reads(&[HDR, DEPTH]).writes(&[HDR]))
+        // Smoke and fire over what is behind them, and under the haze in front.
+        .add(Pass::new("smoke", smoke::draw_smoke).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))
         .add(Pass::new("keep depth", screen_trace::keep_depth).reads(&[DEPTH, BENEATH]).writes(&[LAST_DEPTH]))
         .add(Pass::new("light shafts", draw_shafts).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR]))
         .add(Pass::new("motion", draw_motion).reads(&[DEPTH]).writes(&[MOTION]))

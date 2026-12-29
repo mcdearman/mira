@@ -162,3 +162,15 @@ fn a_blast_with_nothing_about_does_nothing_amiss() {
     explode(&mut world, Vec3::ZERO, 2500.0, 8.0);
     assert!(world.storage::<WindZone>().is_some_and(|all| all.entities().len() == 1));
 }
+
+#[test]
+fn a_blast_leaves_smoke_that_rises() {
+    let mut app = app();
+    explode(&mut app.world, Vec3::new(0.0, 0.3, 0.0), 2500.0, 8.0);
+    let smoke = || app.world.storage::<crate::physics::smoke::Smoke>().map_or(0, |all| all.entities().len());
+    let made = smoke();
+    assert_eq!(made, 1, "a puff of smoke is let out");
+    run(&mut app, 2.0);
+    let all = app.world.storage::<crate::physics::smoke::Smoke>().map_or(0, |all| all.entities().len());
+    assert_eq!(all, 1, "and goes on rising a while");
+}

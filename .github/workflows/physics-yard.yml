@@ -1,0 +1,114 @@
+name: Physics Yard
+
+# Builds the yard of every kind of physics (examples/physics_yard) for macOS on Apple silicon and
+# keeps it as an app to download and run; then has the app itself opened there, and toured for
+# its frame rates and a picture of each thing in it. The runner's graphics are a virtual
+# machine's share of an M1: a Mac of one's own is quicker. See docs/PHYSICS_YARD.md.
+on:
+  push:
+    branches: [master]
+    paths:
+    - 'examples/physics_yard/**'
+    - '.github/workflows/physics-yard.yml'
+  pull_request:
+    paths:
+    - 'examples/physics_yard/**'
+    - '.github/workflows/physics-yard.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: physics-yard-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: physics-yard
+    - name: Xcode
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
+    - name: Tests
+      run: cargo test --release -p physics_yard
+    - name: Build
+      env:
+        MACOSX_DEPLOYMENT_TARGET: '13.0'
+      run: cargo build --release -p physics_yard
+    - name: Package
+      run: |
+        app="dist/Physics Yard.app"
+        mkdir -p "$app/Contents/MacOS"
+        cp target/release/physics_yard "$app/Contents/MacOS/physics_yard"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>Physics Yard</string>
+          <key>CFBundleIdentifier</key><string>dev.mira.PhysicsYard</string>
+          <key>CFBundleExecutable</key><string>physics_yard</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        PLIST
+        # Signed for this machine only (ad hoc): Apple silicon runs nothing unsigned.
+        codesign --force --deep --sign - "$app"
+        (cd dist && ditto -c -k --keepParent "Physics Yard.app" physics-yard-macos-apple-silicon.zip)
+    - uses: actions/upload-artifact@v4
+      with:
+        name: physics-yard-macos-apple-silicon
+        path: dist/physics-yard-macos-apple-silicon.zip
+    - name: Opened as it would be at home
+      timeout-minutes: 4
+      run: |
+        mkdir -p opened pictures
+        ditto -x -k dist/physics-yard-macos-apple-silicon.zip opened
+        codesign --verify --deep --strict "opened/Physics Yard.app"
+        file "opened/Physics Yard.app/Contents/MacOS/physics_yard"
+        open "opened/Physics Yard.app" --stdout "$PWD/opened/out.txt" --stderr "$PWD/opened/err.txt"
+        sleep 45
+        screencapture -x pictures/opened.png || true
+        cat opened/out.txt opened/err.txt
+        pgrep -lf "Physics Yard.app/Contents/MacOS/physics_yard"
+        osascript -e 'tell application "System Events" to get name of windows of process "physics_yard"' || true
+        pkill -f "Physics Yard.app/Contents/MacOS/physics_yard"
+    - name: Toured for its pictures
+      timeout-minutes: 10
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: warn
+        WIDE: 1280
+        TALL: 720
+      run: |
+        "opened/Physics Yard.app/Contents/MacOS/physics_yard" --tour --pictures pictures
+        ls -l pictures
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: physics-yard-macos-pictures
+        path: pictures/*.png
+        if-no-files-found: ignore
+    - name: Toured for its frame rate
+      timeout-minutes: 10
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: info
+      run: |
+        sysctl -n machdep.cpu.brand_string
+        "opened/Physics Yard.app/Contents/MacOS/physics_yard" --tour

@@ -884,5 +884,6 @@ impl crate::app::Plugin for SoftPlugin {
     fn build(&self, app: &mut crate::app::App) {
         app.add_plugins(rope::RopePlugin).add_plugins(cloth::ClothPlugin).add_plugins(jelly::JellyPlugin);
         app.add_plugins(super::ragdoll::RagdollPlugin).add_plugins(super::breakable::BreakablePlugin).add_plugins(super::blast::BlastPlugin);
+        app.add_plugins(super::smoke::SmokePlugin);
     }
 }

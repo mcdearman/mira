@@ -2400,6 +2400,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "physics_yard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "log",
+ "mira",
+ "mira_ui",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
