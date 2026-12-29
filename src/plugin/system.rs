@@ -424,7 +424,13 @@ impl Context<'_> {
         let ((images, ticks), (names, _)) = unsafe { (images.get_mut::<Assets<Image>>(), names.get_mut::<ImageNames>()) };
         ticks.changed = self.tick;
         if let Some(known) = names.0.get(name) {
-            images.set(*known, image);
+            // The same pixels again (a script that makes its pictures each time it draws, as
+            // words in the bindings' font are) leave the picture as it is, not sent to the
+            // graphics card again.
+            let same = images.get(*known).is_some_and(|had| had.width == image.width && had.height == image.height && had.srgb == image.srgb && had.pixelated == image.pixelated && had.processed.is_none() && had.data == image.data);
+            if !same {
+                images.set(*known, image);
+            }
             return Some(known.id());
         }
         let handle = images.add(image);

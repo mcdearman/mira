@@ -1,0 +1,606 @@
+-- Boxed In: a small puzzle on a grid of 7 by 9. Go from the green square to the gold one.
+-- Once you are there, the way you went becomes wall, and the next pair of squares, shown
+-- ahead as rings, is the next round's. You lose when you can't move: your score is the
+-- rounds you got through before you boxed yourself in. Today's puzzle is the same for
+-- everyone where you are, and has one try.
+--
+-- > cargo run --release --bin mira-play -- examples/boxed_in
+--
+-- The arrows or WASD move a square at a time, and so does a swipe on a phone. Space (or a
+-- tap on the left of the screen) starts a game; T (or a tap on the right) starts today's.
+--
+-- It is written to use what Mira's Idyll bindings give a small game: words in their pixel
+-- font, the date where the game is played, the shape of the screen, saved text, swipes and
+-- taps, and tones.
+
+use Mira as M
+use Mira (Stage, Term, Vec3, Align)
+use Std.Collections.List as L
+use Std.Num.Float as F
+use Std.String as S
+use Std.Bool (not)
+
+-- ---------------------------------------------------------------------------------------
+-- The board
+
+across : Int = 7
+down : Int = 9
+cells : Int = 63
+game : String = "BoxedIn"
+
+-- What a square is.
+free : Int = 0
+wall : Int = 1
+trail : Int = 2
+
+-- What is kept, by place: the transform, the numbers, the times, and the entities.
+transformAt : Int = 0
+intsAt : Int = 1
+floatsAt : Int = 2
+entitiesAt : Int = 3
+
+-- The game's whole numbers, by place, after the squares (0 to 62).
+phaseI : Int = 64
+atI : Int = 65
+startI : Int = 66
+exitI : Int = 67
+nextStartI : Int = 68
+nextExitI : Int = 69
+roundI : Int = 70
+bestI : Int = 71
+seedI : Int = 72
+dailyI : Int = 73
+dirtyI : Int = 74
+gamesI : Int = 75
+todayI : Int = 76
+todaysScoreI : Int = 77
+haveBoardI : Int = 78
+
+-- What the game is doing.
+ready : Int = 0
+playing : Int = 1
+over : Int = 2
+
+-- Its times, by place.
+waitF : Int = 0
+
+@export
+mira_plugin_load : Int -> Int -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        ints = M.state p "boxed.ints" 512 4
+        floats = M.state p "boxed.floats" 16 4
+        entities = M.state p "boxed.entities" 16 8
+        kept =
+          M.keep p #[M.componentId transform, M.address ints, M.address floats, M.address entities]
+        looks =
+          #[
+            M.setting p "view_mode" M.viewUnlit,
+            M.setting p "ray_tracing" 0.0,
+            M.setting p "taa" 0.0,
+            M.setting p "bloom" 0.0,
+            M.setting p "vignette" 0.0,
+            M.setting p "grain" 0.0,
+            M.setting p "sharpen" 0.0
+          ]
+        keys =
+          #[
+            M.bindAction p "up" "ArrowUp",
+            M.bindAction p "up" "KeyW",
+            M.bindAction p "up" "SwipeUp",
+            M.bindAction p "down" "ArrowDown",
+            M.bindAction p "down" "KeyS",
+            M.bindAction p "down" "SwipeDown",
+            M.bindAction p "left" "ArrowLeft",
+            M.bindAction p "left" "KeyA",
+            M.bindAction p "left" "SwipeLeft",
+            M.bindAction p "right" "ArrowRight",
+            M.bindAction p "right" "KeyD",
+            M.bindAction p "right" "SwipeRight",
+            M.bindAction p "play" "Space",
+            M.bindAction p "play" "Enter",
+            M.bindAction p "play" "TapLeft",
+            M.bindAction p "today" "KeyT",
+            M.bindAction p "today" "TapRight"
+          ]
+        added =
+          #[
+            M.addSystem p "setup" Stage.Startup "boxed_setup" Nil,
+            M.addSystem p "play" Stage.Update "boxed_play" Nil
+          ]
+    in if L.all (\r -> r == 0) (L.concat #[looks, keys, added]) then 0 else 0 - 1)
+
+-- ---------------------------------------------------------------------------------------
+-- What is kept
+
+ints : M.System -> M.Ptr ! Process
+ints sys = M.pointer (M.kept sys intsAt)
+
+geti : M.System -> Int -> Int ! Process
+geti sys i = M.readInt32At (ints sys) i
+
+seti : M.System -> Int -> Int -> () ! Process
+seti sys i n = M.writeInt32At (ints sys) i n
+
+getf : M.System -> Int -> Float ! Process
+getf sys i = M.readFloat32 (M.pointer (M.kept sys floatsAt)) i
+
+setf : M.System -> Int -> Float -> () ! Process
+setf sys i x = M.writeFloat32 (M.pointer (M.kept sys floatsAt)) i x
+
+-- The entity everything drawn is under, and the camera.
+boardOf : M.System -> M.Entity ! Process
+boardOf sys = M.readEntity (M.pointer (M.kept sys entitiesAt))
+
+setBoard : M.System -> M.Entity -> () ! Process
+setBoard sys entity = M.writeEntity (M.pointer (M.kept sys entitiesAt)) entity
+
+eyeOf : M.System -> M.Entity ! Process
+eyeOf sys = M.readEntity (M.pointer (M.address (M.pointer (M.kept sys entitiesAt)) + 8))
+
+setEye : M.System -> M.Entity -> () ! Process
+setEye sys entity =
+  M.writeEntity (M.pointer (M.address (M.pointer (M.kept sys entitiesAt)) + 8)) entity
+
+-- A square's place, from its column and row, and back.
+square : Int -> Int -> Int
+square x y = y * across + x
+
+columnOf : Int -> Int
+columnOf i = i % across
+
+rowOf : Int -> Int
+rowOf i = i / across
+
+-- The square a step away, or -1 off the board.
+stepped : Int -> (Int, Int) -> Int
+stepped i (dx, dy)
+  | x < 0 or x >= across or y < 0 or y >= down = 0 - 1
+  | otherwise = square x y
+  where
+    x = columnOf i + dx
+    y = rowOf i + dy
+
+steps : List (Int, Int)
+steps = #[(0, 0 - 1), (0, 1), (0 - 1, 0), (1, 0)]
+
+-- The whole numbers from 0 up to, not including, `n`.
+upTo : Int -> List Int
+upTo n = counting 0 n
+
+@terminating
+counting : Int -> Int -> List Int
+counting i n
+  | i < n = i :: counting (i + 1) n
+  | otherwise = Nil
+
+-- A whole number from 0 up to, not including, `n`, from the generator kept with the game,
+-- so that a puzzle with the same seed is the same puzzle.
+random : M.System -> Int -> Int ! Process
+random sys n =
+  let s = (geti sys seedI * 1103515245 + 12345) % 2147483648
+      kept = seti sys seedI s
+  in (s / 65536) % (if n < 1 then 1 else n)
+
+-- ---------------------------------------------------------------------------------------
+-- Starting
+
+@export
+boxed_setup : Int -> Int -> () ! Process
+boxed_setup s user =
+  let sys = M.system s user
+      transform = M.keptComponent sys transformAt
+      eye = M.spawn sys
+      looking = M.around (Vec3.Vec3 1.0 0.0 0.0) (0.0 - F.pi / 2.0)
+      placed =
+        M.insertTransform sys eye transform (Vec3.Vec3 0.0 20.0 0.0) looking (Vec3.Vec3 1.0 1.0 1.0)
+      kept = setEye sys eye
+      best = seti sys bestI (savedNumber sys "best.txt" 0)
+      today = seti sys todayI (M.dayNumber sys)
+      todays = seti sys todaysScoreI (todaysScore sys (M.dayNumber sys))
+      phase = seti sys phaseI ready
+      dirty = seti sys dirtyI 1
+      title = M.setWindowTitle sys "Boxed In"
+  in M.defineTruth sys "boxed.autoplay" False
+
+-- A number kept in one of the game's files, or `otherwise` with none.
+savedNumber : M.System -> String -> Int -> Int ! Process
+savedNumber sys file fallback =
+  case M.readGameText sys game file of
+    Just text ->
+      (case S.toInt (S.trim text) of
+        Just n -> n
+        Nothing -> fallback)
+    Nothing -> fallback
+
+-- Today's score, if today's puzzle was played: the file keeps the day and the score.
+todaysScore : M.System -> Int -> Int ! Process
+todaysScore sys day =
+  case M.readGameText sys game "today.txt" of
+    Just text ->
+      (case L.map S.toInt (S.split " " (S.trim text)) of
+        Just played :: Just score :: rest
+          | played == day -> score
+          | otherwise -> 0 - 1
+        other -> 0 - 1)
+    Nothing -> 0 - 1
+
+-- A new game: an empty board, the first pair of squares and the next.
+begin : M.System -> Bool -> () ! Process
+begin sys daily =
+  let seed = if daily then 7919 * geti sys todayI + 1 else wallSeed sys
+      seeded = seti sys seedI seed
+      cleared = L.forEach (\i -> seti sys i free) (upTo cells)
+      flags = seti sys dailyI (if daily then 1 else 0)
+      round = seti sys roundI 0
+      first = pairAvoiding sys (0 - 1) (0 - 1)
+      next = pairAvoiding sys (fst first) (snd first)
+      starts = startRound sys first next
+  in seti sys phaseI playing
+
+-- A seed from the clock on the wall, for a game unlike the last.
+wallSeed : M.System -> Int ! Process
+wallSeed sys =
+  case M.wallClock sys of M.WallClock.WallClock millis offset -> millis % 2147483647 + 1
+
+-- Two free squares apart from each other and from `a` and `b`, the second well away from
+-- the first where it can be; -1 for one there is no room for.
+pairAvoiding : M.System -> Int -> Int -> (Int, Int) ! Process
+pairAvoiding sys a b =
+  let open = L.filter (\i -> geti sys i == free and i != a and i != b) (upTo cells)
+      start = pick sys open
+      away = L.filter (\i -> i != start and distance i start >= 4) open
+      near = L.filter (\i -> i != start) open
+      exit = if L.length away > 0 then pick sys away else pick sys near
+  in (start, exit)
+
+-- One of the squares at random, or -1 for none.
+pick : M.System -> List Int -> Int ! Process
+pick sys among = nth (0 - 1) among (random sys (L.length among))
+
+nth : Int -> List Int -> Int -> Int
+nth fallback among i =
+  case among of
+    Nil -> fallback
+    x :: rest
+      | i <= 0 -> x
+      | otherwise -> nth fallback rest (i - 1)
+
+-- How many steps apart two squares are, round nothing.
+distance : Int -> Int -> Int
+distance a b = abs (columnOf a - columnOf b) + abs (rowOf a - rowOf b)
+
+abs : Int -> Int
+abs n
+  | n < 0 = 0 - n
+  | otherwise = n
+
+fst : (Int, Int) -> Int
+fst (a, b) = a
+
+snd : (Int, Int) -> Int
+snd (a, b) = b
+
+-- A round from a pair, with the pair after it shown ahead.
+startRound : M.System -> (Int, Int) -> (Int, Int) -> () ! Process
+startRound sys (start, exit) (nextStart, nextExit) =
+  let places =
+        #[
+          (startI, start),
+          (atI, start),
+          (exitI, exit),
+          (nextStartI, nextStart),
+          (nextExitI, nextExit)
+        ]
+      kept = L.forEach (\(at, i) -> seti sys at i) places
+      marked = seti sys start trail
+      dirty = seti sys dirtyI 1
+  in if canMove sys then () else finish sys
+
+-- ---------------------------------------------------------------------------------------
+-- Playing
+
+@export
+boxed_play : Int -> Int -> () ! Process
+boxed_play s user =
+  let sys = M.system s user
+      autoplay = M.signalIsTrue sys "boxed.autoplay"
+      phase = geti sys phaseI
+      played =
+        if phase == playing
+          then (if autoplay then autoMove sys else playerMove sys)
+          else waitToBegin sys autoplay
+      drawn = if geti sys dirtyI == 1 then draw sys else ()
+      signals =
+        #[
+          ("boxed.phase", geti sys phaseI),
+          ("boxed.round", geti sys roundI),
+          ("boxed.best", geti sys bestI),
+          ("boxed.games", geti sys gamesI),
+          ("boxed.daily", geti sys dailyI),
+          ("boxed.today", geti sys todayI),
+          ("boxed.start", geti sys startI),
+          ("boxed.exit", geti sys exitI),
+          ("boxed.next_start", geti sys nextStartI),
+          ("boxed.next_exit", geti sys nextExitI)
+        ]
+  in L.forEach (\(name, n) -> M.setSignalNumber sys name (toFloat n)) signals
+
+-- Before a game, and after one: a game begins when asked, or by itself after a moment
+-- when it plays itself. Today's has one try.
+waitToBegin : M.System -> Bool -> () ! Process
+waitToBegin sys autoplay =
+  let waited = getf sys waitF + M.deltaSeconds sys
+      kept = setf sys waitF waited
+  in beginAsked sys autoplay waited
+
+beginAsked : M.System -> Bool -> Float -> () ! Process
+beginAsked sys autoplay waited
+  | autoplay and waited > 0.5 = begin sys False
+  | M.actionPressed sys "play" = begin sys False
+  | M.actionPressed sys "today" and geti sys todaysScoreI < 0 = begin sys True
+  | M.actionPressed sys "today" = beep sys 110.0
+  | otherwise = ()
+
+-- The step asked for this frame, if any.
+playerMove : M.System -> () ! Process
+playerMove sys =
+  case L.filter (\(name, step) -> M.actionPressed sys name) asked of
+    (name, step) :: rest -> move sys step
+    Nil -> ()
+
+asked : List (String, (Int, Int))
+asked = #[("up", (0, 0 - 1)), ("down", (0, 1)), ("left", (0 - 1, 0)), ("right", (1, 0))]
+
+-- Whether a square can be stepped on: free, and not one of the next pair, or the way out.
+open : M.System -> Int -> Bool ! Process
+open sys i
+  | i < 0 = False
+  | i == geti sys exitI = True
+  | i == geti sys nextStartI or i == geti sys nextExitI = False
+  | otherwise = geti sys i == free
+
+canMove : M.System -> Bool ! Process
+canMove sys = L.any (\step -> open sys (stepped (geti sys atI) step)) steps
+
+move : M.System -> (Int, Int) -> () ! Process
+move sys step = let to = stepped (geti sys atI) step in moveTo sys to (open sys to)
+
+moveTo : M.System -> Int -> Bool -> () ! Process
+moveTo sys to allowed
+  | not allowed = beep sys 165.0
+  | to == geti sys exitI = through sys
+  | otherwise =
+    let marked = seti sys to trail
+        moved = seti sys atI to
+        dirty = seti sys dirtyI 1
+        heard = beep sys 523.0
+    in if canMove sys then () else finish sys
+
+-- Out at the gold square: the way taken is wall, and the next pair is played.
+through : M.System -> () ! Process
+through sys =
+  let walled = L.forEach (\i -> if geti sys i == trail then seti sys i wall else ()) (upTo cells)
+      exit = seti sys (geti sys exitI) wall
+      round = seti sys roundI (geti sys roundI + 1)
+      heard = beep sys 784.0
+      start = geti sys nextStartI
+      exitNext = geti sys nextExitI
+  in if start < 0 or exitNext < 0
+    then finish sys
+    else startRound sys (start, exitNext) (pairAvoiding sys start exitNext)
+
+-- Boxed in: the score is kept, the best of them, and today's.
+finish : M.System -> () ! Process
+finish sys =
+  let score = geti sys roundI
+      best = if score > geti sys bestI then seti sys bestI score else ()
+      saved = M.writeGameText sys game "best.txt" (S.fromInt (geti sys bestI))
+      today = if geti sys dailyI == 1 then keepToday sys score else ()
+      games = seti sys gamesI (geti sys gamesI + 1)
+      waited = setf sys waitF 0.0
+      dirty = seti sys dirtyI 1
+      heard = beep sys 98.0
+  in seti sys phaseI over
+
+keepToday : M.System -> Int -> () ! Process
+keepToday sys score =
+  let kept = seti sys todaysScoreI score
+      written =
+        M.writeGameText sys game "today.txt" (S.fromInt (geti sys todayI) ++ " " ++ S.fromInt score)
+  in ()
+
+beep : M.System -> Float -> () ! Process
+beep sys hertz = let voice = M.playSound sys (M.soundTone sys hertz 0.08) 0.3 in ()
+
+-- ---------------------------------------------------------------------------------------
+-- Playing itself, for trying it unwatched: a step every tenth of a second along the
+-- shortest way to the gold square, or anywhere it can go if there is none.
+
+autoMove : M.System -> () ! Process
+autoMove sys =
+  let waited = getf sys waitF + M.deltaSeconds sys
+  in if waited < 0.1 then setf sys waitF waited else autoStep sys
+
+autoStep : M.System -> () ! Process
+autoStep sys =
+  let reset = setf sys waitF 0.0
+      at = geti sys atI
+      far = farness sys
+      choices = L.filter (\step -> open sys (stepped at step)) steps
+      best = L.foldl (nearer far at) (0 - 1, 1000) choices
+  in case best of
+    (i, d)
+      | i < 0 -> ()
+      | otherwise -> move sys (nth2 steps i)
+
+-- How far each square is from the gold one, stepping only where it can: 1000 where it
+-- can't get to.
+farness : M.System -> List Int ! Process
+farness sys =
+  let exit = geti sys exitI
+      passable = L.map (\i -> open sys i or i == geti sys atI) (upTo cells)
+      start = L.map (\i -> if i == exit then 0 else 1000) (upTo cells)
+  in relaxed passable start cells
+
+-- One more round of making each square one further than its nearest neighbour, `rounds`
+-- times: as many as there are squares is enough for every way there is.
+relaxed : List Bool -> List Int -> Int -> List Int
+relaxed passable far rounds
+  | rounds <= 0 = far
+  | otherwise = relaxed passable (L.map (\i -> closer passable far i) (upTo cells)) (rounds - 1)
+
+closer : List Bool -> List Int -> Int -> Int
+closer passable far i
+  | not (truthAt passable i) = nth 1000 far i
+  | otherwise = L.foldl (\d step -> mini d (neighbour far i step)) (nth 1000 far i) steps
+
+neighbour : List Int -> Int -> (Int, Int) -> Int
+neighbour far i step = let j = stepped i step in if j < 0 then 1000 else nth 1000 far j + 1
+
+mini : Int -> Int -> Int
+mini a b
+  | a < b = a
+  | otherwise = b
+
+truthAt : List Bool -> Int -> Bool
+truthAt bools i =
+  case bools of
+    Nil -> False
+    b :: rest
+      | i <= 0 -> b
+      | otherwise -> truthAt rest (i - 1)
+
+-- The nearer of the best so far and a step: which step (by its place in `steps`) and how
+-- far its square is.
+nearer : List Int -> Int -> (Int, Int) -> (Int, Int) -> (Int, Int)
+nearer far at (best, d) step =
+  let j = stepped at step
+      e = nth 1000 far j
+  in if j >= 0 and e < d
+    then (placeOf step, e)
+    else if best < 0 then (placeOf step, e) else (best, d)
+
+placeOf : (Int, Int) -> Int
+placeOf (dx, dy)
+  | dy < 0 = 0
+  | dy > 0 = 1
+  | dx < 0 = 2
+  | otherwise = 3
+
+nth2 : List (Int, Int) -> Int -> (Int, Int)
+nth2 among i =
+  case among of
+    Nil -> (0, 0)
+    x :: rest
+      | i <= 0 -> x
+      | otherwise -> nth2 rest (i - 1)
+
+-- ---------------------------------------------------------------------------------------
+-- Drawing: everything again whenever something changed, under one entity.
+
+-- Where a square's middle is: a metre a square, the board's middle at the origin.
+placeAt : Int -> Float -> Vec3
+placeAt i height = Vec3.Vec3 (toFloat (columnOf i) - 3.0) height (toFloat (rowOf i) - 4.0)
+
+draw : M.System -> () ! Process
+draw sys =
+  let transform = M.keptComponent sys transformAt
+      -- (none the first time: an entity of 0 is the first one made, the camera)
+      gone = if geti sys haveBoardI == 1 then M.despawnTree sys (boardOf sys) else ()
+      board = M.spawn sys
+      placed = M.insertAt sys board transform (Vec3.Vec3 0.0 0.0 0.0)
+      kept = setBoard sys board
+      have = seti sys haveBoardI 1
+      seen = fit sys
+      back = tile sys board (Vec3.Vec3 0.0 0.0 0.0) 7.2 9.2 (M.rgb 0.0 0.0 0.005)
+      squares = L.forEach (\i -> drawSquare sys board i) (upTo cells)
+      words = drawWords sys board
+  in seti sys dirtyI 0
+
+-- The camera, seeing the whole board and its words on any shape of screen.
+fit : M.System -> () ! Process
+fit sys =
+  let aspect = M.screenAspect sys
+      tall = F.max 15.0 (8.6 / aspect)
+  in M.setCameraOrthographic sys (eyeOf sys) tall 0.1 100.0
+
+drawSquare : M.System -> M.Entity -> Int -> () ! Process
+drawSquare sys board i
+  | i == geti sys atI and geti sys phaseI == playing =
+    tile sys board (placeAt i 0.2) 0.9 0.9 (M.rgb 1.0 1.0 1.0)
+  | i == geti sys startI and geti sys phaseI == playing =
+    tile sys board (placeAt i 0.2) 0.9 0.9 (M.rgb 0.2 0.75 0.35)
+  | i == geti sys exitI and geti sys phaseI == playing =
+    tile sys board (placeAt i 0.2) 0.9 0.9 (M.rgb 0.95 0.75 0.15)
+  | i == geti sys nextStartI and geti sys phaseI == playing = ring sys board i (M.rgb 0.2 0.75 0.35)
+  | i == geti sys nextExitI and geti sys phaseI == playing = ring sys board i (M.rgb 0.95 0.75 0.15)
+  | geti sys i == wall = tile sys board (placeAt i 0.1) 0.96 0.96 (M.rgb 0.22 0.24 0.3)
+  | geti sys i == trail = tile sys board (placeAt i 0.1) 0.6 0.6 (M.rgb 0.45 0.65 1.0)
+  | otherwise = tile sys board (placeAt i 0.1) 0.9 0.9 (M.rgb 0.012 0.014 0.022)
+
+-- A square drawn as a ring: a coloured square with the board's colour inside.
+ring : M.System -> M.Entity -> Int -> M.Color -> () ! Process
+ring sys board i color =
+  let outer = tile sys board (placeAt i 0.15) 0.9 0.9 color
+  in tile sys board (placeAt i 0.2) 0.62 0.62 (M.rgb 0.012 0.014 0.022)
+
+-- A flat coloured rectangle under the board, `wide` across and `deep` down the screen.
+tile : M.System -> M.Entity -> Vec3 -> Float -> Float -> M.Color -> () ! Process
+tile sys board at wide deep color =
+  let entity = M.spawn sys
+      placed =
+        M.insertTransform sys entity (M.keptComponent sys transformAt) at M.unturned (Vec3.Vec3 wide 1.0 deep)
+      shaped = M.setMesh sys entity (M.meshPlane sys 1.0)
+      colored = M.setColor sys entity color
+  in M.setParent sys entity board
+
+-- The words over and under the board, and in the middle of it before and after a game.
+drawWords : M.System -> M.Entity -> () ! Process
+drawWords sys board =
+  let transform = M.keptComponent sys transformAt
+      small = M.textLook 0.42 (M.rgb 0.75 0.8 0.9)
+      large = M.textLook 0.75 (M.rgb 1.0 1.0 1.0)
+      round = "ROUND " ++ S.fromInt (geti sys roundI)
+      best = "BEST " ++ S.fromInt (geti sys bestI)
+      left = M.writeText sys transform small (Vec3.Vec3 (0.0 - 3.5) 0.5 (0.0 - 5.6)) round
+      right =
+        M.writeText sys transform (M.aligned Align.Right small) (Vec3.Vec3 3.5 0.5 (0.0 - 5.6)) best
+      under =
+        M.writeText sys transform (M.aligned Align.Centre small) (Vec3.Vec3 0.0 0.5 5.0) (footer sys)
+      middle = middleWords sys large small
+      all = left :: right :: under :: middle
+  in L.forEach (\words -> M.setParent sys words board) all
+
+footer : M.System -> String ! Process
+footer sys
+  | geti sys dailyI == 1 and geti sys phaseI == playing = "TODAY'S PUZZLE, " ++ M.dateText sys
+  | otherwise = M.dateText sys
+
+middleWords : M.System -> M.TextLook -> M.TextLook -> List M.Entity ! Process
+middleWords sys large small
+  | geti sys phaseI == ready = banner sys large small "BOXED IN" (readyHelp sys)
+  | geti sys phaseI == over =
+    banner sys large small "BOXED IN!" ("ROUNDS: " ++ S.fromInt (geti sys roundI) ++ "\n\n" ++ readyHelp sys)
+  | otherwise = Nil
+
+readyHelp : M.System -> String ! Process
+readyHelp sys
+  | geti sys todaysScoreI >= 0 = "SPACE: PLAY\nTODAY'S: " ++ S.fromInt (geti sys todaysScoreI)
+  | otherwise = "SPACE: PLAY\nT: TODAY'S PUZZLE"
+
+-- A title and a few lines under it, on a dark panel in the middle of the board.
+banner : M.System -> M.TextLook -> M.TextLook -> String -> String -> List M.Entity ! Process
+banner sys large small title lines =
+  let transform = M.keptComponent sys transformAt
+      panel = M.spawn sys
+      placed =
+        M.insertTransform sys panel transform (Vec3.Vec3 0.0 0.4 0.0) M.unturned (Vec3.Vec3 6.6 1.0 4.6)
+      shaped = M.setMesh sys panel (M.meshPlane sys 1.0)
+      colored = M.setColor sys panel (M.rgb 0.0 0.0 0.004)
+      top =
+        M.writeText sys transform (M.aligned Align.Centre large) (Vec3.Vec3 0.0 0.6 (0.0 - 1.8)) title
+      under =
+        M.writeText sys transform (M.aligned Align.Centre small) (Vec3.Vec3 0.0 0.6 (0.0 - 0.4)) lines
+  in #[panel, top, under]
