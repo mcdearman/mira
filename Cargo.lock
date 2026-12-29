@@ -2350,13 +2350,22 @@ name = "parallax"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "armature",
+ "armature-render",
  "bytemuck",
  "env_logger",
  "log",
  "mira",
- "mira_ui",
  "wgpu",
+]
+
+[[package]]
+name = "parallax_android"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "log",
+ "mira",
+ "parallax",
 ]
 
 [[package]]

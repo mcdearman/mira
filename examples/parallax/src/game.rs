@@ -14,11 +14,12 @@ use crate::{
     camera::Orbit,
     case, country,
     door::{Comer, Door},
+    fingers::{Button, Does, Fingers},
     globe::{Frame, Spot},
     flight::{Flight, Steer, AIRLESS},
     grass,
     hall::{self, Hall},
-    hud::Words,
+    hud::{self, Words},
     land::{Land, Pad},
     mask::Mask,
     motion::{self, Ground, Traveller, Wish},
@@ -328,7 +329,7 @@ pub fn make(world: &mut World) {
         quiet: making.tour.is_some(),
         tour: making.tour.take(),
         detail: making.detail,
-        figures: false,
+        figures: crate::PHONE,
         pace: Pace::default(),
         ship,
         moor: Mat4::IDENTITY,
@@ -341,6 +342,7 @@ pub fn make(world: &mut World) {
         heaven: Heaven { sun, painted: sun_level, painting: None, ground: None },
     };
     world.resource_mut::<Words>().waiting = None;
+    log::info!("all made in {:.0} s, and the game begins", world.resource::<Time>().elapsed_secs());
     world.insert_resource(game);
 }
 
@@ -387,6 +389,61 @@ fn listen(world: &World, game: &Game) -> Asked {
     asked
 }
 
+/// The same, asked with fingers: the buttons are those for what can be done just now.
+fn feel(world: &mut World, game: &mut Game) -> Asked {
+    let Some((scale, all)) = hud::measure(world) else { return Asked::default() };
+    let button = |does: Does, says: &'static str, across: f32, up: f32, wide: f32| Button { does, says, at: Vec2::new(all.x - across, all.y - up), wide, down: false };
+    let mut buttons = vec![];
+    if game.away() {
+    } else if game.charting {
+        // Over the cards.
+        buttons.extend([button(Does::Act, "GO", 64.0, 212.0, 40.0), button(Does::Back, "LEAVE", 152.0, 206.0, 32.0)]);
+        buttons.extend([button(Does::Over, if game.aloft { "GROUND" } else { "SPACE" }, 236.0, 206.0, 32.0), button(Does::Late, if game.choice.late { "EARLY" } else { "LATE" }, 320.0, 206.0, 32.0)]);
+    } else {
+        let flies = game.who.flying() || game.flight.is_some();
+        buttons.push(button(Does::Up, if flies || game.helm { "UP" } else { "JUMP" }, 72.0, 72.0, 42.0));
+        if flies {
+            buttons.push(button(Does::Down, "DOWN", 170.0, 60.0, 34.0));
+        }
+        if game.helm {
+            buttons.push(button(Does::Back, "LEAVE", 60.0, 170.0, 32.0));
+        } else {
+            if game.at_the_desk() {
+                buttons.push(button(Does::Act, if game.at_the_monitor() { "FLY" } else { "DESK" }, 160.0, 150.0, 36.0));
+            } else if game.far_off() {
+                buttons.push(button(Does::Call, "CALL", 160.0, 150.0, 36.0));
+            }
+            buttons.push(button(Does::Eyes, "VIEW", 60.0, 170.0, 30.0));
+        }
+    }
+    let mut fingers = world.remove_resource::<Fingers>().expect("asked only where there is one");
+    fingers.hear(world.resource::<Touches>(), scale, buttons, !game.charting);
+    let mut asked = Asked { turn: fingers.turn, act: fingers.pressed(Does::Act), back: fingers.pressed(Does::Back), ..Default::default() };
+    if game.charting {
+        let within = |p: Vec2, i| {
+            let (at, size) = hud::card(i, WORLDS, all);
+            p.cmpge(at).all() && p.cmple(at + size).all()
+        };
+        if let Some(world) = fingers.tapped.and_then(|p| (0..WORLDS).find(|i| within(p, *i))) {
+            asked.aside = world as i32 - game.choice.world as i32;
+        }
+        asked.time = if !fingers.pressed(Does::Late) { 0 } else if game.choice.late { -1 } else { 1 };
+        asked.over = fingers.pressed(Does::Over);
+    } else {
+        (asked.go, asked.run) = (fingers.go, fingers.run);
+        asked.leap = fingers.pressed(Does::Up);
+        asked.rise = fingers.held(Does::Up) as i32 as f32 - fingers.held(Does::Down) as i32 as f32;
+        asked.eyes = fingers.pressed(Does::Eyes);
+        asked.call = fingers.pressed(Does::Call);
+        // The frame rate, asked for by a tap in the corner where it is written.
+        if fingers.tapped.is_some_and(|p| p.cmplt(Vec2::new(240.0, 60.0)).all()) {
+            game.figures = !game.figures;
+        }
+    }
+    world.insert_resource(fingers);
+    asked
+}
+
 pub fn play(world: &mut World) {
     let Some(mut game) = world.remove_resource::<Game>() else { return };
     let dt = world.resource::<Time>().delta_secs().min(0.1);
@@ -397,7 +454,7 @@ pub fn play(world: &mut World) {
             game.tour = Some(tour);
         }
     } else {
-        let asked = listen(world, &game);
+        let asked = if world.contains_resource::<Fingers>() { feel(world, &mut game) } else { listen(world, &game) };
         if world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::F3) {
             game.figures = !game.figures;
         }
@@ -870,6 +927,11 @@ impl Game {
 
     fn at_the_desk(&self) -> bool {
         self.space == Space::Room && self.who.afoot() && Vec2::new(self.who.at.x - hall::PLATFORM.x, self.who.at.z - hall::PLATFORM.z).length() < 1.5
+    }
+
+    /// Too far from the ship to care to walk back.
+    fn far_off(&self) -> bool {
+        self.space == Space::Outside && self.off_ship().with_y(0.0).length() > 150.0 && self.coming.is_none()
     }
 
     /// At the monitor, and turned to it.
@@ -1504,27 +1566,33 @@ impl Game {
     fn speak(&mut self, world: &mut World, dt: f32) {
         self.says.1 -= dt;
         let away = self.off_ship().with_y(0.0).length();
-        let hint = if self.away() || self.quiet {
-            ""
+        // With keys, and with fingers.
+        let (keys, fingers) = if self.away() || self.quiet {
+            ("", "")
         } else if self.says.1 > 0.0 {
-            self.says.0
+            (self.says.0, self.says.0)
         } else if self.helm {
-            if self.flight.is_none() { "Space: up off the ground    Q: leave the monitor" } else { "W A S D: over the planet    Space: up    C: down, and land    Shift: faster    Q: leave the monitor" }
+            if self.flight.is_none() {
+                ("Space: up off the ground    Q: leave the monitor", "UP: off the ground")
+            } else {
+                ("W A S D: over the planet    Space: up    C: down, and land    Shift: faster    Q: leave the monitor", "Left thumb: over the planet, and past the ring for faster    DOWN: down, and land")
+            }
         } else if self.charting {
-            "A and D: where    W and S: when    F: its ground, or space over it    E: go    Q: leave the desk"
+            ("A and D: where    W and S: when    F: its ground, or space over it    E: go    Q: leave the desk", "Touch where to go")
         } else if self.at_the_monitor() {
-            "E: the monitor, to fly the ship"
+            ("E: the monitor, to fly the ship", "FLY: the ship, from the monitor")
         } else if self.at_the_desk() {
-            "E: the chart desk"
+            ("E: the chart desk", "DESK: where and when to go")
         } else if self.who.flying() {
-            if self.flown < 12.0 { "Space: up    C: down, and land    Shift: faster, and faster" } else { "" }
+            if self.flown < 12.0 { ("Space: up    C: down, and land    Shift: faster, and faster", "Hold UP or DOWN    Left thumb past the ring: faster, and faster") } else { ("", "") }
         } else if self.space == Space::Outside && (150.0..230.0).contains(&away) && self.coming.is_none() {
-            "R: the ship comes to you"
+            ("R: the ship comes to you", "CALL: the ship comes to you")
         } else if self.clock < 14.0 {
-            "W A S D: walk    Shift: run    Space: jump, and hold it to fly    Mouse: look    V: through their eyes"
+            ("W A S D: walk    Shift: run    Space: jump, and hold it to fly    Mouse: look    V: through their eyes", "Left thumb: walk, and past the ring to run    Right thumb: look    JUMP: hold it to fly")
         } else {
-            ""
+            ("", "")
         };
+        let hint = if world.contains_resource::<Fingers>() { fingers } else { keys };
         let words = world.resource_mut::<Words>();
         if !hint.is_empty() {
             words.hint = hint.into();

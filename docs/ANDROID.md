@@ -54,6 +54,10 @@ crawls through the engine unoptimized. Without the tools, the "Android package" 
 builds it on a runner and keeps the package (Actions, the run, `tail-lights-apk`). What the
 game logs, and what a panic says, is in the phone's log: `adb logcat -s mira`.
 
+`android/parallax` is Parallax in the same way, built by the "Parallax" workflow
+(`parallax-android`) and tried on an emulator by `android/parallax/try.sh`. It is played with
+thumbs (see [PARALLAX.md](PARALLAX.md)), and starts with the scene drawn at half size.
+
 ## A game written as a script
 
 On a desktop the engine builds a game's Idyll scripts itself while it runs. A phone cannot:
