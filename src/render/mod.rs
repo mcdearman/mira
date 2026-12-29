@@ -888,6 +888,7 @@ impl ActiveRender {
 }
 
 /// The doorway into another space, and whether the frame is traced against the last one.
+#[allow(clippy::too_many_arguments)]
 fn extract_beside(
     mut frame: ResMut<RenderFrame>,
     gpu: Res<Gpu>,
@@ -2203,7 +2204,10 @@ mod tests {
 
     /// The probe box, lit through the world probes alone and with screen probes too, once
     /// both have settled: the frames each draws.
-    fn with_and_without_screen_probes(card: impl Fn() -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<(Vec<[u8; 4]>, Vec<[u8; 4]>)> {
+    type Card = Option<(wgpu::Device, wgpu::Queue)>;
+    type Frames = Option<(Vec<[u8; 4]>, Vec<[u8; 4]>)>;
+
+    fn with_and_without_screen_probes(card: impl Fn() -> Card) -> Frames {
         let (device, queue) = card()?;
         let mut gathering = probe_box(device, queue, true);
         gathering.insert_resource(ScreenProbeSettings::on());
