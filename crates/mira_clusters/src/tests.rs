@@ -184,3 +184,32 @@ fn a_mesh_smaller_than_a_cluster_is_one_cluster_drawn_from_anywhere() {
         assert_eq!(mesh.select(&view_from(distance)), vec![0]);
     }
 }
+
+#[test]
+fn a_coarse_version_keeps_under_the_triangles_asked_for_and_stays_closed() {
+    let (positions, indices) = ball(6);
+    let mesh = ClusterMesh::build(&positions, &indices);
+    for most in [200, 2_000, 5_000, 20_000] {
+        let coarse = mesh.coarse(most);
+        assert!(
+            coarse.len() / 3 <= most,
+            "{} triangles for at most {most}",
+            coarse.len() / 3
+        );
+        assert!(
+            coarse.len() / 3 * 4 > most.min(indices.len() / 3) / 4,
+            "{} is far under {most}",
+            coarse.len() / 3
+        );
+        let mut edges = HashMap::new();
+        for tri in coarse.chunks(3) {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        assert!(
+            edges.values().all(|&n| n == 2),
+            "at most {most}: the coarse version has holes"
+        );
+    }
+}

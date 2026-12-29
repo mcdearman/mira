@@ -151,6 +151,58 @@ impl ClusterMesh {
             .collect()
     }
 
+    /// The clusters whose error is at most `error`, in the mesh's own units, from anywhere:
+    /// one level of detail for the whole mesh, joined up like any choice [`select`] makes.
+    ///
+    /// [`select`]: ClusterMesh::select
+    pub fn within(&self, error: f32) -> Vec<u32> {
+        let coarse = |group: u32| self.groups[group as usize].error > error;
+        (0..self.clusters.len() as u32)
+            .filter(|&c| {
+                let cluster = &self.clusters[c as usize];
+                coarse(cluster.group) && (cluster.refined == ORIGINAL || !coarse(cluster.refined))
+            })
+            .collect()
+    }
+
+    /// The finest version of the whole mesh with at most `most` triangles (or the coarsest
+    /// there is, if none is that small), as triangles indexing the mesh's own vertices: for
+    /// what wants a simple stand-in for a model, such as building lighting's distance fields.
+    pub fn coarse(&self, most: usize) -> Vec<u32> {
+        // Each cut is set by an error: the cut changes only where a group's error is passed,
+        // so the cuts to try are those errors, from finest to coarsest.
+        let mut errors: Vec<f32> = self
+            .groups
+            .iter()
+            .map(|g| g.error)
+            .filter(|e| e.is_finite())
+            .collect();
+        errors.push(0.0);
+        errors.sort_by(f32::total_cmp);
+        errors.dedup();
+        let fits = |e: f32| self.triangles(&self.within(e)) <= most;
+        let (mut lo, mut hi) = (0, errors.len() - 1);
+        if !fits(errors[hi]) {
+            lo = hi;
+        } else {
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if fits(errors[mid]) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+        }
+        let mut indices = Vec::new();
+        for c in self.within(errors[lo]) {
+            let cluster = self.clusters[c as usize];
+            let start = cluster.first_index as usize;
+            indices.extend_from_slice(&self.indices[start..start + cluster.triangles as usize * 3]);
+        }
+        indices
+    }
+
     /// How many triangles the clusters `chosen` hold between them.
     pub fn triangles(&self, chosen: &[u32]) -> usize {
         chosen
