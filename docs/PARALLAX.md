@@ -48,6 +48,12 @@ again, faster the higher it is, so that the whole way down takes about a minute.
 ground and it finds the nearest level place and stands there. The door and the lookout show the
 planet all the while. Step out of the door in space and you float, on a line seventy metres long.
 
+On a phone (`android/parallax`; the workflow keeps a package, `parallax-android`) the left thumb walks,
+and runs when pushed past the ring; the right thumb looks; and round buttons do the rest, whichever
+there is to do: JUMP, held to fly, and DOWN; DESK and FLY at the desk and the monitor; CALL for the ship;
+VIEW. A tap in the top left corner shows or hides the frame rate. `PARALLAX_FINGERS=1` tries it at a
+desk, with the mouse for a finger.
+
 | World | Early | Late |
 |---|---|---|
 | The Downs, Earth | 2400 BC, a ring of stones at sunrise | five billion years on, under a swollen sun |
@@ -118,7 +124,8 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
 
 ## How fast it is
 
-`parallax bench` walks the traveller about and prints frame rates, with no wait for the screen.
+`parallax bench` walks the traveller about and prints frame rates, with no wait for the screen;
+`parallax bench-phone` does so in the dear places, for what a phone draws (with `PARALLAX_PHONE=1`).
 
 On GitHub's virtual M1 Macs, in a window 1024 by 643, in frames a second:
 

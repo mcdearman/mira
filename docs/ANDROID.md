@@ -12,11 +12,54 @@ on real phones.
 | Pixel 8 | Tail Lights plays. |
 | Galaxy S26 | Tail Lights plays, with what is seen decided on the processor. With it decided on the graphics card, as on a desktop, only the background was drawn. |
 
+A Pixel 11 Pro XL (December 2026) closed Parallax's first package as it opened. Its graphics are
+PowerVR's, and others have had the same of that chip: its compiler ends the app at a compute shader
+that looks at a picture, as the water's ripples were one
+([Bevy 25788](https://github.com/bevyengine/bevy/issues/25788)), and at a shader that says it was written
+in WGSL, as those of a build for debugging do. So on Android the water's pictures are drawn and not
+computed (`Gpu::draws_pictures`), and shaders do not say what they were written in, which had closed the
+emulator as well. With that it opened on one.
+
+It then drew 6 frames a second there, or 15 at best. On the ringed world the land was 5.1 million
+triangles, as many as suit a desk's 1080 lines, and each point of its rock was worked out from dozens of
+layers of noise. What a phone is asked for is now in one place (`examples/parallax/src/quality.rs`;
+`PARALLAX_PHONE=1` has it at a desk). Measured on a processor that draws, by `parallax bench-phone ansa`:
+
+| | before | now |
+|---|---|---|
+| Triangles of land | 5,100,000 | 960,000 |
+| Main pass | 808 ms | 175 ms |
+| Shadows | 104 ms | 51 ms |
+| Light shafts | 86 ms | none |
+
+Beside that, `Sparing` has shaders leave out what costs more than it shows (`SPARE`), and has frames made
+at a part of the window's size, which Android stretches over it for nothing. The game's own work on the
+processor was some 3 ms of a frame. In the corner of the screen it says what the card and the processor
+spend a frame on, so that a picture of the screen tells what to look at next.
+
+The first such picture, from a Pixel 11 Pro XL aboard the ship, said 25 frames a second: 17 ms on the card
+and some 39 on the processor. By the desk the whole scene was drawn twice a frame, once more for the
+monitor's picture. A camera with a `ViewTarget` can now have `OneFrameIn(n)`, and draws one frame in so
+many; the words over the picture are written only when they change, and laid over it in the frame's own
+work, so that a frame is one submission to the driver and not three. The game tells Android how long its
+frames take (`android/parallax/haste.rs`), which has it run the processor fast enough. How much each of
+these gives on a phone is not measured yet.
+
+A frame made smaller than the window has its own pixels: what is laid out over it is measured by
+`gpu.config`'s width against the window's, or it comes out too large and off the edge.
+
 So on a phone what is seen is decided on the processor (`MIRA_CULL=gpu` asks for the
 card's way). The S26's graphics say they can draw indirectly from what a compute pass
 listed and then draw nothing; why has not been looked into, nor which of the S26's two
 kinds of graphics that phone had. The first package of all closed as it opened on both:
 it lacked the C++ library its sound needs, which the package now carries.
+
+An activity names the changes of the phone's settings that it bears (`config_changes` in its
+`Cargo.toml`). For any other Android ends the activity and begins it again, and waits as it does for the
+game's thread to stop, which it never does: the app stands still for good. Dark mode coming on was enough,
+three times in three on an emulator, and a phone just set up does it as the app opens. Parallax names all
+of them now, and bore it three times in three. The other games in `android/` name only the turning of the
+screen, and are still to be changed.
 
 ## Starting a game
 
@@ -53,6 +96,12 @@ It is signed with the key for trying things, and built fast all the same, since 
 crawls through the engine unoptimized. Without the tools, the "Android package" workflow
 builds it on a runner and keeps the package (Actions, the run, `tail-lights-apk`). What the
 game logs, and what a panic says, is in the phone's log: `adb logcat -s mira`.
+
+`android/parallax` is Parallax in the same way, built by the "Parallax" workflow
+(`parallax-android`) and tried on an emulator by `android/parallax/try.sh`. It is played with
+thumbs (see [PARALLAX.md](PARALLAX.md)), and starts with the scene drawn at half size. Where it stops as
+it is starting, it shows the phone's "share" sheet with a report of why (`report.rs`), at once or the next
+time it is opened, and from then on asks less of the phone.
 
 ## A game written as a script
 

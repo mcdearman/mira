@@ -269,11 +269,17 @@ impl Grid {
 
 /// The two pictures of the water's height, and what moves it on from the one to the other.
 pub(crate) struct Simulation {
-    pipeline: wgpu::ComputePipeline,
+    pipeline: Moving,
     layout: wgpu::BindGroupLayout,
     steps: wgpu::Buffer,
     pushes: wgpu::Buffer,
     held: Option<Held>,
+}
+
+/// Worked out by a compute shader, or drawn: see [`Gpu::draws_pictures`].
+enum Moving {
+    Computed(wgpu::ComputePipeline),
+    Drawn(wgpu::RenderPipeline),
 }
 
 pub(crate) struct Held {
@@ -291,11 +297,12 @@ const APART: u64 = 256;
 
 impl Simulation {
     pub fn new(gpu: &Gpu) -> Self {
-        Self::on(&gpu.device, &gpu.shader(crate::shader!("water_ripples.wgsl")))
+        Self::on(&gpu.device, &gpu.picture_shader(crate::shader!("water_ripples.wgsl")), gpu.draws_pictures())
     }
 
-    fn on(device: &wgpu::Device, module: &wgpu::ShaderModule) -> Self {
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
+    fn on(device: &wgpu::Device, module: &wgpu::ShaderModule, drawn: bool) -> Self {
+        let visibility = if drawn { wgpu::ShaderStages::FRAGMENT } else { wgpu::ShaderStages::COMPUTE };
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let picture = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ripples"),
@@ -305,17 +312,21 @@ impl Simulation {
                 entry(2, picture),
                 entry(3, picture),
                 entry(4, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: HEIGHTS, view_dimension: wgpu::TextureViewDimension::D2 }),
-            ],
+            ][..if drawn { 4 } else { 5 }],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ripples"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("ripples"),
-            layout: Some(&pipeline_layout),
-            module,
-            entry_point: Some("move_on"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pipeline = if drawn {
+            Moving::Drawn(super::water::whole_picture(device, "ripples", &pipeline_layout, module, "move_on", HEIGHTS))
+        } else {
+            Moving::Computed(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("ripples"),
+                layout: Some(&pipeline_layout),
+                module,
+                entry_point: Some("move_on"),
+                compilation_options: Default::default(),
+                cache: None,
+            }))
+        };
         let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         Self {
             pipeline,
@@ -334,7 +345,8 @@ impl Simulation {
                 let texture = device.create_texture(&wgpu::TextureDescriptor { label: Some(label), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
                 texture.create_view(&Default::default())
             };
-            let heights = [(); 2].map(|_| make("height of the ripples", HEIGHTS, wgpu::TextureUsages::STORAGE_BINDING));
+            let written = if matches!(self.pipeline, Moving::Drawn(_)) { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::STORAGE_BINDING };
+            let heights = [(); 2].map(|_| make("height of the ripples", HEIGHTS, written));
             self.held = Some(Held { cells, heights, bed: make("bed of the ripples", BED, wgpu::TextureUsages::RENDER_ATTACHMENT), now: 0 });
         }
         self.held.as_ref().expect("made above")
@@ -368,15 +380,28 @@ impl Simulation {
                     whole(2, wgpu::BindingResource::TextureView(&held.heights[from])),
                     whole(3, wgpu::BindingResource::TextureView(&held.bed)),
                     whole(4, wgpu::BindingResource::TextureView(&held.heights[1 - from])),
-                ],
+                ][..if matches!(self.pipeline, Moving::Drawn(_)) { 4 } else { 5 }],
             })
         });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ripples"), timestamp_writes: None });
-        pass.set_pipeline(&self.pipeline);
-        for k in 0..moves.steps.len() {
-            pass.set_bind_group(0, &groups[held.now], &[(k as u64 * APART) as u32]);
-            pass.dispatch_workgroups(held.cells.div_ceil(8), held.cells.div_ceil(8), 1);
-            held.now = 1 - held.now;
+        match &self.pipeline {
+            Moving::Computed(pipeline) => {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("ripples"), timestamp_writes: None });
+                pass.set_pipeline(pipeline);
+                for k in 0..moves.steps.len() {
+                    pass.set_bind_group(0, &groups[held.now], &[(k as u64 * APART) as u32]);
+                    pass.dispatch_workgroups(held.cells.div_ceil(8), held.cells.div_ceil(8), 1);
+                    held.now = 1 - held.now;
+                }
+            }
+            Moving::Drawn(pipeline) => {
+                for k in 0..moves.steps.len() {
+                    let mut pass = super::water::onto(encoder, "ripples", &held.heights[1 - held.now]);
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &groups[held.now], &[(k as u64 * APART) as u32]);
+                    pass.draw(0..3, 0..1);
+                    held.now = 1 - held.now;
+                }
+            }
         }
     }
 }
@@ -444,11 +469,11 @@ mod tests {
     }
 
     impl Card {
-        fn open(cells: u32) -> Option<Self> {
+        fn open(cells: u32, drawn: bool) -> Option<Self> {
             let (device, queue) = crate::render::card()?;
-            let shader = crate::shader!("water_ripples.wgsl");
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(shader.embedded.into()) });
-            let mut simulation = Simulation::on(&device, &module);
+            let text = crate::render::ShaderLibrary::engine().compose(crate::shader!("water_ripples.wgsl").embedded, if drawn { &["DRAWN"] } else { &[] }).unwrap();
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(text.into()) });
+            let mut simulation = Simulation::on(&device, &module, drawn);
             simulation.hold(&device, cells);
             Some(Self { device, queue, simulation, cells })
         }
@@ -502,7 +527,32 @@ mod tests {
     /// waves of their length do, get no larger, and die; and they do not go through a wall.
     #[test]
     fn rings_go_out_at_their_own_speed_and_stop_at_walls() {
-        let Some(mut card) = Card::open(256) else {
+        for drawn in [false, true] {
+            rings_go_out(drawn);
+        }
+    }
+
+    /// Whether a card works it out or draws it, the water is the same.
+    #[test]
+    fn drawn_or_computed_it_is_the_same_water() {
+        let both = [false, true].map(|drawn| {
+            let mut card = Card::open(256, drawn)?;
+            card.dig(|x, y| if (x / 40 + y / 60) % 5 == 4 { (-1.0, 0.0) } else { (0.2 + x as f32 / 200.0, 0.0) });
+            let push = PushRaw { came: [2.0, 1.0, 0.6, 0.4], more: [0.08, 0.1, 0.0, 0.0], place: [90.0, 110.0, 6.0, 0.5] };
+            card.go(0, &[push], true);
+            card.go(60, &[push], false);
+            Some(card.read())
+        });
+        let [Some(computed), Some(drawn)] = both else {
+            return eprintln!("no card here to try the ripples on");
+        };
+        let far = computed.iter().zip(&drawn).flat_map(|(a, b)| (0..4).map(move |k| (a[k] - b[k]).abs())).fold(0.0, f32::max);
+        assert!(computed.iter().any(|v| v[0].abs() > 0.01), "there is something to tell apart");
+        assert!(far < 0.004, "they differ by {far}");
+    }
+
+    fn rings_go_out(drawn: bool) {
+        let Some(mut card) = Card::open(256, drawn) else {
             return eprintln!("no card here to try the ripples on");
         };
         // Two pools a metre deep, and a wall four squares thick between them.
@@ -538,7 +588,7 @@ mod tests {
     /// Whoever wades has water heaped up before them and a hollow behind, and leaves a wake.
     #[test]
     fn a_wader_has_a_heap_before_and_a_hollow_behind() {
-        let Some(mut card) = Card::open(256) else {
+        let Some(mut card) = Card::open(256, false) else {
             return eprintln!("no card here to try the ripples on");
         };
         card.dig(|_, _| (0.8, 0.0));

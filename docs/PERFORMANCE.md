@@ -295,7 +295,7 @@ the Paris square is hard on neither: 1,358 instances, and a card that spends its
 shading. At 2,560 by 1,440, with ray tracing, the card takes 23.3 ms a frame, 17.8 of them
 in the main pass, which is 42 frames a second.
 
-`PostProcess::render_scale` draws the scene smaller than the picture, from a half of its
+`PostProcess::render_scale` draws the scene smaller than the picture, from a quarter of its
 width and height to the whole. The blend over time then makes the picture at its full size:
 each frame's points fall elsewhere among the picture's pixels, by the frame's jitter, so
 over a few frames the history holds more than any one frame drew. What is drawn at the

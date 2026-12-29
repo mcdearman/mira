@@ -7,22 +7,24 @@ use mira::{
     audio::{Audio, Playback, VoiceId},
     glam::{DVec3, Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{EyeIn, Palette, Particles, Passage, PlanetRadius, Shifted, ShownOn, Space, Surface, ViewTarget, Within},
+    render::{EyeIn, Palette, Particles, Passage, PlanetRadius, Shifted, ShownOn, Space, Surface, OneFrameIn, ViewTarget, Within},
 };
 
 use crate::{
     camera::Orbit,
     case, country,
     door::{Comer, Door},
+    fingers::{Button, Does, Fingers},
     globe::{Frame, Spot},
     flight::{Flight, Steer, AIRLESS},
     grass,
     hall::{self, Hall},
-    hud::Words,
+    hud::{self, Words},
     land::{Land, Pad},
     mask::Mask,
     motion::{self, Ground, Traveller, Wish},
     noise::{lerp, smoothstep},
+    quality::{Pace, Quality},
     sound::{self, Sounds, LANDS, VOYAGE},
     strew,
     stuff::{RawStuffs, Stuffs},
@@ -159,21 +161,6 @@ const HOMEWARD: f32 = 2500.0;
 /// How far one may float from the ship in space.
 const LINE: f32 = 70.0;
 
-/// How long frames take, and the size the scene is drawn at to keep it steady.
-#[derive(Default)]
-struct Pace {
-    frames: u32,
-    time: f32,
-    shown: f32,
-    since: f32,
-    /// How long a frame was before the scene was last drawn smaller, and at what scale.
-    tried: Option<(f32, f32)>,
-    /// Seconds yet to leave the scale alone.
-    wait: f32,
-    /// The scale one has asked for, whatever it costs.
-    held: Option<f32>,
-}
-
 /// The mist of light outside the door, and the light it sheds.
 struct Between;
 impl Component for Between {}
@@ -289,8 +276,12 @@ pub fn make(world: &mut World) {
         commands.spawn((Transform::from_xyz(0.0, 1.7, 7.0), Camera { fov_y: 52f32.to_radians(), near: 0.05, ..Default::default() }));
         (palette, here, meadow)
     });
+    if !world.resource::<Quality>().lamps {
+        world.query::<&mut PointLight>().iter_mut().for_each(|mut lamp| lamp.shadows = false);
+    }
     grass::grow(world, meadow);
-    world.insert_resource(here.post);
+    let scale = world.resource::<PostProcess>().render_scale;
+    world.insert_resource(PostProcess { render_scale: scale, ..here.post });
     let audio = world.resource::<Audio>();
     let quiet = |s: &mira::audio::Sound, audio: &Audio| Loop { voice: audio.play_with(s, Playback { looping: true, volume: 0.0, ..Default::default() }), loud: 0.0 };
     let loops = [quiet(&sounds.wind, audio), quiet(&sounds.howl, audio), quiet(&sounds.water, audio), quiet(&sounds.birds, audio), quiet(&sounds.hum, audio), quiet(&sounds.jets, audio), quiet(&sounds.rush, audio), quiet(&sounds.gush, audio)];
@@ -328,7 +319,7 @@ pub fn make(world: &mut World) {
         quiet: making.tour.is_some(),
         tour: making.tour.take(),
         detail: making.detail,
-        figures: false,
+        figures: crate::PHONE,
         pace: Pace::default(),
         ship,
         moor: Mat4::IDENTITY,
@@ -341,6 +332,7 @@ pub fn make(world: &mut World) {
         heaven: Heaven { sun, painted: sun_level, painting: None, ground: None },
     };
     world.resource_mut::<Words>().waiting = None;
+    log::info!("all made in {:.0} s, and the game begins", world.resource::<Time>().elapsed_secs());
     world.insert_resource(game);
 }
 
@@ -387,6 +379,61 @@ fn listen(world: &World, game: &Game) -> Asked {
     asked
 }
 
+/// The same, asked with fingers: the buttons are those for what can be done just now.
+fn feel(world: &mut World, game: &mut Game) -> Asked {
+    let Some((scale, all)) = hud::measure(world) else { return Asked::default() };
+    let button = |does: Does, says: &'static str, across: f32, up: f32, wide: f32| Button { does, says, at: Vec2::new(all.x - across, all.y - up), wide, down: false };
+    let mut buttons = vec![];
+    if game.away() {
+    } else if game.charting {
+        // Over the cards.
+        buttons.extend([button(Does::Act, "GO", 64.0, 212.0, 40.0), button(Does::Back, "LEAVE", 152.0, 206.0, 32.0)]);
+        buttons.extend([button(Does::Over, if game.aloft { "GROUND" } else { "SPACE" }, 236.0, 206.0, 32.0), button(Does::Late, if game.choice.late { "EARLY" } else { "LATE" }, 320.0, 206.0, 32.0)]);
+    } else {
+        let flies = game.who.flying() || game.flight.is_some();
+        buttons.push(button(Does::Up, if flies || game.helm { "UP" } else { "JUMP" }, 72.0, 72.0, 42.0));
+        if flies {
+            buttons.push(button(Does::Down, "DOWN", 170.0, 60.0, 34.0));
+        }
+        if game.helm {
+            buttons.push(button(Does::Back, "LEAVE", 60.0, 170.0, 32.0));
+        } else {
+            if game.at_the_desk() {
+                buttons.push(button(Does::Act, if game.at_the_monitor() { "FLY" } else { "DESK" }, 160.0, 150.0, 36.0));
+            } else if game.far_off() {
+                buttons.push(button(Does::Call, "CALL", 160.0, 150.0, 36.0));
+            }
+            buttons.push(button(Does::Eyes, "VIEW", 60.0, 170.0, 30.0));
+        }
+    }
+    let mut fingers = world.remove_resource::<Fingers>().expect("asked only where there is one");
+    fingers.hear(world.resource::<Touches>(), scale, buttons, !game.charting);
+    let mut asked = Asked { turn: fingers.turn, act: fingers.pressed(Does::Act), back: fingers.pressed(Does::Back), ..Default::default() };
+    if game.charting {
+        let within = |p: Vec2, i| {
+            let (at, size) = hud::card(i, WORLDS, all);
+            p.cmpge(at).all() && p.cmple(at + size).all()
+        };
+        if let Some(world) = fingers.tapped.and_then(|p| (0..WORLDS).find(|i| within(p, *i))) {
+            asked.aside = world as i32 - game.choice.world as i32;
+        }
+        asked.time = if !fingers.pressed(Does::Late) { 0 } else if game.choice.late { -1 } else { 1 };
+        asked.over = fingers.pressed(Does::Over);
+    } else {
+        (asked.go, asked.run) = (fingers.go, fingers.run);
+        asked.leap = fingers.pressed(Does::Up);
+        asked.rise = fingers.held(Does::Up) as i32 as f32 - fingers.held(Does::Down) as i32 as f32;
+        asked.eyes = fingers.pressed(Does::Eyes);
+        asked.call = fingers.pressed(Does::Call);
+        // The frame rate, asked for by a tap in the corner where it is written.
+        if fingers.tapped.is_some_and(|p| p.cmplt(Vec2::new(240.0, 60.0)).all()) {
+            game.figures = !game.figures;
+        }
+    }
+    world.insert_resource(fingers);
+    asked
+}
+
 pub fn play(world: &mut World) {
     let Some(mut game) = world.remove_resource::<Game>() else { return };
     let dt = world.resource::<Time>().delta_secs().min(0.1);
@@ -397,7 +444,7 @@ pub fn play(world: &mut World) {
             game.tour = Some(tour);
         }
     } else {
-        let asked = listen(world, &game);
+        let asked = if world.contains_resource::<Fingers>() { feel(world, &mut game) } else { listen(world, &game) };
         if world.resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::F3) {
             game.figures = !game.figures;
         }
@@ -654,7 +701,7 @@ impl Game {
         let near = (1.0 - smoothstep(1200.0, 5000.0, eye)).powi(2);
         world.resource_mut::<PlanetRadius>().0 = self.here.country.land.globe.radius as f32;
         *world.resource_mut::<Fog>() = Fog { base_height: self.here.fog_base + self.hazes, density: self.here.fog.density * near, ..self.here.fog };
-        *world.resource_mut::<VolumetricLight>() = VolumetricLight { density: self.here.shafts.density * near, base_height: self.hazes.min(0.0), enabled: self.here.shafts.enabled && near > 0.01, ..self.here.shafts };
+        *world.resource_mut::<VolumetricLight>() = VolumetricLight { density: self.here.shafts.density * near, base_height: self.hazes.min(0.0), enabled: self.here.shafts.enabled && near > 0.01 && world.resource::<Quality>().shafts, ..self.here.shafts };
         let far = if eye > 1100.0 { 6.0 * self.here.country.land.globe.radius as f32 } else { 1e-6 };
         let mut q = world.query::<(&mut Transform, &crate::worlds::Heavens)>();
         q.iter_mut().for_each(|(mut at, _)| at.scale = Vec3::splat(far));
@@ -870,6 +917,11 @@ impl Game {
 
     fn at_the_desk(&self) -> bool {
         self.space == Space::Room && self.who.afoot() && Vec2::new(self.who.at.x - hall::PLATFORM.x, self.who.at.z - hall::PLATFORM.z).length() < 1.5
+    }
+
+    /// Too far from the ship to care to walk back.
+    fn far_off(&self) -> bool {
+        self.space == Space::Outside && self.off_ship().with_y(0.0).length() > 150.0 && self.coming.is_none()
     }
 
     /// At the monitor, and turned to it.
@@ -1458,6 +1510,12 @@ impl Game {
         let down = lerp(0.1, 0.42, smoothstep(2000.0, 200_000.0, high));
         let way = Vec3::new(0.0, -down.sin(), down.cos());
         *world.get_mut::<Transform>(which).unwrap() = self.helm_view(way, 1.0);
+        // Flown from the desk it is what one steers by.
+        let monitor = world.resource::<Quality>().monitor;
+        let every = if self.flight.as_ref().is_some_and(|flight| !flight.still()) { monitor.1 } else { monitor.0 };
+        if world.get::<OneFrameIn>(which).is_none_or(|now| now.0 != every) {
+            world.insert(which, OneFrameIn(every));
+        }
         if on != was {
             world.with_commands(|commands| {
                 if on {
@@ -1504,27 +1562,33 @@ impl Game {
     fn speak(&mut self, world: &mut World, dt: f32) {
         self.says.1 -= dt;
         let away = self.off_ship().with_y(0.0).length();
-        let hint = if self.away() || self.quiet {
-            ""
+        // With keys, and with fingers.
+        let (keys, fingers) = if self.away() || self.quiet {
+            ("", "")
         } else if self.says.1 > 0.0 {
-            self.says.0
+            (self.says.0, self.says.0)
         } else if self.helm {
-            if self.flight.is_none() { "Space: up off the ground    Q: leave the monitor" } else { "W A S D: over the planet    Space: up    C: down, and land    Shift: faster    Q: leave the monitor" }
+            if self.flight.is_none() {
+                ("Space: up off the ground    Q: leave the monitor", "UP: off the ground")
+            } else {
+                ("W A S D: over the planet    Space: up    C: down, and land    Shift: faster    Q: leave the monitor", "Left thumb: over the planet, and past the ring for faster    DOWN: down, and land")
+            }
         } else if self.charting {
-            "A and D: where    W and S: when    F: its ground, or space over it    E: go    Q: leave the desk"
+            ("A and D: where    W and S: when    F: its ground, or space over it    E: go    Q: leave the desk", "Touch where to go")
         } else if self.at_the_monitor() {
-            "E: the monitor, to fly the ship"
+            ("E: the monitor, to fly the ship", "FLY: the ship, from the monitor")
         } else if self.at_the_desk() {
-            "E: the chart desk"
+            ("E: the chart desk", "DESK: where and when to go")
         } else if self.who.flying() {
-            if self.flown < 12.0 { "Space: up    C: down, and land    Shift: faster, and faster" } else { "" }
+            if self.flown < 12.0 { ("Space: up    C: down, and land    Shift: faster, and faster", "Hold UP or DOWN    Left thumb past the ring: faster, and faster") } else { ("", "") }
         } else if self.space == Space::Outside && (150.0..230.0).contains(&away) && self.coming.is_none() {
-            "R: the ship comes to you"
+            ("R: the ship comes to you", "CALL: the ship comes to you")
         } else if self.clock < 14.0 {
-            "W A S D: walk    Shift: run    Space: jump, and hold it to fly    Mouse: look    V: through their eyes"
+            ("W A S D: walk    Shift: run    Space: jump, and hold it to fly    Mouse: look    V: through their eyes", "Left thumb: walk, and past the ring to run    Right thumb: look    JUMP: hold it to fly")
         } else {
-            ""
+            ("", "")
         };
+        let hint = if world.contains_resource::<Fingers>() { fingers } else { keys };
         let words = world.resource_mut::<Words>();
         if !hint.is_empty() {
             words.hint = hint.into();
@@ -1564,41 +1628,19 @@ impl Game {
 
     /// Draws the scene smaller when frames take too long, and larger again when they don't.
     fn steady(&mut self, world: &mut World) {
-        let dt = world.resource::<Time>().delta_secs();
-        self.pace.frames += 1;
-        self.pace.time += dt;
-        self.pace.since += dt;
-        self.pace.wait -= dt;
-        if self.pace.time < 0.5 {
-            return;
-        }
-        let each = self.pace.time / self.pace.frames as f32;
-        self.pace.shown = each;
-        (self.pace.frames, self.pace.time) = (0, 0.0);
-        let post = world.resource_mut::<PostProcess>();
-        if let Some(held) = self.pace.held {
-            post.render_scale = held;
-        } else if self.pace.since > 1.4 {
-            let was = post.render_scale;
-            // Drawing less that made no frame shorter is taken back: the screen itself is slow,
-            // or something else is, and it is left alone for a while.
-            if let Some((before, scale)) = self.pace.tried.take().filter(|(before, _)| each > before * 0.97) {
-                log::debug!("drawing at {was:.2} was no quicker than at {scale:.2}: {each:.4} s, {before:.4} s before");
-                post.render_scale = scale;
-                self.pace.wait = 8.0;
-            } else if each > 1.0 / 50.0 && self.pace.wait <= 0.0 && was > 0.5 {
-                self.pace.tried = Some((each, was));
-                post.render_scale = (was - 0.08).max(0.5);
-            } else if each < 1.0 / 58.5 && was < 1.0 {
-                post.render_scale = (was + 0.04).min(1.0);
-            }
-            if post.render_scale != was {
-                self.pace.since = 0.0;
-            }
-        }
-        let scale = post.render_scale;
-        let words = world.resource_mut::<Words>();
-        words.figures = self.figures.then(|| format!("{:.0} frames a second, {:.1} ms, drawn at {:.0}%{}", 1.0 / each, each * 1000.0, scale * 100.0, match self.pace.held { None => ", as it sees fit", Some(s) if s > 0.75 => ", always sharp", Some(_) => ", always quick" }));
+        let (dt, quality) = (world.resource::<Time>().delta_secs(), *world.resource::<Quality>());
+        let was = world.resource::<PostProcess>().render_scale;
+        let Some((each, scale)) = self.pace.hear(dt, was, &quality, world.resource::<crate::cost::Cost>().card()) else { return };
+        world.resource_mut::<PostProcess>().render_scale = scale;
+        let scale = scale * if crate::PHONE { quality.window } else { 1.0 };
+        let figures = if self.figures {
+            let how = match self.pace.held { None => "as it sees fit", Some(s) if s > 0.75 => "always sharp", Some(_) => "always quick" };
+            let first = format!("{:.0} frames a second, {:.1} ms, drawn at {:.0}%, {how}", 1.0 / each, each * 1000.0, scale * 100.0);
+            [first].into_iter().chain(world.resource::<crate::cost::Cost>().lines()).collect()
+        } else {
+            vec![]
+        };
+        world.resource_mut::<Words>().figures = figures;
     }
 }
 

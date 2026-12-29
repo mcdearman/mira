@@ -21,7 +21,7 @@ use crate::{
     land::Land,
     noise::on_every_core,
     pieces::{beyond, choose, period, Key, Piece, Relief, Shape},
-    strew::{self, Lies, KINDS},
+    strew::{self, kinds, Lies},
     worlds::{Block, Scenery},
 };
 
@@ -178,7 +178,7 @@ fn about(land: &Land, frame: &Frame, eye: DVec3) -> Vec<(f32, usize, Key)> {
     let high = eye.length() - land.globe.radius;
     let here = land.globe.spot(way);
     let _ = frame;
-    for (kind, (size, reach)) in KINDS.iter().enumerate() {
+    for (kind, (size, reach)) in kinds().iter().enumerate() {
         let level = Key::level_of(land, *size);
         let size = Key { level, ..Key::root(0) }.size(land);
         let ground = land.height(here, 8.0) as f64;
@@ -370,6 +370,15 @@ impl Country {
         Transform::from_translation(self.frame.to_scene(one.at).as_vec3()).with_rotation(turned * one.turn).with_scale(one.scale)
     }
 
+    /// How much of it there is, for whoever measures: what is drawn of the ground, seen or not.
+    pub fn tally(&self, world: &World) -> String {
+        let meshes = world.resource::<Assets<Mesh>>();
+        let drawn: Vec<_> = self.held.values().filter(|held| held.drawn.is_some()).collect();
+        let triangles: usize = drawn.iter().filter_map(|held| meshes.get(held.mesh)).map(|mesh| mesh.indices.len() / 3).sum();
+        let stones: usize = self.stones.values().map(|(lies, _)| lies.len()).sum();
+        format!("{} pieces of ground in {triangles} triangles, {stones} stones", drawn.len())
+    }
+
     pub fn here(&self) -> Here {
         Here { land: self.land, frame: self.frame }
     }
@@ -526,7 +535,7 @@ impl Country {
             .keys()
             .filter(|(kind, key)| {
                 let away = (land.globe.way(key.middle(land)).distance(way) * land.globe.radius).hypot(up);
-                away - key.size(land) > KINDS[*kind].1 * 1.2 + 400.0 * (*kind as f64 / 2.0)
+                away - key.size(land) > kinds()[*kind].1 * 1.2 + 400.0 * (*kind as f64 / 2.0)
             })
             .copied()
             .collect();

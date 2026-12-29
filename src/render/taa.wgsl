@@ -42,6 +42,14 @@ fn unsquash(c: vec3<f32>) -> vec3<f32> {
     return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
 }
 
+// Without what is no number and what has no end, which one point of the scene may come out as: a
+// blend over time would hold it for good, and bloom spread it into a square. Told by its bits, since
+// a card may take it that a number is always equal to itself.
+fn finite(c: vec3<f32>) -> vec3<f32> {
+    let bits = bitcast<vec3<u32>>(c) & vec3<u32>(0x7fffffffu);
+    return select(c, vec3<f32>(0.0), any(bits >= vec3<u32>(0x7f800000u)));
+}
+
 fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
         0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
@@ -115,7 +123,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let q = clamp(p + vec2<i32>(dx, dy), vec2<i32>(0), size - 1);
-            let c = to_ycocg(squash(textureLoad(current, q, 0).rgb));
+            let c = to_ycocg(squash(finite(textureLoad(current, q, 0).rgb)));
             mean += c;
             square += c * c;
             lo = min(lo, c);
@@ -153,7 +161,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
     let outside = any(history_uv < vec2<f32>(0.0)) || any(history_uv > vec2<f32>(1.0));
     if taa.params.x < 0.5 || outside || behind {
-        return vec4<f32>(unsquash(from_ycocg(center)), 1.0);
+        return vec4<f32>(finite(unsquash(from_ycocg(center))), 1.0);
     }
 
     // Keep the history within the spread of this frame's neighbours (variance clipping): held
@@ -176,5 +184,5 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // and less of it where none of its points fell near this pixel.
     let weight = mix(mix(taa.params.y, 0.3, saturate(speed / 30.0)), 0.38, runs) * mix(0.3, 1.0, closest);
     let blended = mix(old, center, weight);
-    return vec4<f32>(unsquash(from_ycocg(blended)), 1.0);
+    return vec4<f32>(finite(unsquash(from_ycocg(blended))), 1.0);
 }

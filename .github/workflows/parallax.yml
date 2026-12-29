@@ -8,6 +8,7 @@ on:
   pull_request:
     paths:
     - 'examples/parallax/**'
+    - 'android/parallax/**'
     - '.github/workflows/parallax.yml'
   workflow_dispatch:
 
@@ -144,3 +145,81 @@ jobs:
         name: parallax-windows-pictures
         path: pictures/*.png
         if-no-files-found: ignore
+
+  # The same for an Android phone, and tried on a pretended one, whose processor draws it: that
+  # tells whether it can be opened, drawn and touched, and nothing of how fast a phone is.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: parallax-android
+    - name: cargo-apk
+      run: cargo install cargo-apk --locked
+    # Signed with a key for trying things, as a debug build is, but made fast and without the
+    # names of things: see android-apk.yml. One package for a phone, one for the emulator.
+    - name: Package
+      env:
+        CARGO_PROFILE_DEV_OPT_LEVEL: 3
+        CARGO_PROFILE_DEV_DEBUG: 0
+        CARGO_PROFILE_DEV_STRIP: symbols
+        CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: false
+        CARGO_PROFILE_DEV_OVERFLOW_CHECKS: false
+        # As a build to be kept is made: whole crates at once, and small functions of one built
+        # into another.
+        CARGO_PROFILE_DEV_CODEGEN_UNITS: 1
+        CARGO_PROFILE_DEV_LTO: thin
+        CARGO_INCREMENTAL: 0
+      run: |
+        export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+        mkdir -p packages
+        cargo apk build -p parallax_android --target aarch64-linux-android
+        cp target/debug/apk/parallax.apk packages/parallax.apk
+        cargo apk build -p parallax_android --target x86_64-linux-android
+        cp target/debug/apk/parallax.apk packages/parallax-emulator.apk
+        ls -l packages
+        unzip -l packages/parallax.apk
+    # A phone whose memory is in pages of 16 KB loads no library laid out for less.
+    - name: Laid out for large pages
+      run: |
+        mkdir laid && cd laid && unzip -q ../packages/parallax.apk
+        for lib in lib/arm64-v8a/*.so; do
+          echo "$lib"
+          readelf -lW "$lib" | awk '$1 == "LOAD" { print "  " $NF; if (strtonum($NF) < 16384) bad = 1 } END { exit bad }'
+        done
+    - uses: actions/upload-artifact@v4
+      with:
+        name: parallax-android
+        path: packages/parallax.apk
+        if-no-files-found: error
+    - name: Let the emulator use the processor directly
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+    - name: Try it on an emulator
+      timeout-minutes: 25
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: 34
+        arch: x86_64
+        target: google_apis
+        cores: 4
+        ram-size: 6144M
+        # Drawn by the emulator's own processor (`guest`): with swiftshader_indirect the
+        # emulator closes as a game's first frame is drawn.
+        emulator-options: -no-window -gpu guest -noaudio -no-boot-anim -no-snapshot
+        disable-animations: true
+        script: sh android/parallax/try.sh packages/parallax-emulator.apk
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: parallax-on-an-emulator
+        path: |
+          tried*.png
+          tried.log
+        if-no-files-found: warn

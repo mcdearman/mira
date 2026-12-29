@@ -41,7 +41,7 @@ pub struct PostProcess {
     /// Film grain, 0 for none, 1 for heavy.
     pub grain: f32,
     /// How large the scene is drawn, as a part of the picture's width and height, from a
-    /// half to the whole: 1 draws it at the picture's own size. Below that the scene is
+    /// quarter to the whole: 1 draws it at the picture's own size. Below that the scene is
     /// drawn smaller and made up to the picture's size as frames are blended over time
     /// (with `taa`), each frame adding the points the last ones missed; without `taa` it
     /// is only stretched. What the card spends shading goes with the square of it.
@@ -51,7 +51,7 @@ pub struct PostProcess {
 impl PostProcess {
     /// The size the scene is drawn at for a picture of this size: see `render_scale`.
     pub fn scene_size(&self, width: u32, height: u32) -> (u32, u32) {
-        let scale = if self.render_scale.is_finite() { self.render_scale.clamp(0.5, 1.0) } else { 1.0 };
+        let scale = if self.render_scale.is_finite() { self.render_scale.clamp(0.25, 1.0) } else { 1.0 };
         let of = |length: u32| ((length as f32 * scale).round() as u32).max(1);
         (of(width), of(height))
     }
@@ -366,5 +366,35 @@ mod tests {
             assert!((1..=most).contains(&levels), "{w}x{h}: {levels} of at most {most}");
         }
         assert_eq!(bloom_levels(1920, 1080), BLOOM_LEVELS);
+    }
+
+    /// One point of a scene that came out as no number, or as one without end, spoils itself at the
+    /// most: the glow round bright things spread it into a black square over a third of the picture.
+    #[test]
+    fn a_point_that_is_no_number_does_not_spread() {
+        let Some((device, queue)) = crate::render::card() else {
+            return eprintln!("no card here to try the picture on");
+        };
+        let (w, h) = (640u32, 360u32);
+        let gpu = Gpu::hosted(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, w, h);
+        let texture = |format, usage| gpu.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] });
+        let scene = texture(HDR_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let shown = texture(gpu.config.format, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let at = (300, 170);
+            let points: Vec<[half::f16; 4]> = (0..w * h).map(|i| if (i % w, i / w) == at { [half::f16::from_f32(bad); 4] } else { [half::f16::from_f32(0.4); 4] }).collect();
+            gpu.queue.write_texture(scene.as_image_copy(), bytemuck::cast_slice(&points), wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: None }, scene.size());
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            PostRenderer::new(&gpu).render(&gpu, &mut encoder, &scene.create_view(&Default::default()), &shown.create_view(&Default::default()), &PostProcess::default(), 0.0, false);
+            let row = (w * 4).next_multiple_of(256);
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            encoder.copy_texture_to_buffer(shown.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, shown.size());
+            gpu.queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |done| done.unwrap());
+            gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let data = buffer.slice(..).get_mapped_range().unwrap();
+            let black = (0..w * h).filter(|i| data[(i / w * row + i % w * 4) as usize + 1] < 40).count();
+            assert!(black <= 9, "{bad} blacked out {black} points");
+        }
     }
 }

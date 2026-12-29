@@ -23,6 +23,14 @@ fn tap(uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(source, linear_sampler, uv, 0.0).rgb;
 }
 
+// Without what is no number and what has no end, which one point of the scene may come out as: a
+// blend over time would hold it for good, and bloom spread it into a square. Told by its bits, since
+// a card may take it that a number is always equal to itself.
+fn finite(c: vec3<f32>) -> vec3<f32> {
+    let bits = bitcast<vec3<u32>>(c) & vec3<u32>(0x7fffffffu);
+    return select(c, vec3<f32>(0.0), any(bits >= vec3<u32>(0x7f800000u)));
+}
+
 // 13 taps in overlapping 2x2 boxes.
 fn downsample(uv: vec2<f32>) -> vec3<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(source));
@@ -51,7 +59,8 @@ fn fs_downsample(in: VertexOutput) -> @location(0) vec4<f32> {
 // don't flicker as big blobs.
 @fragment
 fn fs_downsample_first(in: VertexOutput) -> @location(0) vec4<f32> {
-    let c = downsample(in.uv);
+    // A tap falls between four points, so one that is no number is in every tap round it.
+    let c = finite(downsample(in.uv));
     let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     return vec4<f32>(c / (1.0 + luma * 0.02), 1.0);
 }

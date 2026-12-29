@@ -40,6 +40,25 @@ pub fn samples() -> u32 {
 pub(crate) fn set_multisampling(on: bool) {
     SAMPLES.store(if on { MSAA_SAMPLES } else { 1 }, std::sync::atomic::Ordering::Relaxed);
 }
+
+/// What is spared a card that is slow for the picture it has to fill, as a phone's is. Insert it
+/// before the renderer starts, or leave it out and nothing is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sparing {
+    /// Shaders are built with `SPARE` defined, and leave out what costs more than it shows: the
+    /// sun's shadows are read with four taps and not sixteen. A game's own may do the same.
+    pub shaders: bool,
+    /// The frames are made at this part of the window's width and height, and the system makes
+    /// them up to its size as they are shown. Only on Android, where that costs nothing.
+    pub window: f32,
+}
+
+impl Default for Sparing {
+    fn default() -> Self {
+        Self { shaders: false, window: 1.0 }
+    }
+}
+
 /// How far things have moved across the picture in a frame (see `motion.rs`).
 pub const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// What the motion target holds where nothing that moved was drawn: further than anything
@@ -89,6 +108,7 @@ pub struct Gpu {
     /// The shader modules a shader may import by name: the engine's, and any a plugin adds
     /// before it builds its pipelines. See `compose`.
     pub shaders: ShaderLibrary,
+    pub(crate) sparing: Sparing,
 }
 
 impl Gpu {
@@ -107,6 +127,11 @@ impl Gpu {
             let mut descriptor =
                 wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
             descriptor.backends = backends;
+            if cfg!(target_os = "android") {
+                // Among what is said for debugging is the language a shader was written in, and
+                // PowerVR's compiler (a Pixel 10 or 11) and the emulator's stop the app at WGSL.
+                descriptor.flags -= wgpu::InstanceFlags::debugging();
+            }
             let instance = wgpu::Instance::new(descriptor);
             let surface = instance.create_surface(window.clone());
             (instance, surface)
@@ -234,6 +259,7 @@ impl Gpu {
             config,
             ray_tracing: traced,
             shaders: ShaderLibrary::engine(),
+            sparing: Sparing::default(),
         })
     }
 
@@ -268,6 +294,7 @@ impl Gpu {
             config,
             ray_tracing: false,
             shaders: ShaderLibrary::engine(),
+            sparing: Sparing::default(),
         }
     }
 
@@ -275,12 +302,28 @@ impl Gpu {
         if width == 0 || height == 0 {
             return;
         }
+        let (width, height) = self.spared(width, height);
         if (width, height) != (self.config.width, self.config.height) {
             log::info!("window now {width}x{height} pixels");
         }
         self.config.width = width;
         self.config.height = height;
         self.reconfigure();
+    }
+
+    /// The size frames are made at for a window of this size: see [`Sparing::window`].
+    fn spared(&self, width: u32, height: u32) -> (u32, u32) {
+        let part = if cfg!(target_os = "android") && self.sparing.window.is_finite() { self.sparing.window.clamp(0.25, 1.0) } else { 1.0 };
+        let of = |length: u32| ((length as f32 * part).round() as u32).max(1);
+        (of(width), of(height))
+    }
+
+    /// Takes on what is to be spared, before any shader is built.
+    pub(crate) fn spare(&mut self, sparing: Sparing, width: u32, height: u32) {
+        self.sparing = sparing;
+        if sparing.window < 1.0 {
+            self.resize(width, height);
+        }
     }
 
     pub fn reconfigure(&mut self) {
@@ -306,7 +349,7 @@ impl Gpu {
         let size = window.inner_size();
         let surface = instance.create_surface(window)?;
         if size.width > 0 && size.height > 0 {
-            (self.config.width, self.config.height) = (size.width, size.height);
+            (self.config.width, self.config.height) = self.spared(size.width, size.height);
         }
         surface.configure(&self.device, &self.config);
         self.surface = Some(surface);
@@ -324,6 +367,9 @@ impl Gpu {
         let mut defines = if self.ray_tracing { vec![compose::RAY_TRACING] } else { vec![] };
         if samples() > 1 {
             defines.push(compose::MSAA);
+        }
+        if self.sparing.shaders {
+            defines.push(compose::SPARE);
         }
         defines
     }
@@ -345,6 +391,24 @@ impl Gpu {
         let mut defines = self.shader_defines();
         defines.extend_from_slice(also);
         self.shaders.compose(source, &defines)
+    }
+
+    /// Whether what works out a picture is to draw it, and not to write it from a compute shader.
+    /// PowerVR's compiler (a Pixel 11's) stops the app at a compute shader that looks at pictures.
+    /// So on every Android phone, since drawing does as well; `MIRA_PICTURES=drawn` asks for it elsewhere.
+    pub fn draws_pictures(&self) -> bool {
+        const IMAGINATION: u32 = 0x1010;
+        cfg!(target_os = "android") || self.device.adapter_info().vendor == IMAGINATION || std::env::var("MIRA_PICTURES").is_ok_and(|how| how == "drawn")
+    }
+
+    /// Compiles a shader that works out a picture, with `DRAWN` defined where it is to be drawn.
+    pub(crate) fn picture_shader(&self, shader: Shader) -> wgpu::ShaderModule {
+        let also: &[&str] = if self.draws_pictures() { &["DRAWN"] } else { &[] };
+        let text = self.compose_with(&shader.source(), also).unwrap_or_else(|mistake| {
+            log::error!("shader not put together: {mistake}");
+            shader.source()
+        });
+        self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(shader.name), source: wgpu::ShaderSource::Wgsl(text.into()) })
     }
 
     /// Compiles a shader file for this device, its imports taken in.

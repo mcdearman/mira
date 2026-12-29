@@ -13,13 +13,14 @@ use crate::{
     globe::{Frame, Spot},
     land::{Land, Stand, HOME, RING},
     noise::{lerp, rolling, smoothstep},
+    quality::Quality,
 };
 
 const PATCH: f32 = 4.0;
 const BLADES: u32 = 6000;
-/// Patches nearer than this have every blade; beyond it there are fewer, and wider.
+/// Patches nearer than this have every blade; beyond it there are fewer, and wider, and `Quality`
+/// says how far they go on and what part of them all there is.
 const FULL: f32 = 8.0;
-const REACH: f32 = 72.0;
 const MOST: usize = 1024;
 /// The maps' side, in samples, and metres between them.
 const SIDE: u32 = 256;
@@ -131,6 +132,7 @@ struct Grass {
     patches: wgpu::Buffer,
     params: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    reach: f32,
     grown: Option<wgpu::BindGroup>,
     /// What is grown.
     meadow: Option<Meadow>,
@@ -196,7 +198,7 @@ pub fn grow(world: &mut World, meadow: Option<Meadow>) {
         let cover = picture("grass cover", wgpu::TextureFormat::Rgba8Unorm, &meadow.cover);
         let first = meadow.middle - (SIDE - 1) as f32 * STEP * 0.5;
         let s = meadow.spec;
-        let params = Params { grid: [PATCH, BLADES as f32, STEP, SIDE as f32], extent: [first.x, first.y, REACH * 0.72, REACH], wind: [s.wind.x, s.wind.y, s.tall, 0.0], green: s.green.extend(meadow.gone.x).to_array(), dry: s.dry.extend(meadow.gone.y).to_array() };
+        let params = Params { grid: [PATCH, BLADES as f32, STEP, SIDE as f32], extent: [first.x, first.y, grass.reach * 0.72, grass.reach], wind: [s.wind.x, s.wind.y, s.tall, 0.0], green: s.green.extend(meadow.gone.x).to_array(), dry: s.dry.extend(meadow.gone.y).to_array() };
         gpu.queue.write_buffer(&grass.params, 0, bytemuck::bytes_of(&params));
         fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource }
@@ -256,6 +258,7 @@ fn build(world: &World) -> Grass {
         sampler: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("grass sampler"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
         pipeline,
         layout,
+        reach: world.resource::<Quality>().grass.1,
         grown: None,
         meadow: None,
         draws: vec![],
@@ -295,7 +298,7 @@ fn through_the_window(window: &Porthole, eye: Vec3) -> Vec<Vec4> {
     planes
 }
 
-fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>, passage: Option<Res<Passage>>) {
+fn prepare(gpu: Res<Gpu>, quality: Res<Quality>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>, passage: Option<Res<Passage>>) {
     let Some(mut grass) = grass else { return };
     grass.draws.clear();
     let grass = &mut *grass;
@@ -311,7 +314,8 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>,
         None => vec![vec![]],
     };
     let level = Vec2::new(eye.x, eye.z);
-    let reach = (REACH / PATCH).ceil() as i32 + 1;
+    let (thin, far) = quality.grass;
+    let reach = (far / PATCH).ceil() as i32 + 1;
     let origin = (level / PATCH).floor();
     let edge = (SIDE - 1) as f32 * STEP * 0.5 - PATCH;
     let mut patches = vec![];
@@ -320,20 +324,20 @@ fn prepare(gpu: Res<Gpu>, frame: Res<RenderFrame>, grass: Option<ResMut<Grass>>,
             let corner = (origin + Vec2::new(i as f32, j as f32)) * PATCH;
             let middle = corner + PATCH * 0.5;
             let away = (middle.distance(level) - PATCH * 0.7).max(0.0);
-            if away > REACH || (corner - meadow.middle).abs().max_element() > edge {
+            if away > far || (corner - meadow.middle).abs().max_element() > edge {
                 continue;
             }
             let cell = ((middle - meadow.middle) / STEP + (SIDE - 1) as f32 * 0.5).as_uvec2();
             let high = meadow.heights[(cell.y * SIDE + cell.x) as usize];
             let away = away.hypot(eye.y - high);
-            if away > REACH {
+            if away > far {
                 continue;
             }
             let within = |planes: &[Vec4]| planes.iter().all(|p| p.truncate().dot(Vec3::new(middle.x, high, middle.y)) + p.w > -(PATCH * 0.75 + 2.0));
             if !within(&planes) || !ways.iter().any(|way| within(way)) {
                 continue;
             }
-            let part = (FULL / away.max(FULL)).powf(1.6).max(0.045);
+            let part = (FULL / away.max(FULL)).powf(1.6).max(0.045) * thin;
             patches.push((away, [corner.x, corner.y, part, 1.22 * (1.0 / part.powf(0.62)).min(5.0)]));
         }
     }

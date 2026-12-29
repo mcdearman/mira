@@ -221,9 +221,17 @@ fn sample_cascade(cascade: u32, world_position: vec3<f32>) -> f32 {
     if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z > 1.0 {
         return 1.0;
     }
-    // A 4x4 tent of hardware-filtered taps for soft, stable edges.
     let texel = view.shadow_params.x;
     var lit = 0.0;
+#ifdef SPARE
+    // Four hardware-filtered taps, a texel off to each corner.
+    for (var corner = 0; corner < 4; corner++) {
+        let off = vec2<f32>(f32(corner & 1), f32(corner >> 1u)) * 2.0 - 1.0;
+        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + off * texel, cascade, ndc.z);
+    }
+    return lit / 4.0;
+#else
+    // A 4x4 tent of hardware-filtered taps for soft, stable edges.
     for (var y = -1.5; y <= 1.5; y += 1.0) {
         for (var x = -1.5; x <= 1.5; x += 1.0) {
             lit += textureSampleCompareLevel(
@@ -232,6 +240,7 @@ fn sample_cascade(cascade: u32, world_position: vec3<f32>) -> f32 {
         }
     }
     return lit / 16.0;
+#endif
 }
 
 // ---- Light probes (see probes.rs) ------------------------------------------------------------

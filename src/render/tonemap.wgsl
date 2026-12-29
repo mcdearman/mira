@@ -79,9 +79,17 @@ fn unsquash(c: vec3<f32>) -> vec3<f32> {
     return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
 }
 
+// Without what is no number and what has no end, which one point of the scene may come out as: a
+// blend over time would hold it for good, and bloom spread it into a square. Told by its bits, since
+// a card may take it that a number is always equal to itself.
+fn finite(c: vec3<f32>) -> vec3<f32> {
+    let bits = bitcast<vec3<u32>>(c) & vec3<u32>(0x7fffffffu);
+    return select(c, vec3<f32>(0.0), any(bits >= vec3<u32>(0x7f800000u)));
+}
+
 fn soft_load(p: vec2<i32>) -> vec3<f32> {
     let last = vec2<i32>(textureDimensions(hdr_texture)) - 1;
-    return squash(textureLoad(hdr_texture, clamp(p, vec2<i32>(0), last), 0).rgb);
+    return squash(finite(textureLoad(hdr_texture, clamp(p, vec2<i32>(0), last), 0).rgb));
 }
 
 // A number from 0 to 1 for a point of the picture and a moment, with no pattern in it: whole

@@ -30,7 +30,10 @@ struct Push {
 @group(0) @binding(2) var before: texture_2d<f32>;
 // x: how deep the water is (none, or less, where there is none), y: how high it stands
 @group(0) @binding(3) var bed: texture_2d<f32>;
+#ifdef DRAWN
+#else
 @group(0) @binding(4) var after: texture_storage_2d<rgba16float, write>;
+#endif
 
 const GRAVITY: f32 = 9.81;
 
@@ -79,16 +82,11 @@ fn swell_of(r: f32) -> f32 {
     return s * s;
 }
 
-@compute @workgroup_size(8, 8)
-fn move_on(@builtin(global_invocation_id) id: vec3<u32>) {
-    let c = vec2<i32>(id.xy);
-    if any(id.xy >= vec2<u32>(step_.cells)) {
-        return;
-    }
+// What a square comes to.
+fn moved(c: vec2<i32>) -> vec4<f32> {
     let here = textureLoad(bed, c, 0).xy;
     if here.x <= 0.0 {
-        textureStore(after, c, vec4<f32>(0.0));
-        return;
+        return vec4<f32>(0.0);
     }
     let own = held(c);
     let dt = step_.time.x;
@@ -146,5 +144,25 @@ fn move_on(@builtin(global_invocation_id) id: vec3<u32>) {
     // No hollow goes through the ground, and no wave stands like a wall.
     height = clamp(height, -min(here.x * 0.92, 0.6), min(0.6, 0.12 + here.x));
     speed = clamp(speed, -6.0, 6.0);
-    textureStore(after, c, vec4<f32>(height, speed, froth, 1.0));
+    return vec4<f32>(height, speed, froth, 1.0);
 }
+
+// The one or the other, as the card can: see `Gpu::draws_pictures`.
+#ifdef DRAWN
+@vertex
+fn whole(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn move_on(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return moved(vec2<i32>(at.xy));
+}
+#else
+@compute @workgroup_size(8, 8)
+fn move_on(@builtin(global_invocation_id) id: vec3<u32>) {
+    if all(id.xy < vec2<u32>(step_.cells)) {
+        textureStore(after, vec2<i32>(id.xy), moved(vec2<i32>(id.xy)));
+    }
+}
+#endif

@@ -57,8 +57,10 @@ fn fs_shafts(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // A far point along the ray when it sees only sky (depth 0 is infinitely far).
     let far = view.inverse_view_proj * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
     let end = far.xyz / far.w;
-    let dir = normalize(end - camera);
-    var distance = min(select(length(end - camera), 1e9, depth <= 0.0), shafts.params.z);
+    // What the near plane cuts is where its ray starts, and no way from it.
+    let along = end - camera;
+    let dir = along / max(length(along), 1e-6);
+    var distance = min(select(length(along), 1e9, depth <= 0.0), shafts.params.z);
     // Beside a passage, only the part of the ray that is outside: none of it, or up to the
     // doorway, or from it.
     var start_at = 0.0;

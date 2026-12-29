@@ -6,8 +6,8 @@ edition = "2021"
 
 [dependencies]
 mira = { path = "../.." }
-mira_ui = { path = "../../crates/mira_ui" }
-armature = { git = "https://github.com/mcdearman/armature", rev = "f11a2322c8bdaea1809ee4f82250800963706045" }
+# Only what draws words and shapes: the rest of Armature wants a clipboard, which a phone has not.
+armature-render = { git = "https://github.com/mcdearman/armature", rev = "f11a2322c8bdaea1809ee4f82250800963706045" }
 wgpu = "30.0.1"
 bytemuck = { version = "1.13", features = ["derive"] }
 anyhow = "1"

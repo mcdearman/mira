@@ -340,9 +340,11 @@ impl Made {
             .map(|shape| {
                 let [color, normal, finish] = pictures[shape.picture];
                 let material = Material { base_color_texture: Some(color), normal_texture: Some(normal), metallic_roughness_texture: Some(finish), ..shape.material };
-                let levels = shape.lods.into_iter().map(|(mesh, max_distance)| {
+                let last = shape.lods.len() - 1;
+                let levels = shape.lods.into_iter().enumerate().map(|(i, (mesh, far))| {
                     let mesh = meshes.add(mesh);
                     borrowed.meshes.push(mesh);
+                    let max_distance = if i < last { strew::gives_way(far) } else { far };
                     LodLevel { mesh, material, max_distance }
                 });
                 Lods(levels.collect())

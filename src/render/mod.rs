@@ -55,7 +55,7 @@ pub(crate) use gpu::card;
 pub use gpu::{
     samples,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
-    HDR_FORMAT, MOTION_FORMAT, Multisampling, MSAA_SAMPLES,
+    HDR_FORMAT, MOTION_FORMAT, Multisampling, Sparing, MSAA_SAMPLES,
 };
 pub use compose::{ComposeError, ShaderLibrary};
 use card_clock::CardClock;
@@ -96,7 +96,7 @@ pub use texture::TextureArray;
 pub use view::{ViewBinding, ViewMode};
 pub(crate) use views::draw as draw_extra_views;
 pub(crate) use views::take_shots as take_view_shots;
-pub use views::{view_texture, EyeIn, ShownOn, ViewTarget};
+pub use views::{view_texture, EyeIn, OneFrameIn, ShownOn, ViewTarget};
 use probes::ProbeBaker;
 
 use crate::{
@@ -618,6 +618,14 @@ pub struct RenderFrame {
     pub(crate) heavens: sky::Heavens,
 }
 
+impl RenderFrame {
+    /// Whether this is a view beside the window's, of a camera with a [`ViewTarget`]: for an overlay
+    /// that belongs on the window alone.
+    pub fn is_beside(&self) -> bool {
+        self.through.is_some()
+    }
+}
+
 /// A function that records draw calls. In the main pass the view is bound at group 0; in the
 /// shadow pass group 0 is the cascade's light matrix.
 pub type DrawFn = fn(&World, &mut wgpu::RenderPass<'_>);
@@ -684,7 +692,8 @@ fn init_gpu(world: &mut World) {
     };
     gpu::set_multisampling(multisampled);
     scene_targets(world.resource_mut::<RenderGraph>());
-    let gpu = match world.remove_resource::<Host>() {
+    let sparing = world.get_resource::<Sparing>().copied().unwrap_or_default();
+    let mut gpu = match world.remove_resource::<Host>() {
         // A host's device, and no window: frames go to a texture the host shows.
         Some(host) => Gpu::hosted(host.device, host.queue, host.format, host.width, host.height),
         None => {
@@ -696,6 +705,8 @@ fn init_gpu(world: &mut World) {
                 .expect("failed to initialize the GPU")
         }
     };
+    let whole = world.get_resource::<Window>().map_or((gpu.config.width, gpu.config.height), |window| window.size().into());
+    gpu.spare(sparing, whole.0, whole.1);
     let rt = gpu.ray_tracing.then(|| {
         let white = Image::solid([255, 255, 255, 255], true).upload(&gpu.device, &gpu.queue);
         RayTracing::new(&gpu, rt_settings, white)
@@ -1223,6 +1234,7 @@ fn render(world: &mut World) {
     // Without a frame to draw in (the window hidden, or the screen locked), draw off screen
     // instead, so the world still renders and screenshots can still be taken.
     use wgpu::CurrentSurfaceTexture as Frame;
+    let began = std::time::Instant::now();
     let output = match gpu.surface.as_ref().map(|surface| surface.get_current_texture()) {
         // No window at all: a host shows what is drawn off screen.
         None => None,
@@ -1239,6 +1251,7 @@ fn render(world: &mut World) {
             None
         }
     };
+    let waited = began.elapsed();
     if output.is_none() {
         let (w, h) = (gpu.config.width, gpu.config.height);
         let stale = world.get_resource::<Offscreen>().is_none_or(|o| o.0.width() != w || o.0.height() != h);
@@ -1275,7 +1288,11 @@ fn render(world: &mut World) {
     // which says a few frames later how long it took to do it.
     let mut clock = clock.unwrap_or_else(|| CardClock::new(gpu));
     let on_card = clock.answer();
-    clock.begin(&mut context.encoder);
+    // The times told of are the window's frames', not those of the views drawn beside them.
+    let own = world.resource::<RenderFrame>().through.is_none();
+    if own {
+        clock.begin(&mut context.encoder);
+    }
     if !has_camera {
         let view = context.view(slots::FRAME).clone();
         context.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1291,14 +1308,16 @@ fn render(world: &mut World) {
     }
     let mut took = Vec::with_capacity(passes.len());
     for (name, pass) in passes {
-        let began = std::time::Instant::now();
+        let (began, sending) = (std::time::Instant::now(), context.sending);
         pass(world, &mut context);
-        took.push((name, began.elapsed()));
+        // One that has what came before it sent is not charged for that.
+        took.push((name, began.elapsed().saturating_sub(context.sending - sending)));
         clock.passed(&mut context.encoder, name);
     }
-    context.finish();
     let graph = world.resource_mut::<RenderGraph>();
-    graph.timed(took);
+    if own {
+        graph.timed(took);
+    }
     if let Some(on_card) = on_card {
         graph.timed_on_card(on_card);
     }
@@ -1307,16 +1326,14 @@ fn render(world: &mut World) {
     let gpu = world.resource::<Gpu>();
     // One asked for while a game is loading waits for the scene.
     let path = world.resource::<Screenshot>().path.clone().filter(|_| has_camera);
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("screenshot"),
-        });
     let readback = path
         .as_ref()
-        .and_then(|_| screenshot::copy_to_buffer(gpu, &mut encoder, &frame_texture));
-    clock.read_back(&mut encoder);
-    let sent = gpu.queue.submit([encoder.finish()]);
+        .and_then(|_| screenshot::copy_to_buffer(gpu, &mut context.encoder, &frame_texture));
+    clock.read_back(&mut context.encoder);
+    // All of it is sent at once: a driver may have what is sent next wait for what was sent
+    // before, with the processor standing by.
+    let (began, sending) = (std::time::Instant::now(), context.sending);
+    let sent = context.finish();
     // A window that takes the frames keeps the game from running ahead of the card. One that
     // is hidden or covered doesn't, so there the frame before must be done first. A host
     // paces its own frames.
@@ -1340,6 +1357,7 @@ fn render(world: &mut World) {
         world.resource_mut::<Screenshot>().path = None;
     }
     world.insert_resource(clock);
+    world.resource_mut::<RenderGraph>().handed(waited, sending + began.elapsed());
 }
 
 /// Has the graph make what the scene is drawn into: at the scene's own size, which the blend
