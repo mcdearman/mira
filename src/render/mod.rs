@@ -2020,6 +2020,30 @@ mod tests {
         );
     }
 
+    /// Live probes keep up with a wall that is moved: once the red wall slides out of the
+    /// box, its red glow fades from the probes within a few passes. Needs a card that traces
+    /// rays (software Vulkan does).
+    #[test]
+    fn live_probes_follow_a_wall_that_moves() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device, queue, true);
+        let before = trace_passes(&mut app, 16);
+        assert!(red_glow(&before) > 0.0, "no probe sees the red wall in the sun");
+        // The red wall is the only one that stands at x = -3.1.
+        for (mut transform, _) in app.world.query::<(&mut Transform, &Mesh3d)>().iter_mut() {
+            if (transform.translation.x + 3.1).abs() < 0.01 {
+                transform.translation.x -= 20.0;
+            }
+        }
+        let after = trace_passes(&mut app, 8);
+        assert!(
+            red_glow(&after) < red_glow(&before) * 0.3,
+            "the moved wall's glow stayed: {} before, {} after",
+            red_glow(&before),
+            red_glow(&after)
+        );
+    }
+
     /// When rays a game asked for aren't traced, it can be told why, hosted or not.
     #[test]
     fn the_renderer_says_why_it_lights_without_rays() {

@@ -85,17 +85,53 @@ fn main() -> anyhow::Result<()> {
         .insert_resource(RayTracingSettings {
             enabled: true,
             max_distance: 500.0,
-            probes: Some(ProbeGrid::new(Vec3::new(-32.0, -0.5, -110.0), Vec3::new(46.0, 27.0, 50.0), 1.5)),
+            probes: Some(probe_grid()),
         })
         .add_plugins(DefaultPlugins)
         .add_plugins(PhysicsPlugin)
         .add_plugins(smoke::plugin)
         .add_systems(Stage::Startup, (setup, build))
-        .add_systems(Stage::Update, (grab_cursor, move_player, show_stats, take_screenshot, collide::separate, (water::stir, kick_ball), crowd::think, animals::think, traffic::drive, traffic::spin_wheels, chimney_smoke, fountain_spray))
+        .add_systems(Stage::Update, (grab_cursor, move_player, show_stats, (take_screenshot, turn_sun_later), collide::separate, (water::stir, kick_ball), crowd::think, animals::think, traffic::drive, traffic::spin_wheels, chimney_smoke, fountain_spray))
         .run()
 }
 
 const EYE_HEIGHT: f32 = 1.66;
+
+/// The light probes over the square: live, unless `MIRA_PROBES=baked` asks for them baked once
+/// as they used to be. `MIRA_PROBE_RAYS_PER_FRAME` sets live probes' budget (a large one
+/// traces them all every frame, for scripted screenshots on slow cards).
+fn probe_grid() -> ProbeGrid {
+    let (min, max) = (Vec3::new(-32.0, -0.5, -110.0), Vec3::new(46.0, 27.0, 50.0));
+    let mut grid = match std::env::var("MIRA_PROBES").as_deref() {
+        Ok("baked") => ProbeGrid::baked(min, max, 1.5),
+        _ => ProbeGrid::new(min, max, 1.5),
+    };
+    if let Some(rays) = std::env::var("MIRA_PROBE_RAYS_PER_FRAME").ok().and_then(|s| s.parse().ok()) {
+        grid.rays_per_frame = rays;
+    }
+    grid
+}
+
+/// `MIRA_SUN_LATER=elevation_degrees,frame` lowers or raises the sun to that elevation (from
+/// the same side) once that many frames are drawn: to see the light follow it, for scripted
+/// screenshots.
+fn turn_sun_later(time: Res<Time>, mut suns: Query<(&DirectionalLight, &mut Transform)>, mut done: Local<bool>) {
+    let Ok(later) = std::env::var("MIRA_SUN_LATER") else { return };
+    let v: Vec<f32> = later.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let [elevation, frame] = v[..] else { return };
+    if *done || (time.frame_count() as f32) < frame {
+        return;
+    }
+    *done = true;
+    for (_, mut transform) in &mut suns {
+        let toward = -transform.forward();
+        let across = Vec3::new(toward.x, 0.0, toward.z).normalize_or(Vec3::NEG_Z);
+        let elevation = elevation.to_radians();
+        let toward = across * elevation.cos() + Vec3::Y * elevation.sin();
+        *transform = Transform::from_translation(transform.translation).looking_at(transform.translation - toward, Vec3::Y);
+    }
+    log::info!("the sun is now {:.0}° up", elevation);
+}
 
 struct Player {
     yaw: f32,
@@ -658,8 +694,25 @@ fn take_screenshot(
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(6.0);
+        // `MIRA_SCREENSHOT_FRAMES=n` waits for n frames instead, for slow cards; `n,m,…` saves
+        // one at each (named with the frame) and quits after the last.
+        let frames: Vec<u64> = std::env::var("MIRA_SCREENSHOT_FRAMES").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        if frames.len() > 1 {
+            let frame = time.frame_count();
+            if frames.contains(&frame) {
+                screenshot.request(path.replace(".png", &format!("-{frame}.png")));
+            }
+            if frame > *frames.iter().max().unwrap() && screenshot.path.is_none() {
+                exit.send(AppExit);
+            }
+            return;
+        }
+        let due = match frames.first() {
+            Some(&n) => time.frame_count() >= n,
+            None => time.elapsed_secs() > delay,
+        };
         match *automatic {
-            None if time.elapsed_secs() > delay => {
+            None if due => {
                 screenshot.request(path);
                 *automatic = Some(true);
             }
