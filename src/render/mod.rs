@@ -1975,8 +1975,35 @@ mod tests {
             *world.resource::<MotionSeen>().0.lock().unwrap() = None;
             return;
         }
-        let texture = cx.view(slots::MOTION).texture().clone();
-        let size = texture.size();
+        // The scene is multisampled, as it is by default: resolve it to one sample a pixel to
+        // read it. Nothing is drawn; ending the pass resolves what is there.
+        let motion = cx.view(slots::MOTION).clone();
+        let size = motion.texture().size();
+        let texture = world.resource::<Gpu>().device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("motion resolved"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu::MOTION_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let resolved = texture.create_view(&Default::default());
+        assert!(motion.texture().sample_count() > 1, "the test means to read a multisampled scene");
+        cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("resolve motion"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &motion,
+                resolve_target: Some(&resolved),
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
         let row = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = world.resource::<Gpu>().device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("motion read back"),
@@ -2008,15 +2035,12 @@ mod tests {
     fn a_waving_arm_moves_though_the_figure_stands_still() {
         let Some((device, queue)) = card() else { return };
         let mut app = App::new();
-        app.insert_resource(Multisampling(false));
         app.insert_resource(RayTracingSettings { enabled: false, ..Default::default() });
         app.add_plugins(crate::prelude::DefaultPlugins);
         app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
         app.world.init_resource::<MotionSeen>();
-        let readable = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
         app.world
             .resource_mut::<RenderGraph>()
-            .target(slots::MOTION, TargetDesc::new(gpu::MOTION_FORMAT).of_scene().usage(readable))
             .add(Pass::new("test: read motion", read_motion).reads(&[slots::MOTION]).before("blend over time"));
         // Two boxes in one mesh: the lower the body, on joint 0; the upper the arm, on joint 1.
         let mut figure = Mesh::cube(0.9);
