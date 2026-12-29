@@ -1705,7 +1705,9 @@ dependencies = [
 name = "mira_clusters"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "meshopt",
+ "naga",
 ]
 
 [[package]]

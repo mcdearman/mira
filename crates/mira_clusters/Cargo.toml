@@ -8,3 +8,8 @@ description = "mira's virtual geometry, built ahead of drawing: a mesh cut into 
 # meshoptimizer: its cluster builder and simplifier, the same ones its own cluster level of
 # detail example is made of. Built from C++ by the `cc` crate on every platform mira targets.
 meshopt = "0.7"
+bytemuck = { version = "1.13", features = ["derive"] }
+
+[dev-dependencies]
+# The card's pass is checked the way wgpu would check it, without a card.
+naga = { version = "30", features = ["wgsl-in", "msl-out", "hlsl-out", "spv-out"] }

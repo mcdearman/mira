@@ -15,6 +15,10 @@
 //! each frame for every instance (in the engine's cluster pass); this one is what it is checked
 //! against, and what a test or a tool can use.
 
+pub mod gpu;
+
+#[cfg(test)]
+mod gpu_tests;
 #[cfg(test)]
 mod tests;
 
