@@ -15,8 +15,8 @@ for n in 1 2 3; do
         adb logcat -d -s mira:V | grep -q "window now" && { got=$((i * 2)); break; }
     done
     if [ -n "$got" ]; then echo "START $n: a window within $got s"
-        [ "$n" = 1 ] && { sleep 40; stuck=$(adb shell debuggerd -b "$(adb shell pidof "$app")" | sed -n '1,12p' | grep -c onDestroy); echo "START $n: later, stuck=$stuck"; }
-        [ "$n" = 2 ] && { sleep 10; adb shell cmd uimode night yes; sleep 6; stuck=$(adb shell debuggerd -b "$(adb shell pidof "$app")" | sed -n '1,12p' | grep -c onDestroy); echo "START $n: turned dark, stuck=$stuck"; adb shell cmd uimode night no; }
+        [ "$n" = 1 ] && { sleep 40; stuck=$(adb shell debuggerd -b "$(adb shell pidof "$app")" | sed -n '1,40p' | grep -c onDestroy); echo "START $n: later, stuck=$stuck"; }
+        [ "$n" = 2 ] && { sleep 10; adb shell cmd uimode night yes; sleep 6; stuck=$(adb shell debuggerd -b "$(adb shell pidof "$app")" | sed -n '1,40p' | grep -c onDestroy); echo "START $n: turned dark, stuck=$stuck"; adb shell cmd uimode night no; }
         continue; fi
     pid=$(adb shell pidof "$app")
     echo "START $n: NO WINDOW, running as $pid"
