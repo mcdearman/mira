@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     alloc::{self, Layout},
     any::{Any, TypeId},
@@ -63,6 +64,9 @@ pub struct ComponentSet<T> {
     entities: Vec<Entity>,
     data: Vec<UnsafeCell<T>>,
     ticks: Vec<UnsafeCell<ComponentTicks>>,
+    /// The latest tick any value was added or changed at: a `Changed` or `Added` filter whose
+    /// system last ran at or after it matches nothing, and walks nothing to find that out.
+    latest: AtomicU64,
 }
 
 impl<T> Default for ComponentSet<T> {
@@ -72,7 +76,17 @@ impl<T> Default for ComponentSet<T> {
             entities: Vec::new(),
             data: Vec::new(),
             ticks: Vec::new(),
+            latest: AtomicU64::new(0),
         }
+    }
+}
+
+/// Raises `latest` to `tick`. Read first, so that the many writes of one system at one tick
+/// write the shared number once.
+#[inline]
+pub(crate) fn touch(latest: &AtomicU64, tick: Tick) {
+    if latest.load(Ordering::Relaxed) < tick {
+        latest.fetch_max(tick, Ordering::Relaxed);
     }
 }
 
@@ -119,9 +133,21 @@ impl<T> ComponentSet<T> {
         Some(unsafe { &*self.data[dense].get() })
     }
 
+    /// The latest tick any value was added or changed at, or a later one.
+    pub fn latest(&self) -> Tick {
+        self.latest.load(Ordering::Relaxed)
+    }
+
+    /// # Safety
+    /// The set must outlive `'a`, as for [`value_mut`](Self::value_mut).
+    pub(crate) unsafe fn latest_cell<'a>(&self) -> &'a AtomicU64 {
+        &*(&self.latest as *const AtomicU64)
+    }
+
     pub fn get_mut(&mut self, entity: Entity, tick: Tick) -> Option<&mut T> {
         let dense = self.dense_index(entity)?;
         self.ticks[dense].get_mut().changed = tick;
+        touch(&self.latest, tick);
         Some(self.data[dense].get_mut())
     }
 
@@ -133,6 +159,7 @@ impl<T> ComponentSet<T> {
 
     /// Inserts or replaces the value. Replacing counts as a change, not an addition.
     pub fn insert(&mut self, entity: Entity, value: T, tick: Tick) -> Option<T> {
+        touch(&self.latest, tick);
         if let Some(dense) = self.dense_index(entity) {
             self.ticks[dense].get_mut().changed = tick;
             return Some(std::mem::replace(self.data[dense].get_mut(), value));
@@ -253,6 +280,7 @@ impl<T: Component> ErasedStorage for ComponentSet<T> {
     unsafe fn mark_changed(&self, entity: Entity, tick: Tick) {
         if let Some(dense) = self.dense_index(entity) {
             (*self.ticks[dense].get()).changed = tick;
+            touch(&self.latest, tick);
         }
     }
 

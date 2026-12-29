@@ -86,6 +86,16 @@ pub unsafe trait QueryFilter {
         at: usize,
         ticks: SystemTicks,
     ) -> bool;
+
+    /// Whether the filter can be told to match nothing without looking at any entity: a
+    /// change filter whose component nothing has written since the system last ran.
+    ///
+    /// # Safety
+    /// Same as `fetch`.
+    unsafe fn matches_none(fetch: &Self::Fetch<'_>, ticks: SystemTicks) -> bool {
+        let _ = (fetch, ticks);
+        false
+    }
 }
 
 fn storage<C: Component>(world: &World) -> &ComponentSet<C> {
@@ -171,6 +181,7 @@ unsafe impl<T: Component> QueryData for &mut T {
             ticks: fetch.ticks_mut(dense),
             last_run: ticks.last_run,
             this_run: ticks.this_run,
+            latest: Some(fetch.latest_cell()),
         })
     }
 }
@@ -377,6 +388,10 @@ macro_rules! impl_tick_filter {
                     .dense_index_near(entity, at)
                     .is_some_and(|dense| fetch.ticks_at(dense).$check(ticks.last_run))
             }
+
+            unsafe fn matches_none(fetch: &Self::Fetch<'_>, ticks: SystemTicks) -> bool {
+                fetch.latest() <= ticks.last_run
+            }
         }
     };
 }
@@ -417,6 +432,11 @@ macro_rules! impl_query_filter_tuple {
             ) -> bool {
                 let ($($F,)*) = fetch;
                 true $(&& $F::matches($F, entity, at, ticks))*
+            }
+
+            unsafe fn matches_none(fetch: &Self::Fetch<'_>, ticks: SystemTicks) -> bool {
+                let ($($F,)*) = fetch;
+                false $(|| $F::matches_none($F, ticks))*
             }
         }
     };
@@ -475,6 +495,10 @@ impl<'w, D: QueryData, F: QueryFilter> Query<'w, D, F> {
     }
 
     fn entities(&self) -> EntityList<'_> {
+        // SAFETY: the access for the filter's fetch is held for the query's lifetime.
+        if unsafe { F::matches_none(&self.filter, self.ticks) } {
+            return EntityList::Borrowed(&[]);
+        }
         // SAFETY: the access for both fetches is held for the query's lifetime.
         match unsafe { shortest(D::driver(&self.data), F::driver(&self.filter)) } {
             Some(slice) => EntityList::Borrowed(slice),
