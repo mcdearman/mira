@@ -1772,3 +1772,13 @@ walk sys person (Vec3.Vec3 x y z) speed jump =
       _ =
         setComponentValue sys person "mira.WalkerControls" ("{" ++ way ++ ", \"jump\": " ++ leap ++ "}")
   in ()
+
+-- Knocks a person down: they go limp as they are, pushed which way and how
+-- hard (the speed it gives them, in metres a second) about how high on them (0
+-- at their soles to 1 at the top of their head), and get up by themselves once
+-- they have lain still as long as their `mira.Falls` says. One who is down
+-- already, or a ragdoll, is pushed. Answers whether the engine took it.
+@pub
+knockDown : System -> Entity -> Vec3 -> Float -> Bool ! Process
+knockDown sys person (Vec3.Vec3 x y z) at =
+  setComponentValue sys person "mira.KnockedDown" ("{\"push\": [${x}, ${y}, ${z}], \"at\": ${at}}")

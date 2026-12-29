@@ -34,6 +34,7 @@ impl Thing {
             (Shape::Capsule { half_height: a, radius: r }, Shape::Capsule { half_height: b, radius: s }) => (a, r) == (b, s),
             (Shape::HalfSpace { normal: a }, Shape::HalfSpace { normal: b }) => a == b,
             (Shape::TriMesh(a), Shape::TriMesh(b)) => Arc::ptr_eq(a, b),
+            (Shape::Convex(a), Shape::Convex(b)) => Arc::ptr_eq(a, b),
             (Shape::Field(a), Shape::Field(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
