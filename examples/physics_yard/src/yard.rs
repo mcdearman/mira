@@ -27,7 +27,7 @@ use mira::{
 use crate::look::{self, BRICK, EARTH, OLD_WOOD, STONE, WOOD};
 
 /// How fast the day's wind blows, in metres a second, and which way, in degrees clockwise from -Z.
-pub const WIND: f32 = 6.0;
+pub const WIND: f32 = 3.5;
 pub const WIND_TOWARD: f32 = 70.0;
 
 /// The car's lane: it runs north along this X, from where the car waits.
@@ -188,8 +188,10 @@ pub fn build(world: &mut World, drops: bool) -> Yard {
 
     // ---- Smoke: a campfire in the middle, and a chimney.
     let fire = put(world, "Campfire", FIRE_AT);
-    look::solid(world, "Chimney", Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH * 0.5), Vec3::new(0.5, CHIMNEY_HIGH * 0.5, 0.5), BRICK);
-    let chimney = world.spawn((Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH), Name::new("Chimney smoke"), Smoke { smoke: 6.0, rate: 20.0, ..Smoke::chimney() }));
+    // The chimney's draught is strong enough that its smoke is not pulled down behind it in the
+    // breeze: it comes out half as fast again as the wind.
+    look::solid(world, "Chimney", Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH * 0.5), Vec3::new(0.4, CHIMNEY_HIGH * 0.5, 0.4), BRICK);
+    let chimney = world.spawn((Transform::from_translation(CHIMNEY_AT + Vec3::Y * CHIMNEY_HIGH), Name::new("Chimney smoke"), Smoke { smoke: 12.0, jet: WIND * 1.5, radius: 0.35, rate: 20.0, ..Smoke::chimney() }));
 
     // ---- The car, waiting at the foot of its lane, facing up it.
     let car = put(world, "Car", CAR_AT);
