@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
 
-use super::field::Field;
+use super::{convex::ConvexHull, field::Field};
 use crate::reflect::{Reflect, ReflectError, Schema, Value};
 
 /// A position and orientation, without scale.
@@ -92,8 +92,11 @@ pub enum Shape {
     Capsule { half_height: f32, radius: f32 },
     /// Everything below the plane through the origin facing local `normal`: the ground.
     HalfSpace { normal: Vec3 },
-    /// Triangles, for static level geometry. Only spheres, capsules and boxes collide with it.
+    /// Triangles, for static level geometry. Only spheres, capsules, boxes and hulls collide with
+    /// it.
     TriMesh(Arc<TriMesh>),
+    /// A convex solid with flat faces, about its centre of mass: a broken piece, a rock, a barrel.
+    Convex(Arc<ConvexHull>),
     /// Ground worked out from a function, as [`mira.Land`](crate::land::Land)'s is: solid below,
     /// without an edge, and never turned. It holds no numbers, so a scene does not keep it.
     #[reflect(skip)]
@@ -118,6 +121,10 @@ impl Shape {
         Shape::HalfSpace { normal: Vec3::Y }
     }
 
+    pub fn convex(hull: ConvexHull) -> Self {
+        Shape::Convex(Arc::new(hull))
+    }
+
     /// Bounds in world space at `iso`.
     pub fn aabb(&self, iso: &Iso) -> Aabb {
         match self {
@@ -133,6 +140,7 @@ impl Shape {
                 Aabb { min: iso.position - extent, max: iso.position + extent }
             }
             Shape::HalfSpace { .. } | Shape::Field(_) => Aabb { min: Vec3::splat(-1e7), max: Vec3::splat(1e7) },
+            Shape::Convex(hull) => hull.aabb(iso),
             Shape::TriMesh(mesh) => {
                 let b = mesh.bounds();
                 Aabb::from_points((0..8).map(|i| {
@@ -174,6 +182,7 @@ impl Shape {
                 let ix = cylinder * (3.0 * r * r + h * h) / 12.0 + caps * (0.4 * r * r + h * h / 4.0 + 3.0 * h * r / 8.0);
                 (v, Vec3::new(ix, iy, ix))
             }
+            Shape::Convex(hull) => hull.mass_properties(),
             // Infinitely heavy: only ever static.
             Shape::HalfSpace { .. } | Shape::TriMesh(_) | Shape::Field(_) => (0.0, Vec3::ZERO),
         }
@@ -196,6 +205,7 @@ impl Shape {
                 (denom < 0.0 && t >= 0.0).then_some((t, *normal))
             }
             Shape::TriMesh(mesh) => mesh.ray(o, d, max_t),
+            Shape::Convex(hull) => hull.ray(o, d, max_t),
             Shape::Field(_) => None,
         };
         hit.filter(|(t, _)| *t <= max_t).map(|(t, n)| (t, iso.rotation * n))

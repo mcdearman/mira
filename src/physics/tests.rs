@@ -991,3 +991,123 @@ fn in_2d_bodies_stay_in_their_plane() {
     sim.run(0.5);
     assert!(sim.at(thrown).z > 1.0);
 }
+
+// ---- Sockets, motors, and what is joined.
+
+/// An arm in a shoulder: a rod hung from a body that is held still, by a socket whose cone is
+/// `swing` about straight down, and whose twist is within `twist`.
+fn shoulder(sim: &mut Sim, swing: f32, twist: (f32, f32)) -> (Entity, Entity) {
+    let chest = sim.body(Vec3::new(0.0, 3.0, 0.0), Collider::cuboid(Vec3::splat(0.2)), RigidBody::dynamic().with_mass(0.0));
+    sim.world.get_mut::<RigidBody>(chest).unwrap().kind = BodyKind::Kinematic;
+    let arm = sim.body(Vec3::new(0.0, 2.5, 0.0), Collider::capsule(0.6, 0.05), RigidBody::dynamic().with_mass(2.0));
+    sim.world.spawn(Joint {
+        a: chest,
+        b: Some(arm),
+        anchor_a: Vec3::new(0.0, -0.2, 0.0),
+        anchor_b: Vec3::new(0.0, 0.3, 0.0),
+        kind: JointKind::Socket { axis_a: Vec3::NEG_Y, axis_b: Vec3::NEG_Y, swing, twist },
+    });
+    (chest, arm)
+}
+
+#[test]
+fn a_socket_keeps_what_hangs_from_it_within_its_cone() {
+    let mut sim = Sim::new();
+    let (_, arm) = shoulder(&mut sim, 0.5, (-0.3, 0.3));
+    // Flung out sideways, it swings up no further than its cone.
+    let flung = &mut *sim.world.get_mut::<RigidBody>(arm).unwrap();
+    (flung.angular_velocity, flung.linear_velocity) = (Vec3::Z * 8.0, Vec3::X * 2.4);
+    let mut most = 0.0f32;
+    for _ in 0..180 {
+        sim.run(1.0 / 60.0);
+        let t = sim.world.get::<Transform>(arm).unwrap();
+        most = most.max((t.rotation * Vec3::NEG_Y).angle_between(Vec3::NEG_Y));
+        let top = t.translation + t.rotation * Vec3::new(0.0, 0.3, 0.0);
+        assert!(top.distance(Vec3::new(0.0, 2.8, 0.0)) < 0.02, "it stays in its socket, at {top}");
+    }
+    assert!(most > 0.4 && most < 0.56, "it swung {most} of a cone of 0.5");
+}
+
+#[test]
+fn a_socket_keeps_a_twist_within_its_range() {
+    let mut sim = Sim::new();
+    let (_, arm) = shoulder(&mut sim, 0.5, (-0.3, 0.3));
+    sim.world.get_mut::<RigidBody>(arm).unwrap().angular_velocity = Vec3::Y * 10.0;
+    let mut most = 0.0f32;
+    for _ in 0..120 {
+        sim.run(1.0 / 60.0);
+        let turn = sim.world.get::<Transform>(arm).unwrap().rotation;
+        let (axis, angle) = turn.to_axis_angle();
+        let twist = axis.dot(Vec3::Y) * angle;
+        most = most.max(twist.abs());
+    }
+    assert!(most > 0.25 && most < 0.36, "it twisted {most} of a range of 0.3");
+}
+
+#[test]
+fn a_socket_lets_what_it_holds_swing_freely_inside_its_cone() {
+    let mut sim = Sim::new();
+    let (_, arm) = shoulder(&mut sim, 1.2, (-0.3, 0.3));
+    // Let go from out to one side, it swings to the other as a pendulum does.
+    let out = Quat::from_rotation_z(0.6);
+    let t = &mut *sim.world.get_mut::<Transform>(arm).unwrap();
+    t.rotation = out;
+    t.translation = Vec3::new(0.0, 2.8, 0.0) + out * Vec3::new(0.0, -0.3, 0.0);
+    let mut other = 0.0f32;
+    for _ in 0..60 {
+        sim.run(1.0 / 60.0);
+        let down = sim.world.get::<Transform>(arm).unwrap().rotation * Vec3::NEG_Y;
+        other = other.max(-down.x);
+    }
+    assert!(other > 0.4, "it swung over to the other side, as far as {other}");
+}
+
+#[test]
+fn two_bodies_joined_to_each_other_pass_through_each_other() {
+    let mut sim = Sim::new();
+    sim.ground();
+    // Two boxes, one in the other, joined: they are left as they are and fall together.
+    let a = sim.body(Vec3::new(0.0, 2.0, 0.0), Collider::cuboid(Vec3::splat(0.3)), RigidBody::dynamic());
+    let b = sim.body(Vec3::new(0.2, 2.0, 0.0), Collider::cuboid(Vec3::splat(0.3)), RigidBody::dynamic());
+    sim.world.spawn(Joint { a, b: Some(b), anchor_a: Vec3::ZERO, anchor_b: Vec3::new(-0.2, 0.0, 0.0), kind: JointKind::Fixed });
+    sim.run(0.2);
+    let apart = sim.at(b) - sim.at(a);
+    assert!((apart - Vec3::new(0.2, 0.0, 0.0)).length() < 0.02, "they stayed as they were joined: {apart}");
+    let up = sim.world.get::<RigidBody>(a).unwrap().angular_velocity;
+    assert!(up.length() < 0.05, "and nothing turned them: {up}");
+}
+
+#[test]
+fn a_motor_turns_a_joint_toward_where_it_is_told_and_no_harder_than_it_can() {
+    let mut sim = Sim::new();
+    let (chest, arm) = shoulder(&mut sim, 3.0, (-3.0, 3.0));
+    let target = Quat::from_rotation_z(1.0);
+    let joint = sim.world.storage::<Joint>().unwrap().entities()[0];
+    // Strong enough to hold a two kilo arm, 0.3 m from its socket, out to one side.
+    sim.world.insert(joint, super::JointMotor { target, strength: 20.0, quickness: 8.0 });
+    sim.run(2.0);
+    let turn = sim.world.get::<Transform>(arm).unwrap().rotation;
+    let held = sim.world.get::<Transform>(chest).unwrap().rotation.inverse() * turn;
+    assert!(held.angle_between(target) < 0.08, "it held the arm out, {} from where it was told", held.angle_between(target));
+    // Too weak to, it can't.
+    sim.world.insert(joint, super::JointMotor { target, strength: 1.0, quickness: 8.0 });
+    sim.run(3.0);
+    let turn = sim.world.get::<Transform>(arm).unwrap().rotation;
+    assert!((turn * Vec3::NEG_Y).angle_between(Vec3::NEG_Y) < 0.35, "a weak one let it hang: {}", (turn * Vec3::NEG_Y).angle_between(Vec3::NEG_Y));
+}
+
+#[test]
+fn bodies_joined_to_each_other_sleep_together_once_they_are_still() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let a = sim.body(Vec3::new(0.0, 0.25, 0.0), Collider::cuboid(Vec3::splat(0.25)), RigidBody::dynamic());
+    let b = sim.body(Vec3::new(0.7, 0.25, 0.0), Collider::cuboid(Vec3::splat(0.25)), RigidBody::dynamic());
+    sim.world.spawn(Joint { a, b: Some(b), anchor_a: Vec3::new(0.35, 0.0, 0.0), anchor_b: Vec3::new(-0.35, 0.0, 0.0), kind: JointKind::Ball });
+    sim.run(3.0);
+    let asleep = |e| sim.world.get::<RigidBody>(e).unwrap().is_sleeping();
+    assert!(asleep(a) && asleep(b), "both lie asleep");
+    // One pushed, both wake, as they are one thing.
+    sim.world.get_mut::<RigidBody>(b).unwrap().apply_impulse(Vec3::Y * 3.0);
+    sim.run(1.0 / 60.0);
+    assert!(!sim.world.get::<RigidBody>(a).unwrap().is_sleeping(), "the other woke with it");
+}

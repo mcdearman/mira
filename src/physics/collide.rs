@@ -5,7 +5,7 @@
 use glam::{Mat3, Vec3};
 
 use super::{
-    field,
+    convex, field,
     shape::{Aabb, Iso, Shape, TriMesh},
 };
 
@@ -49,6 +49,11 @@ pub fn contact(a: &Shape, ia: &Iso, b: &Shape, ib: &Iso, out: &mut Vec<Manifold>
         (Capsule { half_height, radius }, Cuboid { half }) => one(capsule_box(segment(ia, *half_height), *radius, ib, *half), out),
         (Cuboid { .. }, Capsule { .. }) => contact_flipped(a, ia, b, ib, out),
         (Cuboid { half: ha }, Cuboid { half: hb }) => one(box_box(ia, *ha, ib, *hb), out),
+        (Convex(ha), Convex(hb)) => one(convex::hull_hull(ha, ia, hb, ib), out),
+        (Sphere { radius }, Convex(hull)) => one(convex::ball_hull(ia.position, *radius, hull, ib), out),
+        (Capsule { half_height, radius }, Convex(hull)) => one(convex::capsule_hull(segment(ia, *half_height), *radius, hull, ib), out),
+        (Cuboid { half }, Convex(hull)) => one(convex::hull_hull(&convex::ConvexHull::cuboid(*half), ia, hull, ib), out),
+        (Convex(_), Sphere { .. } | Capsule { .. } | Cuboid { .. }) => contact_flipped(a, ia, b, ib, out),
         (_, HalfSpace { normal }) => one(against_plane(a, ia, ib.rotation * *normal, ib.position), out),
         (HalfSpace { .. }, _) => contact_flipped(a, ia, b, ib, out),
         (_, Field(field)) => field::against(a, ia, field, ib.position, out),
@@ -359,6 +364,7 @@ fn against_plane(shape: &Shape, iso: &Iso, n: Vec3, point: Vec3) -> Option<Manif
                 points.push((p, -height(p)));
             }
         }
+        Shape::Convex(hull) => points.extend(convex::hull_on_plane(hull, iso, n, point)),
         _ => {}
     }
     points.retain(|p| p.1 >= -MARGIN);
@@ -434,6 +440,7 @@ fn against_mesh(shape: &Shape, iso: &Iso, mesh: &TriMesh, mesh_iso: &Iso, out: &
                 best
             }
             Shape::Cuboid { half } => box_triangle(&liso, *half, a, b, c),
+            Shape::Convex(hull) => convex::hull_triangle(hull, &liso, a, b, c),
             _ => None,
         };
         if let Some(m) = m.filter(|m| !m.points.is_empty()) {

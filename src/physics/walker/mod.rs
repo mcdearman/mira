@@ -15,7 +15,7 @@ pub(crate) mod body;
 pub(crate) mod curves;
 mod look;
 mod player;
-mod shape;
+pub(crate) mod shape;
 #[cfg(test)]
 mod tests;
 
@@ -337,11 +337,12 @@ impl Mover {
     }
 }
 
-/// A step's pose, and where the feet were in the world.
+/// A step's pose, and where the feet were in the world and which way it faced.
 #[derive(Clone, Copy)]
 struct Posed {
     pose: Pose,
     feet: Vec3,
+    facing: f32,
 }
 
 /// Everything a walker is besides its settings: kept while it is one, and not saved.
@@ -422,7 +423,7 @@ impl Figure {
         // By where they stand, so that no two breathe and fidget together.
         let seed = facing + feet.x * 3.7 + feet.z * 5.3;
         self.body = Body::new(self.body.build.clone(), feet / self.size, facing, seed.rem_euclid(90.0));
-        self.now = Posed { pose: self.body.pose(0.0), feet };
+        self.now = Posed { pose: self.body.pose(0.0), feet, facing };
         (self.was, self.shown) = (self.now, self.now.pose);
         (self.stood, self.on, self.ride, self.slips) = (Some(feet), None, Vec2::ZERO, Vec2::ZERO);
     }
@@ -444,6 +445,33 @@ pub(crate) fn limbs(world: &World, entity: Entity) -> Option<Limbs> {
     let sole = |k: usize| place(figure.shown.place[body::LEG[k] + 2] + Vec3::Y * figure.body.build.ball.y);
     let limbs = Limbs { legs: [0, 1].map(|k| [joint(body::LEG[k]), joint(body::LEG[k] + 1), sole(k)]), hips: joint(body::HIPS), size: figure.size };
     limbs.hips.is_finite().then_some(limbs)
+}
+
+/// Each of a walker's bones in the world at the last two steps, where it begins and how it is
+/// turned from how it was made (facing +Z); what the body measures, and how many metres one of
+/// that is. For a ragdoll to take over from.
+pub(crate) struct Bones {
+    pub was: [(Vec3, Quat); body::BONES],
+    pub now: [(Vec3, Quat); body::BONES],
+    pub build: Build,
+    pub size: f32,
+}
+
+pub(crate) fn bones(world: &World, entity: Entity) -> Option<Bones> {
+    let figure = figure(world, entity)?;
+    figure.stood?;
+    let out = |posed: &Posed| {
+        let turn = Quat::from_rotation_y(posed.facing);
+        std::array::from_fn(|b| (posed.feet + turn * posed.pose.place[b] * figure.size, turn * posed.pose.turn[b]))
+    };
+    Some(Bones { was: out(&figure.was), now: out(&figure.now), build: figure.body.build.clone(), size: figure.size })
+}
+
+/// Has a walker stand anew where it is next step, as one put there by the game: one who gets up.
+pub(crate) fn stand_anew(world: &mut World, entity: Entity) {
+    if let Some(figure) = figure_mut(world, entity) {
+        figure.stood = None;
+    }
 }
 
 /// Which way an entity turned so faces, in the measure of the walk, and back.
@@ -595,7 +623,7 @@ fn arrive(world: &mut World, entity: Entity) {
     }
     let build = Build::default();
     let mut body = Body::new(build, Vec3::ZERO, 0.0, 0.0);
-    let posed = Posed { pose: body.pose(0.0), feet: Vec3::ZERO };
+    let posed = Posed { pose: body.pose(0.0), feet: Vec3::ZERO, facing: 0.0 };
     let figure = Figure {
         mover: Mover::default(),
         body,
@@ -653,6 +681,10 @@ pub(super) fn think(world: &mut World) {
     let gravity = -PhysicsSettings::of(world.get_resource::<PhysicsSettings>()).gravity.y;
     for entity in walkers {
         fit(world, entity);
+        // Down, a ragdoll has them.
+        if super::ragdoll::is_down(world, entity) {
+            continue;
+        }
         let Some(set) = world.get::<Walker>(entity).map(Set::of) else { continue };
         with_figure(world, entity, |world, figure| think_one(world, entity, &set, figure, dt, gravity));
     }
@@ -779,6 +811,9 @@ pub(super) fn walk(world: &mut World) {
     }
     let Some(dt) = world.get_resource::<FixedTime>().map(FixedTime::timestep_secs).filter(|dt| *dt > 0.0) else { return };
     for entity in walkers {
+        if super::ragdoll::is_down(world, entity) {
+            continue;
+        }
         let Some(set) = world.get::<Walker>(entity).map(Set::of) else { continue };
         with_figure(world, entity, |world, figure| walk_one(world, entity, &set, figure, dt));
     }
@@ -837,7 +872,7 @@ fn walk_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, d
     let on: Vec<Option<Entity>> = falls.iter().map(|fall| ground.meet(level(fall.at * size), fall.at.y * size).ok().and_then(|(_, on)| on)).collect();
     drop(ground);
     figure.was = figure.now;
-    figure.now = Posed { pose, feet };
+    figure.now = Posed { pose, feet, facing: figure.body.facing };
     figure.on = beneath.and_then(|(_, on)| on).filter(|_| afoot).and_then(|on| place_of(world, on).map(|(at, turn)| (on, at, turn)));
     figure.stood = Some(feet);
 
@@ -886,13 +921,16 @@ fn follow(world: &mut World) {
         let put_anew = world.get::<Interpolate>(entity).is_some_and(Interpolate::is_new);
         let Some((at, turned)) = place_of(world, entity) else { continue };
         let height = world.get::<CharacterController>(entity).map_or(TALL, |own| own.height);
+        // Down, or getting up: as the ragdoll has them.
+        let held = super::ragdoll::held(world, entity);
         if let Some(figure) = figure_mut(world, entity) {
             // Not yet stepped, or the game stands still: they stand where they were put.
-            if figure.stood.is_none() || put_anew {
+            if (figure.stood.is_none() || put_anew) && held.is_none() {
                 figure.stand_at(at - Vec3::Y * height * 0.5, facing_of(turned));
                 figure.stood = None;
             }
-            figure.shown = figure.was.pose.toward(&figure.now.pose, part);
+            let own = figure.was.pose.toward(&figure.now.pose, part);
+            figure.shown = held.map_or(own, |held| held.was.toward(&held.now, part).toward(&own, held.risen));
         }
     }
     look::follow(world);

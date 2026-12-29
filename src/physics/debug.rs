@@ -72,6 +72,11 @@ pub(crate) fn outline(lines: &mut DebugLines, shape: &Shape, position: Vec3, rot
         }
         // The ground is drawn already, in these very triangles.
         Shape::Field(_) => {}
+        Shape::Convex(hull) => {
+            for (a, b) in hull.edge_lines() {
+                lines.path(&[position + rotation * a, position + rotation * b], false, color);
+            }
+        }
         Shape::TriMesh(mesh) => {
             let at = |index: u32| position + rotation * mesh.vertices[index as usize];
             if mesh.triangles.len() > MOST_TRIANGLES {
