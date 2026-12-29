@@ -98,6 +98,7 @@ unsafe fn fetch_res_mut<'w, T: 'static>(
         ticks,
         last_run: meta.ticks.last_run,
         this_run: meta.ticks.this_run,
+        latest: None,
     }))
 }
 

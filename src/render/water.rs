@@ -690,10 +690,9 @@ impl WaterRenderer {
 }
 
 fn draw_sheet(pass: &mut wgpu::RenderPass<'_>, meshes: &MeshRenderer, sheet: &Sheet, which: u32) {
-    let Some((vertices, indices, count)) = meshes.buffers(sheet.water.mesh.id()) else { return };
-    pass.set_vertex_buffer(0, vertices.slice(..));
-    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-    pass.draw_indexed(0..count, 0, which..which + 1);
+    let Some(mesh) = meshes.mesh_draw(sheet.water.mesh.id()) else { return };
+    mesh.bind(pass, &mut None);
+    mesh.draw(pass, which..which + 1);
 }
 
 /// The pass: the ripples and the waves are moved on, and the water drawn over a copy of the

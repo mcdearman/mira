@@ -190,7 +190,7 @@ pub(crate) fn draw_glass(world: &mut World, cx: &mut PassContext) {
             ],
         });
         for (at, pane) in frame.panes.iter().enumerate() {
-            let Some((vertices, indices, count)) = meshes.buffers(pane.mesh) else { continue };
+            let Some(mesh) = meshes.mesh_draw(pane.mesh) else { continue };
             cx.encoder.copy_texture_to_texture(hdr.texture().as_image_copy(), copy.as_image_copy(), copy.size());
             let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("glass"),
@@ -208,9 +208,8 @@ pub(crate) fn draw_glass(world: &mut World, cx: &mut PassContext) {
             pass.set_pipeline(&glass.pipeline);
             pass.set_bind_group(0, &world.resource::<ViewBinding>().bind_group, &[]);
             pass.set_bind_group(1, &group, &[]);
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..count, 0, at as u32..at as u32 + 1);
+            mesh.bind(&mut pass, &mut None);
+            mesh.draw(&mut pass, at as u32..at as u32 + 1);
         }
     });
 }

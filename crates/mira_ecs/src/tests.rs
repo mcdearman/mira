@@ -202,6 +202,60 @@ fn change_detection() {
 }
 
 #[test]
+fn a_change_filter_skips_a_component_nothing_wrote_and_sees_every_kind_of_write() {
+    let mut world = World::new();
+    let entities: Vec<_> = (0..300).map(|i| world.spawn(Pos(i))).collect();
+    fn count_changed(query: Query<&Pos, Changed<Pos>>, mut out: ResMut<Counter>) {
+        out.0 = query.count();
+    }
+    let mut schedule = Schedule::default();
+    schedule.add_systems(count_changed);
+    world.init_resource::<Counter>();
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Counter>().0, 300);
+    // Nothing written: the storage says so before any entity is looked at.
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Counter>().0, 0);
+    let latest = world.storage::<Pos>().unwrap().latest();
+    let reader_ran = world.change_tick();
+    assert!(latest < reader_ran);
+
+    // A write through `Mut` in a system.
+    fn write_one(mut query: Query<&mut Pos>) {
+        if let Some(mut pos) = query.iter_mut().next() {
+            pos.0 += 1;
+        }
+    }
+    run(&mut world, write_one);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Counter>().0, 1);
+
+    // A write that takes the value out of its `Mut`.
+    fn write_into_inner(mut query: Query<&mut Pos>) {
+        if let Some(pos) = query.iter_mut().nth(5) {
+            pos.into_inner().0 += 1;
+        }
+    }
+    run(&mut world, write_into_inner);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Counter>().0, 1);
+
+    // One marked changed by number, as a plugin does.
+    let now = world.change_tick();
+    // SAFETY: nothing else holds the storage.
+    unsafe { super::ErasedStorage::mark_changed(world.storage::<Pos>().unwrap(), entities[7], now) };
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Counter>().0, 1);
+
+    // A new one counts too.
+    world.spawn(Pos(-1));
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Counter>().0, 1);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Counter>().0, 0);
+}
+
+#[test]
 fn commands_are_applied_after_the_system() {
     let mut world = World::new();
 
