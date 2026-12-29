@@ -848,7 +848,7 @@ mod tests {
         let floor = scene.add_blas(&p, &i);
         let mut instances = vec![(floor, Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0)) * Mat4::from_translation(Vec3::new(0.0, -8.0, 0.0)), 7)];
         for k in 0..60u32 {
-            let rotation = Quat::from_axis_angle(dice.dir(), dice.range(0.0, 6.28));
+            let rotation = Quat::from_axis_angle(dice.dir(), dice.range(0.0, std::f32::consts::TAU));
             let scale = Vec3::new(dice.range(0.3, 2.0), dice.range(0.3, 2.0), dice.range(0.3, 2.0));
             let at = dice.vec(-15.0, 15.0);
             let blas = [soup_id, ball, floor][k as usize % 3];
