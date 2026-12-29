@@ -395,6 +395,17 @@ pub(super) fn against(shape: &Shape, iso: &Iso, field: &Field, at: Vec3, out: &m
                 }
             }
         }
+        Shape::Convex(hull) => {
+            let lowest = hull.aabb(iso).min.y;
+            for place in super::convex::hull_places(hull, iso) {
+                let place = place - at;
+                let (high, up) = field.at(Vec2::new(place.x, place.z));
+                let depth = (high - place.y) * up.y;
+                if depth >= -MARGIN && field.is_at(place) {
+                    touch.push((up, place, depth.min(DEEPEST.max((iso.position.y - lowest) * 0.5))));
+                }
+            }
+        }
         Shape::HalfSpace { .. } | Shape::TriMesh(_) | Shape::Field(_) => return,
     }
     touch.sort_by(|a, b| b.2.total_cmp(&a.2));
