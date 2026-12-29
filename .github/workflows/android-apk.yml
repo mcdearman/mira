@@ -11,6 +11,7 @@ on:
       - 'examples/tail_lights/**'
       - 'examples/retro_dunk/**'
       - 'examples/nine_greens/**'
+      - 'examples/boxed_in/**'
       - 'bindings/idyll/**'
       - 'scripts/idyll-for.sh'
       - 'scripts/install-idyll.sh'
@@ -97,6 +98,7 @@ jobs:
         include:
         - { game: retro-dunk, script: examples/retro_dunk/Dunk.idl, lib: Dunk, crate: retro_dunk, id: dev.mira.retrodunk }
         - { game: nine-greens, script: examples/nine_greens/Greens.idl, lib: Greens, crate: nine_greens, id: dev.mira.ninegreens }
+        - { game: boxed-in, script: examples/boxed_in/BoxedIn.idl, lib: BoxedIn, crate: boxed_in, id: dev.mira.boxedin, play: play }
     name: ${{ matrix.game }}
     steps:
     - uses: actions/checkout@v4
@@ -149,15 +151,18 @@ jobs:
         api-level: 34
         arch: x86_64
         target: google_apis
-        emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+        # Drawn by the emulator's own processor (`guest`): with swiftshader_indirect the
+        # emulator closes as a game's first frame is drawn.
+        emulator-options: -no-window -gpu guest -noaudio -no-boot-anim -no-snapshot
         disable-animations: true
-        script: sh android/try-on-emulator.sh packages/${{ matrix.game }}-emulator.apk ${{ matrix.id }}
+        script: sh android/try-on-emulator.sh packages/${{ matrix.game }}-emulator.apk ${{ matrix.id }} ${{ matrix.play }}
     - uses: actions/upload-artifact@v4
       if: always()
       with:
         name: ${{ matrix.game }}-on-an-emulator
         path: |
           tried-screen.png
+          tried-played.png
           tried-log.txt
           tried-alive.txt
         if-no-files-found: warn

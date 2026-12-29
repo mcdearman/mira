@@ -17,6 +17,7 @@ tests/frames/*.diff.png
 # The Idyll games' libraries an Android package carries, built by scripts/idyll-for.sh.
 android/retro_dunk/libs/
 android/nine_greens/libs/
+android/boxed_in/libs/
 
 # What building the Idyll bindings leaves.
 /bindings/idyll/target/
