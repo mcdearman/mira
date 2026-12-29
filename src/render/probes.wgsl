@@ -7,8 +7,10 @@ struct Bake {
     // xyz: probe counts, w: rays per probe
     dims: vec4<u32>,
     // x: 0 for the first bounce (hit surfaces lit by the sky), 1 to light them by the probes;
-    // y: the first slice along z this dispatch bakes
+    // y: the first slice along z this dispatch bakes; z: counts passes, to turn the rays
     bounce: vec4<u32>,
+    // x: how much of what the probe sees now replaces what it saw before (1 for all of it)
+    blend: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> bake: Bake;
@@ -33,7 +35,9 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let rays = bake.dims.w;
     // Each probe turns its ray pattern a different way, so neighbours' patterns don't line up
     // into streaks.
-    let h = pcg(id.x + pcg(id.y + pcg(id.z)));
+    // Live probes turn it again every pass, so that over a few passes their rays fill in
+    // the gaps between one another.
+    let h = pcg(id.x + pcg(id.y + pcg(id.z + pcg(bake.bounce.z))));
     let spin = f32(h & 0xffffu) / 65536.0 * 6.2831853;
     let lean = (f32(h >> 16u) / 65536.0 - 0.5) / f32(rays);
 
@@ -69,8 +73,21 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
     // Radiance ≈ mean + lean · direction, the lean measured as 3/N Σ L·dir.
     let k = 3.0 / n;
     let validity = 1.0 - smoothstep(0.08, 0.2, backfaces / n);
-    textureStore(out_mean, id, vec4<f32>(mean / n, validity));
-    textureStore(out_x, id, vec4<f32>(gx * k, 0.0));
-    textureStore(out_y, id, vec4<f32>(gy * k, 0.0));
-    textureStore(out_z, id, vec4<f32>(gz * k, 0.0));
+    var now_mean = vec4<f32>(mean / n, validity);
+    var now_x = vec4<f32>(gx * k, 0.0);
+    var now_y = vec4<f32>(gy * k, 0.0);
+    var now_z = vec4<f32>(gz * k, 0.0);
+    // Live probes keep most of what they saw before, which averages their rays over passes.
+    let blend = bake.blend.x;
+    if blend < 1.0 {
+        let cell = vec3<i32>(id);
+        now_mean = mix(textureLoad(probe_mean, cell, 0), now_mean, blend);
+        now_x = mix(textureLoad(probe_x, cell, 0), now_x, blend);
+        now_y = mix(textureLoad(probe_y, cell, 0), now_y, blend);
+        now_z = mix(textureLoad(probe_z, cell, 0), now_z, blend);
+    }
+    textureStore(out_mean, id, now_mean);
+    textureStore(out_x, id, now_x);
+    textureStore(out_y, id, now_y);
+    textureStore(out_z, id, now_z);
 }

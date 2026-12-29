@@ -1464,7 +1464,17 @@ fn build_traced_scene(world: &mut World, cx: &mut PassContext) {
         rt.build(&mut cx.encoder);
         let scene = rt.scene_key();
         // They keep the light they are baked by, so a sky that is not there yet is waited for.
-        if rt.ready() && !world.resource::<sky::SkyShow>().is_awaited() && rt.probes.wants_bake(scene) {
+        let frame = world.resource::<RenderFrame>();
+        let light = probes::LightKey {
+            sun_direction: frame.sun_direction,
+            sun_color: frame.sun_color,
+            sky: frame.sh,
+            sky_turn: frame.sky_rotation,
+            sky_strength: frame.sky_intensity,
+            ambient: frame.ambient_color,
+        };
+        let moving = rt.any_moving();
+        if rt.ready() && !world.resource::<sky::SkyShow>().is_awaited() && rt.probes.wants_bake(scene, light, moving) {
             let view = &world.resource::<ViewBinding>().bind_group;
             world
                 .resource::<ProbeBaker>()

@@ -40,7 +40,8 @@ pub struct RayTracingSettings {
     pub enabled: bool,
     /// Meshes further from the camera than this are left out of the traced scene.
     pub max_distance: f32,
-    /// Light probes for the light from all around, baked once the scene settles. Without
+    /// Light probes for the light from all around, traced again all the time so they keep up
+    /// with the scene (or, with `ProbeGrid::baked`, baked once it settles). Without
     /// them surfaces see only the sky's light, as if nothing stood around them.
     pub probes: Option<ProbeGrid>,
 }
