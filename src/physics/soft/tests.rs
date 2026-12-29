@@ -182,7 +182,7 @@ fn what_hangs_from_a_body_pulls_it_down_by_its_weight() {
     soft.pins[0].anchor = Anchor::On { entity: body, local: Vec3::ZERO };
     soft.settings.damping = 2.0;
     let mut bodies = HashMap::new();
-    bodies.insert(body, BodyView { position: Vec3::new(0.0, 5.0, 0.0), rotation: Quat::IDENTITY, linear_velocity: Vec3::ZERO, angular_velocity: Vec3::ZERO, inverse_mass: 0.1 });
+    bodies.insert(body, BodyView { position: Vec3::new(0.0, 5.0, 0.0), rotation: Quat::IDENTITY, linear_velocity: Vec3::ZERO, angular_velocity: Vec3::ZERO, inverse_mass: 0.1, inverse_inertia: glam::Mat3::ZERO });
     let pushes = run(&mut soft, 8.0, &[], &bodies, &Air::still());
     let pull: Vec3 = pushes.iter().filter(|p| p.entity == body).map(|p| p.impulse).sum::<Vec3>() * 60.0;
     // Two kilograms, the tied point's too.
@@ -198,7 +198,7 @@ fn what_rests_on_a_body_presses_on_it() {
     soft.add_point(Vec3::new(0.0, 1.06, 0.0), 3.0);
     let block = record(body, Shape::Cuboid { half: Vec3::splat(0.5) }, Vec3::new(0.0, 0.5, 0.0), Some(0));
     let mut bodies = HashMap::new();
-    bodies.insert(body, BodyView { position: Vec3::new(0.0, 0.5, 0.0), rotation: Quat::IDENTITY, linear_velocity: Vec3::ZERO, angular_velocity: Vec3::ZERO, inverse_mass: 0.05 });
+    bodies.insert(body, BodyView { position: Vec3::new(0.0, 0.5, 0.0), rotation: Quat::IDENTITY, linear_velocity: Vec3::ZERO, angular_velocity: Vec3::ZERO, inverse_mass: 0.05, inverse_inertia: glam::Mat3::ZERO });
     let pushes = run(&mut soft, 2.0, &[block], &bodies, &Air::still());
     let press: f32 = pushes.iter().map(|p| p.impulse.y).sum::<f32>() * 60.0;
     assert!((press + 3.0 * 9.81).abs() < 3.0, "it presses down by its weight: {press}");

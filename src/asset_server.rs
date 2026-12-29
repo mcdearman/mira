@@ -367,6 +367,25 @@ impl AssetServer {
             .map(|(_, name)| name.as_str())
     }
 
+    /// Has a copy of an asset go by the name of the one it was copied from in what is saved,
+    /// without the name then finding the copy: for a mesh bent as the game runs, as a soft
+    /// body's is, whose scene keeps the mesh it was made from. One with no name is left alone.
+    pub fn name_copy<T: 'static>(&mut self, copy: Handle<T>, of: Handle<T>) {
+        let key = TypeId::of::<T>();
+        if let Some(named) = self.names.get(&(key, of.id())).cloned() {
+            self.names.insert((key, copy.id()), named);
+        }
+    }
+
+    /// Undoes [`AssetServer::name_copy`], once the copy is gone. What its name finds keeps it.
+    pub fn forget_copy<T: 'static>(&mut self, copy: Handle<T>) {
+        let key = TypeId::of::<T>();
+        let found = self.names.get(&(key, copy.id())).is_some_and(|(_, name)| self.ids.get(&(key, name.clone())) == Some(&copy.id()));
+        if !found {
+            self.names.remove(&(key, copy.id()));
+        }
+    }
+
     /// The handle for a name, if that asset has been asked for before.
     pub fn find<T: 'static>(&self, name: &str) -> Option<Handle<T>> {
         self.ids
