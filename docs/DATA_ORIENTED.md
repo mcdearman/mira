@@ -46,14 +46,30 @@ a second. Sampled (samply) over those frames, the time is in:
 At rest the 2.1 ms is nearly all `Changed` scans: change detection costs as much for 100,000
 still things as it would to look at each one.
 
-**Not measured yet:** a real phone. No emulator runs here (no virtualisation), and GitHub's
-emulator draws in software too. Parallax's next phone build writes the card's and processor's
-times in the corner of the screen; a screenshot of it settles the phone's own split.
+**On a real phone the processor is what is slow.** Parallax on a Pixel 11 Pro XL, by the desk at
+phone quality, drawn at 24 % (its corner of the screen, 29 Dec): 25 frames a second; the card 17.0
+ms; the processor 38 ms, of which 17.6 ms is recording the frame's draws and the game's own
+systems under 2 ms. Desktop drivers (Metal on an M1, lavapipe) record the same frame in under 3
+ms. At phone quality a frame has about 500 draws (the view's 250 to 330, each shadow cascade's 25
+to 100), nearly every one of a mesh of its own, and each was four commands: material, vertex
+buffer, index buffer, draw. On that phone that comes to about 35 microseconds a draw.
+
+## Done so far
+
+| Change | Measured |
+|---|---|
+| Instances found by the entity's index, not a hash; `Query::get` takes no lock when the query needs a component | Extract 5.0 to 3.0 ms (100,000 things, a tenth moving) |
+| A `Changed`/`Added` filter skips a component nothing wrote since its system last ran | all the engine's stages 11.2 to 6.5 ms moving, 2.1 to 0.9 at rest |
+| Meshes drawn as they are share pages of a pool (`mesh_pool.rs`), and each command is set only when it differs | Parallax: buffer binds in 41 draws of 100, was every draw |
+| Draws ordered by pipeline, page and material; a run drawn alike is one `multi_draw_indexed_indirect` | Parallax: about 3,060 batches in about 1,280 commands |
+
+The phone's own figures for these come from a build of Parallax with them (branch
+`claude/parallax-android-fast`, for trying only).
 
 ## The plan, biggest gain first
 
-Two tracks. The engine's track is what games with many things need; the card's track is what
-Parallax on a phone needs.
+Two tracks. The engine's track is what games with many things, and phones' slow drivers, need;
+the card's track is what a phone needs once the processor is no longer what holds it back.
 
 ### The engine (processor)
 
