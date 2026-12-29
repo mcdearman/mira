@@ -32,13 +32,16 @@ pub struct Quality {
     /// shapes are taken up.
     pub ground: Fineness,
     pub stones: (f64, f32),
+    /// The picture on the desk's monitor is drawn one frame in this many: while the ship stands, and
+    /// while it is flown. It is a whole view more.
+    pub monitor: (u32, u32),
     /// Whether shaders leave out what costs more than it shows.
     pub spare: bool,
 }
 
 impl Quality {
-    pub const DESK: Self = Self { detail: 1024, window: 1.0, scale: 1.0, least: 0.5, most: 1.0, goal: (1.0 / 50.0, 1.0 / 58.5), shadows: (2048, 220.0), lamps: true, tracing: true, shafts: true, grass: (1.0, 72.0), ground: Fineness::DESK, stones: (1.0, 1.0), spare: false };
-    pub const PHONE: Self = Self { detail: 512, window: 0.66, scale: 0.5, least: 0.36, most: 0.8, goal: (1.0 / 36.0, 1.0 / 52.0), shadows: (768, 90.0), lamps: false, tracing: false, shafts: false, grass: (0.5, 44.0), ground: Fineness::PHONE, stones: (0.6, 0.45), spare: true };
+    pub const DESK: Self = Self { detail: 1024, window: 1.0, scale: 1.0, least: 0.5, most: 1.0, goal: (1.0 / 50.0, 1.0 / 58.5), shadows: (2048, 220.0), lamps: true, tracing: true, shafts: true, grass: (1.0, 72.0), ground: Fineness::DESK, stones: (1.0, 1.0), monitor: (1, 1), spare: false };
+    pub const PHONE: Self = Self { detail: 512, window: 0.66, scale: 0.5, least: 0.36, most: 0.8, goal: (1.0 / 36.0, 1.0 / 52.0), shadows: (768, 90.0), lamps: false, tracing: false, shafts: false, grass: (0.5, 44.0), ground: Fineness::PHONE, stones: (0.6, 0.45), monitor: (45, 4), spare: true };
     /// Where the game stopped as it began, the last time.
     pub const CAREFUL: Self = Self { detail: 256, scale: 0.4, shadows: (512, 60.0), ..Self::PHONE };
 
@@ -85,7 +88,9 @@ pub struct Pace {
 
 impl Pace {
     /// Hears of a frame, and says how long each has taken and what scale to draw at, now and then.
-    pub fn hear(&mut self, dt: f32, was: f32, quality: &Quality) -> Option<(f32, f32)> {
+    /// `card` is how long the card takes over one, where that is known: drawing fewer points spares
+    /// only the card, so where the processor is what is slow the picture is left as it is.
+    pub fn hear(&mut self, dt: f32, was: f32, quality: &Quality, card: Option<f32>) -> Option<(f32, f32)> {
         self.frames += 1;
         self.time += dt;
         self.since += dt;
@@ -105,12 +110,12 @@ impl Pace {
                 log::debug!("drawing at {was:.2} was no quicker than at {larger:.2}: {each:.4} s, {before:.4} s before");
                 scale = larger;
                 self.wait = 8.0;
-            } else if each > quality.goal.0 && self.wait <= 0.0 && was > quality.least {
+            } else if each > quality.goal.0 && card.is_none_or(|card| card > quality.goal.0 * 0.7) && self.wait <= 0.0 && was > quality.least {
                 self.tried = Some((each, was));
                 // The further off, the more at once.
                 let step = if each > quality.goal.0 * 1.5 { 0.14 } else { 0.08 };
                 scale = (was - step).max(quality.least);
-            } else if each < quality.goal.1 && was < quality.most {
+            } else if (each < quality.goal.1 || card.is_some_and(|card| card < quality.goal.0 * 0.35)) && was < quality.most {
                 scale = (was + 0.04).min(quality.most);
             }
             if scale != was {
@@ -131,7 +136,7 @@ mod tests {
         while gone < seconds {
             let dt = takes(scale);
             gone += dt;
-            if let Some((_, next)) = pace.hear(dt, scale, quality) {
+            if let Some((_, next)) = pace.hear(dt, scale, quality, None) {
                 scale = next;
             }
         }
@@ -147,6 +152,22 @@ mod tests {
         let scale = play(&mut Pace::default(), &q, q.scale, 60.0, |s| 0.005 + s * s * 0.12);
         assert!((q.least..=q.scale).contains(&scale) && 0.005 + scale * scale * 0.12 <= q.goal.0, "{scale}");
         assert_eq!(play(&mut Pace::default(), &q, q.scale, 60.0, |s| 0.004 + s * s * 0.01), q.most);
+    }
+
+    #[test]
+    fn a_slow_processor_does_not_make_the_picture_small() {
+        let q = Quality::PHONE;
+        let play = |work: f32, card: f32| {
+            let (mut pace, mut scale) = (Pace::default(), q.scale);
+            for _ in 0..1500 {
+                let card = card * scale * scale / (q.scale * q.scale);
+                scale = pace.hear(work.max(card), scale, &q, Some(card)).map_or(scale, |(_, next)| next);
+            }
+            scale
+        };
+        assert_eq!(play(0.04, 0.015), q.scale, "the card has time enough, and none to give away");
+        assert!(play(0.04, 0.005) > q.scale, "the card is hardly at work");
+        assert!(play(0.01, 0.035) < q.scale, "the card is what is slow");
     }
 
     #[test]

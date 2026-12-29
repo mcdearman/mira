@@ -66,11 +66,13 @@ pub struct PassContext {
     queue: wgpu::Queue,
     views: HashMap<Slot, wgpu::TextureView>,
     notes: HashSet<&'static str>,
+    /// How long it took to send what was recorded.
+    pub(crate) sending: std::time::Duration,
 }
 
 impl PassContext {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, views: HashMap<Slot, wgpu::TextureView>) -> Self {
-        Self { encoder: Self::recorder(device), device: device.clone(), queue: queue.clone(), views, notes: HashSet::new() }
+        Self { encoder: Self::recorder(device), device: device.clone(), queue: queue.clone(), views, notes: HashSet::new(), sending: Default::default() }
     }
 
     fn recorder(device: &wgpu::Device) -> wgpu::CommandEncoder {
@@ -81,13 +83,15 @@ impl PassContext {
     /// afresh. For a pass that submits work of its own, which would otherwise reach the card
     /// before the passes that ran ahead of it.
     pub fn flush(&mut self) {
+        let began = std::time::Instant::now();
         let recorded = std::mem::replace(&mut self.encoder, Self::recorder(&self.device));
         self.queue.submit([recorded.finish()]);
+        self.sending += began.elapsed();
     }
 
     /// Sends the frame's work to the graphics card.
-    pub(crate) fn finish(self) {
-        self.queue.submit([self.encoder.finish()]);
+    pub(crate) fn finish(self) -> wgpu::SubmissionIndex {
+        self.queue.submit([self.encoder.finish()])
     }
 
     /// The view of a target. A pass may ask for what it declared it reads or writes; asking
@@ -277,6 +281,9 @@ pub struct RenderGraph {
     took: HashMap<&'static str, std::time::Duration>,
     /// How long the card took over each pass, the last time it said.
     on_card: HashMap<&'static str, std::time::Duration>,
+    /// How long the last frame waited for a picture of the window's to draw in, and how long it
+    /// took to send and show.
+    handing: (std::time::Duration, std::time::Duration),
     /// How many times the views have been asked for: the clock targets' sizes are kept by.
     asked: u64,
 }
@@ -335,6 +342,18 @@ impl RenderGraph {
     /// Notes how long the graphics card took over each pass of a frame it has drawn.
     pub(crate) fn timed_on_card(&mut self, took: impl IntoIterator<Item = (&'static str, std::time::Duration)>) {
         self.on_card = took.into_iter().collect();
+    }
+
+    /// Notes how long the last frame waited to begin, and how long handing it over took.
+    pub(crate) fn handed(&mut self, waited: std::time::Duration, sent: std::time::Duration) {
+        self.handing = (waited, sent);
+    }
+
+    /// How long the last frame waited for a picture of the window's to draw in, which is how long
+    /// the processor waited for the card or the screen, and then how long it took to send what the
+    /// passes had recorded and to show it.
+    pub fn handing(&self) -> (std::time::Duration, std::time::Duration) {
+        self.handing
     }
 
     /// How long the graphics card took over a whole frame's passes, the last time it said.

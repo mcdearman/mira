@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use super::{
     glass::GlassRenderer,
     gpu::Gpu,
+    graph::RenderGraph,
     post::PostRenderer,
     renderer::MeshRenderer,
     taa::Taa,
@@ -22,6 +23,7 @@ use crate::{
     app::{App, Stage},
     assets::Handle,
     ecs::{Component, Entity, World},
+    live::FrameStats,
 };
 
 /// On a camera: it draws into a picture of its own, this many pixels, every frame, whether
@@ -53,6 +55,13 @@ impl Component for ShownOn {}
 pub struct EyeIn(pub Space);
 impl Component for EyeIn {}
 
+/// On a camera with a [`ViewTarget`]: it draws one frame in this many, once it has drawn a few to
+/// settle, and its picture stays as it was between. Each view costs about what the window's own
+/// does, so what changes slowly, or is seen from afar, need not be drawn every time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OneFrameIn(pub u32);
+impl Component for OneFrameIn {}
+
 impl ViewTarget {
     pub fn new(width: u32, height: u32) -> Self {
         Self { width, height }
@@ -71,6 +80,14 @@ struct ViewState {
     beneath_water: super::water::Copies,
     /// The image that shows it, and whether that is still to be told.
     shown_on: Option<Handle<Image>>,
+    /// How many frames it has drawn, up to as many as it settles in, and how many it has left out since.
+    drawn: u32,
+    left_out: u32,
+}
+
+/// Whether a view that is drawn one frame in so many is drawn in this one.
+fn is_due(every: u32, drawn: u32, left_out: u32) -> bool {
+    drawn < SETTLING_FRAMES || left_out + 1 >= every
 }
 
 impl ViewState {
@@ -85,6 +102,8 @@ impl ViewState {
             behind_glass: None,
             beneath_water: None,
             shown_on: None,
+            drawn: 0,
+            left_out: 0,
         }
     }
 
@@ -243,6 +262,16 @@ pub(crate) fn draw(app: &mut App) {
             Some(view) if view.size == size => view,
             _ => ViewState::new(world.resource::<Gpu>(), size),
         };
+        let every = world.get::<OneFrameIn>(camera).map_or(1, |every| every.0);
+        if !is_due(every, view.drawn, view.left_out) {
+            view.left_out += 1;
+            views.insert(camera, view);
+            continue;
+        }
+        (view.drawn, view.left_out) = ((view.drawn + 1).min(SETTLING_FRAMES), 0);
+        let began = std::time::Instant::now();
+        let stages = world.get_resource::<FrameStats>().map(|stats| stats.stages().to_vec());
+        let handing = world.resource::<RenderGraph>().handing();
         view.frame.through = Some(camera);
         // It may be in the other of two spaces.
         let eye = world.get::<EyeIn>(camera).map(|eye| eye.0);
@@ -264,6 +293,11 @@ pub(crate) fn draw(app: &mut App) {
         // The shadow maps are shared, and now hold what this view saw: the frame draws its own
         // afresh.
         app.world.resource_mut::<RenderFrame>().maps_hold = false;
+        // What it took is told of apart from the window's frame.
+        app.world.resource_mut::<RenderGraph>().handed(handing.0, handing.1);
+        if let Some((stats, stages)) = app.world.get_resource_mut::<FrameStats>().zip(stages) {
+            stats.beside(stages, began.elapsed());
+        }
         views.insert(camera, view);
     }
     app.world.resource_mut::<ExtraViews>().0 = views;
@@ -283,6 +317,22 @@ mod tests {
         let (width, height) = shot_size(8192, 4608);
         assert!(u64::from(width) * u64::from(height) <= MOST_SHOT_PIXELS);
         assert!((width as f32 / height as f32 - 16.0 / 9.0).abs() < 0.01, "{width} by {height}");
+    }
+
+    #[test]
+    fn a_view_drawn_now_and_then_settles_first() {
+        let due = |every: u32| {
+            let (mut drawn, mut left_out) = (0, 0);
+            (0..40)
+                .filter(|_| {
+                    let due = is_due(every, drawn, left_out);
+                    (drawn, left_out) = if due { (drawn + 1, 0) } else { (drawn, left_out + 1) };
+                    due
+                })
+                .count() as u32
+        };
+        assert_eq!((due(0), due(1)), (40, 40));
+        assert_eq!(due(4), SETTLING_FRAMES + (40 - SETTLING_FRAMES) / 4);
     }
 
     /// Only a few pictures wait to be taken at once; more are refused, not each drawn.

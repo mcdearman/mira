@@ -37,6 +37,17 @@ at a part of the window's size, which Android stretches over it for nothing. The
 processor was some 3 ms of a frame. In the corner of the screen it says what the card and the processor
 spend a frame on, so that a picture of the screen tells what to look at next.
 
+The first such picture, from a Pixel 11 Pro XL aboard the ship, said 25 frames a second: 17 ms on the card
+and some 39 on the processor. By the desk the whole scene was drawn twice a frame, once more for the
+monitor's picture. A camera with a `ViewTarget` can now have `OneFrameIn(n)`, and draws one frame in so
+many; the words over the picture are written only when they change, and laid over it in the frame's own
+work, so that a frame is one submission to the driver and not three. The game tells Android how long its
+frames take (`android/parallax/haste.rs`), which has it run the processor fast enough. How much each of
+these gives on a phone is not measured yet.
+
+A frame made smaller than the window has its own pixels: what is laid out over it is measured by
+`gpu.config`'s width against the window's, or it comes out too large and off the edge.
+
 So on a phone what is seen is decided on the processor (`MIRA_CULL=gpu` asks for the
 card's way). The S26's graphics say they can draw indirectly from what a compute pass
 listed and then draw nothing; why has not been looked into, nor which of the S26's two

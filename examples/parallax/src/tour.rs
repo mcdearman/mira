@@ -502,6 +502,9 @@ impl Tour {
             Put(Vec3::new(0.0, 0.17, -5.2), 180.0),
             Wait(0.3),
             Measure("the hall", 5.0),
+            Put(crate::hall::PLATFORM, 128.0),
+            Wait(2.0),
+            Measure("by the monitor", 5.0),
         ];
         Self::new(Kind::Bench, steps)
     }
@@ -881,7 +884,9 @@ impl Tour {
                     passes.sort_by(|a, b| b.cmp(a));
                     let costly: Vec<_> = passes.iter().take(9).map(|(took, name)| format!("{name} {:.2} ms", took.as_secs_f32() * 1000.0)).collect();
                     println!("BENCH   on the card: {}", if costly.is_empty() { "it does not say".into() } else { costly.join(", ") });
-                    println!("BENCH   {}", world.resource::<crate::cost::Cost>().lines()[1]);
+                    for line in &world.resource::<crate::cost::Cost>().lines()[1..] {
+                        println!("BENCH   {line}");
+                    }
                     let things = world.query::<&Mesh3d>().iter().count();
                     println!("BENCH   {things} things, {}", game.here.country.tally(world));
                     self.started = None;

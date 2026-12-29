@@ -228,6 +228,10 @@ pub struct FrameStats {
     frames: VecDeque<Duration>,
     /// How long each stage took in the last frame it ran, in the order they run.
     stages: Vec<(Stage, Duration)>,
+    /// The same of the frame before, whole.
+    before: Vec<(Stage, Duration)>,
+    /// How long drawing the views beside the window's took in this frame, and in the one before.
+    views: [Duration; 2],
 }
 
 impl FrameStats {
@@ -235,7 +239,16 @@ impl FrameStats {
     pub const KEPT: usize = 240;
 
     pub(crate) fn begin_frame(&mut self) {
-        self.stages.clear();
+        self.before = std::mem::take(&mut self.stages);
+        self.views = [Duration::ZERO, self.views[0]];
+    }
+
+    /// Notes the views drawn beside the window's own, by cameras with a
+    /// [`ViewTarget`](crate::render::ViewTarget). They go through some of the frame's stages
+    /// again, which is none of the frame's own time in those: `stages` is what these were before.
+    pub(crate) fn beside(&mut self, stages: Vec<(Stage, Duration)>, took: Duration) {
+        self.stages = stages;
+        self.views[0] += took;
     }
 
     pub(crate) fn stage(&mut self, stage: Stage, took: Duration) {
@@ -261,6 +274,12 @@ impl FrameStats {
     /// What each stage took in the last frame.
     pub fn stages(&self) -> &[(Stage, Duration)] {
         &self.stages
+    }
+
+    /// What each stage took in the last whole frame, and drawing the views beside the window's: for
+    /// a system to ask, in whose frame not every stage has been.
+    pub fn before(&self) -> (&[(Stage, Duration)], Duration) {
+        (&self.before, self.views[1])
     }
 
     /// The mean of the remembered frame times.

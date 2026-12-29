@@ -1,9 +1,10 @@
 //! Parallax on an Android phone.
 //!
 //! The game is the example's, every line of it: this is only where Android begins it, and what
-//! says why it stopped where it did (see `report`).
+//! says why it stopped where it did (see `report`) and has the phone hurry (see `haste`).
 #![cfg(target_os = "android")]
 
+mod haste;
 mod report;
 
 use mira::{prelude::*, window::AndroidApp};
@@ -20,6 +21,7 @@ fn android_main(activity: AndroidApp) {
     let played = std::panic::catch_unwind(|| {
         parallax::run(vec![], |app| {
             app.insert_resource(Trying { files: report.files.clone(), frames: 0, since: None, on: None }).add_systems(Stage::Update, watch);
+            app.init_resource::<haste::Asked>().add_systems(Stage::First, haste::tell);
         })
     });
     match played {

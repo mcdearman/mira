@@ -58,6 +58,11 @@ pub fn playing(world: &World) -> bool {
     world.contains_resource::<game::Game>()
 }
 
+/// How long the processor worked at the last frame, in seconds, what it waited for left out.
+pub fn work(world: &World) -> f32 {
+    cost::work(world)
+}
+
 /// Plays the game, or does what the words ask of it: see `docs/PARALLAX.md`. `also` has the app
 /// before it is run, for what the system it runs on wants of it.
 pub fn run(args: Vec<String>, also: impl FnOnce(&mut App)) -> anyhow::Result<()> {

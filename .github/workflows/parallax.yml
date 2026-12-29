@@ -169,6 +169,11 @@ jobs:
         CARGO_PROFILE_DEV_STRIP: symbols
         CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: false
         CARGO_PROFILE_DEV_OVERFLOW_CHECKS: false
+        # As a build to be kept is made: whole crates at once, and small functions of one built
+        # into another.
+        CARGO_PROFILE_DEV_CODEGEN_UNITS: 1
+        CARGO_PROFILE_DEV_LTO: thin
+        CARGO_INCREMENTAL: 0
       run: |
         export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
         mkdir -p packages

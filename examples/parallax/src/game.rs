@@ -7,7 +7,7 @@ use mira::{
     audio::{Audio, Playback, VoiceId},
     glam::{DVec3, Mat4, Quat, Vec2, Vec3},
     prelude::*,
-    render::{EyeIn, Palette, Particles, Passage, PlanetRadius, Shifted, ShownOn, Space, Surface, ViewTarget, Within},
+    render::{EyeIn, Palette, Particles, Passage, PlanetRadius, Shifted, ShownOn, Space, Surface, OneFrameIn, ViewTarget, Within},
 };
 
 use crate::{
@@ -1510,6 +1510,12 @@ impl Game {
         let down = lerp(0.1, 0.42, smoothstep(2000.0, 200_000.0, high));
         let way = Vec3::new(0.0, -down.sin(), down.cos());
         *world.get_mut::<Transform>(which).unwrap() = self.helm_view(way, 1.0);
+        // Flown from the desk it is what one steers by.
+        let monitor = world.resource::<Quality>().monitor;
+        let every = if self.flight.as_ref().is_some_and(|flight| !flight.still()) { monitor.1 } else { monitor.0 };
+        if world.get::<OneFrameIn>(which).is_none_or(|now| now.0 != every) {
+            world.insert(which, OneFrameIn(every));
+        }
         if on != was {
             world.with_commands(|commands| {
                 if on {
@@ -1624,7 +1630,7 @@ impl Game {
     fn steady(&mut self, world: &mut World) {
         let (dt, quality) = (world.resource::<Time>().delta_secs(), *world.resource::<Quality>());
         let was = world.resource::<PostProcess>().render_scale;
-        let Some((each, scale)) = self.pace.hear(dt, was, &quality) else { return };
+        let Some((each, scale)) = self.pace.hear(dt, was, &quality, world.resource::<crate::cost::Cost>().card()) else { return };
         world.resource_mut::<PostProcess>().render_scale = scale;
         let scale = scale * if crate::PHONE { quality.window } else { 1.0 };
         let figures = if self.figures {
