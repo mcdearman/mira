@@ -18,6 +18,7 @@ mod image;
 mod instances;
 mod lights;
 mod mesh;
+mod mesh_pool;
 mod motion;
 pub mod motion_recording;
 mod particles;
@@ -1085,6 +1086,8 @@ fn prepare(    gpu: Res<Gpu>,
     view.write(&gpu, &frame, *mode, sky.shown().mip_count, &shadows, probes);
     renderer.wireframe = *mode == ViewMode::Wireframe;
     shadows.write(&gpu, &frame.cascades);
+    // What skinning poses keeps buffers of its own, which it writes; the rest share the pool.
+    renderer.keep_own(&gpu, &meshes, frame.skinned.iter().map(|job| job.mesh));
     renderer.sync_meshes(&gpu, &mut meshes);
     renderer.sync_images(&gpu, &mut images);
     let from = instances::Viewpoint {

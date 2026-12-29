@@ -129,9 +129,9 @@ impl Culler {
 
     /// Readies the pass for a view of the scene: the draws are set out with nothing in
     /// them, each told where its stretch of the list begins, and the pass is told the
-    /// view. `seen` is the list it writes, and `indices` says how many indices a mesh has
-    /// once it is on the card.
-    pub(crate) fn prepare(&mut self, gpu: &Gpu, scene: &Instances, from: &Viewpoint, seen: &wgpu::Buffer, indices: impl Fn(u32) -> Option<u32>) {
+    /// view. `seen` is the list it writes, and `indices` says of a mesh on the card which run
+    /// of indices it draws and where its vertices begin.
+    pub(crate) fn prepare(&mut self, gpu: &Gpu, scene: &Instances, from: &Viewpoint, seen: &wgpu::Buffer, indices: impl Fn(u32) -> Option<(std::ops::Range<u32>, i32)>) {
         if scene.batch_numbers() > self.room {
             self.room = scene.batch_numbers().next_power_of_two();
             self.draws = Self::draws(&gpu.device, self.room);
@@ -143,7 +143,8 @@ impl Culler {
         let views = Self::views(from);
         for (view, _) in &views {
             for (key, batch, instances) in scene.batches() {
-                draws[view * self.room + batch as usize] = [indices(key.mesh()).unwrap_or(0), 0, 0, 0, first];
+                let (run, base) = indices(key.mesh()).unwrap_or((0..0, 0));
+                draws[view * self.room + batch as usize] = [run.end - run.start, 0, run.start, base as u32, first];
                 first += instances;
             }
         }

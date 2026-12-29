@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -8,14 +8,13 @@ use std::{
 };
 
 use glam::Vec3;
-use wgpu::util::DeviceExt;
-
 use super::{
     cull::{self, Culler},
     gpu::{main_depth_state, main_multisample, Gpu, HDR_FORMAT},
     image::Image,
     instances::{Instances, Viewpoint},
     mesh::{Mesh, Vertex},
+    mesh_pool::{own_buffers, MeshPool, Place},
     shadow::{shadow_depth_state, ShadowMaps},
     view::ViewBinding,
     Material, RenderFrame,
@@ -72,9 +71,44 @@ struct GpuMesh {
     /// Bounding sphere in mesh space, for culling.
     center: Vec3,
     radius: f32,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
+    on_card: OnCard,
+}
+
+/// Where a mesh's vertices and indices are on the card.
+enum OnCard {
+    /// In buffers of its own, for one written on the card each frame (posed by skinning).
+    Own { vertices: wgpu::Buffer, indices: wgpu::Buffer, index_count: u32 },
+    /// In one of the pool's pages, with others.
+    Pooled(Place),
+}
+
+/// What drawing a mesh takes: the buffers to bind, and the run of indices with where its
+/// vertices begin. Meshes in the same page share buffers, which need binding once.
+pub(crate) struct MeshDraw<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub base_vertex: i32,
+    pub index_range: Range<u32>,
+}
+
+impl MeshDraw<'_> {
+    /// Binds its buffers, unless `bound` says they are bound already; and says they are now.
+    pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>, bound: &mut Option<(*const wgpu::Buffer, *const wgpu::Buffer)>) {
+        let these = (self.vertices as *const _, self.indices as *const _);
+        if *bound != Some(these) {
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            *bound = Some(these);
+        }
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: Range<u32>) {
+        pass.draw_indexed(self.index_range.clone(), self.base_vertex, instances);
+    }
+
+    pub fn draw_indirect(&self, pass: &mut wgpu::RenderPass<'_>, draws: &wgpu::Buffer, at: u64) {
+        pass.draw_indexed_indirect(draws, at);
+    }
 }
 
 struct Batch {
@@ -235,6 +269,10 @@ pub struct MeshRenderer {
     /// Those numbers on the card.
     seen: Option<SeenOnCard>,
     meshes: HashMap<u32, GpuMesh>,
+    /// Where meshes drawn as they are share buffers.
+    pool: MeshPool,
+    /// Meshes that keep buffers of their own: those posed by skinning, which writes them.
+    own: HashSet<u32>,
     batches: Vec<Batch>,
     /// For each shadow cascade, what casts into it.
     shadow_batches: Vec<Vec<Batch>>,
@@ -386,6 +424,8 @@ impl MeshRenderer {
             scene_layout,
             seen: None,
             meshes: HashMap::new(),
+            pool: MeshPool::new(gpu),
+            own: HashSet::new(),
             batches: Vec::new(),
             shadow_batches: Vec::new(),
             culler: cull::supported(gpu).then(|| Culler::new(gpu)),
@@ -414,11 +454,26 @@ impl MeshRenderer {
         self.shadow_masked = fresh.shadow_masked;
     }
 
+    /// Has these meshes, and only these, keep buffers of their own from now on: those that
+    /// skinning writes into. One that was in the pool is moved out of it.
+    pub(crate) fn keep_own(&mut self, gpu: &Gpu, meshes: &Assets<Mesh>, own: impl Iterator<Item = u32>) {
+        self.own.clear();
+        self.own.extend(own);
+        for &id in &self.own {
+            let (Some(on_card), Some(mesh)) = (self.meshes.get_mut(&id), meshes.get_by_id(id)) else { continue };
+            if let OnCard::Pooled(place) = on_card.on_card {
+                let (vertices, indices) = own_buffers(gpu, &mesh.vertices, &mesh.indices);
+                on_card.on_card = OnCard::Own { vertices, indices, index_count: mesh.indices.len() as u32 };
+                self.pool.give(place);
+            }
+        }
+    }
+
     /// Uploads meshes that were added or modified, and frees removed ones.
     pub fn sync_meshes(&mut self, gpu: &Gpu, meshes: &mut Assets<Mesh>) {
         let (modified, removed) = meshes.take_changes();
         for id in removed {
-            self.meshes.remove(&id);
+            self.forget_mesh(id);
         }
         for id in modified {
             let Some(mesh) = meshes.get_by_id(id) else {
@@ -430,26 +485,27 @@ impl MeshRenderer {
                 self.scene.remeshed(id);
             }
             if mesh.indices.is_empty() {
-                self.meshes.remove(&id);
+                self.forget_mesh(id);
                 continue;
             }
-            // Skinning writes posed vertices into the buffer, and the ray-traced scene can build
-            // from it directly.
-            let traced = if gpu.ray_tracing { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
-            let vertices = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("mesh vertices"),
-                    contents: bytemuck::cast_slice(&mesh.vertices),
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | traced,
-                });
-            let indices = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("mesh indices"),
-                    contents: bytemuck::cast_slice(&mesh.indices),
-                    usage: wgpu::BufferUsages::INDEX | traced,
-                });
+            let on_card = match self.meshes.get(&id).map(|known| &known.on_card) {
+                // Written again where it is, where it still fits there.
+                Some(OnCard::Pooled(place)) if !self.own.contains(&id) => match self.pool.rewrite(gpu, *place, &mesh.vertices, &mesh.indices) {
+                    Some(place) => OnCard::Pooled(place),
+                    None => {
+                        self.pool.give(*place);
+                        self.pool.put(gpu, &mesh.vertices, &mesh.indices).map_or_else(|| own(gpu, mesh), OnCard::Pooled)
+                    }
+                },
+                _ => {
+                    self.forget_mesh(id);
+                    if self.own.contains(&id) {
+                        own(gpu, mesh)
+                    } else {
+                        self.pool.put(gpu, &mesh.vertices, &mesh.indices).map_or_else(|| own(gpu, mesh), OnCard::Pooled)
+                    }
+                }
+            };
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for v in &mesh.vertices {
                 lo = lo.min(Vec3::from(v.position));
@@ -461,16 +517,19 @@ impl MeshRenderer {
                 .iter()
                 .map(|v| Vec3::from(v.position).distance(center))
                 .fold(0.0, f32::max);
-            self.meshes.insert(
-                id,
-                GpuMesh {
-                    center,
-                    radius,
-                    vertices,
-                    indices,
-                    index_count: mesh.indices.len() as u32,
-                },
-            );
+            self.meshes.insert(id, GpuMesh { center, radius, on_card });
+        }
+
+        fn own(gpu: &Gpu, mesh: &Mesh) -> OnCard {
+            let (vertices, indices) = own_buffers(gpu, &mesh.vertices, &mesh.indices);
+            OnCard::Own { vertices, indices, index_count: mesh.indices.len() as u32 }
+        }
+    }
+
+    /// Lets go of a mesh on the card, giving back its room in the pool.
+    fn forget_mesh(&mut self, id: u32) {
+        if let Some(GpuMesh { on_card: OnCard::Pooled(place), .. }) = self.meshes.remove(&id) {
+            self.pool.give(place);
         }
     }
 
@@ -716,7 +775,13 @@ impl MeshRenderer {
             (Some(seen), _) => gpu.queue.write_buffer(numbers, 0, bytemuck::cast_slice(seen)),
             (None, Some(culler)) => {
                 let meshes = &self.meshes;
-                culler.prepare(gpu, &self.scene, from, numbers, |mesh| meshes.get(&mesh).map(|m| m.index_count));
+                let runs = |mesh: u32| {
+                    Some(match &meshes.get(&mesh)?.on_card {
+                        OnCard::Own { index_count, .. } => (0..*index_count, 0),
+                        OnCard::Pooled(place) => (place.first_index..place.first_index + place.index_count, place.first_vertex as i32),
+                    })
+                };
+                culler.prepare(gpu, &self.scene, from, numbers, runs);
             }
             (None, None) => unreachable!("what is seen is decided here or on the card"),
         }
@@ -758,18 +823,32 @@ impl MeshRenderer {
         }
     }
 
-    /// A mesh's vertex and index buffers on the GPU, and how many indices there are.
-    pub(crate) fn buffers(&self, mesh: u32) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32)> {
-        self.meshes.get(&mesh).map(|m| (&m.vertices, &m.indices, m.index_count))
+    /// What drawing a mesh takes, once it is on the card.
+    pub(crate) fn mesh_draw(&self, mesh: u32) -> Option<MeshDraw<'_>> {
+        Some(match &self.meshes.get(&mesh)?.on_card {
+            OnCard::Own { vertices, indices, index_count } => MeshDraw { vertices, indices, base_vertex: 0, index_range: 0..*index_count },
+            OnCard::Pooled(place) => {
+                let page = self.pool.page(place.page);
+                MeshDraw { vertices: &page.vertices, indices: &page.indices, base_vertex: place.first_vertex as i32, index_range: place.first_index..place.first_index + place.index_count }
+            }
+        })
     }
 
-    /// A mesh's vertex and index buffers on the GPU.
+    /// The vertex buffer of a mesh that has its own: one skinning writes into, which
+    /// [`keep_own`](Self::keep_own) was told of.
     pub(crate) fn vertex_buffer(&self, mesh: u32) -> Option<&wgpu::Buffer> {
-        self.meshes.get(&mesh).map(|m| &m.vertices)
+        match &self.meshes.get(&mesh)?.on_card {
+            OnCard::Own { vertices, .. } => Some(vertices),
+            OnCard::Pooled(_) => None,
+        }
     }
 
+    /// The index buffer of a mesh that has its own.
     pub(crate) fn index_buffer(&self, mesh: u32) -> Option<&wgpu::Buffer> {
-        self.meshes.get(&mesh).map(|m| &m.indices)
+        match &self.meshes.get(&mesh)?.on_card {
+            OnCard::Own { indices, .. } => Some(indices),
+            OnCard::Pooled(_) => None,
+        }
     }
 
     /// Has an image show a picture that is on the card already, in place of its own.
@@ -821,40 +900,41 @@ impl MeshRenderer {
             return;
         };
         pass.set_bind_group(2, instances, &[]);
+        // Each command is set only when it differs from the last draw's: meshes in one page of
+        // the pool share their buffers, and batches of one pipeline and one material follow
+        // each other.
         let mut current: Option<*const wgpu::RenderPipeline> = None;
-        // Where the card decided what the view sees, every batch is drawn with the draw it
-        // filled in, which is of no instances where it saw none.
-        if let Some(culler) = &self.culler {
-            for (key, number) in &self.drawn {
-                let (Some(mesh), Some(material)) = (self.meshes.get(&key.mesh), self.materials.get(&key.textures)) else { continue };
-                let p = pipeline(key);
-                if current != Some(p as *const _) {
-                    pass.set_pipeline(p);
-                    current = Some(p as *const _);
-                }
-                pass.set_bind_group(1, material, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed_indirect(&culler.draws, culler.draw(view, *number));
-            }
-            return;
-        }
-        for batch in batches {
-            let Some(mesh) = self.meshes.get(&batch.key.mesh) else {
-                continue;
-            };
-            let Some(material) = self.materials.get(&batch.key.textures) else {
-                continue;
-            };
-            let p = pipeline(&batch.key);
+        let mut textures: Option<*const wgpu::BindGroup> = None;
+        let mut buffers = None;
+        let mut set = |pass: &mut wgpu::RenderPass<'_>, key: &BatchKey| -> Option<MeshDraw<'a>> {
+            let (Some(mesh), Some(material)) = (self.mesh_draw(key.mesh), self.materials.get(&key.textures)) else { return None };
+            let p = pipeline(key);
             if current != Some(p as *const _) {
                 pass.set_pipeline(p);
                 current = Some(p as *const _);
             }
-            pass.set_bind_group(1, material, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
+            if textures != Some(material as *const _) {
+                pass.set_bind_group(1, material, &[]);
+                textures = Some(material as *const _);
+            }
+            mesh.bind(pass, &mut buffers);
+            Some(mesh)
+        };
+        // Where the card decided what the view sees, every batch is drawn with the draw it
+        // filled in, which is of no instances where it saw none. Its draw holds where the
+        // mesh's indices and vertices begin.
+        if let Some(culler) = &self.culler {
+            for (key, number) in &self.drawn {
+                if let Some(mesh) = set(pass, key) {
+                    mesh.draw_indirect(pass, &culler.draws, culler.draw(view, *number));
+                }
+            }
+            return;
+        }
+        for batch in batches {
+            if let Some(mesh) = set(pass, &batch.key) {
+                mesh.draw(pass, batch.instances.clone());
+            }
         }
     }
 }

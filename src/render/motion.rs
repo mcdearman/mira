@@ -196,13 +196,13 @@ impl MotionRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(1, self.instances.slice(..));
+        let mut bound = None;
         for (at, moved) in frame.moved.iter().enumerate() {
-            let Some((vertices, indices, count)) = meshes.buffers(moved.mesh) else {
+            let Some(mesh) = meshes.mesh_draw(moved.mesh) else {
                 continue;
             };
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..count, 0, at as u32..at as u32 + 1);
+            mesh.bind(&mut pass, &mut bound);
+            mesh.draw(&mut pass, at as u32..at as u32 + 1);
         }
         if let Some(others) = others {
             others(&mut pass);
