@@ -1139,6 +1139,9 @@ fn prepare(    gpu: Res<Gpu>,
     if view.write_lights(&gpu, &lights::LightGrid::build(&frame.lights, &lookout)) {
         view.rebind(&gpu, &shadows, sky.shown(), rt.as_deref());
     }
+    if let Some(rt) = rt.as_deref_mut() {
+        rt.probes.follow(frame.camera_position);
+    }
     let probes = match (rt.as_deref(), view.room) {
         (Some(rt), _) => {
             let [first, counts] = rt.probes.uniform();
@@ -1950,9 +1953,13 @@ mod tests {
 
     /// A box with a red wall in the sun, lit through light probes: baked, or live.
     fn probe_box(device: wgpu::Device, queue: wgpu::Queue, live: bool) -> App {
-        let mut app = App::new();
         let (min, max) = (Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5));
         let grid = if live { probes::ProbeGrid::new(min, max, 1.0) } else { probes::ProbeGrid::baked(min, max, 1.0) };
+        probe_box_with(device, queue, grid)
+    }
+
+    fn probe_box_with(device: wgpu::Device, queue: wgpu::Queue, grid: probes::ProbeGrid) -> App {
+        let mut app = App::new();
         app.insert_resource(RayTracingSettings {
             probes: Some(grid),
             ..Default::default()
@@ -2112,6 +2119,60 @@ mod tests {
         let (a, b) = (total_light(&soft), total_light(&traced));
         let apart = (a - b).abs() / b;
         assert!(apart < 0.05, "probes traced in software gather {a}, by the card's rays {b}: {:.1}% apart", apart * 100.0);
+    }
+
+    /// The last frame drawn, as RGBA8 pixels.
+    fn read_frame(app: &App) -> Vec<[u8; 4]> {
+        let texture = frame_texture(&app.world).expect("a frame");
+        let gpu = app.world.resource::<Gpu>();
+        let size = texture.size();
+        let row = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame read back"),
+            size: (row * size.height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            wgpu::Extent3d { depth_or_array_layers: 1, ..size },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = buffer.slice(..).get_mapped_range().expect("the frame read back");
+        (0..size.height)
+            .flat_map(|y| (0..size.width).map(move |x| (y, x)))
+            .map(|(y, x)| {
+                let at = (y * row + x * 4) as usize;
+                [data[at], data[at + 1], data[at + 2], data[at + 3]]
+            })
+            .collect()
+    }
+
+    /// Probes that follow the camera light the scene as a fixed grid of probes in the same
+    /// places does: they are kept wrapped round their textures, and are read back from where
+    /// they are kept. Needs a card that traces rays (software Vulkan does).
+    #[test]
+    fn probes_that_follow_the_camera_light_as_a_fixed_grid_in_their_place_does() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let follow = probes::ProbeGrid::around_camera(1.0, [12, 4, 12]);
+        let mut following = probe_box_with(device.clone(), queue.clone(), follow);
+        let _ = trace_passes(&mut following, 20);
+        // The camera stands at (2, 1.5, 2): the grid's first probe is three spacings back
+        // from it on x and z and one down, wrapped round the textures by (9, 0, 9).
+        let origin = Vec3::new(-3.0, 0.0, -3.0);
+        assert_eq!(following.world.resource::<RayTracing>().probes.uniform()[0], [origin.x, origin.y, origin.z, 1.0]);
+        let fixed = probes::ProbeGrid::new(origin, origin + Vec3::new(11.0, 3.0, 11.0), 1.0);
+        let mut still = probe_box_with(device, queue, fixed);
+        let _ = trace_passes(&mut still, 20);
+        let (a, b) = (read_frame(&following), read_frame(&still));
+        let brightness = |pixels: &[[u8; 4]]| pixels.iter().map(|p| p[0] as f32 + p[1] as f32 + p[2] as f32).sum::<f32>() / pixels.len() as f32;
+        let apart = (brightness(&a) - brightness(&b)).abs() / brightness(&b);
+        let mean_difference = a.iter().zip(&b).map(|(p, q)| (0..3).map(|k| (p[k] as f32 - q[k] as f32).abs()).sum::<f32>()).sum::<f32>() / a.len() as f32;
+        assert!(apart < 0.03 && mean_difference < 12.0, "brightness {:.1}% apart, pixels {mean_difference:.1} apart", apart * 100.0);
     }
 
     /// When rays a game asked for aren't traced, it can be told why, hosted or not.

@@ -7,7 +7,9 @@ struct Bake {
     // xyz: probe counts, w: rays per probe
     dims: vec4<u32>,
     // x: 0 for the first bounce (hit surfaces lit by the sky), 1 to light them by the probes;
-    // y: the first slice along z this dispatch bakes; z: counts passes, to turn the rays
+    // y: the first slice along z this dispatch bakes; z: counts passes, to turn the rays;
+    // w: 1 where the probes follow the camera, kept wrapped round the textures (see
+    // `probe_texel` in pbr.wgsl): the slices are of the textures, not of the grid
     bounce: vec4<u32>,
     // x: how much of what the probe sees now replaces what it saw before (1 for all of it)
     blend: vec4<f32>,
@@ -31,7 +33,17 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
     if any(id >= bake.dims.xyz) {
         return;
     }
-    let p = bake.origin.xyz + vec3<f32>(id) * bake.origin.w;
+    // Which probe of the grid this texel keeps, and where in the world, wrapped or not.
+    let dims = vec3<i32>(bake.dims.xyz);
+    let first = vec3<i32>(round(bake.origin.xyz / bake.origin.w));
+    var cell = vec3<i32>(id);
+    if bake.bounce.w == 1u {
+        cell = ((vec3<i32>(id) - first) % dims + dims) % dims;
+    }
+    let p = bake.origin.xyz + vec3<f32>(cell) * bake.origin.w;
+    // Each texel says which place in the world it was traced for (wrapped to 2048, which
+    // half floats hold exactly): one now standing for another place starts afresh.
+    let place = vec3<f32>(((first + cell) % 2048 + 2048) % 2048);
     let rays = bake.dims.w;
     // Each probe turns its ray pattern a different way, so neighbours' patterns don't line up
     // into streaks.
@@ -74,17 +86,19 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let k = 3.0 / n;
     let validity = 1.0 - smoothstep(0.08, 0.2, backfaces / n);
     var now_mean = vec4<f32>(mean / n, validity);
-    var now_x = vec4<f32>(gx * k, 0.0);
-    var now_y = vec4<f32>(gy * k, 0.0);
-    var now_z = vec4<f32>(gz * k, 0.0);
-    // Live probes keep most of what they saw before, which averages their rays over passes.
-    let blend = bake.blend.x;
+    var now_x = vec4<f32>(gx * k, place.x);
+    var now_y = vec4<f32>(gy * k, place.y);
+    var now_z = vec4<f32>(gz * k, place.z);
+    // Live probes keep most of what they saw before, which averages their rays over passes;
+    // not what a texel kept for some other place.
+    let texel = vec3<i32>(id);
+    let was = vec3<f32>(textureLoad(probe_x, texel, 0).w, textureLoad(probe_y, texel, 0).w, textureLoad(probe_z, texel, 0).w);
+    let blend = select(bake.blend.x, 1.0, any(was != place));
     if blend < 1.0 {
-        let cell = vec3<i32>(id);
-        now_mean = mix(textureLoad(probe_mean, cell, 0), now_mean, blend);
-        now_x = mix(textureLoad(probe_x, cell, 0), now_x, blend);
-        now_y = mix(textureLoad(probe_y, cell, 0), now_y, blend);
-        now_z = mix(textureLoad(probe_z, cell, 0), now_z, blend);
+        now_mean = mix(textureLoad(probe_mean, texel, 0), now_mean, blend);
+        now_x = vec4<f32>(mix(textureLoad(probe_x, texel, 0).rgb, now_x.rgb, blend), place.x);
+        now_y = vec4<f32>(mix(textureLoad(probe_y, texel, 0).rgb, now_y.rgb, blend), place.y);
+        now_z = vec4<f32>(mix(textureLoad(probe_z, texel, 0).rgb, now_z.rgb, blend), place.z);
     }
     textureStore(out_mean, id, now_mean);
     textureStore(out_x, id, now_x);

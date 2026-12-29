@@ -59,6 +59,9 @@ pub struct ProbeGrid {
     /// Live probes: the most rays traced a frame, all probes together. Fewer rays a frame
     /// take less time; the light then takes longer to catch up.
     pub rays_per_frame: u32,
+    /// Whether the grid goes along with the camera, `min` and `max` then being where it
+    /// reaches from the camera: see [`ProbeGrid::around_camera`].
+    pub follow: bool,
 }
 
 impl ProbeGrid {
@@ -70,6 +73,22 @@ impl ProbeGrid {
             rays: 96,
             live: true,
             rays_per_frame: 1 << 19,
+            follow: false,
+        }
+    }
+
+    /// Live probes that go along with the camera: `counts` of them along each axis, `spacing`
+    /// metres apart, centred on the camera. The grid moves a whole spacing at a time, and the
+    /// probes it still holds keep their light; those it takes in start afresh. For a game
+    /// that roams, where no one grid would cover where it goes.
+    pub fn around_camera(spacing: f32, counts: [u32; 3]) -> Self {
+        let spacing = if spacing.is_finite() && spacing > 1e-3 { spacing } else { 1.0 };
+        let counts = counts.map(|c| c.clamp(2, MAX_PROBES_PER_AXIS));
+        let reach = Vec3::new(counts[0] as f32, counts[1] as f32, counts[2] as f32) - Vec3::ONE;
+        let min = -(reach / 2.0).floor() * spacing;
+        Self {
+            follow: true,
+            ..Self::new(min, min + reach * spacing, spacing)
         }
     }
 
@@ -180,6 +199,9 @@ pub(crate) struct ProbeVolume {
     passes: u32,
     /// Turns each pass's rays a new way.
     frame: u32,
+    /// Where the grid's first probe is now: `min`, or for a grid that follows the camera,
+    /// where the camera has taken it.
+    origin: Vec3,
 }
 
 impl ProbeVolume {
@@ -222,7 +244,19 @@ impl ProbeVolume {
             catch_up_blend: BLEND_STILL,
             passes: 0,
             frame: 0,
+            origin: grid.map_or(Vec3::ZERO, |g| g.min),
         }
+    }
+
+    /// Takes a grid that follows the camera to where it now is, a whole spacing at a time.
+    pub(crate) fn follow(&mut self, camera: Vec3) {
+        let Some(grid) = self.grid.filter(|g| g.follow) else {
+            return;
+        };
+        if !camera.is_finite() {
+            return;
+        }
+        self.origin = (camera / grid.spacing).floor() * grid.spacing + grid.min;
     }
 
     pub(crate) fn views(&self) -> &[wgpu::TextureView; 4] {
@@ -231,12 +265,20 @@ impl ProbeVolume {
 
     /// For the view uniform: the first probe and spacing, then the counts and whether the
     /// probes hold a finished bake.
+    /// The flag is 0 before the probes hold light, 1 after, and 2 for probes that follow the
+    /// camera, kept wrapped round their textures.
     pub(crate) fn uniform(&self) -> [[f32; 4]; 2] {
-        let (min, spacing) = self.grid.map_or((Vec3::ZERO, 1.0), |g| (g.min, g.spacing));
+        let spacing = self.grid.map_or(1.0, |g| g.spacing);
+        let min = self.origin;
         let [x, y, z] = self.dims.map(|d| d as f32);
+        let follows = self.grid.is_some_and(|g| g.follow);
         [
             [min.x, min.y, min.z, spacing],
-            [x, y, z, if self.baked { 1.0 } else { 0.0 }],
+            [x, y, z, match (self.baked, follows) {
+                (false, _) => 0.0,
+                (true, false) => 1.0,
+                (true, true) => 2.0,
+            }],
         ]
     }
 
@@ -445,10 +487,11 @@ impl ProbeBaker {
         };
         let last = (first + SLICES_PER_FRAME).min(z);
         {
+            let o = volume.origin;
             let uniform = BakeUniform {
-                origin: [grid.min.x, grid.min.y, grid.min.z, grid.spacing],
+                origin: [o.x, o.y, o.z, grid.spacing],
                 dims: [x, y, z, grid.rays],
-                bounce: [bounce, first, 0, 0],
+                bounce: [bounce, first, 0, u32::from(grid.follow)],
                 blend: [1.0, 0.0, 0.0, 0.0],
             };
             self.dispatch(gpu, encoder, view, volume, &uniform, last - first);
@@ -516,10 +559,11 @@ impl ProbeBaker {
         } else {
             BLEND_STILL
         };
+        let o = volume.origin;
         let uniform = BakeUniform {
-            origin: [grid.min.x, grid.min.y, grid.min.z, grid.spacing],
+            origin: [o.x, o.y, o.z, grid.spacing],
             dims: [x, y, z, grid.rays],
-            bounce: [u32::from(volume.baked), first, volume.frame, 0],
+            bounce: [u32::from(volume.baked), first, volume.frame, u32::from(grid.follow)],
             blend: [blend, 0.0, 0.0, 0.0],
         };
         self.dispatch(gpu, encoder, view, volume, &uniform, last - first);

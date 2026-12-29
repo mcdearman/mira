@@ -243,6 +243,18 @@ fn sample_cascade(cascade: u32, world_position: vec3<f32>) -> f32 {
 @group(0) @binding(14) var probe_y: texture_3d<f32>;
 @group(0) @binding(15) var probe_z: texture_3d<f32>;
 
+// Where a probe of the grid is kept in the textures. Probes that follow the camera (the
+// view's flag is 2) are kept at their place in the world, wrapped round the textures, so that
+// as the grid moves along with the camera the probes it still holds keep their light.
+fn probe_texel(cell: vec3<i32>) -> vec3<i32> {
+    if view.probe_dims.w < 1.5 {
+        return cell;
+    }
+    let dims = vec3<i32>(view.probe_dims.xyz);
+    let first = vec3<i32>(round(view.probe_origin.xyz / view.probe_origin.w));
+    return ((first + cell) % dims + dims) % dims;
+}
+
 // The light arriving at a surface from everything around it, divided by π (so albedo times it
 // is the light the surface gives back), blended from the eight probes around it.
 fn probe_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -273,12 +285,12 @@ fn probe_irradiance_from(p: vec3<f32>, n: vec3<f32>, ready: bool) -> vec3<f32> {
         let to = view.probe_origin.xyz + vec3<f32>(cell) * spacing - p;
         let facing = (dot(to / max(length(to), 1e-4), n) + 1.0) * 0.5;
         w *= facing * facing + 0.02;
-        let mean = textureLoad(probe_mean, cell, 0);
+        let mean = textureLoad(probe_mean, probe_texel(cell), 0);
         w *= mean.w;
         // Irradiance / π of radiance mean + lean·ω is mean + ⅔ lean·n.
-        let lean = textureLoad(probe_x, cell, 0).rgb * n.x
-            + textureLoad(probe_y, cell, 0).rgb * n.y
-            + textureLoad(probe_z, cell, 0).rgb * n.z;
+        let lean = textureLoad(probe_x, probe_texel(cell), 0).rgb * n.x
+            + textureLoad(probe_y, probe_texel(cell), 0).rgb * n.y
+            + textureLoad(probe_z, probe_texel(cell), 0).rgb * n.z;
         sum += max(mean.rgb + lean * (2.0 / 3.0), vec3<f32>(0.0)) * w;
         weight += w;
     }
