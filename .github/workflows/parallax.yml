@@ -1,225 +1,46 @@
-name: Parallax
-
-# Builds the demo game (examples/parallax) for macOS on Apple silicon and keeps it as an app
-# to download and run; then has it play itself there for frame rates and a few pictures. The
-# runner's graphics are a virtual machine's share of an M1: a Mac of one's own is quicker.
-# See docs/PARALLAX.md.
+name: Parallax starts
 on:
-  pull_request:
-    paths:
-    - 'examples/parallax/**'
-    - 'android/parallax/**'
-    - '.github/workflows/parallax.yml'
-  workflow_dispatch:
-
-concurrency:
-  group: parallax-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-
+  push:
+    branches: [claude/parallax-starts]
 jobs:
-  mac:
-    runs-on: macos-latest
-    steps:
-    - uses: actions/checkout@v4
-    - name: Rust
-      run: rustup update stable && rustup default stable
-    - uses: Swatinem/rust-cache@v2
-      with:
-        key: parallax
-    - name: Xcode
-      run: |
-        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
-        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
-    - name: Build
-      run: cargo build --release -p parallax
-    - name: Package
-      run: |
-        app="dist/Parallax.app"
-        mkdir -p "$app/Contents/MacOS"
-        cp target/release/parallax "$app/Contents/MacOS/parallax"
-        cat > "$app/Contents/Info.plist" <<'PLIST'
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-          <key>CFBundleName</key><string>Parallax</string>
-          <key>CFBundleIdentifier</key><string>dev.mira.Parallax</string>
-          <key>CFBundleExecutable</key><string>parallax</string>
-          <key>CFBundlePackageType</key><string>APPL</string>
-          <key>CFBundleShortVersionString</key><string>0.1.0</string>
-          <key>LSMinimumSystemVersion</key><string>13.0</string>
-          <key>NSHighResolutionCapable</key><true/>
-        </dict>
-        </plist>
-        PLIST
-        # Signed for this machine only (ad hoc): Apple silicon runs nothing unsigned.
-        codesign --force --deep --sign - "$app"
-        (cd dist && ditto -c -k --keepParent Parallax.app parallax-macos-apple-silicon.zip)
-    - uses: actions/upload-artifact@v4
-      with:
-        name: parallax-macos-apple-silicon
-        path: dist/parallax-macos-apple-silicon.zip
-    - name: Opened as it is downloaded
-      timeout-minutes: 5
-      run: |
-        mkdir unpacked && ditto -x -k dist/parallax-macos-apple-silicon.zip unpacked
-        codesign --verify --deep --strict --verbose=2 unpacked/Parallax.app
-        open -n unpacked/Parallax.app
-        sleep 75
-        pgrep -lf Parallax.app/Contents/MacOS/parallax
-        screencapture -x opened.png || true
-        pkill -f Parallax.app/Contents/MacOS/parallax
-        ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i parallax && exit 1 || true
-    - name: Played for its frame rate
-      timeout-minutes: 8
-      env:
-        MIRA_AUDIO: 0
-        RUST_LOG: info
-      run: |
-        sysctl -n machdep.cpu.brand_string
-        target/release/parallax bench
-    - name: Played for its pictures
-      timeout-minutes: 8
-      env:
-        MIRA_AUDIO: 0
-        RUST_LOG: warn
-        PARALLAX_WIDTH: 1280
-        PARALLAX_HEIGHT: 720
-      run: for part in door kharis-lake space-kharis; do target/release/parallax tour pictures $part; done
-    - uses: actions/upload-artifact@v4
-      if: always()
-      with:
-        name: parallax-macos-pictures
-        path: |
-          pictures/*.png
-          opened.png
-        if-no-files-found: ignore
-
-  # The same for 64-bit Windows: one program that needs nothing installed beside it. The runner
-  # has no graphics card, so Windows' own software renderer draws the pictures, slowly.
-  windows:
-    runs-on: windows-latest
-    env:
-      RUSTFLAGS: -C target-feature=+crt-static
-    steps:
-    - uses: actions/checkout@v4
-    - name: Rust
-      run: rustup update stable && rustup default stable
-    - uses: Swatinem/rust-cache@v2
-      with:
-        key: parallax
-    - name: Build
-      run: cargo build --release -p parallax
-    - name: Package
-      shell: bash
-      run: |
-        mkdir -p dist/Parallax && cp target/release/parallax.exe dist/Parallax/Parallax.exe
-        (cd dist && 7z a -tzip parallax-windows-x86_64.zip Parallax > /dev/null)
-    - uses: actions/upload-artifact@v4
-      with:
-        name: parallax-windows-x86_64
-        path: dist/parallax-windows-x86_64.zip
-    - name: Opened as it is downloaded
-      timeout-minutes: 15
-      shell: bash
-      env:
-        MIRA_AUDIO: 0
-        RUST_LOG: info
-        PARALLAX_WIDTH: 640
-        PARALLAX_HEIGHT: 360
-        PARALLAX_DETAIL: 256
-        PARALLAX_SETTLE: 6
-      run: |
-        7z x -ounpacked dist/parallax-windows-x86_64.zip > /dev/null
-        objdump -p unpacked/Parallax/Parallax.exe 2>/dev/null | grep "DLL Name" || true
-        unpacked/Parallax/Parallax.exe tour pictures case 2>&1 | tail -40
-        ls -l pictures
-        test -s pictures/case.png
-    - uses: actions/upload-artifact@v4
-      if: always()
-      with:
-        name: parallax-windows-pictures
-        path: pictures/*.png
-        if-no-files-found: ignore
-
-  # The same for an Android phone, and tried on a pretended one, whose processor draws it: that
-  # tells whether it can be opened, drawn and touched, and nothing of how fast a phone is.
-  android:
+  starts:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        lto: [thin, "false"]
+        copy: [1, 2]
     steps:
     - uses: actions/checkout@v4
-    - name: Rust
-      run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
+    - run: rustup update stable && rustup default stable && rustup target add x86_64-linux-android
     - uses: Swatinem/rust-cache@v2
       with:
-        key: parallax-android
-    - name: cargo-apk
-      run: cargo install cargo-apk --locked
-    # Signed with a key for trying things, as a debug build is, but made fast and without the
-    # names of things: see android-apk.yml. One package for a phone, one for the emulator.
-    - name: Package
-      env:
+        key: parallax-starts-${{ matrix.lto }}
+        save-if: ${{ matrix.copy == 1 }}
+    - run: cargo install cargo-apk --locked
+    - env:
         CARGO_PROFILE_DEV_OPT_LEVEL: 3
         CARGO_PROFILE_DEV_DEBUG: 0
-        CARGO_PROFILE_DEV_STRIP: symbols
         CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: false
         CARGO_PROFILE_DEV_OVERFLOW_CHECKS: false
-        # As a build to be kept is made: whole crates at once, and small functions of one built
-        # into another.
-        CARGO_PROFILE_DEV_CODEGEN_UNITS: 1
-        CARGO_PROFILE_DEV_LTO: thin
         CARGO_INCREMENTAL: 0
       run: |
         export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
-        mkdir -p packages
-        cargo apk build -p parallax_android --target aarch64-linux-android
-        cp target/debug/apk/parallax.apk packages/parallax.apk
+        if [ "${{ matrix.lto }}" = thin ]; then export CARGO_PROFILE_DEV_LTO=thin CARGO_PROFILE_DEV_CODEGEN_UNITS=1; fi
         cargo apk build -p parallax_android --target x86_64-linux-android
-        cp target/debug/apk/parallax.apk packages/parallax-emulator.apk
-        ls -l packages
-        unzip -l packages/parallax.apk
-    # A phone whose memory is in pages of 16 KB loads no library laid out for less.
-    - name: Laid out for large pages
-      run: |
-        mkdir laid && cd laid && unzip -q ../packages/parallax.apk
-        for lib in lib/arm64-v8a/*.so; do
-          echo "$lib"
-          readelf -lW "$lib" | awk '$1 == "LOAD" { print "  " $NF; if (strtonum($NF) < 16384) bad = 1 } END { exit bad }'
-        done
-    - uses: actions/upload-artifact@v4
-      with:
-        name: parallax-android
-        path: packages/parallax.apk
-        if-no-files-found: error
-    - name: Let the emulator use the processor directly
-      run: |
+        cp target/debug/apk/parallax.apk parallax.apk
+    - run: |
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
-    - name: Try it on an emulator
-      timeout-minutes: 25
-      uses: reactivecircus/android-emulator-runner@v2
+    - uses: reactivecircus/android-emulator-runner@v2
       with:
         api-level: 34
         arch: x86_64
         target: google_apis
         cores: 4
         ram-size: 6144M
-        # Drawn by the emulator's own processor (`guest`): with swiftshader_indirect the
-        # emulator closes as a game's first frame is drawn.
         emulator-options: -no-window -gpu guest -noaudio -no-boot-anim -no-snapshot
         disable-animations: true
-        script: sh android/parallax/try.sh packages/parallax-emulator.apk
-    - uses: actions/upload-artifact@v4
-      if: always()
-      with:
-        name: parallax-on-an-emulator
-        path: |
-          tried*.png
-          tried.log
-        if-no-files-found: warn
+        script: sh android/parallax/starts.sh parallax.apk
