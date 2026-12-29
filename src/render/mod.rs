@@ -25,6 +25,7 @@ pub mod passage;
 mod post;
 mod probes;
 mod raytrace;
+pub(crate) mod soft_bvh;
 mod renderer;
 mod ripples;
 mod room_light;
