@@ -69,7 +69,8 @@ impl Report {
     /// begins to keep what is said this time.
     pub fn begin(activity: &AndroidApp) -> Self {
         let files = activity.internal_data_path().unwrap_or_default();
-        let stopped = files.join(TRYING).exists();
+        // Closed by hand as it was starting is no fault.
+        let stopped = files.join(TRYING).exists() && with_java(activity, last_reason) != Some(BY_HAND);
         let before = fs::read_to_string(files.join(LOG)).unwrap_or_default();
         if stopped {
             let _ = fs::write(files.join(CAREFUL), "");
@@ -143,15 +144,33 @@ fn phone(env: &mut JNIEnv) -> Option<String> {
     Some(format!("{}, Android {}", said("android/os/Build", "MODEL")?, said("android/os/Build$VERSION", "RELEASE")?))
 }
 
-/// What Android has written down of how the app ended the last times, newest first (from Android 11 on).
-fn ended(env: &mut JNIEnv, activity: &JObject) -> Option<String> {
+/// Closed by whoever plays, as `ApplicationExitInfo` numbers it.
+const BY_HAND: i32 = 10;
+
+/// Android's list of how the app ended the last times, newest first (from Android 11 on).
+fn endings<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> Option<JObject<'a>> {
     let name = env.new_string("activity").ok()?;
     let manager = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[JValue::Object(&name)]).ok()?.l().ok()?;
     let list = env.call_method(&manager, "getHistoricalProcessExitReasons", "(Ljava/lang/String;II)Ljava/util/List;", &[JValue::Object(&JObject::null()), JValue::Int(0), JValue::Int(2)]);
-    let Ok(list) = list.and_then(|list| list.l()) else {
+    let list = list.and_then(|list| list.l());
+    if list.is_err() {
         let _ = env.exception_clear();
+    }
+    list.ok()
+}
+
+fn last_reason(env: &mut JNIEnv, activity: &JObject) -> Option<i32> {
+    let list = endings(env, activity)?;
+    if env.call_method(&list, "size", "()I", &[]).ok()?.i().ok()? == 0 {
         return None;
-    };
+    }
+    let info = env.call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(0)]).ok()?.l().ok()?;
+    env.call_method(&info, "getReason", "()I", &[]).ok()?.i().ok()
+}
+
+/// What Android has written down of how the app ended the last times, in words.
+fn ended(env: &mut JNIEnv, activity: &JObject) -> Option<String> {
+    let list = endings(env, activity)?;
     let count = env.call_method(&list, "size", "()I", &[]).ok()?.i().ok()?;
     let mut out = String::new();
     for i in 0..count {
@@ -168,7 +187,7 @@ fn ended(env: &mut JNIEnv, activity: &JObject) -> Option<String> {
             4 => "it crashed",
             5 => "it crashed in native code",
             6 => "it did not answer",
-            10 => "it was closed by hand",
+            BY_HAND => "it was closed by hand",
             _ => "for another reason",
         };
         out += &format!("- {reason} ({status}) {about}\n");

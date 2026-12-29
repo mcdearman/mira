@@ -19,7 +19,7 @@ fn android_main(activity: AndroidApp) {
     }
     let played = std::panic::catch_unwind(|| {
         parallax::run(vec![], |app| {
-            app.insert_resource(Trying { files: report.files.clone(), frames: 0, on: None }).add_systems(Stage::Update, watch);
+            app.insert_resource(Trying { files: report.files.clone(), frames: 0, since: None, on: None }).add_systems(Stage::Update, watch);
         })
     });
     match played {
@@ -38,11 +38,14 @@ struct Trying {
     files: std::path::PathBuf,
     /// How many frames of the game itself there have been.
     frames: u32,
+    /// When the first of them was.
+    since: Option<std::time::Instant>,
     on: Option<bool>,
 }
 
-/// How many frames have to be drawn for the game to have begun: what a card cannot do it is asked by then.
-const ENOUGH: u32 = 90;
+/// How many frames have to be drawn for the game to have begun, or for how long it has to have gone
+/// on where it draws few: what a card cannot do it is asked by then.
+const ENOUGH: (u32, f32) = (90, 30.0);
 
 fn watch(world: &mut World) {
     let plays = parallax::playing(world);
@@ -50,7 +53,11 @@ fn watch(world: &mut World) {
     let trying = world.resource_mut::<Trying>();
     trying.frames += plays as u32;
     // An app that is away may be ended by the phone at any time, which is no fault.
-    let on = trying.frames < ENOUGH && !gone;
+    if plays && trying.since.is_none() {
+        trying.since = Some(std::time::Instant::now());
+    }
+    let long = trying.since.is_some_and(|since| trying.frames > 9 && since.elapsed().as_secs_f32() > ENOUGH.1);
+    let on = trying.frames < ENOUGH.0 && !long && !gone;
     if trying.on.replace(on) != Some(on) {
         if on {
             report::trying(&trying.files);

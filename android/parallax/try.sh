@@ -54,8 +54,7 @@ for i in $(seq 1 50); do
     adb shell "run-as $app ls files" | grep -q fail || break
 done
 sleep 10
-alive "asked to fail" >/dev/null; lost=
-adb shell am force-stop "$app"
+timeout 20 adb shell pidof "$app" && { echo "asked to fail, and did not"; lost=1; }
 adb shell am start -n "$app/android.app.NativeActivity"
 sleep 12
 echo "--- on top, after a crash"
