@@ -410,7 +410,7 @@ impl Filled {
     }
 
     /// How high its bed is at a place, or its bank, as far as those go.
-    fn bed(&self, place: Vec2, base: Option<f32>) -> Option<f32> {
+    pub(super) fn bed(&self, place: Vec2, base: Option<f32>) -> Option<f32> {
         if let Some(solid) = &self.solid {
             let beyond = self.edge.rim.beyond(place - self.edge.middle);
             let floor = base.unwrap_or_else(|| self.rows.floor_at(place));

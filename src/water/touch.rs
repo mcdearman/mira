@@ -40,6 +40,8 @@ pub struct InWater {
     pub level: f32,
     /// How far under that the lowest of it is, in metres.
     pub deep: f32,
+    /// How fast the water goes there, over `x` and `z`, where it flows.
+    pub moving: Vec2,
 }
 
 impl Component for InWater {}
@@ -78,6 +80,7 @@ fn note(world: &mut World, entity: Entity, now: Option<InWater>) {
 
 /// Every step, before the bodies are moved.
 pub(crate) fn bear(world: &mut World) {
+    super::stream::flow(world);
     if !world.contains_resource::<Waters>() {
         return;
     }
@@ -96,7 +99,7 @@ pub(crate) fn bear(world: &mut World) {
         };
         let in_it = place().filter(|(at, _)| at.is_finite()).and_then(|(at, height)| {
             let feet = at - Vec3::Y * height * 0.5;
-            waters.at(feet).filter(|level| *level > feet.y).map(|level| InWater { level, deep: level - feet.y })
+            waters.at(feet).filter(|level| *level > feet.y).map(|level| InWater { level, deep: level - feet.y, moving: waters.moving(feet) })
         });
         note(world, entity, in_it);
     }
@@ -131,30 +134,24 @@ fn bear_one(world: &mut World, waters: &Waters, entity: Entity, down: Vec3, dt: 
     let bounds = level.map(|_| collider.shapes.iter().fold(crate::physics::Aabb::EMPTY, |all, (offset, shape)| all.union(&shape.aabb(&base.mul(offset)))));
     let (Some(level), Some(bounds)) = (level, bounds.filter(|bounds| bounds.min.is_finite() && bounds.min.y < level.unwrap_or(f32::MIN))) else { return note(world, entity, None) };
 
-    // Each shape as a box, and that in eight, so that what is deeper at one end is lifted there.
-    let mut parts: Vec<(Vec3, f32)> = Vec::with_capacity(collider.shapes.len() * 8);
-    let (mut whole, mut own) = (0.0, crate::physics::Aabb::EMPTY);
-    for (offset, shape) in &collider.shapes {
-        let volume = shape.mass_properties().0;
-        if !(volume.is_finite() && volume > 0.0) {
-            continue;
-        }
-        whole += volume;
-        own = own.union(&shape.aabb(offset));
-        let bounds = shape.aabb(&Iso::IDENTITY);
-        let (middle, half) = (bounds.center(), (bounds.max - bounds.min) * 0.25);
-        let iso = base.mul(offset);
-        let high = (Mat3::from_quat(iso.rotation).transpose() * Vec3::Y).abs().dot(half);
-        for n in 0..8 {
-            let side = |bit: i32| if n & bit == 0 { -1.0 } else { 1.0 };
-            let at = iso.transform_point(middle + half * Vec3::new(side(1), side(2), side(4)));
-            let under = ((level - at.y + high) / (2.0 * high).max(1e-4)).clamp(0.0, 1.0);
-            parts.push((at, volume * 0.125 * under));
-        }
-    }
+    // Each shape as a box, and that in eight, so that what is deeper at one end is lifted there;
+    // and where the water flows, each as high as it stands there.
+    let pieces = pieces(collider, &base);
+    let whole: f32 = pieces.iter().map(|piece| piece.volume).sum();
+    let own = collider.shapes.iter().fold(crate::physics::Aabb::EMPTY, |all, (offset, shape)| all.union(&shape.aabb(offset)));
+    let flows = waters.flows();
+    let parts: Vec<(Vec3, f32)> = pieces
+        .iter()
+        .map(|piece| {
+            let level = if flows { waters.at(piece.at).unwrap_or(f32::MIN) } else { level };
+            let under = ((level - piece.at.y + piece.high) / (2.0 * piece.high).max(1e-4)).clamp(0.0, 1.0);
+            (piece.at, piece.volume * under)
+        })
+        .collect();
     let under: f32 = parts.iter().map(|part| part.1).sum();
     let mass = if body.mass > 0.0 { body.mass } else { whole * body.density };
-    let deep = InWater { level, deep: level - bounds.min.y };
+    let moving = waters.moving(base.position);
+    let deep = InWater { level, deep: level - bounds.min.y, moving };
     if !(under > 0.0 && mass > 0.0 && mass.is_finite()) {
         return note(world, entity, Some(deep));
     }
@@ -170,10 +167,12 @@ fn bear_one(world: &mut World, waters: &Waters, entity: Entity, down: Vec3, dt: 
     let share = under / whole;
     let size = own.max - own.min;
     let broad = Vec3::new(size.y * size.z, size.x * size.z, size.x * size.y);
-    let v = base.rotation.inverse() * body.linear_velocity;
+    // It is held back as it goes through the water, which is as it is borne along where that flows.
+    let stream = Vec3::new(moving.x, 0.0, moving.y);
+    let v = base.rotation.inverse() * (body.linear_velocity - stream);
     let takes = v.abs() * broad * (0.5 * DENSITY * 0.8 * share) + Vec3::splat(DENSITY * under * 0.35);
     let slows = (takes / (mass + along) * dt).min(Vec3::splat(0.6));
-    let mut linear = base.rotation * (v * (Vec3::ONE - slows));
+    let mut linear = base.rotation * (v * (Vec3::ONE - slows)) + stream;
     // What bobs on the surface or rocks there makes waves, and they take it away with them.
     let bobs = smoothstep(1.0, 0.8, share) * DENSITY * under / (mass + along) * dt;
     linear.y *= (1.0 - 7.0 * bobs).max(0.4);
@@ -184,6 +183,34 @@ fn bear_one(world: &mut World, waters: &Waters, entity: Entity, down: Vec3, dt: 
     body.linear_velocity = linear;
     body.angular_velocity *= turns;
     note(world, entity, Some(deep));
+}
+
+/// A part of what is in the water, as a box: its middle, its volume, and how far it goes up and
+/// down from its middle.
+pub(super) struct Piece {
+    pub at: Vec3,
+    pub volume: f32,
+    pub high: f32,
+}
+
+/// What is in the water as boxes: each of its shapes as one, and that in eight.
+pub(super) fn pieces(collider: &Collider, base: &Iso) -> Vec<Piece> {
+    let mut all = Vec::with_capacity(collider.shapes.len() * 8);
+    for (offset, shape) in &collider.shapes {
+        let volume = shape.mass_properties().0;
+        if !(volume.is_finite() && volume > 0.0) {
+            continue;
+        }
+        let bounds = shape.aabb(&Iso::IDENTITY);
+        let (middle, half) = (bounds.center(), (bounds.max - bounds.min) * 0.25);
+        let iso = base.mul(offset);
+        let high = (Mat3::from_quat(iso.rotation).transpose() * Vec3::Y).abs().dot(half);
+        for n in 0..8 {
+            let side = |bit: i32| if n & bit == 0 { -1.0 } else { 1.0 };
+            all.push(Piece { at: iso.transform_point(middle + half * Vec3::new(side(1), side(2), side(4))), volume: volume * 0.125, high });
+        }
+    }
+    all
 }
 
 /// Where everything that touched the water was a frame ago, for how fast it goes.

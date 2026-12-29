@@ -1,0 +1,11 @@
+# A spring, a brook, a fall, a dam to break and a lake: water that flows. See docs/WATER.md.
+[package]
+name = "river"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mira = { path = "../.." }
+anyhow = "1"
+env_logger = "0.11"
+log = "0.4"
