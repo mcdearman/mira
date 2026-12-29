@@ -54,6 +54,13 @@ listed and then draw nothing; why has not been looked into, nor which of the S26
 kinds of graphics that phone had. The first package of all closed as it opened on both:
 it lacked the C++ library its sound needs, which the package now carries.
 
+An activity names the changes of the phone's settings that it bears (`config_changes` in its
+`Cargo.toml`). For any other Android ends the activity and begins it again, and waits as it does for the
+game's thread to stop, which it never does: the app stands still for good. Dark mode coming on was enough,
+three times in three on an emulator, and a phone just set up does it as the app opens. Parallax names all
+of them now, and bore it three times in three. The other games in `android/` name only the turning of the
+screen, and are still to be changed.
+
 ## Starting a game
 
 On Android a game is a library the system loads into an activity, and it begins at

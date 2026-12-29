@@ -36,4 +36,7 @@ theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
 
 [package.metadata.android.application.activity]
 orientation = "sensorLandscape"
-config_changes = "orientation|screenSize|screenLayout|keyboardHidden"
+# Everything that can change. For what is not named here Android ends the activity and begins it
+# again, and waits as it does for the game's own thread to stop, which it never does: the app then
+# stands still for good. A phone that turns dark in the evening is enough, or one just set up.
+config_changes = "mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|density|layoutDirection|colorMode"

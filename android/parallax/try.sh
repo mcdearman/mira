@@ -39,6 +39,7 @@ keep() {
     echo "--- $1"
     python3 "$(dirname "$0")/look.py" "tried-$1.png"
 }
+grep -q "the game begins" tried.log || { echo "IT NEVER BEGAN"; lost=1; }
 sleep 60
 asked
 alive "begun"
@@ -56,12 +57,16 @@ keep walked
 timeout 60 adb shell input swipe $((w * 3 / 4)) $((h / 3)) $((w / 2)) $((h / 3)) 4000
 sleep 10
 keep turned
+# A phone that turns dark, as in the evening, is no reason to stand still: it hears it is put away.
+timeout 20 adb shell cmd uimode night yes
+sleep 5
 timeout 30 adb shell input keyevent KEYCODE_HOME
 sleep 5
 adb shell am start -n "$app/android.app.NativeActivity"
 sleep 30
 asked
 alive "brought back" "$first"
+grep -q "the window is back" tried.log || { echo "IT STANDS STILL"; lost=1; }
 keep back
 # And that it says why, where it stopped as it was starting: it is asked to, and begun again.
 adb shell am force-stop "$app"
