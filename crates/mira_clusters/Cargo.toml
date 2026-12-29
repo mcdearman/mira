@@ -1,0 +1,10 @@
+[package]
+name = "mira_clusters"
+version = "0.1.0"
+edition = "2021"
+description = "mira's virtual geometry, built ahead of drawing: a mesh cut into small clusters with a tree of simpler versions, and which of them a view needs"
+
+[dependencies]
+# meshoptimizer: its cluster builder and simplifier, the same ones its own cluster level of
+# detail example is made of. Built from C++ by the `cc` crate on every platform mira targets.
+meshopt = "0.7"
