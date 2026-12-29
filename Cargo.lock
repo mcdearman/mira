@@ -1708,6 +1708,8 @@ dependencies = [
  "bytemuck",
  "meshopt",
  "naga",
+ "pollster 0.3.0",
+ "wgpu",
 ]
 
 [[package]]

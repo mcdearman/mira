@@ -12,7 +12,8 @@
 // 3. `pack`, a workgroup for each kept cluster and a thread for each of its triangles: the
 //    triangle's indices are copied into its draw's run.
 //
-// The counters (`kept`, `counts`, `cursors`) are cleared before the first pass each frame.
+// The counters (`kept.count` and `counts`) are cleared before the first pass each frame. The
+// pass uses eight storage buffers, the most a phone's card is sure to allow.
 
 const ORIGINAL: u32 = 0xffffffffu;
 const MOST_TRIANGLES: u32 = 128u;
@@ -83,17 +84,21 @@ struct Keep {
 @group(0) @binding(2) var<storage, read> groups: array<Group>;
 @group(0) @binding(3) var<storage, read> source: array<u32>;
 @group(0) @binding(4) var<storage, read> work: array<Work>;
-// [0] how many clusters were kept; then the list of them.
-@group(0) @binding(5) var<storage, read_write> kept_count: atomic<u32>;
-@group(0) @binding(6) var<storage, read_write> kept: array<Keep>;
-// Triangles counted toward each draw in `pick`; indices placed in each draw in `pack`.
-@group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;
-@group(0) @binding(8) var<storage, read_write> cursors: array<atomic<u32>>;
-// Filled by `lay_out` with each draw's base vertex and instance as the processor wrote them.
-@group(0) @binding(9) var<storage, read_write> draws: array<Draw>;
-// The workgroups `pack` is dispatched with.
-@group(0) @binding(10) var<storage, read_write> pack_size: array<u32, 3>;
-@group(0) @binding(11) var<storage, read_write> packed: array<u32>;
+// How many clusters were kept, the workgroups `pack` is dispatched with (read by the card
+// itself as an indirect dispatch, 4 bytes in), and which clusters they were.
+struct Kept {
+    count: atomic<u32>,
+    pack_size: array<u32, 3>,
+    list: array<Keep>,
+}
+
+@group(0) @binding(5) var<storage, read_write> kept: Kept;
+// Triangles counted toward each draw in `pick`; then, from `lay_out` on, how many of its
+// indices have been placed, as `pack` places them.
+@group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>>;
+// Filled in by `lay_out` beside each draw's base vertex and instance, which the processor wrote.
+@group(0) @binding(7) var<storage, read_write> draws: array<Draw>;
+@group(0) @binding(8) var<storage, read_write> packed: array<u32>;
 
 fn world(w: Work, center: vec3<f32>) -> vec3<f32> {
     return (w.model * vec4<f32>(center, 1.0)).xyz;
@@ -138,11 +143,11 @@ fn pick(@builtin(workgroup_id) group_id: vec3<u32>, @builtin(local_invocation_in
     if !wanted || !in_view(world(w, c.center), c.radius * w.scale) {
         return;
     }
-    let slot = atomicAdd(&kept_count, 1u);
-    if slot >= arrayLength(&kept) {
+    let slot = atomicAdd(&kept.count, 1u);
+    if slot >= arrayLength(&kept.list) {
         return;
     }
-    kept[slot] = Keep(at, w.first_cluster + local);
+    kept.list[slot] = Keep(at, w.first_cluster + local);
     atomicAdd(&counts[w.draw], c.triangles);
 }
 
@@ -151,16 +156,17 @@ fn lay_out() {
     var start = 0u;
     for (var d = 0u; d < arrayLength(&draws); d++) {
         let wanted = atomicLoad(&counts[d]) * 3u;
+        atomicStore(&counts[d], 0u);
         let given = min(wanted, view.room - min(start, view.room));
         draws[d].index_count = given;
         draws[d].instance_count = select(0u, 1u, given > 0u);
         draws[d].first_index = start;
         start += given;
     }
-    let n = min(atomicLoad(&kept_count), arrayLength(&kept));
-    pack_size[0] = min(n, WIDE);
-    pack_size[1] = (n + WIDE - 1u) / WIDE;
-    pack_size[2] = 1u;
+    let n = min(atomicLoad(&kept.count), arrayLength(&kept.list));
+    kept.pack_size[0] = min(n, WIDE);
+    kept.pack_size[1] = (n + WIDE - 1u) / WIDE;
+    kept.pack_size[2] = 1u;
 }
 
 var<workgroup> base: u32;
@@ -168,13 +174,13 @@ var<workgroup> base: u32;
 @compute @workgroup_size(128)
 fn pack(@builtin(workgroup_id) group_id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let at = group_id.x + group_id.y * WIDE;
-    let n = min(atomicLoad(&kept_count), arrayLength(&kept));
+    let n = min(atomicLoad(&kept.count), arrayLength(&kept.list));
     // Every lane reaches the barrier, so none leaves before it.
-    let k = kept[min(at, n - 1u)];
+    let k = kept.list[min(at, n - 1u)];
     let c = clusters[k.cluster];
     let w = work[k.work];
     if lane == 0u {
-        base = select(0u, atomicAdd(&cursors[w.draw], c.triangles * 3u), at < n);
+        base = select(0u, atomicAdd(&counts[w.draw], c.triangles * 3u), at < n);
     }
     workgroupBarrier();
     let d = draws[w.draw];
