@@ -61,6 +61,21 @@ three times in three on an emulator, and a phone just set up does it as the app 
 of them now, and bore it three times in three. The other games in `android/` name only the turning of the
 screen, and are still to be changed.
 
+### Where Parallax stands on a phone, and what is next
+
+As of 29 December 2026 the last that a real phone said is 25 frames a second by the ship's desk (a Pixel
+11 Pro XL), before the monitor was drawn less often and the words only when they change. Thirty everywhere
+is the aim. What is next, in this order:
+
+1. A picture of the phone's screen by the desk, and one in flight, with this build. The corner tells the
+   card's work, and the processor's by waiting, sending, recording and other views.
+2. If *sending* is what is long, the driver waits for the card there: fewer passes and points. If it is
+   *recording*, fewer draws, which is what the shared mesh buffers on `claude/data-oriented` are for. If it
+   is the card, the rock's shader and the water (`quality.rs` holds what a phone is asked for).
+3. Every surface's pipeline is made as the game begins, and no frame is drawn meanwhile: about 5 s on an
+   emulator, which is when Android asks whether to wait. They could be made on another thread.
+4. `config_changes` for the other games in `android/`, as above.
+
 ## Starting a game
 
 On Android a game is a library the system loads into an activity, and it begins at
