@@ -316,15 +316,20 @@ impl PostRenderer {
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
-        let hdr = source(scene);
-        pass(encoder, &views[0], &self.downsample_first, &hdr, clear);
-        for level in 1..views.len() {
-            let bind = source(&views[level - 1]);
-            pass(encoder, &views[level], &self.downsample, &bind, clear);
-        }
-        for level in (0..views.len() - 1).rev() {
-            let bind = source(&views[level + 1]);
-            pass(encoder, &views[level], &self.upsample, &bind, wgpu::LoadOp::Load);
+        // With no bloom to add, the blur is not made: on a small picture its passes cost
+        // more than the rest of the post-processing together. The tone mapping leaves out
+        // what the blur holds then.
+        if settings.bloom > 0.0 && !plain {
+            let hdr = source(scene);
+            pass(encoder, &views[0], &self.downsample_first, &hdr, clear);
+            for level in 1..views.len() {
+                let bind = source(&views[level - 1]);
+                pass(encoder, &views[level], &self.downsample, &bind, clear);
+            }
+            for level in (0..views.len() - 1).rev() {
+                let bind = source(&views[level + 1]);
+                pass(encoder, &views[level], &self.upsample, &bind, wgpu::LoadOp::Load);
+            }
         }
 
         let tonemap = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
