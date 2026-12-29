@@ -1,6 +1,6 @@
 name: Android package
 
-# Builds Tail Lights, and RetroDunk and Nine Greens (Idyll scripts), into packages for an Android phone,
+# Builds Tail Lights, and RetroDunk, Nine Greens and Urbs (Idyll scripts), into packages for an Android phone,
 # to be put on one and tried. Run by hand, or when what they are built from changes in a
 # pull request.
 on:
@@ -10,6 +10,8 @@ on:
       - 'android/**'
       - 'examples/tail_lights/**'
       - 'examples/retro_dunk/**'
+      - 'examples/rome/**'
+      - 'android/rome/**'
       - 'examples/nine_greens/**'
       - 'bindings/idyll/**'
       - 'scripts/idyll-for.sh'
@@ -97,6 +99,7 @@ jobs:
         include:
         - { game: retro-dunk, script: examples/retro_dunk/Dunk.idl, lib: Dunk, crate: retro_dunk, id: dev.mira.retrodunk }
         - { game: nine-greens, script: examples/nine_greens/Greens.idl, lib: Greens, crate: nine_greens, id: dev.mira.ninegreens }
+        - { game: urbs, script: examples/rome/Rome.idl, lib: Rome, crate: rome, id: dev.mira.urbs }
     name: ${{ matrix.game }}
     steps:
     - uses: actions/checkout@v4

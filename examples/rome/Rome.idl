@@ -1,0 +1,2578 @@
+-- Urbs: Rome in the years of Julius Caesar, built a street at a time, in pixels, seen from
+-- above. Lay roads, raise insulae for the plebs, feed them from farms and granaries, and give
+-- each street what makes it worth living in. Every building changes its neighbours: a temple
+-- or a forum makes the houses near it better, a fullonica or a fabrica makes them worse, and
+-- a house grows only when it is fed, watered and liked.
+--
+-- > cargo run --release --bin mira-play -- examples/rome
+--
+-- The city is the economy an army comes from. Its plebs are the men who can be levied, its
+-- fabricae make the iron, its farms the grain, its rents the coin; the castra on the Campus
+-- Martius, outside the sacred boundary, turns them into cohorts, and those cohorts are what a
+-- later battle screen fights with.
+--
+-- Each real day opens the next year, from 60 BC to 44 BC: a page of what happened in Rome
+-- that year, and a building or a rule that came with it.
+--
+-- Tap a building on the left, then the map; hold and drag to lay a line of roads or of an
+-- aqueduct. Right click (or Escape) puts the building down. On a phone, a finger is the mouse.
+--
+-- Everything seen and heard is made here, from code.
+--
+-- Signals for trying it: `rome.days` (a number) moves the calendar on that many days, and
+-- `rome.demo` true lays out a city already grown.
+
+use Mira as M
+use Mira (Stage, Term, Vec3)
+use Std.Num.Float as F
+use Std.Num.Int as I
+use Std.Collections.Array as A
+use Std.Collections.List as L
+use Std.String as S
+use Std.Char as C
+use Std.Maybe (withDefault)
+use Std.Maybe as Mb
+use Std.Bool (not)
+use Std.Test (Test, assertEq, assertTrue)
+
+-- ---------------------------------------------------------------------------------------
+-- The map: 20 tiles across and 14 down, a tile a metre.
+
+wide : Int = 20
+
+deep : Int = 14
+
+tiles : Int = 280
+
+game : String = "Rome"
+
+-- The ground, a letter a tile: `.` grass, `~` the Tiber, `h` the hills, `c` the Campus
+-- Martius, the field outside the pomerium where armies mustered. The river comes down the
+-- west; the Capitoline stands over it, the Palatine in the middle, the Aventine to the south,
+-- and the Quirinal, Viminal, Esquiline and Caelian to the east.
+mapRows : Array String
+mapRows =
+  #[
+    "~~cccccc............";
+    "~~cccccc..hh........";
+    ".~~ccccc..hhh....hh.";
+    ".~~cccc.........hhh.";
+    "..~~cc..............";
+    "..~~....hh..........";
+    "...~~...hh.....hhh..";
+    "...~~.........hhhh..";
+    "....~~...hhh........";
+    "....~~...hhh....hh..";
+    "...~~...............";
+    "..~~.hh.............";
+    "..~~hhh.............";
+    ".~~..hh............."
+  ]
+
+grass : Int = 0
+
+river : Int = 1
+
+hill : Int = 2
+
+campus : Int = 3
+
+groundLetter : String -> Int
+groundLetter "~" = river
+groundLetter "h" = hill
+groundLetter "c" = campus
+groundLetter _ = grass
+
+-- The ground of every tile.
+groundMap : () -> Array Int
+groundMap u =
+  A.map
+    (\i ->
+      let row = A.getOr "" mapRows (i / wide)
+      in groundLetter (withDefault " " (S.charAt row (i % wide) |> Mb.map C.toString)))
+    (A.range 0 tiles)
+
+-- A tile by where it is, and where a tile is.
+at : Int -> Int -> Int
+at x z = z * wide + x
+
+column : Int -> Int
+column i = i % wide
+
+row : Int -> Int
+row i = i / wide
+
+inside : Int -> Int -> Bool
+inside x z = x >= 0 and x < wide and z >= 0 and z < deep
+
+-- How far apart two tiles are, counting a step on the slant as one.
+apart : Int -> Int -> Int
+apart i j = I.max (I.abs (column i - column j)) (I.abs (row i - row j))
+
+-- The tiles within `r` of a tile, itself among them.
+around : Int -> Int -> Array Int
+around r i =
+  A.range (0 - r) (r + 1)
+    |> A.map (\dz -> A.range (0 - r) (r + 1) |> A.map (\dx -> (column i + dx, row i + dz)))
+    |> A.concat
+    |> A.filter (\(p : (Int, Int)) -> case p of (x, z) -> inside x z)
+    |> A.map (\(p : (Int, Int)) -> case p of (x, z) -> at x z)
+
+-- The four tiles that share a side with one.
+sides : Int -> Array Int
+sides i =
+  #[(column i - 1, row i); (column i + 1, row i); (column i, row i - 1); (column i, row i + 1)]
+    |> A.filter (\(p : (Int, Int)) -> case p of (x, z) -> inside x z)
+    |> A.map (\(p : (Int, Int)) -> case p of (x, z) -> at x z)
+
+-- ---------------------------------------------------------------------------------------
+-- The buildings
+
+none : Int = 0
+
+via : Int = 1
+
+insula : Int = 2
+
+domus : Int = 3
+
+ager : Int = 4
+
+horreum : Int = 5
+
+macellum : Int = 6
+
+aedes : Int = 7
+
+forum : Int = 8
+
+aquaeductus : Int = 9
+
+balneae : Int = 10
+
+fullonica : Int = 11
+
+fabrica : Int = 12
+
+castra : Int = 13
+
+theatrum : Int = 14
+
+-- Not a building: the tool that pulls one down.
+dele : Int = 15
+
+kinds : Int = 16
+
+-- What each is called on the menu.
+nameOf : Int -> String
+nameOf k =
+  case k of
+    1 -> "VIA"
+    2 -> "INSULA"
+    3 -> "DOMUS"
+    4 -> "AGER"
+    5 -> "HORREUM"
+    6 -> "MACELLUM"
+    7 -> "AEDES"
+    8 -> "FORUM"
+    9 -> "AQUAEDUCTUS"
+    10 -> "BALNEAE"
+    11 -> "FULLONICA"
+    12 -> "FABRICA"
+    13 -> "CASTRA"
+    14 -> "THEATRUM"
+    15 -> "DEMOLISH"
+    _ -> "GRASS"
+
+-- What it is, in a few words.
+glossOf : Int -> List String
+glossOf k =
+  case k of
+    1 -> #["A PAVED ROAD.", "EVERY BUILDING", "MUST TOUCH ONE."]
+    2 -> #["FLATS FOR THE PLEBS.", "FED: 2 FLOORS.", "WATER AND APPEAL 3:", "3 FLOORS."]
+    3 -> #["A RICH FAMILY'S", "HOUSE. NEEDS FOOD", "AND APPEAL 4.", "PAYS 10 A MONTH."]
+    4 -> #["A FARM: 8 GRAIN.", "+4 BY THE RIVER,", "+2 BY A GRANARY."]
+    5 -> #["A GRANARY: KEEPS", "300 MORE GRAIN."]
+    6 -> #["A MARKET: FEEDS", "HOUSES WITHIN 2."]
+    7 -> #["A TEMPLE: APPEAL", "+2 WITHIN 2,", "+3 ON A HILL."]
+    8 -> #["THE FORUM: APPEAL", "+3 WITHIN 2, AND", "DOUBLE RENT THERE."]
+    9 -> #["CARRIES WATER FROM", "THE TIBER, TILE", "BY TILE."]
+    10 -> #["BATHS: APPEAL +3", "WITHIN 2. NEED", "WATER."]
+    11 -> #["A LAUNDRY: 4 COIN.", "IT STINKS: APPEAL", "-2 BESIDE IT."]
+    12 -> #["A FORGE: 1 IRON.", "SMOKE: APPEAL -2", "BESIDE IT."]
+    13 -> #["A CAMP: TRAINS", "COHORTS OF 480 MEN.", "ONLY ON THE CAMPUS", "MARTIUS."]
+    14 -> #["A THEATRE OF STONE:", "APPEAL +4 WITHIN 3."]
+    15 -> #["CLEARS A TILE."]
+    _ -> Nil
+
+cost : Int -> Int
+cost k =
+  case k of
+    1 -> 2
+    2 -> 20
+    3 -> 60
+    4 -> 15
+    5 -> 40
+    6 -> 40
+    7 -> 60
+    8 -> 120
+    9 -> 10
+    10 -> 80
+    11 -> 30
+    12 -> 40
+    13 -> 100
+    14 -> 300
+    _ -> 0
+
+-- How far a building's appeal reaches, and how much it gives (or takes) there.
+reach : Int -> Int
+reach k =
+  case k of
+    7 -> 2
+    8 -> 2
+    10 -> 2
+    11 -> 1
+    12 -> 1
+    14 -> 3
+    _ -> 0
+
+sway : Int -> Int
+sway k =
+  case k of
+    7 -> 2
+    8 -> 3
+    10 -> 3
+    11 -> 0 - 2
+    12 -> 0 - 2
+    14 -> 4
+    _ -> 0
+
+-- The hands a workplace wants.
+jobs : Int -> Int
+jobs k =
+  case k of
+    4 -> 40
+    5 -> 20
+    6 -> 20
+    7 -> 10
+    8 -> 20
+    10 -> 20
+    11 -> 20
+    12 -> 40
+    13 -> 30
+    14 -> 40
+    _ -> 0
+
+needsWater : Int -> Bool
+needsWater k = k == balneae or k == fullonica
+
+isHouse : Int -> Bool
+isHouse k = k == insula or k == domus
+
+-- Roads and aqueducts need no road beside them.
+isLine : Int -> Bool
+isLine k = k == via or k == aquaeductus
+
+-- The chapter each building comes with.
+unlockedIn : Int -> Int
+unlockedIn k =
+  case k of
+    3 -> 2
+    13 -> 3
+    12 -> 4
+    9 -> 5
+    10 -> 5
+    11 -> 5
+    14 -> 6
+    8 -> 2
+    _ -> 1
+
+-- The menu, in its order: what is open in a chapter.
+menuOrder : Array Int
+menuOrder =
+  #[
+    via;
+    insula;
+    domus;
+    ager;
+    horreum;
+    macellum;
+    aedes;
+    forum;
+    aquaeductus;
+    balneae;
+    fullonica;
+    fabrica;
+    castra;
+    theatrum;
+    dele
+  ]
+
+menuFor : Int -> Array Int
+menuFor chapter = A.filter (\k -> unlockedIn k <= chapter) menuOrder
+
+-- Why a building can't go on a tile, or nothing if it can.
+refusal : Array Int -> Array Int -> Int -> Int -> Int -> Maybe String
+refusal ground buildings denarii k i
+  | A.getOr grass ground i == river = Just "NOT ON THE RIVER."
+  | k == dele = if A.getOr none buildings i == none then Just "NOTHING TO CLEAR." else Nothing
+  | A.getOr none buildings i != none = Just "THE TILE IS TAKEN."
+  | k == castra and A.getOr grass ground i != campus =
+    Just "ARMS STAY OUTSIDE THE POMERIUM: CAMPUS MARTIUS ONLY."
+  | cost k > denarii = Just "NOT ENOUGH DENARII."
+  | otherwise = Nothing
+
+-- ---------------------------------------------------------------------------------------
+-- The city
+
+-- The whole city: what is on each tile, how far each house has grown and who lives there,
+-- and the stocks. A battle screen reads the same stocks: its cohorts are these.
+record City = {
+  ground : Array Int,
+  buildings : Array Int,
+  levels : Array Int,
+  people : Array Int,
+  denarii : Int,
+  grain : Int,
+  iron : Int,
+  cohorts : Int,
+  training : Int,
+  chapter : Int
+}
+
+-- A city at its founding: the ground, and 300 denarii.
+founded : () -> City
+founded u =
+  City {
+    ground = groundMap (),
+    buildings = A.replicate tiles none,
+    levels = A.replicate tiles 0,
+    people = A.replicate tiles 0,
+    denarii = 300,
+    grain = 60,
+    iron = 0,
+    cohorts = 0,
+    training = 0,
+    chapter = 1
+  }
+
+kindAt : City -> Int -> Int
+kindAt city i = A.getOr none city.buildings i
+
+groundAt : City -> Int -> Int
+groundAt city i = A.getOr grass city.ground i
+
+-- Whether a tile touches a road (a road itself does).
+roadOk : City -> Int -> Bool
+roadOk city i = isLine (kindAt city i) or A.any (\j -> kindAt city j == via) (sides i)
+
+-- The aqueducts that carry water: those that reach the Tiber, side by side, through others.
+watered : City -> Array Bool
+watered city = flowing city 30 (A.replicate tiles False)
+
+@terminating
+flowing : City -> Int -> Array Bool -> Array Bool
+flowing city passes wet
+  | passes <= 0 = wet
+  | otherwise =
+    flowing
+      city
+      (passes - 1)
+      (A.map
+        (\i ->
+          A.getOr False wet i
+            or (kindAt city i == aquaeductus
+              and A.any (\j -> groundAt city j == river or A.getOr False wet j) (sides i)))
+        (A.range 0 tiles))
+
+-- Whether a tile has water: beside the river, or within 2 of an aqueduct that carries it.
+waterOk : City -> Array Bool -> Int -> Bool
+waterOk city wet i =
+  A.any (\j -> groundAt city j == river) (around 1 i) or A.any (\j ->
+    A.getOr False wet j) (around 2 i)
+
+-- Whether a building works: it touches a road, and has water if it needs it.
+works : City -> Array Bool -> Int -> Bool
+works city wet i =
+  kindAt city i != none and roadOk city i and (not (needsWater (kindAt city i)) or waterOk city wet i)
+
+-- The appeal of a tile: what the working buildings that reach it give and take, a temple on a
+-- hill a point more, and the free grain of 58 BC a point everywhere until the roll was cut.
+appeal : City -> Array Bool -> Int -> Int
+appeal city wet i =
+  let from j =
+        let k = kindAt city j
+            hilly = if k == aedes and groundAt city j == hill then 1 else 0
+        in if j != i and works city wet j and apart i j <= reach k then sway k + hilly else 0
+      dole = if city.chapter >= 3 and city.chapter < 14 then 1 else 0
+  in A.foldl (\sum j -> sum + from j) dole (around 3 i)
+
+-- Whether a working building of a kind is within `r` of a tile.
+near : City -> Array Bool -> Int -> Int -> Int -> Bool
+near city wet k r i = A.any (\j -> kindAt city j == k and works city wet j) (around r i)
+
+-- How far a house would grow now: 0 empty, then its floors (a domus: lived in, or grand).
+levelFor : City -> Array Bool -> Int -> Int
+levelFor city wet i
+  | not (roadOk city i) = 0
+  | kindAt city i == insula =
+    insulaLevel (near city wet macellum 2 i) (waterOk city wet i) (appeal city wet i)
+  | kindAt city i == domus =
+    domusLevel (near city wet macellum 2 i) (waterOk city wet i) (appeal city wet i)
+  | otherwise = 0
+
+insulaLevel : Bool -> Bool -> Int -> Int
+insulaLevel fed water liked
+  | fed and water and liked >= 3 = 3
+  | fed and liked >= 0 = 2
+  | otherwise = 1
+
+domusLevel : Bool -> Bool -> Int -> Int
+domusLevel fed water liked
+  | fed and water and liked >= 6 = 2
+  | fed and liked >= 4 = 1
+  | otherwise = 0
+
+-- How many live in a house of a level.
+roomFor : Int -> Int -> Int
+roomFor k level
+  | k == insula =
+    case level of
+      1 -> 100
+      2 -> 200
+      3 -> 350
+      _ -> 0
+  | k == domus = level * 20
+  | otherwise = 0
+
+-- The plebs, everyone in an insula.
+plebs : City -> Int
+plebs city =
+  A.foldl (\sum i ->
+    if kindAt city i == insula then sum + A.getOr 0 city.people i else sum) 0 (A.range 0 tiles)
+
+nobles : City -> Int
+nobles city =
+  A.foldl (\sum i ->
+    if kindAt city i == domus then sum + A.getOr 0 city.people i else sum) 0 (A.range 0 tiles)
+
+-- The men who could be levied, a fifth of the plebs (since Marius took the landless), less
+-- those already under arms.
+men : City -> Int
+men city = I.max 0 (plebs city / 5 - city.cohorts * cohortMen)
+
+cohortMen : Int = 480
+
+-- The share of jobs filled, out of 100: two in five of the plebs work.
+hands : City -> Array Bool -> Int
+hands city wet =
+  let wanted =
+        A.foldl (\sum i ->
+          if works city wet i then sum + jobs (kindAt city i) else sum) 0 (A.range 0 tiles)
+  in if wanted == 0 then 100 else I.min 100 (plebs city * 2 / 5 * 100 / wanted)
+
+count : City -> Array Bool -> Int -> Int
+count city wet k =
+  A.foldl (\sum i ->
+    if kindAt city i == k and works city wet i then sum + 1 else sum) 0 (A.range 0 tiles)
+
+-- What the farms bring in a month: the Lex Julia's land from 59 BC, a quarter more.
+harvest : City -> Array Bool -> Int -> Int
+harvest city wet share =
+  let farm i =
+        let byRiver = if A.any (\j -> groundAt city j == river) (around 1 i) then 4 else 0
+            byGranary = if near city wet horreum 1 i then 2 else 0
+        in 8 + byRiver + byGranary
+      raw =
+        A.foldl (\sum i ->
+          if kindAt city i == ager and works city wet i
+            then sum + farm i
+            else sum) 0 (A.range 0 tiles)
+      land = if city.chapter >= 2 then raw * 5 / 4 else raw
+  in land * share / 100
+
+-- What the city eats: a grain each fifty people, a quarter more while it was free (58 BC),
+-- back to plain when Caesar cut the roll (46 BC).
+eaten : City -> Int
+eaten city =
+  let base = (plebs city + nobles city + 49) / 50
+  in if city.chapter >= 3 and city.chapter < 14 then base * 5 / 4 else base
+
+storage : City -> Array Bool -> Int
+storage city wet = 100 + 300 * count city wet horreum
+
+-- What comes in in coin: a denarius each fifty plebs, ten from each lived-in domus, twice
+-- near a forum; four from each fullonica.
+rent : City -> Array Bool -> Int -> Int
+rent city wet share =
+  let pays i =
+        let k = kindAt city i
+            people = A.getOr 0 city.people i
+            base = if k == insula then people / 50 else if k == domus and people > 0 then 10 else 0
+        in if near city wet forum 2 i then base * 2 else base
+      houses = A.foldl (\sum i -> sum + pays i) 0 (A.range 0 tiles)
+  in houses + count city wet fullonica * 4 * share / 100
+
+-- A month in the city.
+month : City -> City
+month city =
+  let wet = watered city
+      share = hands city wet
+      cap = storage city wet
+      food = city.grain + harvest city wet share
+      hungry = food < eaten city
+      levels =
+        A.map (\i -> if isHouse (kindAt city i) then levelFor city wet i else 0) (A.range 0 tiles)
+      people =
+        A.map (\i ->
+          moved hungry (A.getOr 0 city.people i) (roomFor (kindAt city i) (A.getOr 0 levels i))) (A.range 0 tiles)
+      grown = { city | levels = levels, people = people }
+      forged = if share >= 50 then count city wet fabrica else 0
+  in trained
+       wet
+       { grown |
+           grain = I.clamp 0 cap (food - eaten city),
+             denarii = city.denarii + rent grown wet share,
+             iron = city.iron + forged
+         }
+
+-- People moving in toward what a house has room for, or out of it; a tenth leaving in a
+-- hungry month.
+moved : Bool -> Int -> Int -> Int
+moved hungry now room
+  | hungry = now * 9 / 10
+  | now < room = I.min room (now + I.max 10 ((room - now) / 3))
+  | otherwise = room + (now - room) / 2
+
+-- The castra trains one cohort at a time, for six months, from 480 men, 20 iron, 40 grain
+-- and 100 denarii.
+trained : Array Bool -> City -> City
+trained wet city
+  | city.training > 1 = { city | training = city.training - 1 }
+  | city.training == 1 = { city | training = 0, cohorts = city.cohorts + 1 }
+  | count city wet castra > 0 and canLevy city =
+    { city | training = 6, iron = city.iron - 20, grain = city.grain - 40, denarii = city.denarii - 100 }
+  | otherwise = city
+
+canLevy : City -> Bool
+canLevy city =
+  men city >= cohortMen and city.iron >= 20 and city.grain >= 40 and city.denarii >= 100
+
+-- Puts a building on a tile, paying for it, or pulls one down.
+build : Int -> Int -> City -> City
+build k i city
+  | k == dele = cleared i city
+  | otherwise = { city | buildings = A.set city.buildings i k, denarii = city.denarii - cost k }
+
+cleared : Int -> City -> City
+cleared i city =
+  { city | buildings = A.set city.buildings i none, levels = A.set city.levels i 0, people = A.set city.people i 0 }
+
+-- ---------------------------------------------------------------------------------------
+-- The years: a page of history a day
+
+record Chapter = { year : String, title : String, lines : List String }
+
+chapters : Int = 16
+
+-- Each year's page. Sources: Suetonius, Divus Julius; Plutarch's Caesar, Pompey and Crassus;
+-- Caesar's Gallic War; Cicero's letters to Atticus.
+chapterOf : Int -> Chapter
+chapterOf n =
+  case n of
+    1 ->
+      Chapter {
+        year = "60 BC",
+        title = "THREE MEN",
+        lines = #[
+          "ROME IS A REPUBLIC. TWO CONSULS, ELECTED EACH YEAR,",
+          "LEAD IT WITH THE SENATE.",
+          "THIS YEAR POMPEY, CRASSUS AND JULIUS CAESAR MAKE A",
+          "PRIVATE PACT TO HELP EACH OTHER TO POWER.",
+          "",
+          "LAY ROADS, HOUSE THE PLEBS, AND FEED THEM."
+        ]
+      }
+    2 ->
+      Chapter {
+        year = "59 BC",
+        title = "CAESAR IS CONSUL",
+        lines = #[
+          "CAESAR'S LAND LAW, THE LEX JULIA, GIVES FARMS TO",
+          "POMPEY'S VETERANS AND TO POOR FATHERS OF THREE.",
+          "",
+          "FARMS GROW A QUARTER MORE.",
+          "NEW: THE FORUM, AND THE DOMUS FOR THE RICH."
+        ]
+      }
+    3 ->
+      Chapter {
+        year = "58 BC",
+        title = "FREE GRAIN",
+        lines = #[
+          "THE TRIBUNE CLODIUS MAKES THE GRAIN DOLE FREE.",
+          "CAESAR LEAVES TO GOVERN GAUL AND RAISES TWO NEW",
+          "LEGIONS AGAINST THE HELVETII.",
+          "",
+          "EVERY HOUSE +1 APPEAL; THE CITY EATS A QUARTER MORE.",
+          "NEW: THE CASTRA, ON THE CAMPUS MARTIUS."
+        ]
+      }
+    4 ->
+      Chapter {
+        year = "57 BC",
+        title = "GRAIN RUNS SHORT",
+        lines = #[
+          "GRAIN PRICES RISE AND THE CITY RIOTS. POMPEY IS",
+          "PUT IN CHARGE OF THE GRAIN SUPPLY FOR FIVE YEARS.",
+          "",
+          "SHIPS FROM SICILY AND AFRICA: +300 GRAIN.",
+          "NEW: THE FABRICA, FOR IRON."
+        ]
+      }
+    5 ->
+      Chapter {
+        year = "56 BC",
+        title = "THE MEETING AT LUCA",
+        lines = #[
+          "THE THREE MEET AT LUCA AND RENEW THEIR PACT.",
+          "ROME DRINKS FROM AQUEDUCTS LIKE THE AQUA MARCIA,",
+          "BUILT NINETY YEARS BEFORE.",
+          "",
+          "NEW: THE AQUEDUCT, THE BATHS AND THE FULLONICA."
+        ]
+      }
+    6 ->
+      Chapter {
+        year = "55 BC",
+        title = "A THEATRE OF STONE",
+        lines = #[
+          "POMPEY GIVES ROME ITS FIRST STONE THEATRE, ON THE",
+          "CAMPUS MARTIUS. CAESAR BRIDGES THE RHINE AND",
+          "CROSSES THE SEA TO BRITAIN.",
+          "",
+          "NEW: THE THEATRUM."
+        ]
+      }
+    7 ->
+      Chapter {
+        year = "54 BC",
+        title = "JULIA DIES",
+        lines = #[
+          "CAESAR'S DAUGHTER JULIA, POMPEY'S WIFE, DIES.",
+          "THE TIE BETWEEN THE TWO MEN WEAKENS.",
+          "CAESAR SPENDS GALLIC GOLD ON LAND FOR A NEW FORUM.",
+          "",
+          "+300 DENARII."
+        ]
+      }
+    8 ->
+      Chapter {
+        year = "53 BC",
+        title = "CARRHAE",
+        lines = #[
+          "CRASSUS LEADS AN ARMY AGAINST PARTHIA AND IS",
+          "KILLED NEAR CARRHAE. OF THE THREE, TWO ARE LEFT.",
+          "",
+          "IF YOU HAVE COHORTS, ONE IS LOST IN THE EAST."
+        ]
+      }
+    9 ->
+      Chapter {
+        year = "52 BC",
+        title = "THE SENATE HOUSE BURNS",
+        lines = #[
+          "CLODIUS IS KILLED ON THE VIA APPIA BY MILO'S MEN.",
+          "HIS FOLLOWERS BURN THE CURIA AS HIS PYRE.",
+          "POMPEY IS MADE SOLE CONSUL. IN GAUL, VERCINGETORIX",
+          "SURRENDERS TO CAESAR AT ALESIA.",
+          "",
+          "THE FIRE TAKES A BUILDING NEAR THE MIDDLE."
+        ]
+      }
+    10 ->
+      Chapter {
+        year = "50 BC",
+        title = "GAUL IS WON",
+        lines = #[
+          "AFTER EIGHT YEARS GAUL IS CONQUERED. CAESAR'S",
+          "COMMAND IS ENDING, AND HIS ENEMIES IN THE SENATE",
+          "MEAN TO PUT HIM ON TRIAL WHEN HE COMES HOME."
+        ]
+      }
+    11 ->
+      Chapter {
+        year = "49 BC",
+        title = "THE RUBICON",
+        lines = #[
+          "IN JANUARY CAESAR CROSSES THE RUBICON INTO ITALY",
+          "WITH ONE LEGION. POMPEY AND MUCH OF THE SENATE",
+          "FLEE ROME. IT IS CIVIL WAR.",
+          "",
+          "YOUR COHORTS ARE COUNTED: TEN MAKE A LEGION."
+        ]
+      }
+    12 ->
+      Chapter {
+        year = "48 BC",
+        title = "PHARSALUS",
+        lines = #[
+          "CAESAR BEATS POMPEY AT PHARSALUS IN GREECE.",
+          "POMPEY FLEES TO EGYPT AND IS KILLED THERE."
+        ]
+      }
+    13 ->
+      Chapter {
+        year = "47 BC",
+        title = "VENI, VIDI, VICI",
+        lines = #[
+          "CAESAR WINS AT ZELA IN PONTUS IN A FEW HOURS AND",
+          "SENDS HOME THREE WORDS:",
+          "I CAME, I SAW, I CONQUERED."
+        ]
+      }
+    14 ->
+      Chapter {
+        year = "46 BC",
+        title = "FOUR TRIUMPHS",
+        lines = #[
+          "CAESAR HOLDS FOUR TRIUMPHS AND OPENS HIS FORUM,",
+          "WITH A TEMPLE TO VENUS GENETRIX. HE CUTS THE GRAIN",
+          "ROLL FROM 320,000 PEOPLE TO 150,000.",
+          "",
+          "THE CITY EATS AS IT DID BEFORE THE FREE DOLE."
+        ]
+      }
+    15 ->
+      Chapter {
+        year = "45 BC",
+        title = "A NEW CALENDAR",
+        lines = #[
+          "CAESAR'S CALENDAR BEGINS ON 1 JANUARY: 365 DAYS,",
+          "AND A LEAP DAY EVERY FOURTH YEAR. THE YEAR BEFORE",
+          "IT RAN 445 DAYS TO CATCH UP WITH THE SEASONS."
+        ]
+      }
+    _ ->
+      Chapter {
+        year = "44 BC",
+        title = "THE IDES OF MARCH",
+        lines = #[
+          "ON 15 MARCH CAESAR IS STABBED TO DEATH BY SENATORS",
+          "AT A MEETING IN THE CURIA OF POMPEY.",
+          "",
+          "THE REPUBLIC WILL NOT LAST. THE CITY IS YOURS."
+        ]
+      }
+
+-- What a chapter does to the city, once, when it opens.
+opened : Int -> City -> City
+opened n city
+  | n == 4 = { city | grain = city.grain + 300 }
+  | n == 7 = { city | denarii = city.denarii + 300 }
+  | n == 8 = { city | cohorts = I.max 0 (city.cohorts - 1) }
+  | n == 9 = burned city
+  | otherwise = city
+
+-- The fire of 52 BC: the building nearest the middle of the city, roads aside, burns down.
+burned : City -> City
+burned city =
+  let middle = at (wide / 2) (deep / 2)
+      standing =
+        A.filter (\i -> kindAt city i != none and not (isLine (kindAt city i))) (A.range 0 tiles)
+      nearest =
+        A.foldl (\best i ->
+          if best < 0 or apart middle i < apart middle best then i else best) (0 - 1) standing
+  in if nearest < 0 then city else cleared nearest city
+
+-- The chapter of a day, counting the first day played as the first.
+chapterOn : Int -> Int -> Int
+chapterOn firstDay today = I.clamp 1 chapters (today - firstDay + 1)
+
+-- ---------------------------------------------------------------------------------------
+-- The city as text, to be kept from one day to the next
+
+saveText : City -> Int -> Int -> String
+saveText city firstDay shown =
+  let numbers =
+        #[
+          1;
+          city.denarii;
+          city.grain;
+          city.iron;
+          city.cohorts;
+          city.training;
+          city.chapter;
+          firstDay;
+          shown
+        ]
+      cells =
+        A.map (\i ->
+          kindAt city i * 10000 + A.getOr 0 city.levels i * 1000 + I.min 999 (A.getOr 0 city.people i)) (A.range 0 tiles)
+  in A.append numbers cells |> A.map S.fromInt |> A.toList |> S.join " "
+
+-- A city read back, with the day it was founded and the last page shown; nothing for a file
+-- that is not one.
+readSave : String -> Maybe (City, Int, Int)
+readSave text =
+  let numbers =
+        text
+          |> S.trim
+          |> S.split " "
+          |> L.filter (\p -> not (S.isEmpty p))
+          |> L.map (\p -> withDefault (0 - 1) (S.toInt p))
+          |> A.fromList
+      n i = A.getOr 0 numbers i
+      cell i = n (9 + i)
+  in if A.length numbers != 9 + tiles or n 0 != 1
+    then Nothing
+    else Just
+      (City {
+        ground = groundMap (),
+        buildings = A.map (\i -> I.clamp 0 (kinds - 2) (cell i / 10000)) (A.range 0 tiles),
+        levels = A.map (\i -> cell i / 1000 % 10) (A.range 0 tiles),
+        people = A.map (\i -> cell i % 1000) (A.range 0 tiles),
+        denarii = n 1,
+        grain = n 2,
+        iron = n 3,
+        cohorts = n 4,
+        training = n 5,
+        chapter = I.clamp 1 chapters (n 6)
+      },
+        n 7,
+        n 8)
+
+-- The seconds since 1970 that a save of the clock was made at, in the engine's list of saves.
+clockFrom : String -> Maybe Int
+clockFrom json =
+  case S.indexOf "\"clock\"" json of
+    Nothing -> Nothing
+    Just from ->
+      case S.indexOfFrom "\"saved_at\"" json from of
+        Nothing -> Nothing
+        Just found ->
+          S.drop json (found + 10) |> S.chars |> skipped |> leading |> S.fromChars |> S.toInt
+
+-- What comes after the colon and spaces before a number.
+skipped : List Char -> List Char
+skipped Nil = Nil
+skipped (c :: rest)
+  | C.isDigit c = c :: rest
+  | otherwise = skipped rest
+
+-- The digits a text begins with.
+leading : List Char -> List Char
+leading Nil = Nil
+leading (c :: rest)
+  | C.isDigit c = c :: leading rest
+  | otherwise = Nil
+
+-- ---------------------------------------------------------------------------------------
+-- Tests of the rules
+
+@test
+templeOnAHill : () -> () ! Test
+templeOnAHill u =
+  let city = founded ()
+      hillTile = at 9 8
+      built = city |> build via (at 9 7) |> build aedes hillTile
+      wet = watered built
+      _ = assertEq (appeal built wet (at 11 8)) 3 "a temple on a hill gives 3 two tiles away"
+      _ = assertEq (appeal built wet (at 12 8)) 0 "and nothing three away"
+  in ()
+
+@test
+marketsFeedInsulae : () -> () ! Test
+marketsFeedInsulae u =
+  let city =
+        founded ()
+          |> build via (at 14 11)
+          |> build via (at 15 11)
+          |> build insula (at 14 12)
+          |> build macellum (at 15 12)
+      wet = watered city
+      _ = assertEq (levelFor city wet (at 14 12)) 2 "fed, no water: two floors"
+      _ = assertEq (levelFor city wet (at 16 12)) 0 "no house, no level"
+  in ()
+
+@test
+castraOnlyOnTheCampus : () -> () ! Test
+castraOnlyOnTheCampus u =
+  let city = founded ()
+      _ =
+        assertTrue (refusal city.ground city.buildings 999 castra (at 15 10) != Nothing) "not inside the city"
+      _ = assertEq (refusal city.ground city.buildings 999 castra (at 4 1)) Nothing "on the Campus"
+      _ =
+        assertTrue (refusal city.ground city.buildings 999 via (at 0 0) != Nothing) "not on the Tiber"
+  in ()
+
+@test
+aqueductsCarryWater : () -> () ! Test
+aqueductsCarryWater u =
+  let city =
+        founded ()
+          |> build aquaeductus (at 4 5)
+          |> build aquaeductus (at 5 5)
+          |> build aquaeductus (at 6 5)
+      wet = watered city
+      _ = assertTrue (A.getOr False wet (at 6 5)) "the third arch still carries the Tiber"
+      _ = assertTrue (waterOk city wet (at 8 5)) "water two tiles past the end"
+  in ()
+
+@test
+daysAreChapters : () -> () ! Test
+daysAreChapters u =
+  let _ = assertEq (chapterOn 20000 20000) 1 "the first day"
+      _ = assertEq (chapterOn 20000 20002) 3 "two days on"
+      _ = assertEq (chapterOn 20000 20999) chapters "the last page stays"
+  in ()
+
+@test
+savesComeBack : () -> () ! Test
+savesComeBack u =
+  let city = founded () |> build via (at 5 5) |> build insula (at 5 6)
+      back = readSave (saveText city 20100 2)
+  in case back of
+    Just (again, firstDay, shown) ->
+      let _ = assertEq (kindAt again (at 5 6)) insula "the insula"
+          _ = assertEq again.denarii city.denarii "the coin"
+          _ = assertEq firstDay 20100 "the first day"
+      in assertEq shown 2 "the page shown"
+    Nothing -> assertTrue False "the save reads back"
+
+@test
+theClockIsRead : () -> () ! Test
+theClockIsRead u =
+  let json =
+        "[{\"slot\": \"clock\", \"note\": \"x\", \"saved_at\": 1798500000.25, \"played\": 0.0}]"
+  in assertEq (clockFrom json) (Just 1798500000) "seconds since 1970"
+
+-- ---------------------------------------------------------------------------------------
+-- Pictures, worked out from code
+
+-- A colour, four numbers from 0 to 255.
+Rgba : Type
+Rgba = (Int, Int, Int, Int)
+
+clear : Rgba = (0, 0, 0, 0)
+
+-- A picture's pixels, four numbers each, from what colour each place is.
+generated : Int -> Int -> (Int -> Int -> Rgba) -> List Int
+generated w h colour =
+  A.range 0 (w * h) |> A.map (\i -> channels (colour (i % w) (i / w))) |> A.concat |> A.toList
+
+-- A picture drawn as rows of letters, each a colour of the palette.
+drawn : List String -> List Int
+drawn rows =
+  rows
+    |> L.concatMap (\line ->
+      L.concatMap (\c -> c |> C.toString |> paint |> channels |> A.toList) (S.chars line))
+
+channels : Rgba -> Array Int
+channels (r, g, b, a) = #[r; g; b; a]
+
+-- The palette the buildings are drawn in.
+paint : String -> Rgba
+paint key =
+  case key of
+    "k" -> (44, 32, 28, 255)
+    "w" -> (232, 214, 176, 255)
+    "W" -> (190, 166, 128, 255)
+    "r" -> (198, 90, 56, 255)
+    "R" -> (148, 60, 42, 255)
+    "o" -> (226, 134, 84, 255)
+    "n" -> (56, 42, 36, 255)
+    "b" -> (62, 118, 192, 255)
+    "B" -> (146, 194, 232, 255)
+    "m" -> (242, 238, 228, 255)
+    "M" -> (198, 194, 186, 255)
+    "s" -> (172, 164, 152, 255)
+    "S" -> (118, 112, 104, 255)
+    "y" -> (230, 198, 92, 255)
+    "Y" -> (178, 142, 58, 255)
+    "g" -> (104, 158, 66, 255)
+    "G" -> (66, 110, 46, 255)
+    "d" -> (152, 112, 72, 255)
+    "D" -> (104, 76, 50, 255)
+    "f" -> (248, 154, 40, 255)
+    "F" -> (212, 66, 40, 255)
+    "u" -> (238, 202, 80, 255)
+    "v" -> (72, 102, 182, 255)
+    "e" -> (192, 54, 54, 255)
+    "c" -> (238, 230, 206, 255)
+    "x" -> (112, 112, 118, 255)
+    "p" -> (132, 72, 142, 255)
+    _ -> clear
+
+-- A small sign drawn over the top corner of a building that doesn't work.
+withSign : List String -> List String
+withSign rows =
+  let sign = #["kkkk", "kFFk", "kmFk", "kkkk"]
+  in L.zipWith (\line i ->
+    if i < 4
+      then S.take line 12 ++ A.getOr "" (A.fromList sign) i
+      else line) rows (A.toList (A.range 0 16))
+
+-- An empty plot, its foundations marked out.
+plot : List String
+plot =
+  #[
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "..SSSSSSSSSSSS..",
+    "..S..........S..",
+    "..S.d......d.S..",
+    "..S..........S..",
+    "..S....dd....S..",
+    "..S..........S..",
+    "..SSSSSSSSSSSS..",
+    "................",
+    "................",
+    "................",
+    "................"
+  ]
+
+insulaLow : List String
+insulaLow =
+  #[
+    "................",
+    "................",
+    "................",
+    "..kkkkkkkkkkkk..",
+    ".krrorrrorrrrrk.",
+    ".kRRRRRRRRRRRRk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kwwwwwwwwwwwwk.",
+    ".kwnnwwwwwwnnwk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kwwwwwnnwwwwwk.",
+    ".kWWWWWnnWWWWWk.",
+    ".kkkkkkkkkkkkkk.",
+    "................",
+    "................",
+    "................"
+  ]
+
+insulaMid : List String
+insulaMid =
+  #[
+    "................",
+    "..kkkkkkkkkkkk..",
+    ".krrorrrorrrrrk.",
+    ".kRRRRRRRRRRRRk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kwwwwwwwwwwwwk.",
+    ".kWWWWWWWWWWWWk.",
+    ".kwnnwwwwwwnnwk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kwwwwwnnwwwwwk.",
+    ".kWWWWWnnWWWWWk.",
+    ".kkkkkkkkkkkkkk.",
+    "................",
+    "................"
+  ]
+
+insulaHigh : List String
+insulaHigh =
+  #[
+    "..kkkkkkkkkkkk..",
+    ".krrorrrorrrrrk.",
+    ".kRRRRRRRRRRRRk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kWWWWWWWWWWWWk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kddddddddddddk.",
+    ".kDDDDDDDDDDDDk.",
+    ".kwnnwwwwwwnnwk.",
+    ".kwnnwwnnwwnnwk.",
+    ".kWWWWWnnWWWWWk.",
+    ".kkkkkkkkkkkkkk.",
+    "................"
+  ]
+
+domusLow : List String
+domusLow =
+  #[
+    "................",
+    ".kkkkkkkkkkkkkk.",
+    ".kRRRRRRRRRRRRk.",
+    ".krrrrrrrrrrrrk.",
+    ".krrkkkkkkkkrrk.",
+    ".krrkmmmmmmkrrk.",
+    ".krrkmbbbbmkrrk.",
+    ".krrkmbBBbmkrrk.",
+    ".krrkmbbbbmkrrk.",
+    ".krrkmmmmmmkrrk.",
+    ".krrkkkkkkkkrrk.",
+    ".krrrrrrrrrrrrk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kwwwwwnnwwwwwk.",
+    ".kWWWWWnnWWWWWk.",
+    ".kkkkkkkkkkkkkk."
+  ]
+
+domusHigh : List String
+domusHigh =
+  #[
+    ".GgGgGgGgGgGgGg.",
+    ".kkkkkkkkkkkkkk.",
+    ".kRRRRRRRRRRRRk.",
+    ".krrrrrrrrrrrrk.",
+    ".krrkkkkkkkkrrk.",
+    ".krrkgmmmmgkrrk.",
+    ".krrkmbbbbmkrrk.",
+    ".krrkmbBBbmkrrk.",
+    ".krrkmbbbbmkrrk.",
+    ".krrkgmmmmgkrrk.",
+    ".krrkkkkkkkkrrk.",
+    ".kuuuuuuuuuuuuk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kmmMmmnnmmMmmk.",
+    ".kMMMMMnnMMMMMk.",
+    ".kkkkkkkkkkkkkk."
+  ]
+
+agerRows : List String
+agerRows =
+  #[
+    "yYyYyYyYyYyYyYyY",
+    "yYyYyYyYyYyYyYyY",
+    "dddddddddddddddd",
+    "yYyYyYyYkkkkkyYy",
+    "yYyYyYyYkrrrkyYy",
+    "ddddddddkwnwkddd",
+    "yYyYyYyYkkkkkyYy",
+    "yYyYyYyYyYyYyYyY",
+    "dddddddddddddddd",
+    "yYyYyYyYyYyYyYyY",
+    "yYyYyYyYyYyYyYyY",
+    "dddddddddddddddd",
+    "yYyYyYyYyYyYyYyY",
+    "yYyYyYyYyYyYyYyY",
+    "dddddddddddddddd",
+    "yYyYyYyYyYyYyYyY"
+  ]
+
+horreumRows : List String
+horreumRows =
+  #[
+    "................",
+    ".kkkkkkkkkkkkkk.",
+    ".kRrRrRrRrRrRrk.",
+    ".krRrRrRrRrRrRk.",
+    ".kRrRrRrRrRrRrk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kssssssssssssk.",
+    ".ksnnsSnnSsnnsk.",
+    ".ksnnsSnnSsnnsk.",
+    ".kSSSSSSSSSSSSk.",
+    ".kkkkkkkkkkkkkk.",
+    "..kyk.kyk.kyk...",
+    "..kYk.kYk.kYk...",
+    "..kkk.kkk.kkk...",
+    "................",
+    "................"
+  ]
+
+macellumRows : List String
+macellumRows =
+  #[
+    "................",
+    ".kkkkk....kkkkk.",
+    ".keeek....kvvvk.",
+    ".kecek....kvcvk.",
+    ".kkkkk....kkkkk.",
+    "..kyk......kgk..",
+    "......kkkk......",
+    ".....kmmmmk.....",
+    "....kmrrrrmk....",
+    "....kmrRRrmk....",
+    "....kmmnnmmk....",
+    ".....kkkkkk.....",
+    ".kkkkk....kkkkk.",
+    ".kvvvk....keeek.",
+    ".kvcvk....kecek.",
+    ".kkkkk....kkkkk."
+  ]
+
+aedesRows : List String
+aedesRows =
+  #[
+    "................",
+    ".......kk.......",
+    ".....kkRRkk.....",
+    "...kkRRrrRRkk...",
+    ".kkRRrrrrrrRRkk.",
+    "kkkkkkkkkkkkkkkk",
+    "kmmmmmmmmmmmmmmk",
+    "kMMMMMMMMMMMMMMk",
+    ".mM.mM.mM.mM.mM.",
+    ".mM.mM.mM.mM.mM.",
+    ".mM.mM.mM.mM.mM.",
+    ".mM.mM.mM.mM.mM.",
+    "kkkkkkkkkkkkkkkk",
+    "kssssssssssssssk",
+    "kSSSSSSSSSSSSSSk",
+    "kkkkkkkkkkkkkkkk"
+  ]
+
+forumRows : List String
+forumRows =
+  #[
+    "mMmMmMmMmMmMmMmM",
+    "M..............m",
+    "m.ssssssssssss.M",
+    "M.sSsssssssSss.m",
+    "m.ssssskksssss.M",
+    "M.sssskuukssss.m",
+    "m.ssssskksssss.M",
+    "M.ssssssssssss.m",
+    "m.sSsssssssSss.M",
+    "M.ssssssssssss.m",
+    "m.kkkkkkkkkkkk.M",
+    "M.kmmmmmmmmmmk.m",
+    "m.kMMMMMMMMMMk.M",
+    "M.kkkkkkkkkkkk.m",
+    "m..............M",
+    "MmMmMmMmMmMmMmMm"
+  ]
+
+aquaeductusRows : List String
+aquaeductusRows =
+  #[
+    "................",
+    "................",
+    "................",
+    "ssssssssssssssss",
+    "SbbbbbbbbbbbbbbS",
+    "SBBbbbBBbbbBBbbS",
+    "SbbbbbbbbbbbbbbS",
+    "ssssssssssssssss",
+    "sSnnSsSnnSsSnnSs",
+    "sSnnSsSnnSsSnnSs",
+    "sSnnSsSnnSsSnnSs",
+    "SSSSSSSSSSSSSSSS",
+    "................",
+    "................",
+    "................",
+    "................"
+  ]
+
+aquaeductusDry : List String
+aquaeductusDry =
+  #[
+    "................",
+    "................",
+    "................",
+    "ssssssssssssssss",
+    "SddddddddddddddS",
+    "SDDddddDDddddDdS",
+    "SddddddddddddddS",
+    "ssssssssssssssss",
+    "sSnnSsSnnSsSnnSs",
+    "sSnnSsSnnSsSnnSs",
+    "sSnnSsSnnSsSnnSs",
+    "SSSSSSSSSSSSSSSS",
+    "................",
+    "................",
+    "................",
+    "................"
+  ]
+
+balneaeRows : List String
+balneaeRows =
+  #[
+    "................",
+    ".kkkkkkkkkkkkkk.",
+    ".kmmmmmmmmmmmmk.",
+    ".kmbbbbbbbbbbmk.",
+    ".kmbBBbbbbBBbmk.",
+    ".kmbbbbbbbbbbmk.",
+    ".kmmmmmmmmmmmmk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kRRRkkkkkkRRRk.",
+    ".krrkMMMMMMkrrk.",
+    ".krkMmmmmmmMkrk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kwwwwwnnwwwwwk.",
+    ".kWWWWWnnWWWWWk.",
+    ".kkkkkkkkkkkkkk.",
+    "................"
+  ]
+
+fullonicaRows : List String
+fullonicaRows =
+  #[
+    "................",
+    ".kkkkkkkkkkkkkk.",
+    ".kddddddddddddk.",
+    ".kdkkkdkkkdkkkk.",
+    ".kdkbkdkekdkvkk.",
+    ".kdkkkdkkkdkkkk.",
+    ".kddddddddddddk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kRrRrRrRrRrRrk.",
+    ".krRrRrRrRrRrRk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kwcwcwnnwcwcwk.",
+    ".kWWWWWnnWWWWWk.",
+    ".kkkkkkkkkkkkkk.",
+    "................",
+    "................"
+  ]
+
+fabricaRows : List String
+fabricaRows =
+  #[
+    "..xx............",
+    ".xxx............",
+    "..xx............",
+    "..kk............",
+    ".kSSkkkkkkkkkkk.",
+    ".kSSRrRrRrRrRrk.",
+    ".kRrRrRrRrRrRrk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kssssssssssssk.",
+    ".ksnnnnsSfFfFsk.",
+    ".ksnnnnsSFfFfsk.",
+    ".kSSSSSSSSSSSSk.",
+    ".kkkkkkkkkkkkkk.",
+    "...kSSk.........",
+    "...kkkk.........",
+    "................"
+  ]
+
+castraRows : List String
+castraRows =
+  #[
+    "DdDdDdDdDdDdDdDd",
+    "d..............D",
+    "D.kck.kck.kck..d",
+    "d.ccc.ccc.ccc..D",
+    "D.ccc.ccc.ccc..d",
+    "d..............D",
+    "D.kck.kck.kck..d",
+    "d.ccc.ccc.ccc..D",
+    "D.ccc.ccc.ccc..d",
+    "d..............D",
+    "D.....kuk......d",
+    "d.....kuk......D",
+    "D......k.......d",
+    "d......k.......D",
+    "D.....dd.......d",
+    "dDdDdDd..DdDdDdD"
+  ]
+
+theatrumRows : List String
+theatrumRows =
+  #[
+    "................",
+    "....kkkkkkkk....",
+    "..kksSsSsSsSkk..",
+    ".ksSsSsSsSsSsSk.",
+    "ksSsSkkkkkksSsSk",
+    "kSsSkmmmmmmkSsSk",
+    "ksSkmmmmmmmmkSsk",
+    "kSskmmmmmmmmksSk",
+    "kkkkkkkkkkkkkkkk",
+    "kRRRRRRRRRRRRRRk",
+    "krrrrrrrrrrrrrrk",
+    "kkkkkkkkkkkkkkkk",
+    ".kwwwwwnnwwwwwk.",
+    ".kWWWWWnnWWWWWk.",
+    ".kkkkkkkkkkkkkk.",
+    "................"
+  ]
+
+-- What a building looks like at a level: a house by its floors, anything else working (1) or
+-- not (0, a sign on it), an aqueduct full or dry.
+rowsOf : Int -> Int -> List String
+rowsOf k level
+  | k == insula =
+    case level of
+      3 -> insulaHigh
+      2 -> insulaMid
+      1 -> insulaLow
+      _ -> plot
+  | k == domus =
+    case level of
+      2 -> domusHigh
+      1 -> domusLow
+      _ -> plot
+  | k == aquaeductus = if level > 0 then aquaeductusRows else aquaeductusDry
+  | level > 0 = workingRows k
+  | otherwise = withSign (workingRows k)
+
+workingRows : Int -> List String
+workingRows k =
+  case k of
+    4 -> agerRows
+    5 -> horreumRows
+    6 -> macellumRows
+    7 -> aedesRows
+    8 -> forumRows
+    10 -> balneaeRows
+    11 -> fullonicaRows
+    12 -> fabricaRows
+    13 -> castraRows
+    14 -> theatrumRows
+    _ -> plot
+
+-- A number from 0 to 1 that changes from pixel to pixel but always the same for the same one.
+hashed : Int -> Int -> Int -> Int
+hashed x y salt = (x * 374761393 + y * 668265263 + salt * 1442695041) / 4096 % 1000
+
+-- The ground's tiles: grass, the river, a hill and the Campus, each in two kinds.
+groundColour : Int -> Int -> Int -> Int -> Rgba
+groundColour kind variant x y
+  | kind == river =
+    waterColour (hashed x y (kind * 7 + variant)) ((x + y * 3 + variant * 5) % 11 == 0)
+  | kind == hill =
+    pick (hashed x y (kind * 7 + variant)) 90 200 (150, 170, 92, 255) (98, 128, 62, 255) (118, 146, 72, 255)
+  | kind == campus and y % 5 == 0 =
+    pick (hashed x y (kind * 7 + variant)) 600 600 (168, 178, 104, 255) (156, 172, 96, 255) (156, 172, 96, 255)
+  | kind == campus =
+    pick (hashed x y (kind * 7 + variant)) 150 150 (186, 188, 120, 255) (156, 172, 96, 255) (156, 172, 96, 255)
+  | otherwise =
+    pick (hashed x y (kind * 7 + variant)) 60 160 (148, 186, 92, 255) (98, 150, 64, 255) (116, 166, 74, 255)
+
+-- The Tiber: two blues, and a ripple of light here and there.
+waterColour : Int -> Bool -> Rgba
+waterColour h ripple
+  | ripple = (128, 178, 222, 255)
+  | otherwise = pick h 300 300 (56, 104, 176, 255) (66, 116, 186, 255) (66, 116, 186, 255)
+
+-- One of three colours, by where a number from 0 to 1000 falls.
+pick : Int -> Int -> Int -> Rgba -> Rgba -> Rgba -> Rgba
+pick h a b one two three
+  | h < a = one
+  | h < b = two
+  | otherwise = three
+
+-- A paved road: stones in courses, the joints darker, a kerb on the edges.
+viaColour : Int -> Int -> Rgba
+viaColour x y =
+  let course = y / 4
+      shift = if course % 2 == 0 then 0 else 3
+      joint = y % 4 == 3 or (x + shift) % 6 == 5
+      shade = hashed ((x + shift) / 6) course 3 / 40
+  in stone (x == 0 or x == 15) joint shade
+
+-- A stone of a road: a kerb, a joint, or the stone itself, a little lighter or darker.
+stone : Bool -> Bool -> Int -> Rgba
+stone kerb joint shade
+  | kerb = (126, 118, 108, 255)
+  | joint = (110, 102, 94, 255)
+  | otherwise = (156 + shade, 148 + shade, 136 + shade, 255)
+
+-- What lies over a tile: nothing, a dither of green where a building helps, of red where it
+-- harms, and a frame for the tile pointed at, gold where it may go, red where not.
+overlayColour : Int -> Int -> Int -> Rgba
+overlayColour kind x y
+  | kind == 1 = when ((x + y) % 2 == 0) (120, 230, 110, 255)
+  | kind == 2 = when ((x + y) % 2 == 0) (236, 70, 60, 255)
+  | kind == 3 = when (framed x y) (250, 214, 80, 255)
+  | kind == 4 = when (framed x y) (236, 60, 50, 255)
+  | otherwise = clear
+
+-- Two pixels in from the edge of a tile.
+framed : Int -> Int -> Bool
+framed x y = x < 2 or y < 2 or x > 13 or y > 13
+
+-- A colour where something holds, and nothing elsewhere.
+when : Bool -> Rgba -> Rgba
+when holds colour
+  | holds = colour
+  | otherwise = clear
+
+-- The panels: a plain dark one, a parchment with a border, and a chosen button's light.
+panelColour : Int -> Int -> Int -> Rgba
+panelColour kind x y
+  | kind == 1 = parchment x y
+  | kind == 2 and (x == 0 or y == 0 or x == 15 or y == 7) = (250, 214, 80, 255)
+  | kind == 2 = (96, 70, 46, 255)
+  | otherwise = (34, 28, 26, 255)
+
+parchment : Int -> Int -> Rgba
+parchment x y
+  | x < 2 or y < 2 or x > 61 or y > 33 = (92, 58, 34, 255)
+  | x < 3 or y < 3 or x > 60 or y > 32 = (178, 132, 70, 255)
+  | otherwise = (230, 214, 172, 255)
+
+-- The letters, three pixels by five.
+letterRows : String -> List String
+letterRows c =
+  case c of
+    "A" -> #[".w.", "w.w", "www", "w.w", "w.w"]
+    "B" -> #["ww.", "w.w", "ww.", "w.w", "ww."]
+    "C" -> #[".ww", "w..", "w..", "w..", ".ww"]
+    "D" -> #["ww.", "w.w", "w.w", "w.w", "ww."]
+    "E" -> #["www", "w..", "ww.", "w..", "www"]
+    "F" -> #["www", "w..", "ww.", "w..", "w.."]
+    "G" -> #[".ww", "w..", "w.w", "w.w", ".ww"]
+    "H" -> #["w.w", "w.w", "www", "w.w", "w.w"]
+    "I" -> #["www", ".w.", ".w.", ".w.", "www"]
+    "J" -> #["..w", "..w", "..w", "w.w", ".w."]
+    "K" -> #["w.w", "w.w", "ww.", "w.w", "w.w"]
+    "L" -> #["w..", "w..", "w..", "w..", "www"]
+    "M" -> #["w.w", "www", "www", "w.w", "w.w"]
+    "N" -> #["ww.", "w.w", "w.w", "w.w", "w.w"]
+    "O" -> #[".w.", "w.w", "w.w", "w.w", ".w."]
+    "P" -> #["ww.", "w.w", "ww.", "w..", "w.."]
+    "Q" -> #[".w.", "w.w", "w.w", "ww.", ".ww"]
+    "R" -> #["ww.", "w.w", "ww.", "w.w", "w.w"]
+    "S" -> #[".ww", "w..", ".w.", "..w", "ww."]
+    "T" -> #["www", ".w.", ".w.", ".w.", ".w."]
+    "U" -> #["w.w", "w.w", "w.w", "w.w", "www"]
+    "V" -> #["w.w", "w.w", "w.w", "w.w", ".w."]
+    "W" -> #["w.w", "w.w", "www", "www", "w.w"]
+    "X" -> #["w.w", "w.w", ".w.", "w.w", "w.w"]
+    "Y" -> #["w.w", "w.w", ".w.", ".w.", ".w."]
+    "Z" -> #["www", "..w", ".w.", "w..", "www"]
+    "0" -> #["www", "w.w", "w.w", "w.w", "www"]
+    "1" -> #[".w.", "ww.", ".w.", ".w.", "www"]
+    "2" -> #["www", "..w", "www", "w..", "www"]
+    "3" -> #["www", "..w", "www", "..w", "www"]
+    "4" -> #["w.w", "w.w", "www", "..w", "..w"]
+    "5" -> #["www", "w..", "www", "..w", "www"]
+    "6" -> #["www", "w..", "www", "w.w", "www"]
+    "7" -> #["www", "..w", ".w.", ".w.", ".w."]
+    "8" -> #["www", "w.w", "www", "w.w", "www"]
+    "9" -> #["www", "w.w", "www", "..w", "www"]
+    "-" -> #["...", "...", "www", "...", "..."]
+    "+" -> #["...", ".w.", "www", ".w.", "..."]
+    "!" -> #[".w.", ".w.", ".w.", "...", ".w."]
+    ":" -> #["...", ".w.", "...", ".w.", "..."]
+    "." -> #["...", "...", "...", "...", ".w."]
+    "," -> #["...", "...", "...", ".w.", "w.."]
+    "'" -> #[".w.", ".w.", "...", "...", "..."]
+    "/" -> #["..w", "..w", ".w.", "w..", "w.."]
+    "(" -> #["..w", ".w.", ".w.", ".w.", "..w"]
+    ")" -> #["w..", ".w.", ".w.", ".w.", "w.."]
+    _ -> Nil
+
+-- The ink of the letters: light on the dark panels, dark on the parchment, red for a warning,
+-- gold for a heading.
+inkColour : Int -> Rgba
+inkColour ink =
+  case ink of
+    1 -> (58, 36, 24, 255)
+    2 -> (240, 92, 72, 255)
+    3 -> (246, 206, 92, 255)
+    _ -> (244, 236, 214, 255)
+
+light : Int = 0
+
+dark : Int = 1
+
+warning : Int = 2
+
+gold : Int = 3
+
+inks : Int = 4
+
+-- ---------------------------------------------------------------------------------------
+-- Sounds, worked out from code
+
+rate : Int = 22050
+
+-- So many seconds of sound, sample by sample.
+made : Float -> (Float -> Int -> Float) -> List Float
+made seconds wave =
+  A.range 0 (floor (seconds * toFloat rate))
+    |> A.map (\i -> F.max (0.0 - 1.0) (F.min 1.0 (wave (toFloat i / toFloat rate) i)))
+    |> A.toList
+
+-- A rough noise, from the sample's number.
+noise : Int -> Float
+noise i = toFloat ((i * 1103515245 + 12345) / 65536 % 32768) / 16384.0 - 1.0
+
+-- A tone that rings and dies away.
+ring : Float -> Float -> Float -> Float
+ring hertz decay t = F.sin (F.tau * hertz * t) * F.exp (0.0 - t * decay)
+
+-- A brass note, rough as a buccina: a square wave softened at its edges.
+brass : Float -> Float -> Float
+brass hertz t =
+  let s = F.sin (F.tau * hertz * t)
+  in (s + 0.5 * F.sin (F.tau * hertz * 2.0 * t) + 0.25 * F.sin (F.tau * hertz * 3.0 * t)) * 0.25
+
+-- A call of four notes for a new year.
+fanfare : Float -> Float
+fanfare t
+  | t < 0.18 = brass 392.0 t
+  | t < 0.36 = brass 392.0 t
+  | t < 0.54 = brass 523.25 t
+  | t < 1.3 = brass 659.25 t * (1.3 - t) / 0.76
+  | otherwise = 0.0
+
+-- ---------------------------------------------------------------------------------------
+-- What the engine keeps: the city and the game's own numbers, by place
+
+transformAt : Int = 0
+
+intsAt : Int = 1
+
+floatsAt : Int = 2
+
+glyphsAt : Int = 3
+
+textsAt : Int = 4
+
+-- The city's tiles, in the block of whole numbers.
+buildingsI : Int = 0
+
+levelsI : Int = 300
+
+peopleI : Int = 600
+
+groundEntityI : Int = 900
+
+spriteEntityI : Int = 1200
+
+overlayEntityI : Int = 1500
+
+spriteShownI : Int = 2100
+
+overlayShownI : Int = 2400
+
+-- The stocks.
+denariiI : Int = 1800
+
+grainI : Int = 1801
+
+ironI : Int = 1802
+
+cohortsI : Int = 1803
+
+trainingI : Int = 1804
+
+chapterI : Int = 1805
+
+-- The calendar: the day the city was founded, the last page shown, today (0 until known),
+-- how many frames the clock has been asked for, and the page open (0 none).
+firstDayI : Int = 1806
+
+shownI : Int = 1807
+
+todayI : Int = 1808
+
+askedI : Int = 1809
+
+pageI : Int = 1810
+
+-- What the hand holds, where the pointer is, the last tile laid while dragging, and the months.
+toolI : Int = 1811
+
+hoverI : Int = 1812
+
+laidI : Int = 1813
+
+monthsI : Int = 1814
+
+-- What the panels last showed, so they are written again only when it changes.
+barShownI : Int = 1815
+
+menuShownI : Int = 1816
+
+infoShownI : Int = 1817
+
+markShownI : Int = 1818
+
+pageShownI : Int = 1819
+
+demoI : Int = 1820
+
+framesI : Int = 1821
+
+-- What the city comes to, worked out when it changes: its plebs, the men to levy, and the
+-- grain it can keep.
+plebsI : Int = 1822
+
+menI : Int = 1823
+
+capI : Int = 1824
+
+-- Pictures and sounds made at the start: a building's at 1900 + 4 x its kind + its level.
+buildingImageI : Int = 1900
+
+groundImageI : Int = 1970
+
+overlayImageI : Int = 1980
+
+panelImageI : Int = 1990
+
+tileI : Int = 1999
+
+placeSoundI : Int = 2000
+
+nopeSoundI : Int = 2001
+
+fanfareI : Int = 2002
+
+clearSoundI : Int = 2003
+
+coinSoundI : Int = 2004
+
+-- The fractional numbers: the time into the month.
+monthF : Int = 0
+
+-- The groups of letters: the bar, the menu, the panel on the right, the page.
+barText : Int = 0
+
+menuText : Int = 1
+
+infoText : Int = 2
+
+pageText : Int = 3
+
+groupRoom : Int = 700
+
+-- ---------------------------------------------------------------------------------------
+-- Loading
+
+@export
+mira_plugin_load : Int -> Int -> Int32 ! Process
+mira_plugin_load api app =
+  M.load
+    api
+    app
+    (\p ->
+      let transform = M.lookupComponent p "mira.Transform"
+          ints = M.state p "rome.ints" 12000 4
+          floats = M.state p "rome.floats" 64 4
+          glyphs = M.state p "rome.glyphs" 1024 4
+          texts = M.state p "rome.texts" 24000 8
+          _ =
+            M.keep p #[
+              M.componentId transform,
+              M.address ints,
+              M.address floats,
+              M.address glyphs,
+              M.address texts
+            ]
+          looks =
+            #[
+              M.setting p "view_mode" M.viewUnlit,
+              M.setting p "ray_tracing" 0.0,
+              M.setting p "taa" 0.0,
+              M.setting p "bloom" 0.0,
+              M.setting p "vignette" 0.0,
+              M.setting p "grain" 0.0,
+              M.setting p "sharpen" 0.0
+            ]
+          keys =
+            #[
+              M.bindAction p "press" "MouseLeft",
+              M.bindAction p "press" "Touch",
+              M.bindAction p "cancel" "MouseRight",
+              M.bindAction p "cancel" "Escape"
+            ]
+          added =
+            #[
+              M.addSystem p "setup" Stage.Startup "rome_setup" Nil,
+              M.addSystem p "play" Stage.Update "rome_play" Nil
+            ]
+      in if L.all (\r -> r == 0) (L.append looks (L.append keys added)) then 0 else 0 - 1)
+
+-- The game's numbers.
+ints : M.System -> M.Ptr ! Process
+ints sys = M.pointer (M.kept sys intsAt)
+
+geti : M.System -> Int -> Int ! Process
+geti sys i = M.readInt32At (ints sys) i
+
+seti : M.System -> Int -> Int -> () ! Process
+seti sys i n = M.writeInt32At (ints sys) i n
+
+getf : M.System -> Int -> Float ! Process
+getf sys i = M.readFloat32 (M.pointer (M.kept sys floatsAt)) i
+
+setf : M.System -> Int -> Float -> () ! Process
+setf sys i x = M.writeFloat32 (M.pointer (M.kept sys floatsAt)) i x
+
+imageAt : M.System -> Int -> M.Image ! Process
+imageAt sys i = M.Image.Image (geti sys i)
+
+play : M.System -> Int -> Float -> () ! Process
+play sys i volume = let _ = M.playSound sys (M.Sound.Sound (geti sys i)) volume in ()
+
+-- The city as the engine keeps it.
+cityOf : M.System -> City ! Process
+cityOf sys =
+  let tilesOf base = A.map (\i -> geti sys (base + i)) (A.range 0 tiles)
+  in City {
+    ground = groundMap (),
+    buildings = tilesOf buildingsI,
+    levels = tilesOf levelsI,
+    people = tilesOf peopleI,
+    denarii = geti sys denariiI,
+    grain = geti sys grainI,
+    iron = geti sys ironI,
+    cohorts = geti sys cohortsI,
+    training = geti sys trainingI,
+    chapter = I.max 1 (geti sys chapterI)
+  }
+
+keepCity : M.System -> City -> () ! Process
+keepCity sys city =
+  let _ =
+        A.forEach
+          (\i ->
+            let _ = seti sys (buildingsI + i) (A.getOr none city.buildings i)
+                _ = seti sys (levelsI + i) (A.getOr 0 city.levels i)
+            in seti sys (peopleI + i) (A.getOr 0 city.people i))
+          (A.range 0 tiles)
+      _ = seti sys denariiI city.denarii
+      _ = seti sys grainI city.grain
+      _ = seti sys ironI city.iron
+      _ = seti sys cohortsI city.cohorts
+      _ = seti sys trainingI city.training
+      _ = seti sys plebsI (plebs city)
+      _ = seti sys menI (men city)
+      _ = seti sys capI (storage city (watered city))
+  in seti sys chapterI city.chapter
+
+-- Keeps the city in the player's own files.
+saveCity : M.System -> City -> () ! Process
+saveCity sys city =
+  let _ = M.writeGameText sys game "city.txt" (saveText city (geti sys firstDayI) (geti sys shownI))
+  in ()
+
+-- ---------------------------------------------------------------------------------------
+-- The start
+
+@export
+rome_setup : Int -> Int -> () ! Process
+rome_setup s user =
+  let sys = M.system s user
+      transform = M.keptComponent sys transformAt
+      _ = seti sys tileI (M.meshId (M.meshPlane sys 1.0))
+      image name w h pixels =
+        M.imageId (M.createImage sys ("rome." ++ name) w h pixels M.imagePixelated)
+      sound name seconds wave =
+        M.soundId (M.createSound sys ("rome." ++ name) rate 1 (made seconds wave))
+
+      -- The buildings at each level, the ground, what lies over it, and the panels.
+      _ =
+        A.forEach
+          (\slot ->
+            let k = slot / 4
+                level = slot % 4
+            in seti sys (buildingImageI + slot) (image "building.${slot}" 16 16 (drawn (rowsOf k level))))
+          (A.range 4 (4 * (kinds - 1)))
+      _ = seti sys (buildingImageI + 4 * via + 1) (image "via" 16 16 (generated 16 16 viaColour))
+      _ = seti sys (buildingImageI + 4 * via) (geti sys (buildingImageI + 4 * via + 1))
+      _ =
+        A.forEach
+          (\slot ->
+            seti sys (groundImageI + slot) (image "ground.${slot}" 16 16 (generated 16 16 (groundColour (slot / 2) (slot % 2)))))
+          (A.range 0 8)
+      _ =
+        A.forEach (\kind ->
+          seti sys (overlayImageI + kind) (image "over.${kind}" 16 16 (generated 16 16 (overlayColour kind)))) (A.range 0 5)
+      _ = seti sys panelImageI (image "panel" 2 2 (generated 2 2 (panelColour 0)))
+      _ = seti sys (panelImageI + 1) (image "parchment" 64 36 (generated 64 36 (panelColour 1)))
+      _ = seti sys (panelImageI + 2) (image "chosen" 16 8 (generated 16 8 (panelColour 2)))
+      letters = M.pointer (M.kept sys glyphsAt)
+      _ =
+        A.forEach
+          (\slot ->
+            let ink = slot / 64
+                code = slot % 64 + 32
+                key = C.toString (C.fromCode code)
+                rows = letterRows key
+            in if L.isEmpty rows
+              then ()
+              else M.writeInt32At letters slot (image "letter.${slot}" 5 7 (drawn (inked ink rows))))
+          (A.range 0 (64 * inks))
+
+      -- Sounds: a block set down, a refusal, a call of brass for a new year, a building
+      -- pulled down, and coin.
+      _ =
+        seti sys placeSoundI (sound "place" 0.16 (\t i ->
+          ring 140.0 30.0 t * 0.8 + noise i * F.exp (0.0 - t * 60.0) * 0.3))
+      _ =
+        seti sys nopeSoundI (sound "nope" 0.22 (\t i ->
+          (if F.sin (F.tau * 110.0 * t) > 0.0 then 0.2 else 0.0 - 0.2) * (1.0 - t / 0.22)))
+      _ = seti sys fanfareI (sound "fanfare" 1.3 (\t i -> fanfare t))
+      _ = seti sys clearSoundI (sound "clear" 0.45 (\t i -> noise i * (1.0 - t / 0.45) * 0.5))
+      _ =
+        seti sys coinSoundI (sound "coin" 0.3 (\t i ->
+          (ring 1800.0 14.0 t + ring 2400.0 18.0 t) * 0.3))
+
+      -- The ground and the city, a picture for each tile and one over it.
+      _ =
+        A.forEach
+          (\i ->
+            let x = toFloat (column i) - 9.5
+                z = toFloat (row i) - 6.5
+                kind = groundOfTile i
+                ground =
+                  flat sys (imageAt sys (groundImageI + kind * 2 + hashed (column i) (row i) 9 % 2)) (x, 0.0, z) (1.0, 1.0)
+                sprite = flat sys (imageAt sys overlayImageI) (x, 0.1, z) (1.0, 1.0)
+                over = flat sys (imageAt sys overlayImageI) (x, 0.2, z) (1.0, 1.0)
+                _ = seti sys (groundEntityI + i) (M.entityId ground)
+                _ = seti sys (spriteEntityI + i) (M.entityId sprite)
+                _ = seti sys (spriteShownI + i) 0
+                _ = seti sys (overlayShownI + i) 0
+            in seti sys (overlayEntityI + i) (M.entityId over))
+          (A.range 0 tiles)
+
+      -- The panels: the bar over the map, the menu on the left, what is pointed at on the right.
+      _ = flat sys (imageAt sys panelImageI) (0.0, 0.5, 0.0 - 7.85) (30.4, 1.1)
+      _ = flat sys (imageAt sys panelImageI) (0.0 - 12.75, 0.5, 0.35) (4.7, 15.3)
+      _ = flat sys (imageAt sys panelImageI) (12.75, 0.5, 0.35) (4.7, 15.3)
+      _ = flat sys (imageAt sys panelImageI) (0.0, 0.5, 7.75) (21.0, 1.5)
+
+      -- Seen from straight above, north at the top.
+      eye = M.spawn sys
+      _ =
+        M.insertTransform sys eye transform (Vec3.Vec3 0.0 20.0 0.0) (M.around (Vec3.Vec3 1.0 0.0 0.0) (0.0 - F.pi / 2.0)) (Vec3.Vec3 1.0 1.0 1.0)
+      _ = M.setCameraOrthographic sys eye 17.0 0.1 100.0
+
+      -- The city as it was left, or a new one; and the clock asked for, by a save of its own.
+      kept = M.readGameText sys game "city.txt" |> Mb.andThen readSave
+      _ =
+        case kept of
+          Just (city, firstDay, shown) ->
+            let _ = keepCity sys city
+                _ = seti sys firstDayI firstDay
+            in seti sys shownI shown
+          Nothing ->
+            let _ = keepCity sys (founded ())
+                _ = seti sys firstDayI 0
+            in seti sys shownI 0
+      _ = M.saveGame sys game "clock" "when the game was last opened"
+      _ = seti sys toolI 0
+      _ = seti sys hoverI (0 - 1)
+      _ = seti sys laidI (0 - 1)
+      _ = seti sys pageI 0
+      _ = M.defineTruth sys "rome.demo" False
+  in M.defineNumber sys "rome.days" 0.0
+
+-- A letter in an ink, with a clear pixel round it: a picture is read wrapped round at its
+-- edges, and a letter drawn small would show its far edge on its near one.
+inked : Int -> List String -> List String
+inked ink rows =
+  let edge = "....."
+      body =
+        L.map (\line ->
+          "." ++ S.join "" (L.map (\c ->
+            if c == 'w' then inkKey ink else ".") (S.chars line)) ++ ".") rows
+  in edge :: L.append body #[edge]
+
+inkKey : Int -> String
+inkKey ink =
+  case ink of
+    1 -> "k"
+    2 -> "F"
+    3 -> "u"
+    _ -> "m"
+
+groundOfTile : Int -> Int
+groundOfTile i =
+  groundLetter (withDefault " " (S.charAt (A.getOr "" mapRows (row i)) (column i) |> Mb.map C.toString))
+
+-- A place as the engine takes it.
+vec : (Float, Float, Float) -> Vec3
+vec (x, y, z) = Vec3.Vec3 x y z
+
+-- A picture lying flat, `w` across and `d` up the screen, its top to the north.
+flat : M.System -> M.Image -> (Float, Float, Float) -> (Float, Float) -> M.Entity ! Process
+flat sys image place (w, d) =
+  let entity = M.spawn sys
+      _ =
+        M.insertTransform sys entity (M.keptComponent sys transformAt) (vec place) (M.around (Vec3.Vec3 0.0 1.0 0.0) (F.pi / 2.0)) (Vec3.Vec3 d 1.0 w)
+      _ = M.setMesh sys entity (M.Mesh.Mesh (geti sys tileI))
+      _ = M.setTextures sys entity image M.noImage M.noImage
+      _ = M.setAlphaCutoff sys entity 0.5
+  in entity
+
+-- ---------------------------------------------------------------------------------------
+-- Words
+
+-- Words in the pixel letters, from `place` rightward, `pixel` metres a pixel, in a group.
+write : M.System -> Int -> Int -> (Float, Float) -> Float -> String -> () ! Process
+write sys group ink (x0, z0) pixel words =
+  let letters = M.pointer (M.kept sys glyphsAt)
+      height = if group == pageText then 1.1 else 0.7
+  in A.forEach
+       (\(pair : (Int, Char)) ->
+         case pair of
+           (i, c) ->
+             let code = C.code c
+                 picture =
+                   if code > 32 and code < 96
+                     then M.readInt32At letters (ink * 64 + code - 32)
+                     else 0
+                 shown = textSlot sys (group * groupRoom)
+             in if picture == 0 or shown >= groupRoom - 1
+               then ()
+               else let x = x0 + toFloat (i * 4) * pixel + 1.5 * pixel
+                        entity =
+                          flat sys (M.Image.Image picture) (x, height, z0) (5.0 * pixel, 7.0 * pixel)
+                        _ = setTextSlot sys (group * groupRoom + 1 + shown) (M.entityId entity)
+                    in setTextSlot sys (group * groupRoom) (shown + 1))
+       (A.fromList (L.zip (A.toList (A.range 0 (S.charLength words))) (S.chars words)))
+
+-- Words centred on `x`.
+writeCentred : M.System -> Int -> Int -> Float -> Float -> Float -> String -> () ! Process
+writeCentred sys group ink x z pixel words =
+  write sys group ink (x - toFloat (S.charLength words * 4 - 1) * pixel / 2.0, z) pixel words
+
+-- The entities of the groups of letters, kept whole (64 bits): an entity made after
+-- another was taken away has a generation in its upper half.
+textSlot : M.System -> Int -> Int ! Process
+textSlot sys i = M.readInt64 (M.pointer (M.kept sys textsAt + 8 * i))
+
+setTextSlot : M.System -> Int -> Int -> () ! Process
+setTextSlot sys i n = M.writeInt64 (M.pointer (M.kept sys textsAt + 8 * i)) n
+
+-- Takes away a group's letters, and anything else put in it.
+wipe : M.System -> Int -> () ! Process
+wipe sys group =
+  let shown = textSlot sys (group * groupRoom)
+      _ =
+        A.forEach (\i ->
+          M.despawn sys (M.Entity.Entity (textSlot sys (group * groupRoom + 1 + i)))) (A.range 0 shown)
+  in setTextSlot sys (group * groupRoom) 0
+
+-- A picture in a group, to go when the group is wiped.
+picture : M.System -> Int -> M.Image -> (Float, Float, Float) -> (Float, Float) -> () ! Process
+picture sys group image place size =
+  let shown = textSlot sys (group * groupRoom)
+      entity = flat sys image place size
+      _ = setTextSlot sys (group * groupRoom + 1 + shown) (M.entityId entity)
+  in setTextSlot sys (group * groupRoom) (shown + 1)
+
+-- Words broken into lines of no more than `width` letters.
+wrapped : Int -> String -> List String
+wrapped width words =
+  L.foldl (\lines w -> addWord width lines w) Nil (S.split " " words) |> L.reverse
+
+addWord : Int -> List String -> String -> List String
+addWord width Nil w = #[w]
+addWord width (line :: rest) w
+  | S.charLength line + 1 + S.charLength w <= width = (line ++ " " ++ w) :: rest
+  | otherwise = w :: line :: rest
+
+-- A number with its thousands marked.
+@terminating
+grouped : Int -> String
+grouped n
+  | n >= 1000 = grouped (n / 1000) ++ "," ++ S.drop (S.fromInt (1000 + n % 1000)) 1
+  | otherwise = S.fromInt n
+
+monthName : Int -> String
+monthName m =
+  case m % 12 of
+    0 -> "IANUARIUS"
+    1 -> "FEBRUARIUS"
+    2 -> "MARTIUS"
+    3 -> "APRILIS"
+    4 -> "MAIUS"
+    5 -> "IUNIUS"
+    6 -> "QUINTILIS"
+    7 -> "SEXTILIS"
+    8 -> "SEPTEMBER"
+    9 -> "OCTOBER"
+    10 -> "NOVEMBER"
+    _ -> "DECEMBER"
+
+groundName : Int -> String
+groundName g =
+  case g of
+    1 -> "THE TIBER"
+    2 -> "A HILL"
+    3 -> "CAMPUS MARTIUS"
+    _ -> "OPEN GROUND"
+
+-- ---------------------------------------------------------------------------------------
+-- Play
+
+@export
+rome_play : Int -> Int -> () ! Process
+rome_play s user =
+  let sys = M.system s user
+      dt = M.deltaSeconds sys
+      frames = geti sys framesI + 1
+      _ = seti sys framesI frames
+      _ = clock sys frames
+      _ =
+        if M.signalIsTrue sys "rome.demo" and geti sys demoI == 0 and geti sys todayI != 0
+          then demo sys
+          else ()
+      _ = turnPage sys
+      _ = if geti sys pageI == 0 then hand sys else closePage sys
+      fast = if geti sys pageI == 0 then 1.0 else 0.0
+      into = getf sys monthF + dt * fast
+      _ = if into >= 2.0 then monthPasses sys else setf sys monthF into
+      _ = showTiles sys
+      _ = showBar sys
+      _ = showMenu sys
+      _ = showInfo sys
+      _ = showMarks sys
+      _ = showPage sys
+  in tell sys
+
+-- What the city has come to, told as signals: for an agent at the game, and for its tests.
+tell : M.System -> () ! Process
+tell sys =
+  let _ = M.setSignalNumber sys "rome.plebs" (toFloat (geti sys plebsI))
+      _ = M.setSignalNumber sys "rome.denarii" (toFloat (geti sys denariiI))
+      _ = M.setSignalNumber sys "rome.grain" (toFloat (geti sys grainI))
+      _ = M.setSignalNumber sys "rome.cohorts" (toFloat (geti sys cohortsI))
+      _ = M.setSignalNumber sys "rome.chapter" (toFloat (geti sys chapterI))
+      _ = M.setSignalNumber sys "rome.page" (toFloat (geti sys pageI))
+      _ = M.setSignalNumber sys "rome.today" (toFloat (geti sys todayI))
+  in M.setSignalNumber sys "rome.months" (toFloat (geti sys monthsI))
+
+-- Today, from the engine's list of saves, once the save of the clock made at the start is in
+-- it; a few frames in, so that it is this run's and not the last one's.
+clock : M.System -> Int -> () ! Process
+clock sys frames
+  | geti sys todayI != 0 or frames < 5 = ()
+  | otherwise =
+    case clockFrom (M.savedGames sys game) of
+      Just seconds ->
+        let today = seconds / 86400
+            _ = seti sys todayI today
+        in if geti sys firstDayI == 0 then seti sys firstDayI today else ()
+      Nothing -> noClock sys frames
+
+-- With no clock after ten seconds, the day stays the one the city was founded on.
+noClock : M.System -> Int -> () ! Process
+noClock sys frames
+  | frames > 600 = seti sys todayI (I.max 1 (geti sys firstDayI))
+  | otherwise = ()
+
+-- Opens the next page when a new day has come: its year begins, and what came with it.
+turnPage : M.System -> () ! Process
+turnPage sys =
+  let today = geti sys todayI + F.round (M.signal sys "rome.days")
+      reached = chapterOn (geti sys firstDayI) today
+      shown = geti sys shownI
+  in if geti sys todayI == 0 or geti sys pageI != 0 or shown >= reached
+    then ()
+    else let next = shown + 1
+             city = cityOf sys
+             _ = keepCity sys (opened next { city | chapter = next })
+             _ = seti sys shownI next
+             _ = seti sys pageI next
+             _ = play sys fanfareI 0.6
+         in saveCity sys (cityOf sys)
+
+closePage : M.System -> () ! Process
+closePage sys
+  | M.actionPressed sys "press" or M.actionPressed sys "cancel" =
+    let _ = seti sys pageI 0 in seti sys laidI (0 - 2)
+  | otherwise = ()
+
+-- What the pointer and the buttons do: choose from the menu, lay a building, put it down.
+hand : M.System -> () ! Process
+hand sys =
+  let pointed = M.pointerOnGround sys 0.0
+      pressed = M.actionPressed sys "press"
+      held = M.actionHeld sys "press"
+      _ = if M.actionPressed sys "cancel" then seti sys toolI 0 else ()
+  in case pointed of
+    Nothing -> seti sys hoverI (0 - 1)
+    Just (Vec3.Vec3 x y z) ->
+      let tx = floor (x + 10.0)
+          tz = floor (z + 7.0)
+          onMap = x >= 0.0 - 10.0 and x < 10.0 and z >= 0.0 - 7.0 and z < 7.0
+          _ = seti sys hoverI (if onMap then at tx tz else 0 - 1)
+          _ = if not held then seti sys laidI (0 - 1) else ()
+      in if pressed and x < 0.0 - 10.4
+        then choose sys z
+        else if onMap and held and geti sys laidI != 0 - 2 then lay sys (at tx tz) pressed else ()
+
+-- A button of the menu, by how far down it is.
+choose : M.System -> Float -> () ! Process
+choose sys z =
+  let slot = floor ((z + 7.0) / menuStep)
+      menu = menuFor (I.max 1 (geti sys chapterI))
+  in if slot < 0 or slot >= A.length menu
+    then ()
+    else let k = A.getOr none menu slot
+             _ = seti sys laidI (0 - 2)
+         in seti sys toolI (if geti sys toolI == k then 0 else k)
+
+menuStep : Float = 0.93
+
+-- Lays what the hand holds on a tile: on a press, or dragged on to the next tile for a road
+-- or an aqueduct.
+lay : M.System -> Int -> Bool -> () ! Process
+lay sys i pressed =
+  let k = geti sys toolI
+      again = geti sys laidI == i
+      line = isLine k
+  in if k == none or again or not (pressed or line)
+    then ()
+    else let city = cityOf sys
+             _ = seti sys laidI i
+         in case refusal city.ground city.buildings city.denarii k i of
+           Just why -> refused sys pressed
+           Nothing ->
+             let built = build k i city
+                 wet = watered built
+                 settled = { built | levels = A.set built.levels i (shownLevel built wet i) }
+                 _ = keepCity sys settled
+             in if k == dele then play sys clearSoundI 0.5 else play sys placeSoundI 0.7
+
+-- A refusal is heard when a tile is tapped, not dragged over.
+refused : M.System -> Bool -> () ! Process
+refused sys pressed
+  | pressed = play sys nopeSoundI 0.5
+  | otherwise = ()
+
+-- What a tile is drawn at: a house its floors, anything else whether it works.
+shownLevel : City -> Array Bool -> Int -> Int
+shownLevel city wet i
+  | isHouse (kindAt city i) = A.getOr 0 city.levels i
+  | kindAt city i == aquaeductus = if A.getOr False wet i then 1 else 0
+  | works city wet i = 1
+  | otherwise = 0
+
+-- A month passes: the city lives, its levels are shown, and it is kept every six months.
+monthPasses : M.System -> () ! Process
+monthPasses sys =
+  let _ = setf sys monthF 0.0
+      before = cityOf sys
+      after = month before
+      wet = watered after
+      shown =
+        { after | levels = A.map (\i ->
+          if isHouse (kindAt after i)
+            then A.getOr 0 after.levels i
+            else shownLevel after wet i) (A.range 0 tiles) }
+      _ = keepCity sys shown
+      months = geti sys monthsI + 1
+      _ = seti sys monthsI months
+      _ = if after.cohorts > before.cohorts then play sys fanfareI 0.4 else ()
+  in if months % 6 == 0 then saveCity sys shown else ()
+
+-- Each tile's picture made what its building is now.
+showTiles : M.System -> () ! Process
+showTiles sys =
+  A.forEach
+    (\i ->
+      let k = geti sys (buildingsI + i)
+          want =
+            if k == none
+              then geti sys overlayImageI
+              else geti sys (buildingImageI + 4 * k + I.clamp 0 3 (geti sys (levelsI + i)))
+      in if want == geti sys (spriteShownI + i)
+        then ()
+        else let _ = seti sys (spriteShownI + i) want
+             in M.setTextures sys (M.Entity.Entity (geti sys (spriteEntityI + i))) (M.Image.Image want) M.noImage M.noImage)
+    (A.range 0 tiles)
+
+-- The bar over the map: the year and month, and the stocks.
+showBar : M.System -> () ! Process
+showBar sys =
+  let year = (chapterOf (I.max 1 (geti sys chapterI))).year
+      line =
+        year ++ " " ++ monthName (geti sys monthsI) ++ "   DENARII " ++ grouped (geti sys denariiI) ++ "   GRAIN " ++ S.fromInt (geti sys grainI) ++ "/" ++ S.fromInt (geti sys capI)
+          ++ "   IRON "
+          ++ S.fromInt (geti sys ironI)
+          ++ "   PLEBS "
+          ++ grouped (geti sys plebsI)
+          ++ "   MEN "
+          ++ grouped (geti sys menI)
+          ++ "   COHORTS "
+          ++ S.fromInt (geti sys cohortsI)
+      stamp = stampOf line
+  in if stamp == geti sys barShownI
+    then ()
+    else let _ = seti sys barShownI stamp
+             _ = wipe sys barText
+         in write sys barText light (0.0 - 14.8, 0.0 - 8.0) 0.065 line
+
+-- A number for a text, to tell whether it changed.
+stampOf : String -> Int
+stampOf text = L.foldl (\h c -> (h * 31 + C.code c) % 1000000007) 7 (S.chars text)
+
+-- The menu: each building open this year, its price, the chosen one lit.
+showMenu : M.System -> () ! Process
+showMenu sys =
+  let chapter = I.max 1 (geti sys chapterI)
+      tool = geti sys toolI
+      denarii = geti sys denariiI
+      menu = menuFor chapter
+      stamp = (chapter * 32 + tool) * 100000 + I.min 99999 denarii
+  in if stamp == geti sys menuShownI
+    then ()
+    else let _ = seti sys menuShownI stamp
+             _ = wipe sys menuText
+         in A.forEach
+              (\slot ->
+                let k = A.getOr none menu slot
+                    z = 0.0 - 7.0 + (toFloat slot + 0.5) * menuStep
+                    _ =
+                      if k == tool
+                        then picture sys menuText (imageAt sys (panelImageI + 2)) (0.0 - 12.75, 0.6, z) (4.5, menuStep - 0.05)
+                        else ()
+                    icon =
+                      if k == dele
+                        then geti sys (overlayImageI + 4)
+                        else geti sys (buildingImageI + 4 * k + 1 + (if isHouse k then 0 else 0))
+                    _ =
+                      picture sys menuText (M.Image.Image icon) (0.0 - 14.55, 0.65, z) (0.74, 0.74)
+                    _ =
+                      write sys menuText (if k == tool
+                        then gold
+                        else light) (0.0 - 14.05, z - 0.16) 0.055 (nameOf k)
+                in if k == dele
+                  then ()
+                  else write sys menuText (if cost k > denarii
+                    then warning
+                    else light) (0.0 - 11.25, z - 0.16) 0.055 (S.fromInt (cost k)))
+              (A.range 0 (A.length menu))
+
+-- The panel on the right: the tile pointed at, what the hand holds, and the army.
+showInfo : M.System -> () ! Process
+showInfo sys =
+  let hover = geti sys hoverI
+      tool = geti sys toolI
+      stamp = ((hover + 2) * 32 + tool) * 100003 + geti sys monthsI % 100003
+  in if stamp == geti sys infoShownI
+    then ()
+    else let _ = seti sys infoShownI stamp
+             _ = wipe sys infoText
+             city = cityOf sys
+             wet = watered city
+             lines =
+               L.append (tileLines city wet hover) (L.append (toolLines city tool hover) (armyLines city))
+                 |> L.concatMap (\(ink, words) -> L.map (\line -> (ink, line)) (wrapped 18 words))
+                 |> A.fromList
+         in A.forEach
+              (\slot ->
+                case A.getOr (light, "") lines slot of
+                  (ink, words) ->
+                    write sys infoText ink (10.55, 0.0 - 6.9 + toFloat slot * 0.42) 0.055 words)
+              (A.range 0 (A.length lines))
+
+-- What the panel says of the tile pointed at.
+tileLines : City -> Array Bool -> Int -> List (Int, String)
+tileLines city wet i
+  | i < 0 = #[(gold, "ROMA"), (light, "POINT AT A TILE."), (light, "")]
+  | kindAt city i == none = #[(gold, groundName (groundAt city i)), (light, "")]
+  | otherwise =
+    let k = kindAt city i
+        heading = (gold, nameOf k)
+        status = statusOf city wet i
+        rest =
+          if isHouse k
+            then #[
+              (light, "PEOPLE " ++ grouped (A.getOr 0 city.people i) ++ " OF " ++ grouped (roomFor k (I.max 1 (levelFor city wet i)))),
+              (light, "APPEAL " ++ S.fromInt (appeal city wet i)),
+              (if near city wet macellum 2 i then light else warning, if near city wet macellum 2 i
+                then "FED BY A MARKET"
+                else "NO MARKET NEAR"),
+              (if waterOk city wet i then light else warning, if waterOk city wet i
+                then "WATER NEAR"
+                else "NO WATER NEAR")
+            ]
+            else Nil
+    in heading :: L.append status (L.append rest #[(light, "")])
+
+statusOf : City -> Array Bool -> Int -> List (Int, String)
+statusOf city wet i
+  | not (roadOk city i) = #[(warning, "NO ROAD: IDLE")]
+  | isHouse (kindAt city i) = Nil
+  | needsWater (kindAt city i) and not (waterOk city wet i) = #[(warning, "NO WATER: IDLE")]
+  | kindAt city i == aquaeductus and not (A.getOr False wet i) =
+    #[(warning, "DRY: NOT FED BY THE TIBER")]
+  | otherwise = #[(light, "WORKING")]
+
+-- What the panel says of the building in hand, and why it can't go where it is pointed.
+toolLines : City -> Int -> Int -> List (Int, String)
+toolLines city tool i
+  | tool == none = #[(light, "CHOOSE A BUILDING"), (light, "ON THE LEFT."), (light, "")]
+  | otherwise =
+    let price = if tool == dele then "" else " " ++ S.fromInt (cost tool)
+        why =
+          if i < 0
+            then Nil
+            else case refusal city.ground city.buildings city.denarii tool i of
+              Just words -> #[(warning, words)]
+              Nothing -> idleHere city tool i
+    in (gold, "BUILD: " ++ nameOf tool ++ price) :: L.append (L.map (\w ->
+      (light, w)) (glossOf tool)) (L.append why #[(light, "")])
+
+-- What a building would lack on a tile it may go on.
+idleHere : City -> Int -> Int -> List (Int, String)
+idleHere city tool i
+  | tool == dele or isLine tool = Nil
+  | not (roadOk city i) = #[(warning, "NO ROAD BESIDE IT: IT WOULD STAND IDLE.")]
+  | needsWater tool and not (waterOk city (watered city) i) =
+    #[(warning, "NO WATER HERE: IT WOULD STAND IDLE.")]
+  | otherwise = Nil
+
+-- The army the city has raised: the door to the battles.
+armyLines : City -> List (Int, String)
+armyLines city =
+  #[
+    (gold, "THE LEGIONS"),
+    (light, "COHORTS " ++ S.fromInt city.cohorts),
+    (light, "LEGIONS " ++ S.fromInt (city.cohorts / 10)),
+    (light, "MEN TO LEVY " ++ grouped (men city)),
+    (light, training city.training)
+  ]
+
+-- What the castra is doing.
+training : Int -> String
+training months
+  | months > 0 = "A COHORT IN TRAINING: " ++ S.fromInt months ++ " MONTHS LEFT."
+  | otherwise = "A COHORT TAKES 480 MEN, 20 IRON, 40 GRAIN AND 100 DENARII, AT A CASTRA."
+
+-- The tiles a building in hand would reach, marked over the map: green where it helps,
+-- red where it harms, and the tile pointed at framed.
+showMarks : M.System -> () ! Process
+showMarks sys =
+  let hover = geti sys hoverI
+      tool = geti sys toolI
+      stamp = (hover + 2) * 32 + tool
+  in if stamp == geti sys markShownI
+    then ()
+    else let _ = seti sys markShownI stamp
+             city = cityOf sys
+             r = markReach tool
+             kind = if sway tool < 0 then 2 else 1
+         in A.forEach
+              (\i ->
+                let want =
+                      if hover < 0 or tool == none
+                        then 0
+                        else if i == hover
+                          then (if refusal city.ground city.buildings city.denarii tool i == Nothing
+                            then 3
+                            else 4)
+                          else if r > 0 and apart i hover <= r then kind else 0
+                    picture = geti sys (overlayImageI + want)
+                in if picture == geti sys (overlayShownI + i)
+                  then ()
+                  else let _ = seti sys (overlayShownI + i) picture
+                       in M.setTextures sys (M.Entity.Entity (geti sys (overlayEntityI + i))) (M.Image.Image picture) M.noImage M.noImage)
+              (A.range 0 tiles)
+
+-- How far a building's mark reaches: its appeal, or for a market the houses it feeds.
+markReach : Int -> Int
+markReach k
+  | k == macellum = 2
+  | k == forum = 2
+  | k == aquaeductus = 2
+  | otherwise = reach k
+
+-- The page of a new year, over the map until it is tapped.
+showPage : M.System -> () ! Process
+showPage sys =
+  let page = geti sys pageI
+  in if page == geti sys pageShownI
+    then ()
+    else let _ = seti sys pageShownI page
+             _ = wipe sys pageText
+         in if page == 0
+           then ()
+           else let chapter = chapterOf page
+                    _ =
+                      picture sys pageText (imageAt sys (panelImageI + 1)) (0.0, 1.0, 0.0) (16.0, 9.0)
+                    _ =
+                      writeCentred sys pageText dark 0.0 (0.0 - 3.6) 0.11 ("DAY " ++ S.fromInt page ++ " OF " ++ S.fromInt chapters ++ "   " ++ chapter.year)
+                    _ = writeCentred sys pageText dark 0.0 (0.0 - 2.7) 0.14 chapter.title
+                    _ =
+                      A.forEach
+                        (\slot ->
+                          write sys pageText dark (0.0 - 7.2, 0.0 - 1.5 + toFloat slot * 0.55) 0.068 (A.getOr "" (A.fromList chapter.lines) slot))
+                        (A.range 0 (A.length (A.fromList chapter.lines)))
+                in writeCentred sys pageText dark 0.0 3.6 0.06 "TAP TO GO ON. THE NEXT YEAR COMES TOMORROW."
+
+-- ---------------------------------------------------------------------------------------
+-- A city already grown, for trying the game and for its pictures
+
+demo : M.System -> () ! Process
+demo sys =
+  let _ = seti sys demoI 1
+      plan =
+        L.append (L.map (\x -> (via, x, 7)) (A.toList (A.range 5 19))) (L.append (L.map (\z ->
+          (via, 12, z)) (A.toList (A.range 2 14))) (L.append (L.map (\x ->
+          (via, x, 3)) (A.toList (A.range 3 12))) (L.map (\z ->
+          (via, 7, z)) (A.toList (A.range 4 14)))))
+      buildings =
+        #[
+          (insula, 13, 6),
+          (insula, 14, 6),
+          (insula, 15, 6),
+          (domus, 16, 6),
+          (insula, 17, 6),
+          (insula, 13, 8),
+          (insula, 14, 8),
+          (macellum, 15, 8),
+          (insula, 16, 8),
+          (insula, 17, 8),
+          (forum, 11, 6),
+          (aedes, 9, 6),
+          (insula, 11, 8),
+          (balneae, 13, 4),
+          (insula, 11, 4),
+          (insula, 13, 2),
+          (insula, 11, 2),
+          (macellum, 11, 9),
+          (insula, 13, 9),
+          (insula, 11, 10),
+          (insula, 13, 10),
+          (aedes, 13, 11),
+          (domus, 11, 11),
+          (insula, 8, 8),
+          (insula, 8, 9),
+          (ager, 6, 9),
+          (ager, 6, 10),
+          (ager, 6, 11),
+          (horreum, 8, 10),
+          (ager, 6, 8),
+          (ager, 8, 12),
+          (ager, 6, 12),
+          (ager, 8, 13),
+          (fabrica, 18, 8),
+          (fullonica, 8, 6),
+          (castra, 4, 2),
+          (theatrum, 6, 2),
+          (aquaeductus, 4, 4),
+          (aquaeductus, 5, 4),
+          (aquaeductus, 6, 4),
+          (aquaeductus, 6, 5),
+          (aquaeductus, 15, 2),
+          (aquaeductus, 15, 3),
+          (aquaeductus, 15, 4),
+          (macellum, 13, 5),
+          (horreum, 14, 10),
+          (ager, 18, 10),
+          (ager, 18, 11),
+          (ager, 17, 11),
+          (insula, 14, 11),
+          (insula, 14, 12)
+        ]
+      start = { founded () | denarii = 99999, chapter = 6 }
+      arches = L.map (\x -> (aquaeductus, x, 1)) (A.toList (A.range 2 19))
+      placed =
+        L.foldl (\city (k, x, z) ->
+          if refusal city.ground city.buildings city.denarii k (at x z) == Nothing
+            then build k (at x z) city
+            else city) start (L.append plan (L.append arches buildings))
+      grown =
+        L.foldl (\city n ->
+          month city) { placed | denarii = 1200, grain = 300, iron = 30 } (A.toList (A.range 0 24))
+      _ = keepCity sys grown
+      _ = seti sys pageI 0
+      _ = seti sys shownI 6
+  in seti sys firstDayI (geti sys todayI - 5)

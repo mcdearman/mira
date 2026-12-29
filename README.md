@@ -116,6 +116,18 @@ it, the court, the players and the sounds, is made in its script,
 [`examples/retro_dunk/Dunk.idl`](examples/retro_dunk/Dunk.idl).
 
 ```
+cargo run --release --bin mira-play -- examples/rome
+```
+
+**Urbs** is Rome in the years of Julius Caesar, built a street at a time in pixels: roads,
+insulae for the plebs, farms, granaries and markets to feed them, and temples, baths and a
+forum to make a street worth living in, each building changing what its neighbours do. Each
+real day opens the next year, from 60 BC to 44 BC, with a page of what happened in Rome and a
+building that came with it. The city is the economy an army comes from: the castra on the
+Campus Martius turns its men, iron, grain and coin into cohorts. The whole game is
+[`examples/rome/Rome.idl`](examples/rome/Rome.idl); how it plays: [docs/ROME.md](docs/ROME.md).
+
+```
 cargo run --release --bin mira-play -- examples/nine_greens
 ```
 

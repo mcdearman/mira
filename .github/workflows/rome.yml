@@ -1,0 +1,139 @@
+name: Urbs
+
+# Urbs, the Rome city builder (examples/rome/Rome.idl), as one program for Windows and for
+# macOS on Apple silicon, the script built ahead of time and carried inside it
+# (examples/rome_app); and played on a virtual display on Linux for its pictures and a clip,
+# which the log also carries, in base64, between BEGIN and END lines. See docs/ROME.md.
+on:
+  push:
+    branches: [master]
+    paths:
+    - 'examples/rome/**'
+    - 'examples/rome_app/**'
+    - 'scripts/rome-pictures.py'
+    - '.github/workflows/rome.yml'
+  pull_request:
+    paths:
+    - 'examples/rome/**'
+    - 'examples/rome_app/**'
+    - 'bindings/idyll/**'
+    - 'scripts/rome-pictures.py'
+    - '.github/workflows/rome.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: rome-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { os: windows-latest, name: urbs-windows }
+        - { os: macos-latest, name: urbs-macos-apple-silicon }
+        - { os: ubuntu-latest, name: urbs-linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: urbs
+    - name: Linux's libraries, a display and a graphics card, both pretended
+      if: runner.os == 'Linux'
+      run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev xvfb mesa-vulkan-drivers libasound2t64 libxkbcommon-x11-0 imagemagick x11-utils xdotool ffmpeg
+    - name: Xcode
+      if: runner.os == 'macOS'
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        echo "SDKROOT=$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" >> "$GITHUB_ENV"
+        echo "MACOSX_DEPLOYMENT_TARGET=13.0" >> "$GITHUB_ENV"
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
+    - name: The script, built
+      run: |
+        cargo build --release --bin mira-play
+        # Built from a copy outside the checkout: Idyll asks a package's folder inside a git
+        # repository to be PascalCase, and the engine's is `script_rome` until #215 is in.
+        cp -r examples/rome "$RUNNER_TEMP/rome"
+        target/release/mira-play "$RUNNER_TEMP/rome" --package "$RUNNER_TEMP/urbs-package"
+        plugin=$(ls "$RUNNER_TEMP"/urbs-package/plugins/* | head -n 1)
+        ls -l "$plugin"
+        echo "ROME_PLUGIN=$plugin" >> "$GITHUB_ENV"
+    - name: The program, carrying it
+      run: cargo build --release -p urbs
+    - name: Windows
+      if: runner.os == 'Windows'
+      run: |
+        mkdir -p dist
+        cp target/release/Urbs.exe dist/Urbs.exe
+        ls -l dist
+    - name: Mac
+      if: runner.os == 'macOS'
+      run: |
+        app="dist/Urbs.app"
+        mkdir -p "$app/Contents/MacOS"
+        cp target/release/Urbs "$app/Contents/MacOS/Urbs"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>Urbs</string>
+          <key>CFBundleIdentifier</key><string>dev.mira.Urbs</string>
+          <key>CFBundleExecutable</key><string>Urbs</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        PLIST
+        # Signed for this machine only (ad hoc): Apple silicon runs nothing unsigned.
+        codesign --force --deep --sign - "$app"
+        (cd dist && ditto -c -k --keepParent "Urbs.app" urbs-macos-apple-silicon.zip)
+        rm -rf "$app"
+        ls -l dist
+    - name: Played for pictures and a clip
+      if: runner.os == 'Linux'
+      timeout-minutes: 15
+      env:
+        MIRA_AUDIO: 0
+        RUST_LOG: warn
+        MIRA_MCP: 127.0.0.1:7880
+      run: |
+        export DISPLAY=:99
+        Xvfb :99 -screen 0 1280x720x24 &
+        sleep 2
+        target/release/Urbs > urbs.log 2>&1 &
+        echo $! > urbs.pid
+        python3 scripts/rome-pictures.py dist
+        kill "$(cat urbs.pid)" || true
+        ls -l dist
+        for file in dist/*.png dist/*.mp4; do
+          echo "===== BEGIN $(basename "$file") ====="
+          base64 "$file"
+          echo "===== END $(basename "$file") ====="
+        done
+    - name: What it printed
+      if: always() && runner.os == 'Linux'
+      run: tail -n 60 urbs.log || true
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.name }}
+        path: dist/*
+        if-no-files-found: error
