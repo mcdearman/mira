@@ -253,7 +253,7 @@ every frame whether or not the camera is `active`:
 let mirror = commands.spawn((at, Camera::default(), ViewTarget::new(512, 512))).id();
 ```
 
-A view costs about what the frame does. One that may lag has `OneFrameIn(n)` beside its target, and is
+A view that may lag has `OneFrameIn(n)` beside its target, and is
 drawn one frame in so many once it has settled.
 
 Each such view is the whole renderer run again for that camera, with its own targets and
