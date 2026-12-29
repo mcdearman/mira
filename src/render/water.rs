@@ -177,6 +177,40 @@ const MOST: usize = 1024;
 const MOST_BEDS: usize = 64;
 /// How many squares a tile of waves has to a side.
 const TILE: u32 = 128;
+
+/// How the waves are summed: by a compute shader, all layers of a size at once, or drawn, each layer
+/// of each size by itself, with the number its shader knows it by. See [`Gpu::draws_pictures`].
+enum Summing {
+    Computed { pipeline: wgpu::ComputePipeline, groups: Vec<wgpu::BindGroup> },
+    Drawn { pipeline: wgpu::RenderPipeline, waves: wgpu::BindGroup, onto: Vec<(wgpu::TextureView, u32)> },
+}
+
+/// A pipeline that works out every dot of a picture, from a vertex shader `whole` that covers it.
+pub(super) fn whole_picture(device: &wgpu::Device, label: &str, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry: &str, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("whole"), buffers: &[], compilation_options: Default::default() },
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some(entry), targets: &[Some(format.into())], compilation_options: Default::default() }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A pass that writes over the whole of a picture.
+pub(super) fn onto<'a>(encoder: &'a mut wgpu::CommandEncoder, label: &str, picture: &wgpu::TextureView) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: picture, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
 /// The same of the net of light, which must match `SIZE` in `water_caustics.wgsl`; how many knots
 /// it has to a side; and how deep the bottoms are that it is let down to.
 const NET: u32 = 512;
@@ -253,8 +287,7 @@ pub(crate) struct WaterRenderer {
     tiled: wgpu::Sampler,
     edged: wgpu::Sampler,
     // The waves' tiles, and what sums them: one group for each size of the picture.
-    sum: wgpu::ComputePipeline,
-    summed: Vec<wgpu::BindGroup>,
+    sum: Summing,
     wave_list: wgpu::Buffer,
     tiles: wgpu::TextureView,
     // The net of light, one group for each depth.
@@ -422,31 +455,47 @@ impl WaterRenderer {
 
         // The waves.
         let sizes = TILE.ilog2() + 1;
-        let tiles = texture(device, "waves", (TILE, TILE, LAYERS as u32), sizes, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::STORAGE_BINDING);
+        let drawn = gpu.draws_pictures();
+        let tiles = texture(device, "waves", (TILE, TILE, LAYERS as u32), sizes, wgpu::TextureFormat::Rgba16Float, if drawn { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::STORAGE_BINDING });
         let wave_list = buffer("list of waves", LAYERS * EACH * std::mem::size_of::<super::waves::Wave>(), wgpu::BufferUsages::STORAGE);
-        let compute = wgpu::ShaderStages::COMPUTE;
+        let stage = if drawn { fragment } else { wgpu::ShaderStages::COMPUTE };
         let sum_layout = group_layout(
             "sum of waves",
-            &[entry(0, compute, list), entry(1, compute, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: many })],
+            &[entry(0, stage, list), entry(1, stage, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: many })][..if drawn { 1 } else { 2 }],
         );
-        let sum = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("sum of waves"),
-            layout: Some(&pipeline_layout("sum of waves", &[Some(&sum_layout)])),
-            module: &gpu.shader(crate::shader!("water_waves.wgsl")),
-            entry_point: Some("sum"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let summed = (0..sizes)
-            .map(|size| {
-                let one = tiles.create_view(&wgpu::TextureViewDescriptor { dimension: Some(many), base_mip_level: size, mip_level_count: Some(1), ..Default::default() });
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let sum_module = gpu.picture_shader(crate::shader!("water_waves.wgsl"));
+        let sum_pipeline = pipeline_layout("sum of waves", &[Some(&sum_layout)]);
+        let sum_group = |entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("sum of waves"), layout: &sum_layout, entries });
+        let sum = if drawn {
+            Summing::Drawn {
+                pipeline: whole_picture(device, "sum of waves", &sum_pipeline, &sum_module, "sum", wgpu::TextureFormat::Rgba16Float),
+                waves: sum_group(&[wgpu::BindGroupEntry { binding: 0, resource: wave_list.as_entire_binding() }]),
+                onto: (0..LAYERS as u32)
+                    .flat_map(|layer| (0..sizes).map(move |size| (layer, size)))
+                    .map(|(layer, size)| {
+                        let one = tiles.create_view(&wgpu::TextureViewDescriptor { dimension: Some(flat), base_mip_level: size, mip_level_count: Some(1), base_array_layer: layer, array_layer_count: Some(1), ..Default::default() });
+                        (one, (TILE >> size).ilog2() << 4 | layer)
+                    })
+                    .collect(),
+            }
+        } else {
+            Summing::Computed {
+                pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("sum of waves"),
-                    layout: &sum_layout,
-                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wave_list.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&one) }],
-                })
-            })
-            .collect();
+                    layout: Some(&sum_pipeline),
+                    module: &sum_module,
+                    entry_point: Some("sum"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                }),
+                groups: (0..sizes)
+                    .map(|size| {
+                        let one = tiles.create_view(&wgpu::TextureViewDescriptor { dimension: Some(many), base_mip_level: size, mip_level_count: Some(1), ..Default::default() });
+                        sum_group(&[wgpu::BindGroupEntry { binding: 0, resource: wave_list.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&one) }])
+                    })
+                    .collect(),
+            }
+        };
         let tiles = stack(&tiles);
 
         // The net of light: where it falls together its light is added up.
@@ -490,7 +539,6 @@ impl WaterRenderer {
             tiled,
             edged,
             sum,
-            summed,
             wave_list,
             tiles,
             cast,
@@ -556,14 +604,26 @@ impl WaterRenderer {
     fn roll(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, sun: Option<Vec3>) {
         gpu.queue.write_buffer(&self.wave_list, 0, bytemuck::cast_slice(self.waves.at(self.seconds)));
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sum of waves"), timestamp_writes: None });
-            pass.set_pipeline(&self.sum);
             // The gusts hardly change: their tile, the last, is done again now and then.
             let layers = if self.rounds.is_multiple_of(16) { LAYERS } else { TILES.len() } as u32;
-            for (size, group) in self.summed.iter().enumerate() {
-                let groups = (TILE >> size).max(1).div_ceil(8);
-                pass.set_bind_group(0, group, &[]);
-                pass.dispatch_workgroups(groups, groups, layers);
+            match &self.sum {
+                Summing::Computed { pipeline, groups } => {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sum of waves"), timestamp_writes: None });
+                    pass.set_pipeline(pipeline);
+                    for (size, group) in groups.iter().enumerate() {
+                        let across = (TILE >> size).max(1).div_ceil(8);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(across, across, layers);
+                    }
+                }
+                Summing::Drawn { pipeline, waves, onto: pictures } => {
+                    for (picture, which) in pictures.iter().filter(|(_, which)| which & 15 < layers) {
+                        let mut pass = onto(encoder, "sum of waves", picture);
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, waves, &[]);
+                        pass.draw(0..3, *which..which + 1);
+                    }
+                }
             }
         }
         self.rounds = self.rounds.wrapping_add(1);

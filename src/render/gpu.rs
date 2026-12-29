@@ -107,6 +107,11 @@ impl Gpu {
             let mut descriptor =
                 wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()));
             descriptor.backends = backends;
+            if cfg!(target_os = "android") {
+                // Among what is said for debugging is the language a shader was written in, and
+                // PowerVR's compiler (a Pixel 10 or 11) and the emulator's stop the app at WGSL.
+                descriptor.flags -= wgpu::InstanceFlags::debugging();
+            }
             let instance = wgpu::Instance::new(descriptor);
             let surface = instance.create_surface(window.clone());
             (instance, surface)
@@ -345,6 +350,24 @@ impl Gpu {
         let mut defines = self.shader_defines();
         defines.extend_from_slice(also);
         self.shaders.compose(source, &defines)
+    }
+
+    /// Whether what works out a picture is to draw it, and not to write it from a compute shader.
+    /// PowerVR's compiler (a Pixel 11's) stops the app at a compute shader that looks at pictures.
+    /// So on every Android phone, since drawing does as well; `MIRA_PICTURES=drawn` asks for it elsewhere.
+    pub fn draws_pictures(&self) -> bool {
+        const IMAGINATION: u32 = 0x1010;
+        cfg!(target_os = "android") || self.device.adapter_info().vendor == IMAGINATION || std::env::var("MIRA_PICTURES").is_ok_and(|how| how == "drawn")
+    }
+
+    /// Compiles a shader that works out a picture, with `DRAWN` defined where it is to be drawn.
+    pub(crate) fn picture_shader(&self, shader: Shader) -> wgpu::ShaderModule {
+        let also: &[&str] = if self.draws_pictures() { &["DRAWN"] } else { &[] };
+        let text = self.compose_with(&shader.source(), also).unwrap_or_else(|mistake| {
+            log::error!("shader not put together: {mistake}");
+            shader.source()
+        });
+        self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(shader.name), source: wgpu::ShaderSource::Wgsl(text.into()) })
     }
 
     /// Compiles a shader file for this device, its imports taken in.

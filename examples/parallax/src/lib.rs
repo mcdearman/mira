@@ -49,8 +49,14 @@ use mira::{
 /// Whether this is a phone, whose graphics have less to give, and which has fingers and no keys.
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
-/// Plays the game, or does what the words ask of it: see `docs/PARALLAX.md`.
-pub fn run(args: Vec<String>) -> anyhow::Result<()> {
+/// Whether all has been made, and the game is being played.
+pub fn playing(world: &World) -> bool {
+    world.contains_resource::<game::Game>()
+}
+
+/// Plays the game, or does what the words ask of it: see `docs/PARALLAX.md`. `also` has the app
+/// before it is run, for what the system it runs on wants of it.
+pub fn run(args: Vec<String>, also: impl FnOnce(&mut App)) -> anyhow::Result<()> {
     // Nothing is shown until what is being made is there.
     noise::leave_cores(0);
     let word = |i: usize| args.get(i).map(String::as_str);
@@ -104,6 +110,8 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     };
     let number = |name: &str, or: u32| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
     let size = (number("PARALLAX_WIDTH", 1440), number("PARALLAX_HEIGHT", 810));
+    // Asking less of the card, where it has failed before.
+    let careful = std::env::var_os("PARALLAX_CAREFUL").is_some();
     let mut time = Time::default();
     let plays = tour.is_none();
     if let Some(step) = tour.as_ref().and_then(|t| t.even()) {
@@ -112,14 +120,14 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut app = App::new();
     app.insert_resource(WindowSettings { title: "Parallax".into(), width: size.0, height: size.1, vsync: plays, ..Default::default() })
         .insert_resource(Environment::clear_sky(Vec3::Y))
-        .insert_resource(ScreenTracing::all())
+        .insert_resource(if careful { ScreenTracing::default() } else { ScreenTracing::all() })
         // Its rays know only one of the two spaces.
         .insert_resource(RayTracingSettings { enabled: false, ..Default::default() })
         .insert_resource(Multisampling(false))
-        .insert_resource(ShadowSettings { resolution: if PHONE { 1024 } else { 2048 }, max_distance: 220.0, first_split: 7.0, far_frames: 4, ..Default::default() })
+        .insert_resource(ShadowSettings { resolution: if careful { 512 } else if PHONE { 1024 } else { 2048 }, max_distance: 220.0, first_split: 7.0, far_frames: 4, ..Default::default() })
         .insert_resource(case::passage())
         .insert_resource(hud::Words { waiting: Some("Making the hills, the ship and the sounds".into()), ..Default::default() })
-        .insert_resource(game::Making::begin(choice, number("PARALLAX_DETAIL", if PHONE { 512 } else { 1024 }), tour))
+        .insert_resource(game::Making::begin(choice, number("PARALLAX_DETAIL", if careful { 256 } else if PHONE { 512 } else { 1024 }), tour))
         .add_plugins(DefaultPlugins)
         .add_plugins(grass::plugin)
         .add_plugins(hud::plugin)
@@ -134,6 +142,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         app.insert_resource(fingers::Fingers::default());
         app.world.resource_mut::<Touches>().mouse_too = !PHONE;
     }
+    also(&mut app);
     app.run()
 }
 

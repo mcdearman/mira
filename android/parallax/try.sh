@@ -45,6 +45,32 @@ adb shell am start -n "$app/android.app.NativeActivity"
 sleep 30
 alive "brought back"
 keep back
+# And that it says why, where it stopped as it was starting: it is asked to, and begun again.
+adb shell am force-stop "$app"
+adb shell "run-as $app sh -c 'touch files/fail'"
+adb shell am start -n "$app/android.app.NativeActivity"
+for i in $(seq 1 50); do
+    sleep 5
+    adb shell "run-as $app ls files" | grep -q fail || break
+done
+sleep 10
+alive "asked to fail" >/dev/null; lost=
+adb shell am force-stop "$app"
+adb shell am start -n "$app/android.app.NativeActivity"
+sleep 12
+echo "--- on top, after a crash"
+timeout 20 adb shell dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | head -n 3
+keep report
+adb shell "run-as $app ls -l files"
+grep -E "a report of|did not begin|could not be shown" tried.log || { echo "NO REPORT"; lost=1; }
+timeout 30 adb shell input keyevent KEYCODE_BACK
+for i in $(seq 1 50); do
+    sleep 5
+    [ "$(grep -c "the game begins" tried.log)" -ge 3 ] && break
+done
+sleep 30
+alive "after the report"
+keep careful
 timeout 20 adb shell dumpsys meminfo "$app" | grep -E "TOTAL|Graphics|Native Heap" | head -n 5
 kill "$logging" 2>/dev/null
 echo "--- what it said"

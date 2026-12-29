@@ -5,5 +5,5 @@
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    parallax::run(std::env::args().skip(1).collect())
+    parallax::run(std::env::args().skip(1).collect(), |_| {})
 }

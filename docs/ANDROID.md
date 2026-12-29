@@ -12,6 +12,14 @@ on real phones.
 | Pixel 8 | Tail Lights plays. |
 | Galaxy S26 | Tail Lights plays, with what is seen decided on the processor. With it decided on the graphics card, as on a desktop, only the background was drawn. |
 
+A Pixel 11 Pro XL (December 2026) closed Parallax's first package as it opened. Its graphics are
+PowerVR's, and others have had the same of that chip: its compiler ends the app at a compute shader
+that looks at a picture, as the water's ripples were one
+([Bevy 25788](https://github.com/bevyengine/bevy/issues/25788)), and at a shader that says it was written
+in WGSL, as those of a build for debugging do. So on Android the water's pictures are drawn and not
+computed (`Gpu::draws_pictures`), and shaders do not say what they were written in, which had closed the
+emulator as well. Whether that was all of it is not known until it has run on one.
+
 So on a phone what is seen is decided on the processor (`MIRA_CULL=gpu` asks for the
 card's way). The S26's graphics say they can draw indirectly from what a compute pass
 listed and then draw nothing; why has not been looked into, nor which of the S26's two
@@ -56,7 +64,9 @@ game logs, and what a panic says, is in the phone's log: `adb logcat -s mira`.
 
 `android/parallax` is Parallax in the same way, built by the "Parallax" workflow
 (`parallax-android`) and tried on an emulator by `android/parallax/try.sh`. It is played with
-thumbs (see [PARALLAX.md](PARALLAX.md)), and starts with the scene drawn at half size.
+thumbs (see [PARALLAX.md](PARALLAX.md)), and starts with the scene drawn at half size. Where it stops as
+it is starting, it shows the phone's "share" sheet with a report of why (`report.rs`), at once or the next
+time it is opened, and from then on asks less of the phone.
 
 ## A game written as a script
 

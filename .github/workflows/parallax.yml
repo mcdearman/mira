@@ -167,6 +167,8 @@ jobs:
         CARGO_PROFILE_DEV_OPT_LEVEL: 3
         CARGO_PROFILE_DEV_DEBUG: 0
         CARGO_PROFILE_DEV_STRIP: symbols
+        CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: false
+        CARGO_PROFILE_DEV_OVERFLOW_CHECKS: false
       run: |
         export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
         mkdir -p packages
@@ -176,6 +178,14 @@ jobs:
         cp target/debug/apk/parallax.apk packages/parallax-emulator.apk
         ls -l packages
         unzip -l packages/parallax.apk
+    # A phone whose memory is in pages of 16 KB loads no library laid out for less.
+    - name: Laid out for large pages
+      run: |
+        mkdir laid && cd laid && unzip -q ../packages/parallax.apk
+        for lib in lib/arm64-v8a/*.so; do
+          echo "$lib"
+          readelf -lW "$lib" | awk '$1 == "LOAD" { print "  " $NF; if (strtonum($NF) < 16384) bad = 1 } END { exit bad }'
+        done
     - uses: actions/upload-artifact@v4
       with:
         name: parallax-android
