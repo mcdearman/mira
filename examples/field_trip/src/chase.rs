@@ -12,6 +12,7 @@ use mira::{
 };
 
 use crate::{
+    heave::{self, Heave},
     hud::Ending,
     land::{self, Kind},
     police::{self, Cop, Post, Strip},
@@ -51,6 +52,8 @@ pub enum Event {
     Held { at: Vec3 },
     /// The blade threw something of the police's aside.
     Thrown { at: Vec3, way: Vec3 },
+    /// The bus heaved itself up, or out from among the police.
+    Heaved { at: Vec3, up: bool },
 }
 
 /// What has happened and has not been shown yet. A resource.
@@ -101,6 +104,8 @@ pub struct Chase {
     pub taken: u32,
     pub last: Option<Power>,
     pub prize_in: f32,
+    /// The one thing to do when it is down or stopped.
+    pub heave: Heave,
     /// Numbers given out to police cars.
     pub given: u32,
     seed: u32,
@@ -136,6 +141,7 @@ impl Chase {
             taken: 0,
             last: None,
             prize_in: 12.0,
+            heave: Heave::default(),
             given: 0,
             seed: seed | 1,
             was: None,
@@ -178,7 +184,7 @@ impl Chase {
 /// Adds the chase to the fixed steps, round the engine's physics. `PhysicsPlugin` goes between.
 pub fn before(app: &mut App) {
     app.init_resource::<Happened>().init_resource::<Bumps>().init_resource::<police::Solids>();
-    app.add_systems(Stage::FixedUpdate, (police::think, police::shoot, break_through, powers::spend, vehicle::drive, loose, police::leap));
+    app.add_systems(Stage::FixedUpdate, (police::think, police::shoot, break_through, powers::spend, heave::steady, heave::heave, vehicle::drive, loose, police::leap));
 }
 
 pub fn after(app: &mut App) {
@@ -506,10 +512,12 @@ fn keep_score(fixed: Res<FixedTime>, mut chase: ResMut<Chase>, mut happened: Res
 
     // ---- The end.
     let about = cops.iter().filter(|(t, cop)| cop.wrecked.is_none() && t.translation.distance(at) < 11.0).count();
-    let held = speed < 1.6 && about >= 1 && leaning.abs() < 1.0;
-    chase.boxed = (chase.boxed + if held { dt * if about >= 3 { 0.27 } else { 0.18 } } else { -dt * 0.6 }).clamp(0.0, 1.0);
-    let down = leaning.abs() > 1.1 && speed < 2.5;
-    chase.rolled = (chase.rolled + if down { dt * 0.36 } else { -dt }).clamp(0.0, 1.0);
+    let busy = chase.heave.doing.is_some();
+    let held = speed < 1.6 && about >= 1 && leaning.abs() < 1.0 && !busy;
+    // One car is a nuisance; it takes a few to hold it.
+    chase.boxed = (chase.boxed + if held { dt * [0.07, 0.11, 0.14][about.min(3) - 1] } else { -dt }).clamp(0.0, 1.0);
+    let down = leaning.abs() > 1.1 && speed < 2.5 && !busy;
+    chase.rolled = (chase.rolled + if down { dt * 0.17 } else { -dt }).clamp(0.0, 1.0);
     let ending = if chase.rolled >= 1.0 {
         Some(Ending::Rolled)
     } else if chase.boxed >= 1.0 {

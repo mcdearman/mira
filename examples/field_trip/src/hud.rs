@@ -6,6 +6,7 @@
 //! it is the bus's own: school-bus yellow and warm white in the corners, the road left clear.
 //! From the air it is an instrument's: white strokes with black edges, everything in capitals.
 
+use crate::heave::Use;
 use crate::powers::Power;
 use crate::overlay::{blend, compass, faint, fitted, measure, paint, Canvas, Corner, Ink, Style};
 use mira::{
@@ -22,6 +23,7 @@ pub const CONTROLS: &[(&str, &[&str], &[&str])] = &[
     ("STEER", &["A", "D", "←", "→"], &["STICK"]),
     ("HANDBRAKE", &["SPACE"], &["A"]),
     ("NITRO", &["SHIFT"], &["B"]),
+    ("GET UNSTUCK", &["E"], &["LB"]),
     ("HORN", &["H"], &["X"]),
     ("LOOK BEHIND", &["B"], &["RB"]),
     ("CAMERA", &["C"], &["Y"]),
@@ -110,6 +112,8 @@ pub struct Readout {
     /// How close to the end it is from being boxed in, and from lying on its side, up to one.
     pub boxed: f32,
     pub rolled: f32,
+    /// What the heave would do now, if anything, and how many seconds until it can.
+    pub heave: Option<(Use, f32)>,
 
     /// What the radio says, and how many seconds ago it began to.
     pub messages: Vec<(String, f32)>,
@@ -586,6 +590,18 @@ fn drive(readout: &Readout, canvas: &mut Canvas) {
         canvas.text(Vec2::new(middle, down + 124.0), word, &broad(30.0, CREAM).middle());
         down += 176.0;
     }
+    if let Some((of, rest)) = readout.heave {
+        let rest = real(rest, 99.0).max(0.0);
+        let style = broad(30.0, if rest > 0.0 { faint(CREAM, 0.8) } else { YELLOW });
+        let words = if rest > 0.0 { format!("READY IN {:.0}", rest.ceil()) } else { does(of).into() };
+        // The key goes down and up while there is something to press it for.
+        let sunk = if rest <= 0.0 && blink(readout.now, 3.0) { 4.0 } else { 0.0 };
+        let long = measure(&words, &style).x;
+        let at = Vec2::new(middle - (long + 74.0) * 0.5, down);
+        cap(canvas, at + Vec2::new(0.0, sunk), "E", 54.0, if rest > 0.0 { 0.45 } else { 1.0 });
+        canvas.text(at + Vec2::new(74.0, 14.0), &words, &style);
+        down += 72.0;
+    }
     // Side by side, or they would come down over the bus.
     let mut signs = Vec::new();
     if let Some(ahead) = readout.spikes_ahead {
@@ -620,8 +636,8 @@ fn drive(readout: &Readout, canvas: &mut Canvas) {
     if hint > 0.0 {
         let style = broad(16.0, CREAM);
         let style = Style { ink: faint(CREAM, hint), edge_ink: faint(EDGE, hint), ..style };
-        let mut at = Vec2::new(middle - 400.0, 108.0);
-        for (keys, does) in [(&["W", "A", "S", "D"][..], "DRIVE"), (&["SPACE"], "HANDBRAKE"), (&["SHIFT"], "NITRO"), (&["C"], "CAMERA")] {
+        let mut at = Vec2::new(middle - 430.0, 108.0);
+        for (keys, does) in [(&["W", "A", "S", "D"][..], "DRIVE"), (&["SPACE"], "HANDBRAKE"), (&["SHIFT"], "NITRO"), (&["E"], "GET UNSTUCK")] {
             for key in keys {
                 at.x += cap(canvas, at, key, 26.0, hint) + 5.0;
             }
@@ -1146,6 +1162,12 @@ fn air(readout: &Readout, canvas: &mut Canvas) {
             down += 58.0;
         }
     }
+    if let Some((of, rest)) = readout.heave {
+        let rest = real(rest, 99.0).max(0.0);
+        let words = if rest > 0.0 { format!("READY IN {:.0}", rest.ceil()) } else { format!("PRESS E: {}", does(of)) };
+        stamped(canvas, Vec2::new(middle.x, down), &words, on && rest <= 0.0);
+        down += 58.0;
+    }
     // The rest in a row, clear of the bus.
     let mut signs = Vec::new();
     if let Some(ahead) = readout.spikes_ahead {
@@ -1300,6 +1322,14 @@ fn lettering(canvas: &mut Canvas, left: f32, down: f32, words: &str, size: f32, 
     let by = (long / measure(words, &style).x.max(1.0)).min(1.0);
     let style = Style { size: size * by, weight: style.weight * by, spacing: style.spacing * by, ..style };
     canvas.text(Vec2::new(left, down - style.size * 0.5), words, &style)
+}
+
+/// What pressing the key does.
+fn does(of: Use) -> &'static str {
+    match of {
+        Use::Up => "ROLL BACK UP",
+        Use::Out => "BREAK OUT",
+    }
 }
 
 /// A key, or a button of the pad. Says how wide it was.
@@ -1562,6 +1592,7 @@ fn example(busy: f32) -> Readout {
         readout.blade = [2.2, 14.0];
         readout.prize = Some((Vec2::new(70.0, -90.0), Power::Blade, Some(Vec2::new(0.7, 0.42))));
         readout.boxed = 0.65;
+        readout.heave = Some((Use::Out, 3.4));
         readout.hurt = 0.35;
         readout.pops = vec![("Near miss +50".into(), 1.1), ("Two wheels 2.1s".into(), 0.4)];
     }
@@ -1569,6 +1600,7 @@ fn example(busy: f32) -> Readout {
         readout.banner = Some(("Spikes".into(), "Keep off the roads, if you can.".into(), 1.5));
         readout.boxed = 0.0;
         readout.rolled = 0.4;
+        readout.heave = Some((Use::Up, 0.0));
         readout.tilt = -1.6;
         readout.hint = 1.0;
         readout.speed = 0.0;
@@ -1723,6 +1755,7 @@ mod tests {
                 tips_at: wrong,
                 boxed: wrong,
                 rolled: wrong,
+                heave: Some((Use::Up, wrong)),
                 messages: vec![("WORDS ".repeat(200), wrong), ("X".repeat(900), 50.0), ("X".repeat(900), 5.0)],
                 banner: Some(("LONG ".repeat(50), "LONGER ".repeat(80), 1.0)),
                 spikes_ahead: Some(wrong),

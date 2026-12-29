@@ -51,7 +51,8 @@ const SCENES: &[Scene] = &[
     Scene { name: "road", way: Way::Road, pace: 24.0, road: true, trouble: 5.0, helicopter: false, beside: None, at: &[5.0, 9.0], seed: 3, has: None, ahead: None },
     Scene { name: "spikes", way: Way::Road, pace: 21.0, road: true, trouble: 112.0, helicopter: false, beside: None, at: &[10.5, 14.6, 15.4, 16.2, 17.5], seed: 9, has: None, ahead: None },
     Scene { name: "ram", way: Way::Fields, pace: 17.0, road: false, trouble: 45.0, helicopter: false, beside: None, at: &[12.4, 13.0, 13.4, 14.0, 15.0], seed: 5, has: None, ahead: None },
-    Scene { name: "flip", way: Way::Over(1.0), pace: 27.0, road: true, trouble: 45.0, helicopter: false, beside: None, at: &[1.6, 2.4, 3.2, 5.0], seed: 5, has: None, ahead: None },
+    Scene { name: "flip", way: Way::Over(1.0), pace: 27.0, road: true, trouble: 45.0, helicopter: false, beside: None, at: &[1.2, 2.4, 5.0, 6.0, 6.8, 8.0], seed: 5, has: None, ahead: None },
+    Scene { name: "boxed", way: Way::Straight, pace: 0.0, road: false, trouble: 60.0, helicopter: false, beside: Some((Vec3::new(9.0, 6.0, 15.0), 55.0)), at: &[13.0, 16.4, 16.8, 17.4, 18.4], seed: 11, has: None, ahead: None },
     Scene { name: "swat", way: Way::Fields, pace: 17.0, road: false, trouble: 255.0, helicopter: false, beside: None, at: &[14.0, 18.0, 22.0], seed: 14, has: None, ahead: None },
     Scene { name: "nitro", way: Way::Prizes, pace: 16.0, road: false, trouble: 20.0, helicopter: false, beside: None, at: &[2.6, 5.0, 6.2, 8.0, 10.0], seed: 11, has: None, ahead: Some((Power::Nitro, 1, 85.0)) },
     Scene { name: "tyres", way: Way::Straight, pace: 17.0, road: false, trouble: 60.0, helicopter: false, beside: None, at: &[2.6, 3.9, 4.6, 5.6], seed: 13, has: Some(Power::Tyres), ahead: Some((Power::Tyres, 2, 72.0)) },
@@ -104,7 +105,13 @@ fn set_up(world: &mut World, scene: &Scene) {
     chase::begin(world, scene.seed, 0, true);
     let (at, heading) = if scene.road { chase::start() } else { (field(), 0.6) };
     let bus = world.query_filtered::<Entity, With<Bus>>().iter().next().expect("a bus");
-    let (t, body, collider, v, _) = vehicle::bundle(&BUS, at, heading, if matches!(scene.way, Way::Over(_)) { 24.0 } else { 12.0 });
+    let over = matches!(scene.way, Way::Over(_));
+    let (mut t, mut body, collider, v, _) = vehicle::bundle(&BUS, at, heading, if over { 24.0 } else { 12.0 });
+    if over {
+        // On its way already, as after a bad knock: it takes more than the wheel to put it over.
+        (t.rotation, t.translation.y) = (t.rotation * Quat::from_rotation_z(0.6), t.translation.y + 0.55);
+        body.angular_velocity = t.forward() * -2.2;
+    }
     world.insert(bus, (t, body, collider, v));
     let chase = world.resource_mut::<Chase>();
     chase.trouble = scene.trouble;
@@ -171,6 +178,9 @@ impl Tour {
             return true;
         }
         self.t += world.resource::<Time>().delta_secs();
+        // Whoever is driving presses the key when there is something to press it for.
+        let chase = world.resource_mut::<Chase>();
+        chase.heave.asked |= chase.rolled > 0.2 || chase.boxed > 0.4;
         if let Some((from, wide)) = scene.beside {
             let bus = world.query_filtered::<&Transform, With<Bus>>().iter().next().map_or(Transform::IDENTITY, |at| *at);
             let turn = Quat::from_rotation_y(-vehicle::heading(bus.rotation));
