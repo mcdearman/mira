@@ -754,6 +754,21 @@ impl MeshRenderer {
             frame.moved = seen.moved;
             Some(seen.numbers)
         };
+        // Drawn in an order that keeps a pipeline's draws together, and within them those of
+        // one page of the pool and then of one material, so that each is set as seldom as it
+        // can be. What is seen of each batch stays with it, so the order is free to change.
+        let order = |key: &BatchKey| {
+            let page = match meshes.get(&key.mesh).map(|m| &m.on_card) {
+                Some(OnCard::Pooled(place)) => place.page,
+                _ => u32::MAX,
+            };
+            (key.variant, key.surface, page, key.textures)
+        };
+        self.batches.sort_by_key(|batch| order(&batch.key));
+        for cascade in &mut self.shadow_batches {
+            cascade.sort_by_key(|batch| order(&batch.key));
+        }
+        self.drawn.sort_by_key(|(key, _)| order(key));
         let sets: Vec<_> = self.batches.iter().chain(self.shadow_batches.iter().flatten()).map(|b| b.key.textures).chain(self.drawn.iter().map(|(key, _)| key.textures)).collect();
         for set in sets {
             self.material(gpu, set);
