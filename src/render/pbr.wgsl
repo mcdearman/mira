@@ -63,7 +63,8 @@ struct View {
     probe_dims: vec4<f32>,
     // x: frame number (mod 1024), y: 1 when frames are blended over time (TAA), zw: jitter
     temporal: vec4<f32>,
-    // x: 1 while anything is in the traced structure of the things that move
+    // x: 1 while anything is in the traced structure of the things that move, y: 1 where
+    // the screen probes hold light this frame, z: the side of their tiles, in pixels
     traced: vec4<f32>,
     // What each shadow map of the lights with a place is drawn with.
     light_shadows: array<mat4x4<f32>, 16>,
@@ -298,6 +299,119 @@ fn probe_irradiance_from(p: vec3<f32>, n: vec3<f32>, ready: bool) -> vec3<f32> {
         return sky_irradiance(n) * select(0.4, 0.0, here > 0.5);
     }
     return sum / weight;
+}
+
+// ---- Screen probes (see screen_probes.rs) ----------------------------------------------------
+
+// One probe for each tile of the last frame's picture. Layer 0: the light arriving at the
+// surface seen there, divided by π (w: how many frames it has gathered); layer 1: where that
+// surface is (xyz) and which way it faces (w: see `pack_screen_normal`). One binding for both,
+// as the passes that draw water already read nearly as many textures as a card must allow.
+@group(0) @binding(24) var screen_probes: texture_2d_array<f32>;
+
+fn screen_probe_light(tile: vec2<i32>) -> vec4<f32> {
+    return textureLoad(screen_probes, tile, 0, 0);
+}
+
+fn screen_probe_place(tile: vec2<i32>) -> vec4<f32> {
+    return textureLoad(screen_probes, tile, 1, 0);
+}
+
+// Octahedral normals: a unit vector folded onto a square, two numbers that pack small.
+fn octahedron(n: vec3<f32>) -> vec2<f32> {
+    let m = n / (abs(n.x) + abs(n.y) + abs(n.z));
+    if m.z >= 0.0 {
+        return m.xy;
+    }
+    return (1.0 - abs(m.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), m.xy >= vec2<f32>(0.0));
+}
+
+fn unfold_octahedron(e: vec2<f32>) -> vec3<f32> {
+    var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    let t = saturate(-n.z);
+    n.x += select(t, -t, n.x >= 0.0);
+    n.y += select(t, -t, n.y >= 0.0);
+    return normalize(n);
+}
+
+// An octahedral normal as one float: eleven bits for each half, as a whole number a float
+// holds exactly. (Two halves' bits taken for a float's would sometimes read as not a number.)
+fn pack_screen_normal(n: vec3<f32>) -> f32 {
+    let q = vec2<u32>(round(clamp(octahedron(n) * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)) * 2047.0));
+    return f32(q.x * 2048u + q.y);
+}
+
+fn screen_probe_normal(packed: f32) -> vec3<f32> {
+    let v = u32(max(packed, 0.0));
+    return unfold_octahedron(vec2<f32>(f32(v / 2048u), f32(v % 2048u)) / 2047.0 * 2.0 - 1.0);
+}
+
+// The light the screen probes saw arriving at a surface, from the four tiles around where the
+// last frame showed it: rgb as `probe_irradiance`, and w how far it can be trusted, from 0 for
+// not at all (off the last picture, or no tile there saw this surface) to 1. A tile counts only
+// where its probe stood on the surface's own plane and faced the same way, so the light of a
+// wall doesn't bleed onto the floor before it.
+fn screen_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    if view.traced.y < 0.5 {
+        return vec4<f32>(0.0);
+    }
+    let clip = view.previous * vec4<f32>(p, 1.0);
+    if clip.w < 1e-3 {
+        return vec4<f32>(0.0);
+    }
+    let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return vec4<f32>(0.0);
+    }
+    let tiles = vec2<i32>(textureDimensions(screen_probes));
+    // Tile centres stand half a tile in; between four of them, bilinear weights.
+    let t = uv * view.viewport.xy / view.traced.z - 0.5;
+    let base = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    let away = length(p - view.camera_position.xyz);
+    // How far off its plane a tile's probe may stand and still be on the same surface: more,
+    // farther off, where the depth it was found from is coarser.
+    let slack = 0.04 + away * 0.015;
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let o = vec2<i32>(i & 1, i >> 1);
+        let tile = clamp(base + o, vec2<i32>(0), tiles - 1);
+        let light = screen_probe_light(tile);
+        if light.w <= 0.0 {
+            continue;
+        }
+        let place = screen_probe_place(tile);
+        let normal = screen_probe_normal(place.w);
+        let off_plane = abs(dot(normal, p - place.xyz));
+        let bilinear = select(1.0 - f, f, o == vec2<i32>(1));
+        let same_plane = 1.0 - smoothstep(slack, slack * 3.0, off_plane);
+        let facing = smoothstep(0.8, 0.95, dot(normal, n));
+        // Few frames gathered make a noisy probe: trusted more as it fills in.
+        let gathered = saturate(light.w / 4.0);
+        let w = bilinear.x * bilinear.y * same_plane * facing * gathered;
+        sum += light.rgb * w;
+        weight += w;
+    }
+    if weight < 1e-4 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / weight, saturate(weight));
+}
+
+// The world probes' light, with the screen probes' over it where they can be trusted. Not
+// for what is drawn cheaply (grass, smoke): too many overlapping fragments, too thin to stand
+// on a tile's plane.
+fn gathered_irradiance(p: vec3<f32>, n: vec3<f32>, cheap: bool) -> vec3<f32> {
+    let world = probe_irradiance(p, n);
+    if cheap {
+        return world;
+    }
+    let screen = screen_irradiance(p, n);
+    if screen.w <= 0.0 {
+        return world;
+    }
+    return mix(world, screen.rgb, screen.w);
 }
 
 // ---- The room and its doorway ----------------------------------------------------------------

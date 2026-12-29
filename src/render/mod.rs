@@ -29,6 +29,7 @@ pub(crate) mod soft_bvh;
 mod renderer;
 mod ripples;
 mod room_light;
+mod screen_probes;
 mod screen_trace;
 mod screenshot;
 mod shaders;
@@ -68,6 +69,7 @@ pub use particles::{Particle, ParticleEmitter, Particles, MAX_PARTICLES};
 pub use passage::{Passage, Porthole, Space, Within};
 pub use post::PostProcess;
 pub use room_light::{BakeLamp, RoomBake, RoomLight};
+pub use screen_probes::ScreenProbeSettings;
 pub use screen_trace::ScreenTracing;
 pub use shift::{Shifted, SurfaceValues};
 pub use shaders::{Install, Rebuild, Shader, ShaderReload};
@@ -598,6 +600,10 @@ pub struct RenderFrame {
     pub(crate) screen: [f32; 4],
     pub(crate) traces_screen: bool,
     pub(crate) traces_now: bool,
+    /// Screen probes, as asked for, where this frame can have them; and whether they hold
+    /// light this frame (see `screen_probes`).
+    pub(crate) screen_probes: Option<ScreenProbeSettings>,
+    pub(crate) screen_probes_now: bool,
     /// Panes of glass, the furthest first.
     pub(crate) panes: Vec<glass::Pane>,
     /// Sheets of water, and which of them the view sees, the nearest first.
@@ -744,6 +750,7 @@ fn init_gpu(world: &mut World) {
     let renderer = MeshRenderer::new(&gpu, &view, &shadows);
     if rt.is_some() {
         world.insert_resource(ProbeBaker::new(&gpu, &view.layout));
+        world.insert_resource(screen_probes::ScreenProbes::new(&gpu, &view.layout));
     }
     let sky = SkyRenderer {
         pipeline: sky_pipeline(&gpu, &view),
@@ -854,6 +861,9 @@ pub struct ActiveRender {
     pub soft_probes: bool,
     /// This frame is traced against the last one on screen instead (`ScreenTracing`).
     pub screen_tracing: bool,
+    /// Light is gathered at the screen as well as through the light probes
+    /// (`ScreenProbeSettings`). Kept up to date every frame.
+    pub screen_probes: bool,
     /// Why rays the game asked for aren't traced, if they aren't.
     pub fallback: Option<String>,
 }
@@ -871,6 +881,7 @@ impl ActiveRender {
             probes: (traced || soft) && asked.probes.is_some(),
             soft_probes: soft && !traced && asked.probes.is_some(),
             screen_tracing: false,
+            screen_probes: false,
             fallback,
         }
     }
@@ -883,6 +894,7 @@ fn extract_beside(
     post: Res<PostProcess>,
     passage: Option<Res<Passage>>,
     tracing: Option<Res<ScreenTracing>>,
+    gathering: Option<Res<ScreenProbeSettings>>,
     cameras: Query<(&Camera, Option<&ViewTarget>)>,
     mut active: Option<ResMut<ActiveRender>>,
 ) {
@@ -893,8 +905,10 @@ fn extract_beside(
     let seen_through = cameras.iter().find(|(camera, target)| camera.active && target.is_none());
     let perspective = seen_through.is_some_and(|(camera, _)| camera.orthographic_height.is_none());
     frame.traces_screen = tracing.is_on() && post.taa && !gpu.ray_tracing && frame.through.is_none() && perspective;
-    if let Some(active) = active.as_deref_mut() {
+    frame.screen_probes = screen_probes::wanted(gathering.as_deref(), gpu.ray_tracing || gpu.soft_tracing, &frame);
+    if let Some(active) = active.as_deref_mut().filter(|_| frame.through.is_none()) {
         active.screen_tracing = frame.traces_screen;
+        active.screen_probes = frame.screen_probes.is_some();
     }
 }
 
@@ -1480,9 +1494,11 @@ fn frame_graph() -> RenderGraph {
         // known how many samples a pixel of them has: see `scene_targets`.
         .add(Pass::new("skinning", pose_skins).writes(&[SKINNED]))
         .add(Pass::new("ray tracing", build_traced_scene).reads(&[SKINNED]).writes(&[TRACED_SCENE]))
+        // Light gathered at what the last frame showed, read as this one is drawn.
+        .add(Pass::new("screen probes", screen_probes::gather).reads(&[TRACED_SCENE]).writes(&[SCREEN_PROBES]))
         .add(Pass::new("culling", cull_scene).writes(&[SEEN]))
         .add(Pass::new("shadows", draw_shadows).reads(&[SKINNED, SEEN]).writes(&[SHADOW_MAPS]))
-        .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
+        .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE, SCREEN_PROBES]).writes(&[HDR_MSAA, HDR, DEPTH]))
         // Glass reflects what the last frame kept, so this frame's distances are kept after it.
         // Over the scene and before the glass, which shows it.
         .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR_MSAA, HDR, DEPTH, BENEATH]))
@@ -1792,6 +1808,7 @@ impl Plugin for RenderPlugin {
             .init_resource::<Ripples>()
             .register_resource_type::<Ripples>()
             .register_resource_type::<ScreenTracing>()
+            .register_resource_type::<ScreenProbeSettings>()
             .register_resource_type::<AmbientLight>()
             .register_resource_type::<Fog>()
             .register_resource_type::<PostProcess>()
@@ -1828,7 +1845,7 @@ impl Plugin for RenderPlugin {
             .add_systems(Stage::Last, follow_sun)
             .add_systems(Stage::Last, motion_recording::record_motion)
             .add_systems(Stage::Extract, (sync_instances, extract_beside, shift::extract_shift, extract, extract_skins, glass::extract_glass, water::extract_water))
-            .add_systems(Stage::Prepare, (prepare_beside, prepare, particles::prepare, water::find_water))
+            .add_systems(Stage::Prepare, (prepare_beside, screen_probes::prepare, prepare, particles::prepare, water::find_water))
             .add_systems(Stage::Render, render);
         app.add_plugins(surfaces::SurfacesPlugin);
         app.world.insert_resource(frame_graph());
@@ -2173,6 +2190,96 @@ mod tests {
         let apart = (brightness(&a) - brightness(&b)).abs() / brightness(&b);
         let mean_difference = a.iter().zip(&b).map(|(p, q)| (0..3).map(|k| (p[k] as f32 - q[k] as f32).abs()).sum::<f32>()).sum::<f32>() / a.len() as f32;
         assert!(apart < 0.03 && mean_difference < 12.0, "brightness {:.1}% apart, pixels {mean_difference:.1} apart", apart * 100.0);
+    }
+
+    fn brightness(pixels: &[[u8; 4]]) -> f32 {
+        pixels.iter().map(|p| p[0] as f32 + p[1] as f32 + p[2] as f32).sum::<f32>() / pixels.len() as f32
+    }
+
+    /// The most any channel of any pixel differs by between two frames.
+    fn most_apart(a: &[[u8; 4]], b: &[[u8; 4]]) -> u8 {
+        a.iter().zip(b).flat_map(|(p, q)| (0..3).map(move |k| p[k].abs_diff(q[k]))).max().unwrap_or(0)
+    }
+
+    /// The probe box, lit through the world probes alone and with screen probes too, once
+    /// both have settled: the frames each draws.
+    fn with_and_without_screen_probes(card: impl Fn() -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<(Vec<[u8; 4]>, Vec<[u8; 4]>)> {
+        let (device, queue) = card()?;
+        let mut gathering = probe_box(device, queue, true);
+        gathering.insert_resource(ScreenProbeSettings::on());
+        let _ = trace_passes(&mut gathering, 16);
+        // Enough frames for each screen probe to have blended its fill.
+        for _ in 0..16 {
+            gathering.update();
+        }
+        let active = gathering.world.resource::<ActiveRender>().clone();
+        assert!(active.screen_probes, "{active:?}");
+        assert!(gathering.world.resource::<RenderFrame>().screen_probes_now, "the screen probes hold no light");
+        let (device, queue) = card()?;
+        let mut plain = probe_box(device, queue, true);
+        let _ = trace_passes(&mut plain, 16);
+        for _ in 0..16 {
+            plain.update();
+        }
+        Some((read_frame(&gathering), read_frame(&plain)))
+    }
+
+    /// Screen probes add detail to the light in the probe box, where its corners and the
+    /// red wall's glow are finer than the world probes a metre apart can hold, without
+    /// changing how much light there is overall by much. Needs a card that traces rays
+    /// (software Vulkan does).
+    #[test]
+    fn screen_probes_add_detail_without_changing_the_light() {
+        let Some((with, without)) = with_and_without_screen_probes(tracing_card) else { return };
+        let apart = (brightness(&with) - brightness(&without)).abs() / brightness(&without);
+        let most = most_apart(&with, &without);
+        assert!(apart < 0.05, "screen probes change the brightness by {:.1}%", apart * 100.0);
+        assert!(most >= 4, "screen probes change no pixel by more than {most}");
+    }
+
+    /// On a card without ray queries, screen probes trace their rays in software, as the
+    /// world probes do there. Needs a card (software Vulkan, opened without ray queries,
+    /// will do).
+    #[test]
+    fn screen_probes_trace_in_software_too() {
+        let Some((with, without)) = with_and_without_screen_probes(card) else { return };
+        let apart = (brightness(&with) - brightness(&without)).abs() / brightness(&without);
+        let most = most_apart(&with, &without);
+        assert!(apart < 0.05, "screen probes traced in software change the brightness by {:.1}%", apart * 100.0);
+        assert!(most >= 4, "screen probes traced in software change no pixel by more than {most}");
+    }
+
+    /// Screen probes that are off draw just what no screen probes draw; and once turned off,
+    /// the next frame is again what it would have been without them. Without the blend over
+    /// time, so that no frame carries what the one before it showed. Needs a card that traces
+    /// rays (software Vulkan does).
+    #[test]
+    fn screen_probes_turned_off_change_nothing() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let still = PostProcess { taa: false, ..Default::default() };
+        let run = |app: &mut App, frames: u32| (0..frames).for_each(|_| app.update());
+        let mut never = probe_box(device, queue, true);
+        never.insert_resource(still);
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut off = probe_box(device, queue, true);
+        off.insert_resource(still);
+        off.insert_resource(ScreenProbeSettings::default());
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut was_on = probe_box(device, queue, true);
+        was_on.insert_resource(still);
+        was_on.insert_resource(ScreenProbeSettings::on());
+        for app in [&mut never, &mut off, &mut was_on] {
+            run(app, 24);
+        }
+        assert!(was_on.world.resource::<RenderFrame>().screen_probes_now);
+        assert!(most_apart(&read_frame(&was_on), &read_frame(&never)) > 0, "screen probes on changed nothing");
+        assert_eq!(most_apart(&read_frame(&off), &read_frame(&never)), 0, "screen probes that are off changed the frame");
+        was_on.world.resource_mut::<ScreenProbeSettings>().enabled = false;
+        for app in [&mut never, &mut off, &mut was_on] {
+            run(app, 1);
+        }
+        assert!(!was_on.world.resource::<RenderFrame>().screen_probes_now);
+        assert_eq!(most_apart(&read_frame(&was_on), &read_frame(&never)), 0, "screen probes turned off still change the frame");
     }
 
     /// When rays a game asked for aren't traced, it can be told why, hosted or not.

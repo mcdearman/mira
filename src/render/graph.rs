@@ -32,6 +32,8 @@ pub mod slots {
     pub const SKINNED: Slot = "skinned";
     /// The scene as rays are traced against it.
     pub const TRACED_SCENE: Slot = "traced scene";
+    /// Light gathered at what the last frame showed, a probe a tile (see `screen_probes.rs`).
+    pub const SCREEN_PROBES: Slot = "screen probes";
     /// The sun's shadow cascades.
     pub const SHADOW_MAPS: Slot = "shadow maps";
     /// What each view sees of the scene, where the card decides it.
@@ -572,7 +574,7 @@ mod tests {
         let mut graph = super::super::frame_graph();
         assert_eq!(
             names(&mut graph),
-            ["skinning", "ray tracing", "culling", "shadows", "main", "water", "glass", "keep depth", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
+            ["skinning", "ray tracing", "screen probes", "culling", "shadows", "main", "water", "glass", "keep depth", "light shafts", "motion", "blend over time", "post", "debug lines", "overlays"]
         );
         // A pass a plugin adds, saying only what it reads and writes, falls between the
         // scene being drawn and the picture being finished.

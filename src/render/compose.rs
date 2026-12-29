@@ -279,10 +279,13 @@ mod tests {
             }
         }
         // The probes are traced only where rays are, by the card or in software.
-        for defines in [&[RAY_TRACING][..], &[SOFT_TRACING][..]] {
-            let probes = library.compose(crate::shader!("probes.wgsl").embedded, defines).unwrap();
-            if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&probes) {
-                panic!("probes.wgsl with {defines:?}:\n{}", wrong.emit_to_string(&probes));
+        // The passes that trace rays, built only where rays are traced.
+        for shader in [crate::shader!("probes.wgsl"), crate::shader!("screen_probes.wgsl")] {
+            for defines in [&[RAY_TRACING][..], &[SOFT_TRACING][..]] {
+                let whole = library.compose(shader.embedded, defines).unwrap();
+                if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&whole) {
+                    panic!("{} with {defines:?}:\n{}", shader.name, wrong.emit_to_string(&whole));
+                }
             }
         }
     }

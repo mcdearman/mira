@@ -91,6 +91,11 @@ impl ScreenTracer {
         Self { pipeline, layout, kept: None, valid: false }
     }
 
+    /// The size of what is kept, if anything is.
+    pub fn kept_size(&self) -> Option<(u32, u32)> {
+        self.kept.as_ref().filter(|_| self.valid).map(|(size, _)| *size)
+    }
+
     /// The last frame's distances, if the last frame was kept.
     pub fn last(&self) -> Option<&wgpu::TextureView> {
         self.kept.as_ref().filter(|_| self.valid).map(|(_, view)| view)
@@ -138,11 +143,12 @@ impl ScreenTracer {
     }
 }
 
-/// Whether this frame may be traced against the last: the settings ask for it, frames are
-/// blended over time, the view is the window's own, and no rays are traced on the card.
+/// Whether this frame's distances are kept for the next: to trace against (the settings ask
+/// for it, frames are blended over time, the view is the window's own, and no rays are traced
+/// on the card), or to place the screen probes on (see `screen_probes.rs`).
 pub(crate) fn wanted(world: &World) -> bool {
     let frame = world.resource::<RenderFrame>();
-    frame.traces_screen
+    frame.traces_screen || frame.screen_probes.is_some()
 }
 
 /// The pass that keeps this frame's distances for the next.

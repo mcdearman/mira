@@ -211,5 +211,5 @@ fn traced_irradiance(p: vec3<f32>, n: vec3<f32>, cheap: bool) -> vec3<f32> {
     if view.probe_dims.w < 0.5 {
         return sky_irradiance(n);
     }
-    return probe_irradiance(p, n) + view.ambient.rgb;
+    return gathered_irradiance(p, n, cheap) + view.ambient.rgb;
 }
