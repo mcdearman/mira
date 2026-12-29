@@ -19,9 +19,14 @@ wgpu = ["dep:wgpu"]
 [dev-dependencies]
 # The card's pass is checked the way wgpu would check it, without a card.
 pollster = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
 wgpu = "30.0.1"
 naga = { version = "30", features = ["wgsl-in", "msl-out", "hlsl-out", "spv-out"] }
 
 [[test]]
 name = "card"
+required-features = ["wgpu"]
+
+[[example]]
+name = "dense"
 required-features = ["wgpu"]

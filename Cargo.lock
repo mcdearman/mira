@@ -1706,6 +1706,7 @@ name = "mira_clusters"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "image",
  "meshopt",
  "naga",
  "pollster 0.3.0",

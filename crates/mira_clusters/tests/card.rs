@@ -61,7 +61,7 @@ fn read<T: bytemuck::Pod>(
     queue.submit([encoder.finish()]);
     staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let out = bytemuck::cast_slice(&*staging.slice(..).get_mapped_range().unwrap()).to_vec();
+    let out = bytemuck::cast_slice(&staging.slice(..).get_mapped_range().unwrap()).to_vec();
     out
 }
 
