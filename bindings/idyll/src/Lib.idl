@@ -600,7 +600,8 @@ mira_idyll_hook s entity user =
 
 -- --- settings and input actions (while loading) ---------------------------------
 
--- Sets one of the engine's settings by name, as the plugin loads: "view_mode"
+-- Sets one of the engine's settings by name, as the plugin loads: "game_mode"
+-- (`game2d` or `game3d` below: what a 2D or a 3D game is given), "view_mode"
 -- (the view values below), "ray_tracing", "multisampling", "taa", "bloom",
 -- "vignette", "grain", "sharpen", "exposure", "contrast", "saturation",
 -- "render_scale", "mouse_as_finger", "swipe_distance". Answers 0, or -1 for
@@ -610,6 +611,17 @@ setting : Plugin -> String -> Float -> Int ! Process
 setting p name value =
   Ffi.withText name (\t n ->
     signed32 (callApp p 74 (Arg.Ptr t :: Arg.Int n :: Arg.Float value :: Nil)))
+
+-- Whether the game is 2D or 3D, for the setting "game_mode". A 2D game is X
+-- across and Y up, seen down -Z by an orthographic camera, each picture in its
+-- own colours, its bodies kept in their plane (docs/MODES.md).
+@pub
+game2d : Float
+game2d = 2.0
+
+@pub
+game3d : Float
+game3d = 3.0
 
 -- How the scene is drawn, for the setting "view_mode": unlit is each surface in
 -- its own colour, with no light or shadow on it, as a flat game is.
@@ -1949,6 +1961,17 @@ setComponentValue sys entity component json =
   Ffi.withText component (\c cn ->
     Ffi.withText json (\j jn ->
       signed32 (call sys 82 (Arg.Int (entityId entity) :: Arg.Ptr c :: Arg.Int cn :: Arg.Ptr j :: Arg.Int jn :: Nil)) == 0))
+
+-- Makes an entity a sprite, a picture in a 2D game facing the camera: `image`
+-- (`noImage` for a plain rectangle), `width` across and `height` tall in metres,
+-- tinted by `color`. Takes effect when the system's work is applied. Answers
+-- whether the engine took it.
+@pub
+setSprite : System -> Entity -> Image -> Float -> Float -> Color -> Bool ! Process
+setSprite sys entity image width height (Color.Color r g b a) =
+  let picture = if imageId image == 0 then "null" else "${imageId image - 1}" in
+  setComponentValue sys entity "mira.Sprite"
+    "{\"image\": ${picture}, \"size\": [${width}, ${height}], \"color\": {\"r\": ${r}, \"g\": ${g}, \"b\": ${b}, \"a\": ${a}}}"
 
 -- An entity's component, by its name, as JSON, if it has it.
 @pub

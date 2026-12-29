@@ -47,7 +47,8 @@ tool bar, or Cmd/Ctrl+comma) has the switch to make the window solid, and the ch
 kept. The tool bar is the one part that is mira's own and not Neo's standard buttons: flat
 icons set side by side with no room between them, a little in from the window's edge, a
 thin line between one group
-and the next (run or pause, step; undo, redo, save; what the pointer does), the frame count and the
+and the next (run or pause, step; undo, redo, save; what the pointer does; the scene camera
+and the 2D button), the frame count and the
 settings gear at the right, and one line under the bar to part it from the panels. The window opens at 1440 by 900.
 
 ### The panels
@@ -67,7 +68,7 @@ its top; panels meet each other at single lines, which can be dragged to resize.
 
 | Panel | What it shows |
 |---|---|
-| Place | Things to put in the scene: a cube, a ball, a floor, a sun, a camera, an empty entity to hang others on; and, under "Ready to play with", every [feature](FEATURES.md) the engine and the game offer, a car to drive among them. Each goes on the ground in the middle of the picture, named and chosen. Also Duplicate and Delete for the chosen entity (Cmd/Ctrl+D; Delete or Backspace), which take everything under it along, and **Save as prefab**, which writes the chosen entity and what is under it to `prefabs/<its name>.json` to be placed again from Assets. All of it can be taken back |
+| Place | Things to put in the scene: a cube, a ball, a floor, a sun, a camera, an empty entity to hang others on; under "Ready to play with", every [feature](FEATURES.md) the engine and the game offer, a car to drive among them; and under "2D", the features made for a 2D game (a sprite, a circle), which come first of all in a 2D game and last in a 3D one. Each goes on the ground in the middle of the picture, named and chosen; in a 2D game, or with the scene camera flat, in the middle of the picture on the plane at z = 0, where a floor stands upright facing the camera and a camera is a 2D one. Also Duplicate and Delete for the chosen entity (Cmd/Ctrl+D; Delete or Backspace), which take everything under it along, and **Save as prefab**, which writes the chosen entity and what is under it to `prefabs/<its name>.json` to be placed again from Assets. All of it can be taken back |
 | Assets | The project's models, pictures, and saved scenes and prefabs, by folder, with a box to narrow them. **Place** puts a model in the scene (an entity named for the file, a `Model`: the file is read in the background, its parts appear under the entity when it has been, and again when the file is saved) or adds a saved scene or prefab to it, on the ground in the middle of the picture. Found when "Look again" is pressed |
 | Log | The output log, as in Unreal: what the engine and the game have logged, newest at the bottom, with the commands run from it among the lines in the order things happened. Over it, a switch for each level (errors, warnings, info, debug, each with how many there are), a box to show only lines with some text in them, and Clear. Under it, the **command line**, which speaks two ways: **Cmd**, anything the debug connection understands (`pause`, `entities with=mira.Camera`, `signal_set name=open value=true`), answered at once; and **MCP**, one of the game's MCP tools (`screenshot width=640`; the `mira_` may be left off), called through the game's own server as an agent calls it, its answer (a picture too) coming when the game has given it. Up and Down go back and forward through what was run; the names that fit what is typed are offered under the line, a click puts one in it |
 | MCP | What agents are doing to the game through the MCP server it serves: where it is served and whether it wants a token, **Connect an agent…** for the `claude mcp add` command to give Claude Code (the token in it, to select and copy), how many calls each client has made, and every call as it is made (the last 300): when, which tool, what it was given, who, how long it took and whether it failed. Click a call for all of what it was given and what came back. Calls from the Log's MCP line are among them |
@@ -96,8 +97,9 @@ Three buttons in the tool bar say what the pointer does in the picture of the ga
 - **Move** (the arrow, the one it starts with): a press chooses the entity under the
   pointer, the same as choosing it in the tree, and frames it. Dragging slides it over
   level ground at the height it was taken hold of, keeping its own height; a child goes
-  where the pointer is whatever its parent is doing. One drag is one change to take back.
-  The game hears none of this.
+  where the pointer is whatever its parent is doing. In a 2D game, or with the scene camera
+  flat, it slides across the upright plane instead, X across and Y up, keeping its own z.
+  One drag is one change to take back. The game hears none of this.
 - **Play** (the gamepad): the picture is the game's, as in a window of its own: clicks and
   keys go to it.
 - **Look** (the mouse): the game's, with the pointer held in the picture and hidden, for
@@ -110,6 +112,17 @@ and can now be chosen and moved like anything else. Hold the right button in the
 and move the pointer to turn; with it held, W A S D fly and E and Q rise and sink; the wheel
 moves in and out. The button again gives the view back to the game. The app's camera is
 never saved with the scene and is not in the tree.
+
+**The 2D view.** In a 2D game (see [MODES.md](MODES.md)) the scene camera is flat: it looks
+straight at the game's plane down -Z, orthographic, from in front of it where the game's
+camera is across and up, and as tall as the game's view (10 m if the game's camera is not
+flat). Hold the right or the middle button and move the pointer to pan; the scene stays
+under the pointer. The wheel zooms, about the place under the pointer, from half a metre
+of the plane tall to 500 m. It neither turns nor flies, so W A S D Q E do nothing there.
+The **2D** button beside the camera button, as in Unity's scene view, flips the scene camera
+between the flat view and the view in depth, looking at the same place either way; it
+starts as the game is, 2D or 3D, and keeps how it was left until a new scene is made. It can
+be pressed with the scene camera off, and counts when it is next turned on.
 
 **View modes.** The **View** menu changes how the scene is drawn, the mode it is in marked:
 *Lit* (the game as it is), *Unlit* (each surface in its own colour), *Lighting only* (the
@@ -125,6 +138,18 @@ blue south. Dragging one by its outer part moves the entity that way and no othe
 how a thing is lifted or lowered. They stay the same length in the picture however far off
 the entity is. Turning and sizing in the picture are not there yet: use the inspector's
 fields.
+
+### The File menu
+
+**File** has **New 2D scene** and **New 3D scene**, as Unity asks for at the start. Each takes
+away everything in the scene (all but what is the app's own), puts in that mode's starting
+scene (the 2D one a side-on level with a player that runs and jumps; the 3D one the room
+`cargo run` opens on) and makes the game that mode, with its look. Nothing is chosen
+afterwards, the 2D button follows the new mode, and the scene camera, if it was on, starts
+again at the new scene's camera. It is one change: Undo has the old scene back whole, its
+entities, its settings and its mode, and Redo makes the new one again. A new scene can't be
+made while the game is played from the editor, and a new 3D scene needs a game that keeps
+shapes (an asset server and meshes).
 
 ### Changing things, and keeping them
 

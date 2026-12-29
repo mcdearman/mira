@@ -20,6 +20,7 @@ pub mod land;
 pub mod live;
 pub mod logging;
 pub mod mcp;
+pub mod mode;
 pub mod mcp_http;
 pub mod nav;
 pub mod noise;
@@ -36,6 +37,7 @@ pub mod remote;
 pub mod render;
 pub mod signal;
 pub mod signal_rules;
+pub mod sprite;
 pub mod state;
 pub mod tasks;
 pub mod time;
@@ -62,6 +64,7 @@ pub mod prelude {
         input::{ButtonInput, KeyCode, Mouse, MouseButton},
         land::{Land, LandShape, LandState, LandViewer},
         live::{Failure, FrameStats, History, Live},
+        mode::GameMode,
         nav::{NavGrid, Navigator, Walker},
         physics::{
             fluid::{Emitter, ParticleFluid, WaterSurface},
@@ -84,6 +87,7 @@ pub mod prelude {
             signal, signal_became_false, signal_became_true, Compare, Op, Signal, SignalChanged,
             SignalPlugin, Signals,
         },
+        sprite::Sprite,
         state::{in_state, NextState, State, States},
         time::{FixedTime, Time},
         touch::{Gesture, Swipe, Touches},

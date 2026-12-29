@@ -39,6 +39,7 @@ use mira::{
     ecs::Entity,
     input::{ButtonInput, KeyCode, Mouse, MouseButton},
     live::Live,
+    mode::{self, GameMode},
     physics::PhysicsDebug,
     prelude::Vec2,
     reflect::{NotSaved, Scene, TypeRegistry, Value},
@@ -135,6 +136,12 @@ pub enum Message {
     /// The scene is looked at through the app's own camera, to fly about with, or through
     /// the game's again.
     SceneView(bool),
+    /// The app's camera looks straight at the 2D plane, orthographic, or over the scene in
+    /// depth: the 2D button.
+    Flat(bool),
+    /// The scene is made a new one of this kind, the mode's starting scene in place of all
+    /// that was in it.
+    NewScene(GameMode),
     /// Something new is put in the scene.
     Place(Placed),
     /// One of the game's features is put in the scene, by its name: a car, say.
@@ -211,7 +218,21 @@ struct SceneView {
     turning: Option<Point>,
     /// The keys held to fly: forward, back, left, right, up, down.
     flying: [bool; 6],
+    /// Whether it looks straight at the 2D plane, orthographic, down -Z: then the right or
+    /// middle button pans it and the wheel zooms, and it neither turns nor flies.
+    flat: bool,
+    /// Where the pointer was, while it is panning the flat view.
+    panning: Option<Point>,
 }
+
+/// How tall the flat view may be, in metres: zoomed in, and out.
+const FLAT_HEIGHTS: (f32, f32) = (0.5, 500.0);
+
+/// How tall the flat view is when there is nothing to go by.
+const FLAT_HEIGHT: f32 = 10.0;
+
+/// The name a change goes by when it is to the whole scene: a new scene made in place of it.
+const SCENE: &str = "*scene";
 
 /// The name a change goes by when it is to a whole entity and not one component of it:
 /// the entity made, or taken away, with everything under it.
@@ -240,6 +261,9 @@ struct Held {
     entity: Entity,
     /// How high the ground it slides over is: where it was taken hold of.
     height: f32,
+    /// In 2D, how far forward the upright plane it slides in is (where it was taken hold
+    /// of), in place of the ground.
+    depth: Option<f32>,
     /// From where it was taken hold of to its own place.
     reach: Vec3,
     /// Taken by one of its handles: which way that handle runs, where the entity was, and
@@ -494,6 +518,9 @@ pub struct Editor {
     handles: Option<Handles>,
     /// The app's own camera, while the scene is looked at through it.
     view: Option<SceneView>,
+    /// Whether the app's camera is to look flat at the 2D plane, as the 2D button was last
+    /// left; nothing to follow the game's mode.
+    flat: Option<bool>,
     stepped: Option<Instant>,
     /// What the bar says of the game, as last looked at.
     status: Status,
@@ -613,6 +640,7 @@ impl Editor {
             outline: None,
             handles: None,
             view: None,
+            flat: None,
             stepped: None,
             status: Status::default(),
             layout: std::fs::read_to_string(LAYOUT_FILE)
@@ -706,6 +734,10 @@ impl Editor {
     /// Makes a component of an entity, or a setting, what `to` says (nothing takes a
     /// component away), without remembering that it was done. Says whether the game took it.
     fn put_part(&mut self, of: Option<Entity>, name: &str, to: Option<&Value>) -> bool {
+        if let (None, SCENE, Some(scene)) = (of, name, to) {
+            self.put_scene(scene);
+            return true;
+        }
         if let (Some(entity), WHOLE) = (of, name) {
             match to {
                 // Back again, it is the one chosen, as it was when it went.
@@ -867,13 +899,30 @@ impl Editor {
         self.lists = Lists::of(&self.game, self.chosen);
     }
 
-    /// Where on the ground the middle of the picture is: where a new thing goes.
+    /// Whether the scene is worked on flat, in the 2D plane: the game is 2D, or the app's
+    /// camera looks straight at the plane. Things are then put and slid in the plane, not
+    /// on the ground.
+    fn works_flat(&self) -> bool {
+        mode::is_2d(&self.game.world) || self.view.as_ref().is_some_and(|view| view.flat)
+    }
+
+    /// Whether the app's camera looks flat at the 2D plane, or will when it is looked
+    /// through: as the 2D button was left, or else as the game is.
+    pub fn flat_view(&self) -> bool {
+        self.flat.unwrap_or_else(|| mode::is_2d(&self.game.world))
+    }
+
+    /// Where on the ground the middle of the picture is: where a new thing goes. In 2D,
+    /// where the middle of the picture is on the plane at z = 0.
     fn before_the_eye(&mut self) -> Vec3 {
         let Some((camera, eye)) = self.eye() else {
             return Vec3::ZERO;
         };
         let aspect = self.place(Point::new(0.0, 0.0)).0;
         let ray = scene::sight(&camera, eye, Vec2::new(0.5, 0.5), aspect);
+        if self.works_flat() {
+            return scene::on_plane(ray, 0.0).unwrap_or(Vec3::new(ray.from.x, ray.from.y, 0.0));
+        }
         // Not somewhere off at the horizon.
         const FAR: f32 = 200.0;
         let level = scene::on_ground(ray, 0.0).filter(|at| (*at - ray.from).length() < FAR);
@@ -890,9 +939,11 @@ impl Editor {
     }
 
     /// Puts a new thing in the scene, on the ground in the middle of the picture, and
-    /// chooses it.
+    /// chooses it. In 2D it goes in the plane, in the middle of the picture: a floor faces
+    /// the camera, and a camera is a 2D one.
     fn put_in(&mut self, what: Placed) {
         let at = self.before_the_eye();
+        let (flat, two_d) = (self.works_flat(), mode::is_2d(&self.game.world));
         let world = &mut self.game.world;
         let shape = |world: &mut mira::ecs::World, what: Placed| {
             world.resource_scope(|world, server: &mut AssetServer| {
@@ -906,7 +957,7 @@ impl Editor {
         };
         let has_shapes =
             world.contains_resource::<AssetServer>() && world.contains_resource::<Assets<Mesh>>();
-        let above = |height: f32| Transform::from_translation(at + Vec3::Y * height);
+        let above = |height: f32| Transform::from_translation(if flat { at } else { at + Vec3::Y * height });
         let entity = match what {
             Placed::Cube | Placed::Ball | Placed::Floor if !has_shapes => return,
             Placed::Cube => {
@@ -929,8 +980,12 @@ impl Editor {
             }
             Placed::Floor => {
                 let mesh = shape(world, what);
+                let facing = match flat {
+                    true => glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                    false => glam::Quat::IDENTITY,
+                };
                 world.spawn((
-                    above(0.0),
+                    above(0.0).with_rotation(facing),
                     Mesh3d(mesh),
                     Material::default(),
                     Name::new("Floor"),
@@ -942,6 +997,11 @@ impl Editor {
                 Name::new("Sun"),
             )),
             // Not looked through until it is made the active one: the game keeps its view.
+            Placed::Camera if two_d => {
+                let (mut place, camera) = mode::camera_2d(FLAT_HEIGHT);
+                place.translation += at.with_z(0.0);
+                world.spawn((place, Camera { active: false, ..camera }, Name::new("Camera")))
+            }
             Placed::Camera => world.spawn((
                 above(2.0),
                 Camera {
@@ -1053,6 +1113,153 @@ impl Editor {
             let made = self.whole(top);
             self.remember(top, None, Some(made));
         }
+    }
+
+    /// The entities a scene is made of: each with a component that scenes keep and that is not
+    /// the app's own, at the top of what it is in (what is under one comes with it).
+    fn scene_tops(&mut self) -> Vec<Entity> {
+        let world = &mut self.game.world;
+        mira::relation::sync::<Parent>(world);
+        let Some(registry) = world.get_resource::<TypeRegistry>() else {
+            return Vec::new();
+        };
+        let mut kept = std::collections::BTreeSet::new();
+        for kind in registry.saved() {
+            kept.extend((kind.entities)(world).into_iter().filter(|entity| !world.has::<NotSaved>(*entity)));
+        }
+        let top = |entity: &Entity| world.get::<Parent>(*entity).is_none_or(|parent| !kept.contains(&parent.0));
+        kept.iter().copied().filter(top).collect()
+    }
+
+    /// The whole scene as plain data, to have back: its entities as [`whole`](Self::whole)
+    /// keeps them, the world's settings, and whether it is 2D or 3D.
+    fn scene_kept(&mut self) -> Value {
+        let mut entities = Vec::new();
+        for top in self.scene_tops() {
+            if let Value::List(kept) = self.whole(top) {
+                entities.extend(kept);
+            }
+        }
+        let world = &self.game.world;
+        let settings = world.get_resource::<TypeRegistry>().map_or_else(Vec::new, |registry| {
+            registry
+                .resources()
+                .filter_map(|kind| Some((kind.name.to_owned(), named(world, || (kind.get)(world))?)))
+                .collect()
+        });
+        let mode = world.get_resource::<GameMode>().copied().unwrap_or_default();
+        Value::Map(vec![
+            ("entities".to_owned(), Value::List(entities)),
+            ("settings".to_owned(), Value::Map(settings)),
+            ("mode".to_owned(), Value::Text(mode.name().to_owned())),
+        ])
+    }
+
+    /// Takes away the whole scene: everything that is not the app's own.
+    fn clear_scene(&mut self) {
+        for top in self.scene_tops() {
+            mira::transform::despawn_recursive(&mut self.game.world, top);
+        }
+    }
+
+    /// Makes the scene what [`scene_kept`](Self::scene_kept) kept, in place of what is there:
+    /// its mode, then its settings as they were, then its entities, as new ones that what the
+    /// app remembers of the old ones now means.
+    fn put_scene(&mut self, kept: &Value) {
+        let viewing = self.view.is_some();
+        self.look_through(false);
+        self.clear_scene();
+        let mode = match kept.field("mode") {
+            Some(Value::Text(name)) => GameMode::named(name),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            mode::set(&mut self.game.world, mode);
+        }
+        if let Some(Value::Map(settings)) = kept.field("settings") {
+            for (name, value) in settings {
+                let mut value = value.clone();
+                if AssetServer::resolve_names(&mut self.game.world, &mut value).is_err() {
+                    continue;
+                }
+                self.game.world.resource_scope(|world, registry: &mut TypeRegistry| {
+                    if let Some(kind) = registry.resource(name) {
+                        let _ = (kind.insert)(world, &value);
+                    }
+                });
+            }
+        }
+        if let Some(entities) = kept.field("entities") {
+            self.remake(entities, true);
+        }
+        mira::relation::sync::<Parent>(&mut self.game.world);
+        self.after_new_scene(viewing);
+    }
+
+    /// Makes a new scene of a kind: that mode's starting scene, in place of everything in the
+    /// scene now, and the game that mode. One change, which Undo takes back whole.
+    fn new_scene(&mut self, mode: GameMode) {
+        if self.played_from.is_some() {
+            self.told = "stop playing first: a new scene is made in the scene as edited".to_owned();
+            return;
+        }
+        let world = &self.game.world;
+        let can = match mode {
+            GameMode::TwoD => world.contains_resource::<TypeRegistry>(),
+            GameMode::ThreeD => {
+                world.contains_resource::<TypeRegistry>()
+                    && world.contains_resource::<AssetServer>()
+                    && world.contains_resource::<Assets<Mesh>>()
+            }
+        };
+        if !can {
+            self.told = format!("no new {} scene: this game has nowhere to keep its shapes", mode.name());
+            return;
+        }
+        // The game's cameras looked through again, so that the scene is kept as the game has
+        // it and not as the app has it while its own camera is looked through.
+        let viewing = self.view.is_some();
+        self.look_through(false);
+        let before = self.scene_kept();
+        self.clear_scene();
+        let world = &mut self.game.world;
+        match mode {
+            GameMode::TwoD => crate::starter_2d::scene(world),
+            GameMode::ThreeD => {
+                mode::set(world, GameMode::ThreeD);
+                let mut once = mira::ecs::Schedule::default();
+                once.add_systems(crate::starter::scene);
+                once.run(world);
+            }
+        }
+        let after = self.scene_kept();
+        self.done.push(Change {
+            entity: None,
+            component: SCENE.to_owned(),
+            path: Vec::new(),
+            before: Some(before),
+            after: Some(after),
+        });
+        self.joins = false;
+        self.undone.clear();
+        self.after_new_scene(viewing);
+        self.told = format!("a new {} scene", mode.name());
+    }
+
+    /// What the app knows of the scene, made to fit one that has been put in place of it:
+    /// nothing chosen or held, the 2D button following the game's mode again, and the app's
+    /// camera, if it was being looked through (`viewing`), made again at the new scene's
+    /// camera.
+    fn after_new_scene(&mut self, viewing: bool) {
+        self.chosen = None;
+        self.held = None;
+        self.naming = None;
+        self.flat = None;
+        self.player = None;
+        if viewing {
+            self.look_through(true);
+        }
+        self.lists = Lists::of(&self.game, self.chosen);
     }
 
     /// Whether the game is being played from the scene as edited (and will be had back).
@@ -1456,15 +1663,17 @@ impl Editor {
             .into()
     }
 
-    /// The camera the game is seen through, and where it is.
+    /// The camera the game is seen through, and where it is. One that has only just been
+    /// made, and has not been placed in the world by a frame yet, is where its place and
+    /// those of what it is under put it.
     fn eye(&mut self) -> Option<(Camera, Mat4)> {
         let world = &mut self.game.world;
-        let seen = world.query::<(&Camera, &GlobalTransform)>();
-        let eye = seen
+        let seen = world.query::<(Entity, &Camera, Option<&GlobalTransform>)>();
+        let (entity, camera, placed) = seen
             .iter()
-            .find(|(camera, _)| camera.active)
-            .map(|(camera, placed)| (*camera, placed.0));
-        eye
+            .find(|(_, camera, _)| camera.active)
+            .map(|(entity, camera, placed)| (entity, *camera, placed.map(|placed| placed.0)))?;
+        Some((camera, placed.unwrap_or_else(|| unplaced(world, entity))))
     }
 
     /// How wide the picture is for how tall, and a place in it (in points) counted from 0
@@ -1524,8 +1733,10 @@ impl Editor {
     }
 
     /// Looks at the scene through the app's own camera (made where the game's is, the first
-    /// time), or gives the view back to the game's.
+    /// time), or gives the view back to the game's. It looks flat at the 2D plane, or in depth,
+    /// as [`flat_view`](Self::flat_view) says.
     fn look_through(&mut self, own: bool) {
+        let flat = self.flat_view();
         let world = &mut self.game.world;
         match (own, self.view.take()) {
             (true, None) => {
@@ -1548,15 +1759,23 @@ impl Editor {
                 let (_, rotation, translation) = eye.to_scale_rotation_translation();
                 let ahead = rotation * Vec3::NEG_Z;
                 let (turn, tilt) = ((-ahead.x).atan2(-ahead.z), ahead.y.clamp(-1.0, 1.0).asin());
-                // A scene is looked over in perspective, whatever the game's own view is.
-                let entity = world.spawn((
-                    Transform::from_translation(translation).with_rotation(rotation),
-                    Camera {
-                        orthographic_height: None,
-                        ..camera
-                    },
-                    NotSaved,
-                ));
+                let (place, seeing, turn, tilt) = match flat {
+                    // Flat, in front of the plane where the game's camera is across and up, as
+                    // tall as its view if it is flat too.
+                    true => {
+                        let height = camera.orthographic_height.unwrap_or(FLAT_HEIGHT);
+                        let (place, flat) = flat_camera(camera, translation.truncate(), height);
+                        (place, flat, 0.0, 0.0)
+                    }
+                    // A scene is looked over in perspective, whatever the game's own view is.
+                    false => (
+                        Transform::from_translation(translation).with_rotation(rotation),
+                        Camera { orthographic_height: None, ..camera },
+                        turn,
+                        tilt,
+                    ),
+                };
+                let entity = world.spawn((place, seeing, NotSaved));
                 self.view = Some(SceneView {
                     entity,
                     turn,
@@ -1564,6 +1783,8 @@ impl Editor {
                     games,
                     turning: None,
                     flying: [false; 6],
+                    flat,
+                    panning: None,
                 });
             }
             (false, Some(view)) => {
@@ -1579,10 +1800,61 @@ impl Editor {
         self.held = None;
     }
 
+    /// The 2D button: the app's camera made to look flat at the 2D plane, or over the scene
+    /// in depth, looking at the same place. Kept for when the scene is next looked at
+    /// through it, if it isn't now.
+    fn make_flat(&mut self, flat: bool) {
+        self.flat = Some(flat);
+        self.told = format!("the scene view is {}", if flat { "2D" } else { "3D" });
+        let Some(view) = &self.view else { return };
+        if view.flat == flat {
+            return;
+        }
+        let entity = view.entity;
+        let aspect = self.place(Point::new(0.0, 0.0)).0;
+        let world = &mut self.game.world;
+        let (Some(place), Some(camera)) = (world.get::<Transform>(entity).copied(), world.get::<Camera>(entity).copied()) else {
+            return;
+        };
+        let (widening, _) = Camera { orthographic_height: None, ..camera }.spread();
+        let (place, seeing) = match flat {
+            // What it looks at, if it looks at the plane, is the middle of the flat view, which
+            // is as tall as the view of it was there.
+            true => {
+                let ray = scene::sight(&camera, place.matrix(), Vec2::new(0.5, 0.5), aspect);
+                let seen = scene::on_plane(ray, 0.0).filter(|at| (*at - ray.from).length() < FLAT_HEIGHTS.1 * 2.0);
+                let (middle, height) = match seen {
+                    Some(at) => (at.truncate(), 2.0 * (at - ray.from).length() * widening),
+                    None => (place.translation.truncate(), FLAT_HEIGHT),
+                };
+                flat_camera(camera, middle, height)
+            }
+            // Square on to the plane, as far off as sees it as tall.
+            false => {
+                let height = camera.orthographic_height.unwrap_or(FLAT_HEIGHT);
+                let off = height * 0.5 / widening.max(1e-3);
+                let engine = Camera::default();
+                (
+                    Transform::from_translation(place.translation.truncate().extend(off)),
+                    Camera { orthographic_height: None, near: engine.near, far: engine.far, ..camera },
+                )
+            }
+        };
+        world.insert(entity, (place, seeing));
+        let view = self.view.as_mut().expect("looked through");
+        (view.flat, view.turn, view.tilt, view.turning, view.panning) = (flat, 0.0, 0.0, None, None);
+        view.flying = [false; 6];
+        self.held = None;
+    }
+
     /// Flies the app's camera with what was done in the picture, if that is what it was:
     /// the right button held turns it, the wheel moves it in and out, and with the right
-    /// button held W A S D Q E fly it. Says whether the event was for the camera.
+    /// button held W A S D Q E fly it. Flat, the right or middle button held pans it and the
+    /// wheel zooms it. Says whether the event was for the camera.
     fn fly(&mut self, event: &ViewportEvent) -> bool {
+        if self.view.as_ref().is_some_and(|view| view.flat) {
+            return self.pan(event);
+        }
         let Some(view) = &mut self.view else {
             return false;
         };
@@ -1629,7 +1901,7 @@ impl Editor {
 
     /// Moves the app's camera on by a frame: turned as it has been, flown as the keys say.
     fn fly_on(&mut self, seconds: f32) {
-        let Some(view) = &self.view else { return };
+        let Some(view) = self.view.as_ref().filter(|view| !view.flat) else { return };
         let (entity, flying) = (view.entity, view.flying);
         let rotation =
             glam::Quat::from_rotation_y(view.turn) * glam::Quat::from_rotation_x(view.tilt);
@@ -1644,9 +1916,60 @@ impl Editor {
         place.translation += way * 8.0 * seconds;
     }
 
+
+    /// Pans and zooms the flat view: the right or middle button held and dragged moves it so
+    /// that the scene stays under the pointer, and the wheel makes it taller or shorter about
+    /// the place under the pointer. Says whether the event was for the camera.
+    fn pan(&mut self, event: &ViewportEvent) -> bool {
+        let (aspect, _) = self.place(Point::new(0.0, 0.0));
+        let tall = (self.size.1.max(1) as f32 / self.scale).max(1.0);
+        let wheel_at = match event {
+            ViewportEvent::Wheel(at, _) => Some(self.place(*at).1),
+            _ => None,
+        };
+        let Some(view) = &mut self.view else {
+            return false;
+        };
+        let entity = view.entity;
+        let (mut moved, mut zoomed) = (Vec2::ZERO, None);
+        match event {
+            ViewportEvent::Pressed(at, PointerButton::Secondary | PointerButton::Middle) => view.panning = Some(*at),
+            ViewportEvent::Released(_, PointerButton::Secondary | PointerButton::Middle) | ViewportEvent::AllReleased => {
+                view.panning = None;
+                return !matches!(event, ViewportEvent::AllReleased);
+            }
+            ViewportEvent::Moved(at) if view.panning.is_some() => {
+                let from = view.panning.replace(*at).expect("it is panning");
+                moved = Vec2::new(at.x - from.x, at.y - from.y);
+            }
+            ViewportEvent::Wheel(_, delta) => zoomed = Some(delta.y),
+            _ => return false,
+        }
+        let world = &mut self.game.world;
+        let Some(height) = world.get::<Camera>(entity).and_then(|camera| camera.orthographic_height) else {
+            return true;
+        };
+        let mut middle = world.get::<Transform>(entity).map_or(Vec3::ZERO, |place| place.translation);
+        let mut now = height;
+        // A point is a picture's height of metres for every point of its height.
+        middle += Vec3::new(-moved.x, moved.y, 0.0) * height / tall;
+        if let (Some(by), Some(at)) = (zoomed, wheel_at) {
+            now = (height * (by * 0.002).exp()).clamp(FLAT_HEIGHTS.0, FLAT_HEIGHTS.1);
+            // From the middle to the pointer, in heights of the view: that far, it stays.
+            let off = Vec2::new((at.x * 2.0 - 1.0) * 0.5 * aspect, (1.0 - at.y * 2.0) * 0.5);
+            middle += (off * (height - now)).extend(0.0);
+        }
+        if let Some(place) = world.get_mut::<Transform>(entity) {
+            place.translation = middle;
+        }
+        if let Some(camera) = world.get_mut::<Camera>(entity) {
+            camera.orthographic_height = Some(now);
+        }
+        true
+    }
     /// Does in the scene what was done in the picture of it: a press chooses what is under
-    /// the pointer and takes hold of it, a drag slides it over the ground, letting go
-    /// leaves it there. The whole drag is one change to take back.
+    /// the pointer and takes hold of it, a drag slides it over the ground (in 2D, across the
+    /// plane at its own z), letting go leaves it there. The whole drag is one change to take back.
     fn work(&mut self, event: ViewportEvent) {
         if self.fly(&event) {
             return;
@@ -1676,6 +1999,7 @@ impl Editor {
                 self.held = Some(Held {
                     entity,
                     height: taken.y,
+                    depth: self.works_flat().then_some(taken.z),
                     reach: own - taken,
                     handle: None,
                 });
@@ -1692,7 +2016,11 @@ impl Editor {
                     Some((way, from, taken)) => {
                         scene::along(ray, from, way).map(|now| from + way * (now - taken))
                     }
-                    None => scene::on_ground(ray, held.height).map(|ground| ground + held.reach),
+                    // In 2D, across the upright plane it was taken in, keeping its z.
+                    None => match held.depth {
+                        Some(depth) => scene::on_plane(ray, depth).map(|plane| plane + held.reach),
+                        None => scene::on_ground(ray, held.height).map(|ground| ground + held.reach),
+                    },
                 };
                 let Some(mut to) = to else {
                     return;
@@ -1790,6 +2118,7 @@ impl Editor {
         Some(Held {
             entity,
             height: from.y,
+            depth: None,
             reach: Vec3::ZERO,
             handle: Some((way, from, scene::along(ray, from, way)?)),
         })
@@ -2061,6 +2390,30 @@ impl Editor {
 
 /// A frame drawn over the picture round what is chosen. It takes up the picture's whole
 /// space and nothing that is done there: the picture underneath hears it all.
+/// The app's camera looking flat at the 2D plane: in front of it at `middle`, across and up,
+/// `height` metres of it tall (as far as zooming goes), with the rest of `like`'s settings.
+fn flat_camera(like: Camera, middle: Vec2, height: f32) -> (Transform, Camera) {
+    let (place, flat) = mode::camera_2d(height.clamp(FLAT_HEIGHTS.0, FLAT_HEIGHTS.1));
+    let place = Transform::from_translation(middle.extend(place.translation.z));
+    (place, Camera { fov_y: like.fov_y, active: like.active, ..flat })
+}
+
+/// Where an entity is in the world by its place and those of what it is under, for one the
+/// engine has not placed yet.
+fn unplaced(world: &mira::ecs::World, entity: Entity) -> Mat4 {
+    let mut placed = Mat4::IDENTITY;
+    let mut at = Some(entity);
+    // Bounded, in case the hierarchy has a circle in it.
+    for _ in 0..256 {
+        let Some(this) = at else { break };
+        if let Some(place) = world.get::<Transform>(this) {
+            placed = place.matrix() * placed;
+        }
+        at = world.get::<Parent>(this).map(|parent| parent.0);
+    }
+    placed
+}
+
 struct Outline(Option<[f32; 4]>, Option<Handles>);
 
 impl neo::Widget<Message> for Outline {
@@ -2513,7 +2866,8 @@ impl App for Editor {
         theme
     }
 
-    /// A Window menu, to open and shut each panel.
+    /// A File menu, for a new scene; a Window menu, to open and shut each panel; and a View
+    /// menu, for how the scene is drawn.
     fn menus(&self) -> Vec<Menu<Message>> {
         let window = PANELS.iter().filter(|panel| **panel != GAME).fold(
             Menu::new("Window"),
@@ -2535,7 +2889,11 @@ impl App for Editor {
             let label = format!("{mark}{}", mode.name());
             menu.push(MenuEntry::new(label, Message::ViewMode(mode)))
         });
-        vec![window, view]
+        // A new scene of either kind, as Unity asks at the start.
+        let file = Menu::new("File")
+            .push(MenuEntry::new("New 2D scene", Message::NewScene(GameMode::TwoD)))
+            .push(MenuEntry::new("New 3D scene", Message::NewScene(GameMode::ThreeD)));
+        vec![file, window, view]
     }
 
     /// Lines for polygons, where the graphics card has them, for the wireframe view; and
@@ -2808,6 +3166,8 @@ impl App for Editor {
             Message::Textures(asked) => self.texture_asked(asked),
             Message::RenameInScript => self.rename_in_script(),
             Message::SceneView(own) => self.look_through(own),
+            Message::Flat(flat) => self.make_flat(flat),
+            Message::NewScene(mode) => self.new_scene(mode),
             Message::Place(what) => self.put_in(what),
             Message::PlaceFeature(name) => self.put_in_feature(&name),
             Message::PlaceModel(name) => self.put_in_model(&name),
@@ -3077,6 +3437,16 @@ impl App for Editor {
                 tool(icons::VIDEO, Some(Message::SceneView(self.view.is_none())))
                     .selected(self.view.is_some()),
             )
+            // Whether the app's camera looks flat at the 2D plane, as Unity's 2D button does.
+            .push(
+                Button::new(text("2D").size(12.5).weight(Weight::SEMIBOLD))
+                    .kind(ButtonKind::Ghost)
+                    .padding([7.0, 0.0])
+                    .height(30.0)
+                    .radius(15.0)
+                    .selected(self.flat_view())
+                    .on_press(Message::Flat(!self.flat_view())),
+            )
             .push(Space::fill_x())
             .push(tool(
                 icons::SETTINGS,
@@ -3289,7 +3659,7 @@ mod tests {
         let mut game = mira::app::App::new();
         game.world.insert_resource(ViewMode::default());
         let mut editor = Editor::new(game);
-        let view = &editor.menus()[1];
+        let view = &editor.menus()[2];
         assert_eq!(view.entries.len(), ViewMode::ALL.len());
         editor.update(Message::ViewMode(ViewMode::Wireframe));
         assert_eq!(
@@ -3461,7 +3831,7 @@ mod tests {
         editor.layout = first_layout();
         assert!(!editor.layout.contains(PROFILER) && editor.drawer.is_none());
         // Every panel but the game has an entry, saying what choosing it will do.
-        let window = &editor.menus()[0];
+        let window = &editor.menus()[1];
         assert_eq!(window.entries.len(), PANELS.len() - 1);
         // Opened, a panel joins the inspector's group, in front.
         let open = first_layout().with(PROFILER, INSPECTOR, Side::Middle);
@@ -5170,5 +5540,342 @@ mod tests {
         assert!(!world
             .resource::<ButtonInput<KeyCode>>()
             .pressed(KeyCode::KeyD));
+    }
+
+    /// A 2D game, as `mira new --2d` starts one: the 2D starter scene, its sprites drawn.
+    fn game_2d() -> mira::app::App {
+        use mira::prelude::*;
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin)
+            .add_plugins(mira::transform::TransformPlugin)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<AssetServer>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<mira::render::Image>>();
+        game.add_plugins(mira::mode::ModePlugin)
+            .add_plugins(mira::sprite::SpritePlugin)
+            .add_plugins(mira::physics::PhysicsPlugin)
+            .add_plugins(crate::starter_2d::Starter2dPlugin);
+        crate::starter_2d::scene(&mut game.world);
+        game.update();
+        game
+    }
+
+    fn named_entity(editor: &mut Editor, name: &str) -> Option<Entity> {
+        let world = &mut editor.game_mut().world;
+        let named = world.query::<(Entity, &Name)>();
+        let found = named.iter().find(|(_, called)| called.0 == name).map(|(entity, _)| entity);
+        found
+    }
+
+    fn placed(editor: &Editor, entity: Entity) -> Transform {
+        *editor.game().world.get::<Transform>(entity).expect("a place")
+    }
+
+    /// Where a point of the world is in the picture, in points, for an 800 by 600 picture.
+    fn shown_at(editor: &mut Editor, point: Vec3) -> Point {
+        let (camera, eye) = editor.eye().expect("a camera");
+        let at = scene::in_picture(&camera, eye, point, 800.0 / 600.0).expect("in view");
+        Point::new(at.x * 800.0, at.y * 600.0)
+    }
+
+    #[test]
+    fn a_2d_game_is_looked_over_flat_panned_and_zoomed() {
+        let mut editor = Editor::new(game_2d());
+        editor.update(Message::Resized(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0));
+        let games = named_entity(&mut editor, "Camera").expect("the game's camera");
+        let theirs = placed(&editor, games).translation;
+
+        // The scene camera starts flat: orthographic, as tall as the game's, at its x and y,
+        // looking down -Z from in front of the plane.
+        editor.update(Message::SceneView(true));
+        let view = editor.view.as_ref().expect("the scene view");
+        let own = view.entity;
+        assert!(view.flat);
+        let camera = *editor.game().world.get::<Camera>(own).unwrap();
+        assert_eq!(camera.orthographic_height, Some(12.0));
+        let here = placed(&editor, own);
+        assert!((here.translation - Vec3::new(theirs.x, theirs.y, mira::mode::CAMERA_2D_DISTANCE)).length() < 1e-4, "{}", here.translation);
+        assert!((here.forward() - Vec3::NEG_Z).length() < 1e-4);
+
+        // The right button held and dragged pans, the scene staying under the pointer: 100
+        // points across a 600-point-tall picture of 12 m is 2 m.
+        let input = Message::Input;
+        editor.update(input(ViewportEvent::Pressed(Point::new(400.0, 300.0), PointerButton::Secondary)));
+        editor.update(input(ViewportEvent::Moved(Point::new(500.0, 360.0))));
+        let w = KeyEvent { key: Key::Character("w".into()), pressed: true, repeat: false, modifiers: Default::default(), text: None };
+        editor.update(input(ViewportEvent::Key(w)));
+        editor.fly_on(0.5);
+        editor.update(input(ViewportEvent::Released(Point::new(500.0, 360.0), PointerButton::Secondary)));
+        let panned = placed(&editor, own);
+        let by = panned.translation - here.translation;
+        assert!((by - Vec3::new(-2.0, 1.2, 0.0)).length() < 1e-3, "panned by {by}: W flew nothing");
+        assert!((panned.forward() - Vec3::NEG_Z).length() < 1e-4, "and nothing turned");
+        // The middle button pans too.
+        editor.update(input(ViewportEvent::Pressed(Point::new(100.0, 100.0), PointerButton::Middle)));
+        editor.update(input(ViewportEvent::Moved(Point::new(70.0, 100.0))));
+        editor.update(input(ViewportEvent::Released(Point::new(70.0, 100.0), PointerButton::Middle)));
+        assert!((placed(&editor, own).translation.x - panned.translation.x - 0.6).abs() < 1e-3);
+
+        // The wheel zooms, keeping what is under the pointer there.
+        editor.game_mut().update();
+        let corner = Point::new(200.0, 150.0);
+        let world_at = |editor: &mut Editor, at: Point| {
+            let (camera, eye) = editor.eye().unwrap();
+            let (aspect, at) = editor.place(at);
+            scene::on_plane(scene::sight(&camera, eye, at, aspect), 0.0).unwrap()
+        };
+        let before = world_at(&mut editor, corner);
+        editor.update(input(ViewportEvent::Wheel(corner, Point::new(0.0, -100.0))));
+        editor.game_mut().update();
+        let height = editor.game().world.get::<Camera>(own).unwrap().orthographic_height.unwrap();
+        assert!(height < 12.0, "zoomed in to {height}");
+        let after = world_at(&mut editor, corner);
+        assert!((after - before).length() < 1e-3, "{before} became {after}");
+        // As far as it goes, and no further.
+        for _ in 0..200 {
+            editor.update(input(ViewportEvent::Wheel(corner, Point::new(0.0, -100.0))));
+        }
+        assert_eq!(editor.game().world.get::<Camera>(own).unwrap().orthographic_height, Some(0.5));
+        for _ in 0..400 {
+            editor.update(input(ViewportEvent::Wheel(corner, Point::new(0.0, 100.0))));
+        }
+        assert_eq!(editor.game().world.get::<Camera>(own).unwrap().orthographic_height, Some(500.0));
+
+        // The 2D button puts the scene view in depth, looking the same way at the same place,
+        // and back.
+        let flat_at = placed(&editor, own).translation;
+        editor.update(Message::Flat(false));
+        assert!(!editor.view.as_ref().unwrap().flat);
+        let deep = *editor.game().world.get::<Camera>(own).unwrap();
+        assert_eq!(deep.orthographic_height, None);
+        let there = placed(&editor, own);
+        assert!((there.forward() - Vec3::NEG_Z).length() < 1e-4);
+        assert!((there.translation.truncate() - flat_at.truncate()).length() < 1e-3);
+        assert!(there.translation.z > 1.0);
+        editor.update(Message::Flat(true));
+        assert!(editor.view.as_ref().unwrap().flat);
+        assert!(editor.game().world.get::<Camera>(own).unwrap().orthographic_height.is_some());
+        let back = placed(&editor, own).translation;
+        assert!((back - flat_at).length() < 1e-2, "{back} and {flat_at}");
+    }
+
+    #[test]
+    fn the_2d_button_follows_the_game_and_flattens_a_3d_view() {
+        use mira::prelude::*;
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::transform::TransformPlugin).add_plugins(mira::mode::ModePlugin);
+        game.world.spawn((Transform::from_xyz(0.0, 5.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y), Camera::default()));
+        game.update();
+        let mut editor = Editor::new(game);
+        editor.update(Message::Resized(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0));
+        // In a 3D game it starts in depth.
+        assert!(!editor.flat_view());
+        editor.update(Message::SceneView(true));
+        let own = editor.view.as_ref().unwrap().entity;
+        assert!(!editor.view.as_ref().unwrap().flat);
+        // Pressed, the view is flat, looking down -Z.
+        editor.update(Message::Flat(true));
+        assert!(editor.flat_view());
+        let camera = *editor.game().world.get::<Camera>(own).unwrap();
+        assert!(camera.orthographic_height.is_some());
+        assert!((placed(&editor, own).forward() - Vec3::NEG_Z).length() < 1e-4);
+        // Shut and opened again, it is as it was left.
+        editor.update(Message::SceneView(false));
+        editor.update(Message::SceneView(true));
+        assert!(editor.view.as_ref().unwrap().flat);
+        // Pressed with the scene view shut, it is remembered for when it opens.
+        editor.update(Message::SceneView(false));
+        editor.update(Message::Flat(false));
+        assert!(!editor.flat_view());
+    }
+
+    #[test]
+    fn a_sprite_is_picked_and_dragged_in_its_own_plane() {
+        let mut editor = Editor::new(game_2d());
+        editor.update(Message::Resized(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0));
+        let player = named_entity(&mut editor, "Player").unwrap();
+        let ball = named_entity(&mut editor, "Ball").unwrap();
+        let press = |at| Message::Input(ViewportEvent::Pressed(at, PointerButton::Primary));
+        let release = |at| Message::Input(ViewportEvent::Released(at, PointerButton::Primary));
+
+        // The ball, a picture of a disc, is picked where it is drawn.
+        let at = placed(&editor, ball).translation;
+        let pointer = shown_at(&mut editor, at);
+        editor.update(press(pointer));
+        editor.update(release(pointer));
+        assert_eq!(editor.chosen(), Some(ball));
+
+        // The player is taken a little off its middle and dragged: it slides across and up,
+        // at its own z, to under the pointer.
+        let own = placed(&editor, player).translation;
+        let taken = own + Vec3::new(0.2, 0.3, 0.0);
+        let pointer = shown_at(&mut editor, taken);
+        editor.update(press(pointer));
+        assert_eq!(editor.chosen(), Some(player));
+        let to = shown_at(&mut editor, Vec3::new(3.2, 1.3, own.z));
+        editor.update(Message::Input(ViewportEvent::Moved(to)));
+        editor.update(release(to));
+        let moved = placed(&editor, player).translation;
+        assert!((moved - Vec3::new(3.0, 1.0, own.z)).length() < 0.02, "{moved}");
+        assert_eq!(moved.z, own.z, "z is kept as it was");
+        assert_eq!(editor.done.len(), 1);
+    }
+
+    #[test]
+    fn in_2d_things_are_put_in_the_middle_of_the_picture_on_the_plane() {
+        let mut editor = Editor::new(game_2d());
+        editor.update(Message::Resized(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0));
+        let camera = named_entity(&mut editor, "Camera").unwrap();
+        let middle = placed(&editor, camera).translation.truncate().extend(0.0);
+        for what in [Placed::Cube, Placed::Empty, Placed::Ball] {
+            editor.update(Message::Place(what));
+            let at = placed(&editor, editor.chosen().unwrap()).translation;
+            assert!((at - middle).length() < 1e-3, "{what:?} is at {at}, not {middle}");
+        }
+        editor.update(Message::PlaceFeature("Circle".to_owned()));
+        let circle = editor.chosen().unwrap();
+        assert!(editor.game().world.get::<mira::sprite::Sprite>(circle).is_some());
+        assert!((placed(&editor, circle).translation - middle).length() < 1e-3);
+        // A camera put in a 2D game is a 2D one, not looked through.
+        editor.update(Message::Place(Placed::Camera));
+        let put = editor.chosen().unwrap();
+        let made = *editor.game().world.get::<Camera>(put).unwrap();
+        assert!(made.orthographic_height.is_some() && !made.active);
+        assert!((placed(&editor, put).translation - middle.with_z(mira::mode::CAMERA_2D_DISTANCE)).length() < 1e-3);
+
+        // Looked at through the scene view, panned away, things go where it looks.
+        editor.update(Message::SceneView(true));
+        editor.update(Message::Input(ViewportEvent::Pressed(Point::new(400.0, 300.0), PointerButton::Secondary)));
+        editor.update(Message::Input(ViewportEvent::Moved(Point::new(300.0, 300.0))));
+        editor.game_mut().update();
+        editor.update(Message::Place(Placed::Empty));
+        let at = placed(&editor, editor.chosen().unwrap()).translation;
+        assert!((at - (middle + Vec3::X * 2.0)).length() < 1e-3, "{at}");
+    }
+
+    #[test]
+    fn the_place_panel_offers_2d_things_first_in_a_2d_game() {
+        let mut editor = Editor::new(game_2d());
+        let offered = editor.offered();
+        assert_eq!(offered[0].0, "2D");
+        assert_eq!(offered[0].1, vec!["Sprite".to_owned(), "Circle".to_owned()]);
+        assert!(offered[1].1.iter().any(|name| name == "Car"));
+        assert!(offered.iter().skip(1).all(|(_, names)| !names.iter().any(|name| name == "Sprite")));
+        // In a 3D game they come last.
+        mira::mode::set(&mut editor.game_mut().world, GameMode::ThreeD);
+        let offered = editor.offered();
+        assert_eq!(offered.last().unwrap().0, "2D");
+        assert!(offered[0].1.iter().any(|name| name == "Car"));
+        assert!(!offered[0].1.iter().any(|name| name == "Circle"));
+    }
+
+    #[test]
+    fn the_file_menu_makes_a_new_scene_of_either_kind_and_undo_takes_it_back() {
+        use mira::prelude::*;
+        // The 3D starter's game, with its scene.
+        let mut game = mira::app::App::new();
+        game.add_plugins(mira::time::TimePlugin)
+            .add_plugins(mira::transform::TransformPlugin)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Mouse>()
+            .init_resource::<AssetServer>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<mira::render::Image>>();
+        game.add_plugins(mira::mode::ModePlugin)
+            .add_plugins(mira::sprite::SpritePlugin)
+            .add_plugins(mira::physics::PhysicsPlugin)
+            .add_plugins(crate::starter::StarterPlugin)
+            .add_plugins(crate::starter_2d::Starter2dPlugin)
+            .add_systems(mira::app::Stage::Startup, crate::starter::scene);
+        // What the renderer registers, for scenes to keep: cameras, lights, shapes.
+        game.register_type::<Camera>()
+            .register_type::<mira::render::PointLight>()
+            .register_type::<DirectionalLight>()
+            .register_type::<Mesh3d>()
+            .register_type::<Material>();
+        game.update();
+        let mut editor = Editor::new(game);
+        editor.update(Message::Resized(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0));
+        let menus = editor.menus();
+        let titles: Vec<&str> = menus.iter().map(|menu| menu.title.as_str()).collect();
+        assert_eq!(titles, ["File", "Window", "View"]);
+        let entries: Vec<&str> = menus[0].entries.iter().map(|entry| entry.label.as_str()).collect();
+        assert_eq!(entries, ["New 2D scene", "New 3D scene"]);
+        assert!(matches!(menus[0].entries[0].message, Some(Message::NewScene(GameMode::TwoD))));
+        assert!(matches!(menus[0].entries[1].message, Some(Message::NewScene(GameMode::ThreeD))));
+
+        let gun = named_entity(&mut editor, "Gun").expect("the 3D starter's gun");
+        editor.update(Message::Chosen(gun));
+        editor.update(Message::SceneView(true));
+        let walkers = |editor: &mut Editor| editor.game_mut().world.query::<&crate::starter::Walker>().iter().count();
+        let hoppers = |editor: &mut Editor| editor.game_mut().world.query::<&crate::starter_2d::Hopper>().iter().count();
+        let saved = |editor: &mut Editor| {
+            let world = &mut editor.game_mut().world;
+            let all: Vec<Entity> = world.query::<Entity>().iter().collect();
+            all.into_iter().filter(|entity| !world.has::<NotSaved>(*entity)).count()
+        };
+        assert_eq!((walkers(&mut editor), hoppers(&mut editor)), (1, 0));
+        let before_3d = saved(&mut editor);
+        let edits_before = editor.done.len();
+
+        // A new 2D scene: the 2D starter in place of all that was there, in 2D, nothing
+        // chosen, and the scene view flat on the new camera.
+        editor.update(Message::NewScene(GameMode::TwoD));
+        editor.game_mut().update();
+        assert!(mira::mode::is_2d(&editor.game().world));
+        assert_eq!((walkers(&mut editor), hoppers(&mut editor)), (0, 1));
+        assert!(named_entity(&mut editor, "Gun").is_none());
+        assert_eq!(editor.chosen(), None);
+        let view = editor.view.as_ref().expect("the scene view, still open");
+        assert!(view.flat);
+        let cameras = view.games.clone();
+        let games = named_entity(&mut editor, "Camera").unwrap();
+        assert_eq!(cameras, vec![games]);
+        assert_eq!(editor.done.len(), edits_before + 1, "one change");
+        let made_2d = saved(&mut editor);
+
+        // Taken back, the 3D scene is there again, and the mode with it.
+        editor.update(Message::Undo);
+        editor.game_mut().update();
+        assert!(!mira::mode::is_2d(&editor.game().world));
+        assert_eq!((walkers(&mut editor), hoppers(&mut editor)), (1, 0));
+        assert_eq!(saved(&mut editor), before_3d);
+        let gun = named_entity(&mut editor, "Gun").expect("the gun, back");
+        let camera = named_entity(&mut editor, "Camera").unwrap();
+        assert_eq!(editor.game().world.get::<Parent>(gun), Some(&Parent(camera)), "under its camera again");
+        assert!(!editor.view.as_ref().unwrap().flat);
+        // And made again.
+        editor.update(Message::Redo);
+        editor.game_mut().update();
+        assert!(mira::mode::is_2d(&editor.game().world));
+        assert_eq!((walkers(&mut editor), hoppers(&mut editor)), (0, 1));
+        assert_eq!(saved(&mut editor), made_2d);
+        // The ball is still a picture of a disc.
+        let ball = named_entity(&mut editor, "Ball").unwrap();
+        assert!(editor.game().world.get::<mira::sprite::Sprite>(ball).unwrap().image.is_some());
+
+        // From 2D, a new 3D scene: the 3D starter, in 3D.
+        editor.update(Message::NewScene(GameMode::ThreeD));
+        editor.game_mut().update();
+        assert!(!mira::mode::is_2d(&editor.game().world));
+        assert_eq!((walkers(&mut editor), hoppers(&mut editor)), (1, 0));
+        assert_eq!(*editor.game().world.resource::<ViewMode>(), ViewMode::Lit);
+        editor.update(Message::Undo);
+        assert!(mira::mode::is_2d(&editor.game().world));
+        assert_eq!(*editor.game().world.resource::<ViewMode>(), ViewMode::Unlit);
+    }
+
+    #[test]
+    fn a_new_3d_scene_needs_somewhere_to_keep_shapes() {
+        let mut editor = Editor::new(game_2d());
+        editor.game_mut().world.remove_resource::<AssetServer>();
+        let before = editor.game().world.entity_count();
+        editor.update(Message::NewScene(GameMode::ThreeD));
+        assert_eq!(editor.game().world.entity_count(), before);
+        assert!(mira::mode::is_2d(&editor.game().world));
+        assert!(editor.told.contains("3D"), "{}", editor.told);
+        assert!(editor.done.is_empty());
     }
 }
