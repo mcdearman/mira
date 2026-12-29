@@ -187,12 +187,80 @@ pub(crate) struct Traced<'a> {
     pub material: &'a Material,
 }
 
+/// A value for each entity, kept at the entity's index: found with one load and a compare
+/// of the generation, where a map would hash the entity first. Entities' indices are reused
+/// and kept small, so the table is as long as the most entities there have been at once.
+pub(crate) struct ByEntity<V> {
+    at: Vec<Option<(u32, V)>>,
+}
+
+impl<V> Default for ByEntity<V> {
+    fn default() -> Self {
+        Self { at: Vec::new() }
+    }
+}
+
+impl<V> ByEntity<V> {
+    pub fn get(&self, entity: Entity) -> Option<&V> {
+        match self.at.get(entity.index() as usize)? {
+            Some((generation, value)) if *generation == entity.generation() => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn get_mut(&mut self, entity: Entity) -> Option<&mut V> {
+        match self.at.get_mut(entity.index() as usize)? {
+            Some((generation, value)) if *generation == entity.generation() => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Puts `value` in for `entity`, in place of what any entity at its index had.
+    pub fn insert(&mut self, entity: Entity, value: V) {
+        let index = entity.index() as usize;
+        if self.at.len() <= index {
+            self.at.resize_with(index + 1, || None);
+        }
+        self.at[index] = Some((entity.generation(), value));
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.at.iter().all(Option::is_none)
+    }
+
+    /// Takes out what an earlier entity at `entity`'s index left there, if one did.
+    pub fn take_other(&mut self, entity: Entity) -> Option<V> {
+        let slot = self.at.get_mut(entity.index() as usize)?;
+        match slot {
+            Some((generation, _)) if *generation != entity.generation() => slot.take().map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    pub fn remove(&mut self, entity: Entity) -> Option<V> {
+        let slot = self.at.get_mut(entity.index() as usize)?;
+        match slot {
+            Some((generation, _)) if *generation == entity.generation() => slot.take().map(|(_, value)| value),
+            _ => None,
+        }
+    }
+}
+
+impl<V> std::ops::Index<Entity> for ByEntity<V> {
+    type Output = V;
+    fn index(&self, entity: Entity) -> &V {
+        self.get(entity).expect("the entity has a value")
+    }
+}
+
 /// Every instance there is, and its copy on the card.
 #[derive(Default)]
 pub(crate) struct Instances {
     slots: Vec<Option<Slot>>,
     free: Vec<u32>,
-    of: HashMap<Entity, Vec<u32>>,
+    /// Each entity's instances, found by the entity's index rather than by hashing it.
+    of: ByEntity<Vec<u32>>,
     /// The instances of each batch, in the order batches are drawn.
     batches: BTreeMap<BatchKey, Vec<u32>>,
     /// What deciding whether each instance is seen needs of it.
@@ -376,7 +444,11 @@ impl Instances {
         }
         // Taken out to be worked on and put back, which a changed entity that keeps its
         // instances pays nothing for.
-        let mut numbers = self.of.get_mut(&entity).map(std::mem::take).unwrap_or_default();
+        // What a gone entity at the same index still drew is let go of first.
+        for number in self.of.take_other(entity).unwrap_or_default() {
+            self.release(number);
+        }
+        let mut numbers = self.of.get_mut(entity).map(std::mem::take).unwrap_or_default();
         // More parts or fewer than before: let go of the extra, take what is missing.
         while numbers.len() > parts.len() {
             let number = numbers.pop().unwrap();
@@ -388,19 +460,14 @@ impl Instances {
                 None => numbers.push(self.take(*part)),
             }
         }
-        match self.of.get_mut(&entity) {
-            Some(kept) => *kept = numbers,
-            None => {
-                self.of.insert(entity, numbers);
-            }
-        }
+        self.of.insert(entity, numbers);
     }
 
     /// Moves what an entity draws to where the entity now is, for one of which nothing else
     /// has changed: its meshes, materials and batches are left as they are. Answers false
     /// for an entity that draws nothing yet, which is to be [`set`](Self::set).
     pub fn moved(&mut self, entity: Entity, model: Mat4) -> bool {
-        let Some(numbers) = self.of.get(&entity) else { return false };
+        let Some(numbers) = self.of.get(entity) else { return false };
         for &number in numbers {
             let slot = self.slots[number as usize].as_mut().expect("an entity's instance is there");
             if slot.part.model == model {
@@ -426,7 +493,7 @@ impl Instances {
 
     /// Lets go of everything an entity drew.
     pub fn forget(&mut self, entity: Entity) {
-        for number in self.of.remove(&entity).unwrap_or_default() {
+        for number in self.of.remove(entity).unwrap_or_default() {
             self.release(number);
         }
     }
@@ -760,19 +827,37 @@ mod tests {
         scene.set(b, &[part(1, Vec3::X), part(2, Vec3::X)]);
         assert_eq!(scene.len(), 3);
         // Set again, an entity keeps the instances it had.
-        let before = scene.of[&b].clone();
+        let before = scene.of[b].clone();
         scene.set(b, &[part(1, Vec3::Y), part(2, Vec3::Y)]);
-        assert_eq!(scene.of[&b], before);
+        assert_eq!(scene.of[b], before);
         // With fewer parts it gives one back, and the next to ask takes it.
         scene.set(b, &[part(1, Vec3::Y)]);
         assert_eq!(scene.len(), 2);
         scene.set(a, &[part(1, Vec3::ZERO), part(3, Vec3::ZERO)]);
-        assert_eq!(scene.of[&a][1], before[1]);
+        assert_eq!(scene.of[a][1], before[1]);
         scene.forget(a);
         scene.forget(a);
         scene.set(b, &[]);
         assert_eq!(scene.len(), 0);
         assert!(scene.batches.is_empty() && scene.of.is_empty());
+    }
+
+    #[test]
+    fn an_entity_at_a_gone_ones_index_does_not_inherit_its_instances() {
+        let mut world = World::new();
+        let gone = world.spawn(());
+        let mut scene = Instances::default();
+        scene.set(gone, &[part(1, Vec3::ZERO), part(2, Vec3::ZERO)]);
+        world.despawn(gone);
+        let new = world.spawn(());
+        assert_eq!(new.index(), gone.index(), "the index is reused");
+        // Not yet told the old one is gone: it is let go of when the new one is set.
+        assert!(!scene.moved(new, Mat4::IDENTITY));
+        scene.set(new, &[part(3, Vec3::X)]);
+        assert_eq!(scene.len(), 1);
+        assert_eq!(scene.of[new].len(), 1);
+        scene.forget(gone);
+        assert_eq!(scene.len(), 1, "forgetting the gone one leaves the new one alone");
     }
 
     #[test]

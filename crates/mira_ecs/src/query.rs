@@ -493,7 +493,12 @@ impl<'w, D: QueryData, F: QueryFilter> Query<'w, D, F> {
     }
 
     unsafe fn get_unchecked(&self, entity: Entity) -> Option<D::Item<'_>> {
-        if !self.world.contains_entity(entity) {
+        // A query that needs a component finds a gone entity in no storage, since a storage
+        // holds an entity with its generation and despawning takes it out of every one: only
+        // one that needs none asks the entities, which takes their lock.
+        // SAFETY: the access for both fetches is held for the query's lifetime.
+        let needs_a_component = unsafe { shortest(D::driver(&self.data), F::driver(&self.filter)) }.is_some();
+        if !needs_a_component && !self.world.contains_entity(entity) {
             return None;
         }
         // Asked for by name, not met on a walk: there is no guess to make.
