@@ -41,7 +41,7 @@ pub struct PostProcess {
     /// Film grain, 0 for none, 1 for heavy.
     pub grain: f32,
     /// How large the scene is drawn, as a part of the picture's width and height, from a
-    /// half to the whole: 1 draws it at the picture's own size. Below that the scene is
+    /// quarter to the whole: 1 draws it at the picture's own size. Below that the scene is
     /// drawn smaller and made up to the picture's size as frames are blended over time
     /// (with `taa`), each frame adding the points the last ones missed; without `taa` it
     /// is only stretched. What the card spends shading goes with the square of it.
@@ -51,7 +51,7 @@ pub struct PostProcess {
 impl PostProcess {
     /// The size the scene is drawn at for a picture of this size: see `render_scale`.
     pub fn scene_size(&self, width: u32, height: u32) -> (u32, u32) {
-        let scale = if self.render_scale.is_finite() { self.render_scale.clamp(0.5, 1.0) } else { 1.0 };
+        let scale = if self.render_scale.is_finite() { self.render_scale.clamp(0.25, 1.0) } else { 1.0 };
         let of = |length: u32| ((length as f32 * scale).round() as u32).max(1);
         (of(width), of(height))
     }

@@ -592,7 +592,7 @@ mod tests {
         // counted from that.
         let post = crate::render::PostProcess { render_scale: 0.5, ..Default::default() };
         assert_eq!(post.scene_size(1920, 1080), (960, 540));
-        assert_eq!(crate::render::PostProcess { render_scale: 0.1, ..Default::default() }.scene_size(1920, 1080), (960, 540), "never less than half");
+        assert_eq!(crate::render::PostProcess { render_scale: 0.1, ..Default::default() }.scene_size(1920, 1080), (480, 270), "never less than a quarter");
         assert_eq!(crate::render::PostProcess { render_scale: f32::NAN, ..Default::default() }.scene_size(1920, 1), (1920, 1));
         assert_eq!(crate::render::PostProcess::default().scene_size(1921, 1081), (1921, 1081));
         assert!(TargetDesc::new(wgpu::TextureFormat::Rgba16Float).of_scene().of_scene && !half.of_scene);

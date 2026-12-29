@@ -18,7 +18,24 @@ that looks at a picture, as the water's ripples were one
 ([Bevy 25788](https://github.com/bevyengine/bevy/issues/25788)), and at a shader that says it was written
 in WGSL, as those of a build for debugging do. So on Android the water's pictures are drawn and not
 computed (`Gpu::draws_pictures`), and shaders do not say what they were written in, which had closed the
-emulator as well. Whether that was all of it is not known until it has run on one.
+emulator as well. With that it opened on one.
+
+It then drew 6 frames a second there, or 15 at best. On the ringed world the land was 5.1 million
+triangles, as many as suit a desk's 1080 lines, and each point of its rock was worked out from dozens of
+layers of noise. What a phone is asked for is now in one place (`examples/parallax/src/quality.rs`;
+`PARALLAX_PHONE=1` has it at a desk). Measured on a processor that draws, by `parallax bench-phone ansa`:
+
+| | before | now |
+|---|---|---|
+| Triangles of land | 5,100,000 | 960,000 |
+| Main pass | 808 ms | 175 ms |
+| Shadows | 104 ms | 51 ms |
+| Light shafts | 86 ms | none |
+
+Beside that, `Sparing` has shaders leave out what costs more than it shows (`SPARE`), and has frames made
+at a part of the window's size, which Android stretches over it for nothing. The game's own work on the
+processor was some 3 ms of a frame. In the corner of the screen it says what the card and the processor
+spend a frame on, so that a picture of the screen tells what to look at next.
 
 So on a phone what is seen is decided on the processor (`MIRA_CULL=gpu` asks for the
 card's way). The S26's graphics say they can draw indirectly from what a compute pass

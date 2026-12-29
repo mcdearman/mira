@@ -30,7 +30,7 @@ pub struct Words {
     /// While it is all being made.
     pub waiting: Option<String>,
     /// Frames a second and so on, when asked for.
-    pub figures: Option<String>,
+    pub figures: Vec<String>,
 }
 
 /// What is on the screen, laid out.
@@ -98,8 +98,9 @@ impl Page {
             page.boxes.push((Rect::new(x - 5.0, y - 5.0, 10.0, 10.0), Color::rgba(0.03, 0.028, 0.025, 0.5 * shown), Some(BRASS.with_alpha(*shown))));
             put(cx, far, style(12.5, 600, 0.2), (x, y + 9.0), 0.5, PALE.with_alpha(0.9 * shown));
         }
-        if let Some(figures) = &words.figures {
-            put(cx, figures, style(12.0, 500, 0.0), (20.0, 16.0), 0.0, PALE.with_alpha(0.85));
+        for (i, line) in words.figures.iter().enumerate() {
+            let (size, alpha) = if i == 0 { (12.0, 0.85) } else { (9.5, 0.7) };
+            put(cx, line, style(size, 500, 0.0), (20.0, 16.0 + i as f32 * 15.0), 0.0, PALE.with_alpha(alpha));
         }
         page
     }

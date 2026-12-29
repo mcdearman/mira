@@ -33,6 +33,8 @@ pub const RAY_TRACING: &str = "RAY_TRACING";
 /// Defined where the scene is drawn with several samples a pixel, and its depth and what
 /// moved are read as such.
 pub const MSAA: &str = "MSAA";
+/// Defined where the card is to be spared, and what costs more than it shows left out.
+pub const SPARE: &str = "SPARE";
 
 /// Where a module's text comes from.
 #[derive(Clone)]

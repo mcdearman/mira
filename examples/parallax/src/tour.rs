@@ -14,6 +14,7 @@ use mira::{
 
 use crate::{
     game::{Asked, Game},
+    quality::Quality,
     worlds::Choice,
 };
 
@@ -488,6 +489,23 @@ impl Tour {
         Self::new(Kind::Bench, steps)
     }
 
+    /// The dear places, for what a phone can draw: by the case, in the air, and the hall.
+    pub fn bench_phone() -> Self {
+        use Do::*;
+        let steps = vec![
+            Wait(0.5),
+            Look(30.0, 0.0),
+            Measure("by the case", 5.0),
+            Go(None, false, true, 1.0, 2.0),
+            Go(Some(30.0), true, false, 0.3, 14.0),
+            Measure("in the air", 5.0),
+            Put(Vec3::new(0.0, 0.17, -5.2), 180.0),
+            Wait(0.3),
+            Measure("the hall", 5.0),
+        ];
+        Self::new(Kind::Bench, steps)
+    }
+
     pub fn bench() -> Self {
         use Do::*;
         Self::new(
@@ -861,8 +879,11 @@ impl Tour {
                     // What the card spent it on, where the card says.
                     let mut passes: Vec<_> = world.resource_mut::<mira::render::RenderGraph>().describe().unwrap_or_default().into_iter().filter_map(|pass| pass.on_card.map(|took| (took, pass.name))).collect();
                     passes.sort_by(|a, b| b.cmp(a));
-                    let costly: Vec<_> = passes.iter().take(6).map(|(took, name)| format!("{name} {:.2} ms", took.as_secs_f32() * 1000.0)).collect();
+                    let costly: Vec<_> = passes.iter().take(9).map(|(took, name)| format!("{name} {:.2} ms", took.as_secs_f32() * 1000.0)).collect();
                     println!("BENCH   on the card: {}", if costly.is_empty() { "it does not say".into() } else { costly.join(", ") });
+                    println!("BENCH   {}", world.resource::<crate::cost::Cost>().lines()[1]);
+                    let things = world.query::<&Mesh3d>().iter().count();
+                    println!("BENCH   {things} things, {}", game.here.country.tally(world));
                     self.started = None;
                     self.done();
                 }
@@ -882,7 +903,8 @@ impl Tour {
         }
         // On the way to a photograph the drawing may be coarse: nobody sees it.
         if matches!(self.kind, Kind::Pictures(_)) {
-            world.resource_mut::<PostProcess>().render_scale = if self.frames > 0 { 1.0 } else { 0.25 };
+            let scale = if self.frames > 0 { world.resource::<Quality>().scale } else { 0.25 };
+            world.resource_mut::<PostProcess>().render_scale = scale;
         }
         if self.watching {
             let post = world.resource_mut::<PostProcess>();

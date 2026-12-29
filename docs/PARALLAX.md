@@ -124,7 +124,8 @@ The doorway, the glass and the light in the hall are the engine's: see [ROOMS.md
 
 ## How fast it is
 
-`parallax bench` walks the traveller about and prints frame rates, with no wait for the screen.
+`parallax bench` walks the traveller about and prints frame rates, with no wait for the screen;
+`parallax bench-phone` does so in the dear places, for what a phone draws (with `PARALLAX_PHONE=1`).
 
 On GitHub's virtual M1 Macs, in a window 1024 by 643, in frames a second:
 

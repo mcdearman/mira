@@ -24,6 +24,7 @@ use crate::{
     mask::Mask,
     motion::{self, Ground, Traveller, Wish},
     noise::{lerp, smoothstep},
+    quality::{Pace, Quality},
     sound::{self, Sounds, LANDS, VOYAGE},
     strew,
     stuff::{RawStuffs, Stuffs},
@@ -160,21 +161,6 @@ const HOMEWARD: f32 = 2500.0;
 /// How far one may float from the ship in space.
 const LINE: f32 = 70.0;
 
-/// How long frames take, and the size the scene is drawn at to keep it steady.
-#[derive(Default)]
-struct Pace {
-    frames: u32,
-    time: f32,
-    shown: f32,
-    since: f32,
-    /// How long a frame was before the scene was last drawn smaller, and at what scale.
-    tried: Option<(f32, f32)>,
-    /// Seconds yet to leave the scale alone.
-    wait: f32,
-    /// The scale one has asked for, whatever it costs.
-    held: Option<f32>,
-}
-
 /// The mist of light outside the door, and the light it sheds.
 struct Between;
 impl Component for Between {}
@@ -290,8 +276,12 @@ pub fn make(world: &mut World) {
         commands.spawn((Transform::from_xyz(0.0, 1.7, 7.0), Camera { fov_y: 52f32.to_radians(), near: 0.05, ..Default::default() }));
         (palette, here, meadow)
     });
+    if !world.resource::<Quality>().lamps {
+        world.query::<&mut PointLight>().iter_mut().for_each(|mut lamp| lamp.shadows = false);
+    }
     grass::grow(world, meadow);
-    world.insert_resource(here.post);
+    let scale = world.resource::<PostProcess>().render_scale;
+    world.insert_resource(PostProcess { render_scale: scale, ..here.post });
     let audio = world.resource::<Audio>();
     let quiet = |s: &mira::audio::Sound, audio: &Audio| Loop { voice: audio.play_with(s, Playback { looping: true, volume: 0.0, ..Default::default() }), loud: 0.0 };
     let loops = [quiet(&sounds.wind, audio), quiet(&sounds.howl, audio), quiet(&sounds.water, audio), quiet(&sounds.birds, audio), quiet(&sounds.hum, audio), quiet(&sounds.jets, audio), quiet(&sounds.rush, audio), quiet(&sounds.gush, audio)];
@@ -711,7 +701,7 @@ impl Game {
         let near = (1.0 - smoothstep(1200.0, 5000.0, eye)).powi(2);
         world.resource_mut::<PlanetRadius>().0 = self.here.country.land.globe.radius as f32;
         *world.resource_mut::<Fog>() = Fog { base_height: self.here.fog_base + self.hazes, density: self.here.fog.density * near, ..self.here.fog };
-        *world.resource_mut::<VolumetricLight>() = VolumetricLight { density: self.here.shafts.density * near, base_height: self.hazes.min(0.0), enabled: self.here.shafts.enabled && near > 0.01, ..self.here.shafts };
+        *world.resource_mut::<VolumetricLight>() = VolumetricLight { density: self.here.shafts.density * near, base_height: self.hazes.min(0.0), enabled: self.here.shafts.enabled && near > 0.01 && world.resource::<Quality>().shafts, ..self.here.shafts };
         let far = if eye > 1100.0 { 6.0 * self.here.country.land.globe.radius as f32 } else { 1e-6 };
         let mut q = world.query::<(&mut Transform, &crate::worlds::Heavens)>();
         q.iter_mut().for_each(|(mut at, _)| at.scale = Vec3::splat(far));
@@ -1632,41 +1622,19 @@ impl Game {
 
     /// Draws the scene smaller when frames take too long, and larger again when they don't.
     fn steady(&mut self, world: &mut World) {
-        let dt = world.resource::<Time>().delta_secs();
-        self.pace.frames += 1;
-        self.pace.time += dt;
-        self.pace.since += dt;
-        self.pace.wait -= dt;
-        if self.pace.time < 0.5 {
-            return;
-        }
-        let each = self.pace.time / self.pace.frames as f32;
-        self.pace.shown = each;
-        (self.pace.frames, self.pace.time) = (0, 0.0);
-        let post = world.resource_mut::<PostProcess>();
-        if let Some(held) = self.pace.held {
-            post.render_scale = held;
-        } else if self.pace.since > 1.4 {
-            let was = post.render_scale;
-            // Drawing less that made no frame shorter is taken back: the screen itself is slow,
-            // or something else is, and it is left alone for a while.
-            if let Some((before, scale)) = self.pace.tried.take().filter(|(before, _)| each > before * 0.97) {
-                log::debug!("drawing at {was:.2} was no quicker than at {scale:.2}: {each:.4} s, {before:.4} s before");
-                post.render_scale = scale;
-                self.pace.wait = 8.0;
-            } else if each > 1.0 / 50.0 && self.pace.wait <= 0.0 && was > 0.5 {
-                self.pace.tried = Some((each, was));
-                post.render_scale = (was - 0.08).max(0.5);
-            } else if each < 1.0 / 58.5 && was < 1.0 {
-                post.render_scale = (was + 0.04).min(1.0);
-            }
-            if post.render_scale != was {
-                self.pace.since = 0.0;
-            }
-        }
-        let scale = post.render_scale;
-        let words = world.resource_mut::<Words>();
-        words.figures = self.figures.then(|| format!("{:.0} frames a second, {:.1} ms, drawn at {:.0}%{}", 1.0 / each, each * 1000.0, scale * 100.0, match self.pace.held { None => ", as it sees fit", Some(s) if s > 0.75 => ", always sharp", Some(_) => ", always quick" }));
+        let (dt, quality) = (world.resource::<Time>().delta_secs(), *world.resource::<Quality>());
+        let was = world.resource::<PostProcess>().render_scale;
+        let Some((each, scale)) = self.pace.hear(dt, was, &quality) else { return };
+        world.resource_mut::<PostProcess>().render_scale = scale;
+        let scale = scale * if crate::PHONE { quality.window } else { 1.0 };
+        let figures = if self.figures {
+            let how = match self.pace.held { None => "as it sees fit", Some(s) if s > 0.75 => "always sharp", Some(_) => "always quick" };
+            let first = format!("{:.0} frames a second, {:.1} ms, drawn at {:.0}%, {how}", 1.0 / each, each * 1000.0, scale * 100.0);
+            [first].into_iter().chain(world.resource::<crate::cost::Cost>().lines()).collect()
+        } else {
+            vec![]
+        };
+        world.resource_mut::<Words>().figures = figures;
     }
 }
 

@@ -15,7 +15,26 @@ use crate::{
 };
 
 /// Small stones in small squares, seen only from near by, and boulders in large ones.
-pub const KINDS: [(f64, f64); 3] = [(19.0, 74.0), (76.0, 310.0), (305.0, 800.0)];
+const KINDS: [(f64, f64); 3] = [(19.0, 74.0), (76.0, 310.0), (305.0, 800.0)];
+
+static REACHES: std::sync::OnceLock<(f64, f32)> = std::sync::OnceLock::new();
+
+/// Settles what part of the way off they go on for, and of how near their finer shapes are taken up,
+/// before the first is laid.
+pub fn reach_so(parts: (f64, f32)) {
+    let _ = REACHES.set(parts);
+}
+
+/// How far off one shape of a stone gives way to a coarser one that is said to at `far`.
+pub fn gives_way(far: f32) -> f32 {
+    far * REACHES.get_or_init(|| (1.0, 1.0)).1
+}
+
+/// How large the squares of each kind are, and how far off they are laid, in metres.
+pub fn kinds() -> [(f64, f64); 3] {
+    let (part, _) = *REACHES.get_or_init(|| (1.0, 1.0));
+    KINDS.map(|(size, reach)| (size, reach * part))
+}
 /// How many shapes of stone there are, and of ice.
 pub const STONES: usize = 6;
 pub const SHARDS: usize = 5;
@@ -61,7 +80,7 @@ fn on_the_planet(up: &DMat3, turn: Quat) -> Quat {
     (DQuat::from_mat3(up) * turn.as_dquat()).as_quat()
 }
 
-/// The stones of one square of the kind `kind` of [`KINDS`].
+/// The stones of one square of the kind `kind` of [`kinds`].
 pub fn strewn(land: &Land, kind: usize, key: Key) -> Vec<Lies> {
     let c = land.choice;
     let size = key.size(land);
@@ -313,7 +332,7 @@ mod tests {
         for world in 0..4 {
             let land = Land::new(Choice { world, late: false, seed: 0 });
             let mut all = 0;
-            for (kind, (size, _)) in KINDS.iter().enumerate() {
+            for (kind, (size, _)) in kinds().iter().enumerate() {
                 let key = Key::of(&land, Spot::new(0, DVec2::new(140.0, 120.0)), Key::level_of(&land, *size));
                 let started = std::time::Instant::now();
                 let (a, b) = (strewn(&land, kind, key), strewn(&land, kind, key));

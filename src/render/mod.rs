@@ -55,7 +55,7 @@ pub(crate) use gpu::card;
 pub use gpu::{
     samples,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
-    HDR_FORMAT, MOTION_FORMAT, Multisampling, MSAA_SAMPLES,
+    HDR_FORMAT, MOTION_FORMAT, Multisampling, Sparing, MSAA_SAMPLES,
 };
 pub use compose::{ComposeError, ShaderLibrary};
 use card_clock::CardClock;
@@ -684,7 +684,8 @@ fn init_gpu(world: &mut World) {
     };
     gpu::set_multisampling(multisampled);
     scene_targets(world.resource_mut::<RenderGraph>());
-    let gpu = match world.remove_resource::<Host>() {
+    let sparing = world.get_resource::<Sparing>().copied().unwrap_or_default();
+    let mut gpu = match world.remove_resource::<Host>() {
         // A host's device, and no window: frames go to a texture the host shows.
         Some(host) => Gpu::hosted(host.device, host.queue, host.format, host.width, host.height),
         None => {
@@ -696,6 +697,8 @@ fn init_gpu(world: &mut World) {
                 .expect("failed to initialize the GPU")
         }
     };
+    let whole = world.get_resource::<Window>().map_or((gpu.config.width, gpu.config.height), |window| window.size().into());
+    gpu.spare(sparing, whole.0, whole.1);
     let rt = gpu.ray_tracing.then(|| {
         let white = Image::solid([255, 255, 255, 255], true).upload(&gpu.device, &gpu.queue);
         RayTracing::new(&gpu, rt_settings, white)

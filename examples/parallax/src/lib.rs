@@ -12,6 +12,7 @@
 
 mod camera;
 mod case;
+mod cost;
 mod country;
 mod crag;
 mod door;
@@ -26,6 +27,7 @@ mod land;
 mod mask;
 mod motion;
 mod pieces;
+mod quality;
 mod shapes;
 mod sound;
 mod study;
@@ -43,8 +45,10 @@ use std::time::Duration;
 use mira::{
     noise,
     prelude::*,
-    render::{Gpu, Multisampling, RayTracingSettings, ScreenTracing, Screenshot},
+    render::{Gpu, Multisampling, RayTracingSettings, ScreenTracing, Screenshot, Sparing},
 };
+
+use quality::Quality;
 
 /// Whether this is a phone, whose graphics have less to give, and which has fingers and no keys.
 const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
@@ -94,6 +98,10 @@ pub fn run(args: Vec<String>, also: impl FnOnce(&mut App)) -> anyhow::Result<()>
             Some(tour::Tour::bench_water())
         }
         Some("bench") => Some(tour::Tour::bench()),
+        Some("bench-phone") => {
+            choice = tour::first(word(1).unwrap_or("ansa"));
+            Some(tour::Tour::bench_phone())
+        }
         Some("at") => {
             // Any world, by its name or by a number for one on no chart.
             choice = match word(1).unwrap_or("downs") {
@@ -110,8 +118,8 @@ pub fn run(args: Vec<String>, also: impl FnOnce(&mut App)) -> anyhow::Result<()>
     };
     let number = |name: &str, or: u32| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
     let size = (number("PARALLAX_WIDTH", 1440), number("PARALLAX_HEIGHT", 810));
-    // Asking less of the card, where it has failed before.
-    let careful = std::env::var_os("PARALLAX_CAREFUL").is_some();
+    let quality = Quality::here();
+    quality.settle();
     let mut time = Time::default();
     let plays = tour.is_none();
     if let Some(step) = tour.as_ref().and_then(|t| t.even()) {
@@ -120,22 +128,26 @@ pub fn run(args: Vec<String>, also: impl FnOnce(&mut App)) -> anyhow::Result<()>
     let mut app = App::new();
     app.insert_resource(WindowSettings { title: "Parallax".into(), width: size.0, height: size.1, vsync: plays, ..Default::default() })
         .insert_resource(Environment::clear_sky(Vec3::Y))
-        .insert_resource(if careful { ScreenTracing::default() } else { ScreenTracing::all() })
+        .insert_resource(if quality.tracing { ScreenTracing::all() } else { ScreenTracing::default() })
         // Its rays know only one of the two spaces.
         .insert_resource(RayTracingSettings { enabled: false, ..Default::default() })
         .insert_resource(Multisampling(false))
-        .insert_resource(ShadowSettings { resolution: if careful { 512 } else if PHONE { 1024 } else { 2048 }, max_distance: 220.0, first_split: 7.0, far_frames: 4, ..Default::default() })
+        .insert_resource(Sparing { shaders: quality.spare, window: quality.window })
+        .insert_resource(quality)
+        .insert_resource(ShadowSettings { resolution: quality.shadows.0, max_distance: quality.shadows.1, first_split: 7.0, far_frames: 4, ..Default::default() })
         .insert_resource(case::passage())
         .insert_resource(hud::Words { waiting: Some("Making the hills, the ship and the sounds".into()), ..Default::default() })
-        .insert_resource(game::Making::begin(choice, number("PARALLAX_DETAIL", if careful { 256 } else if PHONE { 512 } else { 1024 }), tour))
+        .insert_resource(game::Making::begin(choice, quality.detail, tour))
         .add_plugins(DefaultPlugins)
         .add_plugins(grass::plugin)
         .add_plugins(hud::plugin)
         .insert_resource(time)
-        .insert_resource(PostProcess { exposure: 0.0, render_scale: if PHONE { 0.5 } else { 1.0 }, ..Default::default() })
+        .insert_resource(PostProcess { exposure: 0.0, render_scale: quality.scale, ..Default::default() })
         .add_systems(Stage::Startup, shaders)
         .add_systems(Stage::Update, window)
         .add_systems(Stage::Update, game::make)
+        .init_resource::<cost::Cost>()
+        .add_systems(Stage::Prepare, cost::note)
         .add_systems(Stage::Update, game::play);
     // Fingers can be tried at a desk, with the mouse for one.
     if PHONE || std::env::var_os("PARALLAX_FINGERS").is_some() {
@@ -198,10 +210,12 @@ mod tests {
         }
         for (name, _) in super::all_shaders() {
             let source = format!("{}\n#import {name}\n", include_str!("../../../src/render/mesh.wgsl"));
-            let whole = library.compose(&source, &["SURFACE"]).unwrap_or_else(|mistake| panic!("{name}: {mistake}"));
-            let module = parse_str(&whole).unwrap_or_else(|wrong| panic!("{name}:\n{}", wrong.emit_to_string(&whole)));
-            if let Err(wrong) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
-                panic!("{name}:\n{}", wrong.emit_to_string(&whole));
+            for also in [&["SURFACE"][..], &["SURFACE", "SPARE"]] {
+                let whole = library.compose(&source, also).unwrap_or_else(|mistake| panic!("{name}: {mistake}"));
+                let module = parse_str(&whole).unwrap_or_else(|wrong| panic!("{name}:\n{}", wrong.emit_to_string(&whole)));
+                if let Err(wrong) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
+                    panic!("{name}:\n{}", wrong.emit_to_string(&whole));
+                }
             }
         }
     }

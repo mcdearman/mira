@@ -21,6 +21,16 @@ const TURN: f32 = 6.2831853;
 fn grain(p: vec3<f32>, often: vec3<f32>) -> f32 {
     let every = view.game[1].x;
     let cells = max(round(often.xz * every), vec2<f32>(1.0));
+#ifdef SPARE
+    // Flat, and slid along with height: half the cost, and on a wall it is the same to the eye.
+    let q = p.xz / every * cells + p.y * often.y * vec2<f32>(0.71, 0.43);
+    let i = floor(q);
+    let f = q - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = i - cells * floor(i / cells);
+    let b = select(a + 1.0, vec2<f32>(0.0), a + 1.5 > cells);
+    return mix(mix(hash21(a), hash21(vec2<f32>(b.x, a.y)), u.x), mix(hash21(vec2<f32>(a.x, b.y)), hash21(b), u.x), u.y);
+#else
     let q = vec3<f32>(p.x / every * cells.x, p.y * often.y, p.z / every * cells.y);
     let i = floor(q);
     let f = q - i;
@@ -32,7 +42,16 @@ fn grain(p: vec3<f32>, often: vec3<f32>) -> f32 {
         mix(mix(hash31(vec3<f32>(a.x, a.y, b.z)), hash31(vec3<f32>(b.x, a.y, b.z)), u.x), mix(hash31(vec3<f32>(a.x, b.y, b.z)), hash31(b), u.x), u.y),
         u.z,
     );
+#endif
 }
+
+#ifdef SPARE
+fn hash21(p: vec2<f32>) -> f32 {
+    var q = fract(p.xyx * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+#endif
 
 fn grain1(p: vec3<f32>, often: f32) -> f32 {
     return grain(p, vec3<f32>(often));
@@ -65,14 +84,22 @@ fn rock_side(near: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, u: vec3<f32>, v: vec
     if broad < 0.99 {
         c += textureSampleGrad(height_texture, material_sampler, near, dx, dy) * (1.0 - broad);
         l += lean(textureSampleGrad(normal_texture, material_sampler, near, dx, dy).zw) * (1.0 - broad);
+#ifndef SPARE
         f += textureSampleGrad(metallic_roughness_texture, material_sampler, near, dx, dy).ba * (1.0 - broad);
+#endif
     }
     if broad > 0.01 {
         let wide = near * k + bow;
         c += textureSampleGrad(height_texture, material_sampler, wide, dx * k, dy * k) * broad;
         l += lean(textureSampleGrad(normal_texture, material_sampler, wide, dx * k, dy * k).zw) * 2.6 * broad;
+#ifndef SPARE
         f += textureSampleGrad(metallic_roughness_texture, material_sampler, wide, dx * k, dy * k).ba * broad;
+#endif
     }
+#ifdef SPARE
+    // Shade and roughness by how high it stands.
+    f = vec2<f32>(0.62 + 0.38 * c.a, 0.86);
+#endif
     return Rock(c.rgb, c.a, u * l.x + v * l.y, f.x, f.y);
 }
 
@@ -165,11 +192,31 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let turn = mat2x2<f32>(round(vec2<f32>(0.8, 0.6) * often.x * 0.31 * every) / every, round(vec2<f32>(-0.6, 0.8) * often.x * 0.31 * every) / every);
     let uv = p.xz * often.x;
     let wide = turn * p.xz;
+#ifdef SPARE
+    let far = smoothstep(9.0, 32.0, away);
+#else
     let far = smoothstep(6.0, 45.0, away) * 0.75 + 0.12;
+#endif
+#ifdef SPARE
+    // Where one of the two is all but the whole of it, only that one is looked at.
+    var near_color = vec4<f32>(0.0);
+    var wide_color = vec4<f32>(0.0);
+    var near_lean = vec2<f32>(0.0);
+    var wide_lean = vec2<f32>(0.0);
+    if away < 32.0 {
+        near_color = textureSampleGrad(base_color_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x);
+        near_lean = lean(textureSampleGrad(normal_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x).xy);
+    }
+    if away > 9.0 {
+        wide_color = textureSampleGrad(base_color_texture, material_sampler, wide, turn * dpx.xz, turn * dpy.xz);
+        wide_lean = lean(textureSampleGrad(normal_texture, material_sampler, wide, turn * dpx.xz, turn * dpy.xz).xy) * mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    }
+#else
     let near_color = textureSampleGrad(base_color_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x);
     let wide_color = textureSampleGrad(base_color_texture, material_sampler, wide, turn * dpx.xz, turn * dpy.xz);
     let near_lean = lean(textureSampleGrad(normal_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x).xy);
     let wide_lean = lean(textureSampleGrad(normal_texture, material_sampler, wide, turn * dpx.xz, turn * dpy.xz).xy) * mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+#endif
     let finish = textureSampleGrad(metallic_roughness_texture, material_sampler, uv, dpx.xz * often.x, dpy.xz * often.x);
     var color = mix(near_color.rgb, wide_color.rgb, far);
     let l = mix(near_lean, wide_lean, far);
@@ -183,11 +230,21 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
     let bedded = in.extra.z;
     let ground = saturate(in.color.r + steep * 0.95 + (grain1(p, 0.35) - 0.5) * 0.5 * in.color.r);
     if ground > 0.01 {
+#ifdef SPARE
+        let broad = smoothstep(45.0, 90.0, away);
+        let bow = vec2<f32>(0.0);
+#else
         let broad = smoothstep(22.0, 150.0, away) * 0.92;
         let bow = vec2<f32>(grain1(p, 0.011) * 0.9, grain1(p, 0.015) * 0.7);
+#endif
         var w = pow(abs(n), vec3<f32>(6.0));
         w /= w.x + w.y + w.z;
+#ifdef SPARE
+        // Mostly from one side only.
+        w = max(w - 0.24, vec3<f32>(0.0));
+#else
         w = max(w - 0.03, vec3<f32>(0.0));
+#endif
         w /= w.x + w.y + w.z;
         let k = often.y;
         let k_wide = round(0.19 * k * every) / (k * every);
@@ -206,6 +263,23 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         }
         rock.color *= mix(1.0, 0.45 + 1.0 * rock.height, broad);
         let sheer = smoothstep(0.62, 0.3, n.y);
+#ifdef SPARE
+        if bedded > 0.5 {
+            // The beds, and the black that runs down them, by two readings and not a dozen.
+            let y = p.y + (grain(p, vec3<f32>(0.011, 0.0, 0.011)) - 0.5) * 8.0;
+            let bed = noise3d(vec3<f32>(0.3, y * 0.13, 0.7));
+            let thin_bed = noise3d(vec3<f32>(0.6, y * 0.62, 0.2));
+            var tint = mix(vec3<f32>(0.7, 0.6, 0.6), vec3<f32>(1.18, 1.1, 1.02), smoothstep(0.25, 0.7, bed));
+            tint = mix(tint, vec3<f32>(1.35, 1.5, 1.6), smoothstep(0.68, 0.78, thin_bed) * 0.6);
+            rock.color *= mix(vec3<f32>(0.92, 0.88, 0.86), tint, sheer * 0.9 + 0.1);
+            let run = grain(p, vec3<f32>(0.42, 0.016, 0.42)) * 0.6 + grain(p, vec3<f32>(1.7, 0.05, 1.7)) * 0.4;
+            let varnish = smoothstep(0.55, 0.72, run) * sheer * 0.8;
+            rock.color = mix(rock.color, vec3<f32>(0.052, 0.04, 0.038) + rock.color * 0.14, varnish * 0.68);
+        } else {
+            let run = grain(p, vec3<f32>(0.12, 0.018, 0.12)) * 0.6 + grain(p, vec3<f32>(0.6, 0.06, 0.6)) * 0.4;
+            rock.color *= 0.3 + 1.45 * run;
+        }
+#else
         if bedded > 0.5 {
             // Each bed its own shade, wherever it comes out: the beds dip, and are bent.
             let y = p.y + (grain(p, vec3<f32>(0.011, 0.0, 0.011)) - 0.5) * 8.0 + (grain(p, vec3<f32>(0.0025, 0.0, 0.0025)) - 0.5) * 30.0;
@@ -234,6 +308,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             let kind = grain1(p, 0.021);
             rock.color *= mix(vec3<f32>(1.06, 0.97, 0.88), vec3<f32>(0.78, 0.84, 0.92), smoothstep(0.35, 0.65, kind));
         }
+#endif
         // Rubble at the foot: boulders among blocks among grit, all of the wall's own stone.
         let heaped = rubble * smoothstep(0.7, 0.82, n.y);
         if heaped > 0.01 {
@@ -244,7 +319,12 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             var open = 1.0;
             var top = 0.0;
             // From the largest down: what is not under a stone shows the next size.
-            for (var size = 0; size < 4; size++) {
+#ifdef SPARE
+            const SIZES: i32 = 2;
+#else
+            const SIZES: i32 = 4;
+#endif
+            for (var size = 0; size < SIZES; size++) {
                 // Too small to be seen from here.
                 let seen = smoothstep(0.55, 0.2, away * often_ * 0.0022);
                 if seen <= 0.0 {
@@ -278,6 +358,7 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             rock.shade = mix(rock.shade, open, heaped * 0.9);
             rock.height = mix(rock.height, 0.3 + 0.5 * top, heaped * 0.8);
         }
+#ifndef SPARE
         // Right up close, the grain of it.
         if away < 14.0 {
             let k = often.y * 5.7;
@@ -287,12 +368,17 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
             let grain = textureSampleGrad(height_texture, material_sampler, q * k, qx * k, qy * k).a - 0.62;
             rock.color *= 1.0 + grain * 1.6 * smoothstep(14.0, 5.0, away) * (1.0 - heaped);
         }
+#endif
         // And dust and damp keep to its clefts.
         rock.color *= mix(1.0, mix(0.5, 1.0, smoothstep(0.1, 0.6, in.color.b)), sheer);
         // Whichever stands higher shows, near where they meet.
         let mixed = smoothstep(-0.2, 0.2, (ground - 0.5) * 2.7 + rock.height - height);
         // Sand, snow or moss on its ledges, and in its gullies when they are not too steep.
+#ifdef SPARE
+        let lies = n.y + (rock.height - 0.5) * 0.3 + (grain1(p, 0.055) - 0.5) * 0.3;
+#else
         let lies = n.y + (rock.height - 0.5) * 0.3 + (grain1(p, 0.055) - 0.5) * 0.24 + (grain1(p, 0.31) - 0.5) * 0.12;
+#endif
         let ledge = smoothstep(mix(0.7, 0.66, bedded), mix(0.78, 0.92, bedded), lies) * in.extra.y;
         color = mix(color, mix(rock.color, in.emissive.rgb, ledge), mixed);
         bend = mix(bend, rock.lean * (1.0 - ledge * 0.75), mixed);
@@ -300,7 +386,11 @@ fn surface(s: Surface, in: VertexOutput) -> Surface {
         shade = mix(shade, mix(rock.shade, 1.0, ledge * 0.6), mixed);
     }
     // The land is not of one colour: over tens and hundreds of metres it is paler and darker.
+#ifdef SPARE
+    let patches = grain(p, vec3<f32>(0.03, 0.0, 0.03));
+#else
     let patches = grain(p, vec3<f32>(0.021, 0.0, 0.021)) * 0.6 + grain(p + vec3<f32>(0.0, 9.0, 0.0), vec3<f32>(0.11, 1.0e-6, 0.11)) * 0.4;
+#endif
     color *= 0.72 + 0.56 * patches;
 
     // Far round the planet it is drier or colder than where the ship first came down.

@@ -4,7 +4,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use mira::{
@@ -18,11 +18,37 @@ use crate::{
     noise::{lerp, seen, smoothstep},
 };
 
-/// Squares along a piece's side.
-pub const N: usize = 64;
+/// How finely the ground is cut: the same for every piece there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fineness {
+    /// Squares along a piece's side: some number of eights.
+    pub across: usize,
+    /// How near, in its own sizes, a piece may be before it is cut in four because its shape asks
+    /// for it, and how much of that shape may be missed, as a part of the distance.
+    pub near_rough: f64,
+    pub missed: f64,
+}
+
+impl Fineness {
+    /// About one point of a picture 1080 high is missed.
+    pub const DESK: Self = Self { across: 64, near_rough: 2.0, missed: 0.002 };
+    /// The same of one some 400 high, in a quarter of the triangles.
+    pub const PHONE: Self = Self { across: 32, near_rough: 1.7, missed: 0.007 };
+}
+
+static FINENESS: OnceLock<Fineness> = OnceLock::new();
+
+/// Settles it, before the first piece is made.
+pub fn cut_so(fineness: Fineness) {
+    let _ = FINENESS.set(fineness);
+}
+
+fn fineness() -> Fineness {
+    *FINENESS.get_or_init(|| Fineness::DESK)
+}
+
 /// Places beyond its edge that it knows of, to know which way it faces there.
 const B: usize = 3;
-const ROW: usize = N + 1 + 2 * B;
 /// How many times a side may be cut for the smallest pieces: their squares are then some 13
 /// to 15 centimetres on every planet.
 pub const SMALLEST: f64 = 7.5;
@@ -198,27 +224,29 @@ impl Looker<'_> {
 impl Piece {
     /// Makes one. `sun` is toward the sun, in the planet's own axes.
     pub fn make(land: &Land, relief: &Relief, sun: DVec3, key: Key) -> Self {
+        let across = fineness().across;
+        let line = across + 1 + 2 * B;
         let size = key.size(land);
         let corner = key.corner(land);
-        let every = size / N as f64;
+        let every = size / across as f64;
         let cell = every as f32;
         let at = |i: usize, j: usize| corner + DVec2::new(i as f64 - B as f64, j as f64 - B as f64) * every;
         let middle_spot = key.middle(land);
         let middle = land.globe.way(middle_spot) * (land.globe.radius + land.height(middle_spot, cell) as f64);
 
-        let stands: Vec<Stand> = (0..ROW * ROW).map(|i| land.stand(Spot::new(key.side, at(i % ROW, i / ROW)), cell)).collect();
-        let ways: Vec<DVec3> = (0..ROW * ROW).map(|i| land.globe.way(Spot::new(key.side, at(i % ROW, i / ROW)))).collect();
+        let stands: Vec<Stand> = (0..line * line).map(|i| land.stand(Spot::new(key.side, at(i % line, i / line)), cell)).collect();
+        let ways: Vec<DVec3> = (0..line * line).map(|i| land.globe.way(Spot::new(key.side, at(i % line, i / line)))).collect();
         let place = |way: DVec3, high: f32| (way * (land.globe.radius + high as f64) - middle).as_vec3();
         let mut places: Vec<Vec3> = stands.iter().zip(&ways).map(|(stand, way)| place(*way, stand.high)).collect();
 
         // The way the ground faces, from the places round each.
         let facing = |places: &[Vec3]| -> Vec<Vec3> {
-            (0..ROW * ROW)
+            (0..line * line)
                 .map(|k| {
-                    let (i, j) = (k % ROW, k / ROW);
-                    let of = |i: usize, j: usize| places[j * ROW + i];
-                    let x = of((i + 1).min(ROW - 1), j) - of(i.saturating_sub(1), j);
-                    let y = of(i, (j + 1).min(ROW - 1)) - of(i, j.saturating_sub(1));
+                    let (i, j) = (k % line, k / line);
+                    let of = |i: usize, j: usize| places[j * line + i];
+                    let x = of((i + 1).min(line - 1), j) - of(i.saturating_sub(1), j);
+                    let y = of(i, (j + 1).min(line - 1)) - of(i, j.saturating_sub(1));
                     y.cross(x).normalize_or(ways[k].as_vec3())
                 })
                 .collect()
@@ -229,11 +257,11 @@ impl Piece {
         let worn = seen(6.0, cell);
         if worn > 0.0 {
             let mut any = false;
-            for k in 0..ROW * ROW {
+            for k in 0..line * line {
                 let (up, n) = (ways[k].as_vec3(), normals[k]);
                 let steep = smoothstep(0.78, 0.4, n.dot(up));
                 if steep > 0.0 && stands[k].rock > 0.0 {
-                    let spot = Spot::new(key.side, at(k % ROW, k / ROW));
+                    let spot = Spot::new(key.side, at(k % line, k / line));
                     let out = (n - up * n.dot(up)).normalize_or_zero();
                     places[k] += out * (land.ledge(spot, stands[k].high) * steep * worn).clamp(-cell * 1.4, cell * 1.4);
                     any = true;
@@ -252,8 +280,8 @@ impl Piece {
             let mut looker = Looker { relief, side: key.side, held: HashMap::new(), cell };
             (0..(LOOKS + 1) * (LOOKS + 1))
                 .map(|k| {
-                    let (i, j) = (k % (LOOKS + 1) * (N / LOOKS) + B, k / (LOOKS + 1) * (N / LOOKS) + B);
-                    let high = stands[j * ROW + i].high;
+                    let (i, j) = (k % (LOOKS + 1) * (across / LOOKS) + B, k / (LOOKS + 1) * (across / LOOKS) + B);
+                    let high = stands[j * line + i].high;
                     (looker.open(at(i, j), high), looker.sunlit(at(i, j), high, sun))
                 })
                 .collect()
@@ -261,7 +289,7 @@ impl Piece {
             vec![(1.0, 1.0); (LOOKS + 1) * (LOOKS + 1)]
         };
         let looked = |i: usize, j: usize| {
-            let (x, y) = (i as f32 * LOOKS as f32 / N as f32, j as f32 * LOOKS as f32 / N as f32);
+            let (x, y) = (i as f32 * LOOKS as f32 / across as f32, j as f32 * LOOKS as f32 / across as f32);
             let (a, b) = ((x as usize).min(LOOKS - 1), (y as usize).min(LOOKS - 1));
             let (f, g) = (x - a as f32, y - b as f32);
             let of = |a: usize, b: usize| looked[b * (LOOKS + 1) + a];
@@ -273,20 +301,20 @@ impl Piece {
         let every_metres = period(land);
         let first = if size <= every_metres * 1.5 { corner - (corner / every_metres).floor() * every_metres } else { DVec2::ZERO };
         let mut ground = Mesh::default();
-        let mut rough = Vec::with_capacity((N + 1) * (N + 1));
-        for j in 0..=N {
-            for i in 0..=N {
-                let k = (j + B) * ROW + i + B;
+        let mut rough = Vec::with_capacity((across + 1) * (across + 1));
+        for j in 0..=across {
+            for i in 0..=across {
+                let k = (j + B) * line + i + B;
                 let (p, n) = (places[k], normals[k]);
                 // A cleft sees less of the sky than the face it is in.
                 let hollow = |by: usize| {
-                    let row = by * ROW;
+                    let row = by * line;
                     ((places[k - by] + places[k + by] + places[k - row] + places[k + row]) * 0.25 - p).dot(n) / (by as f32 * cell)
                 };
                 let shut = (hollow(1) + hollow(3)) * smoothstep(0.05, 0.4, cell) * smoothstep(200.0, 20.0, cell);
                 let (open, sunlit) = looked(i, j);
                 let stand = &stands[k];
-                rough.push(((places[k - 1] + places[k + 1]) * 0.5 - p).length().max(((places[k - ROW] + places[k + ROW]) * 0.5 - p).length()));
+                rough.push(((places[k - 1] + places[k + 1]) * 0.5 - p).length().max(((places[k - line] + places[k + line]) * 0.5 - p).length()));
                 let uv = first + DVec2::new(i as f64, j as f64) * every;
                 ground.vertices.push(Vertex {
                     position: p.into(),
@@ -297,9 +325,9 @@ impl Piece {
                 });
             }
         }
-        let row = N as u32 + 1;
-        for j in 0..N as u32 {
-            for i in 0..N as u32 {
+        let row = across as u32 + 1;
+        for j in 0..across as u32 {
+            for i in 0..across as u32 {
                 let v = j * row + i;
                 let (a, b, c, d) = (v, v + 1, v + row, v + row + 1);
                 // Cut the shorter way, so that no fold is bridged.
@@ -316,21 +344,21 @@ impl Piece {
         let (most, rough) = (rough[rough.len() - 1], rough[rough.len() * 9 / 10]);
         let deep = (size / 40.0).max(most as f64 * 2.0) as f32;
         let edges: [Vec<u32>; 4] = [
-            (0..=N as u32).collect(),
-            (0..=N as u32).map(|i| N as u32 * row + N as u32 - i).collect(),
-            (0..=N as u32).map(|j| (N as u32 - j) * row).collect(),
-            (0..=N as u32).map(|j| j * row + N as u32).collect(),
+            (0..=across as u32).collect(),
+            (0..=across as u32).map(|i| across as u32 * row + across as u32 - i).collect(),
+            (0..=across as u32).map(|j| (across as u32 - j) * row).collect(),
+            (0..=across as u32).map(|j| j * row + across as u32).collect(),
         ];
         for edge in edges {
             let hem = ground.vertices.len() as u32;
             for k in &edge {
                 let mut vertex = ground.vertices[*k as usize];
                 let (i, j) = ((k % row) as usize, (k / row) as usize);
-                let down = ways[(j + B) * ROW + i + B].as_vec3() * deep;
+                let down = ways[(j + B) * line + i + B].as_vec3() * deep;
                 vertex.position = (Vec3::from(vertex.position) - down).into();
                 ground.vertices.push(vertex);
             }
-            for w in 0..N as u32 {
+            for w in 0..across as u32 {
                 let (a, b) = (edge[w as usize], edge[w as usize + 1]);
                 ground.indices.extend([a, b, hem + w, b, hem + w + 1, hem + w]);
             }
@@ -343,25 +371,27 @@ impl Piece {
 
     /// Its water, where there is any over the ground or near it.
     fn water(land: &Land, key: Key, stands: &[Stand], ways: &[DVec3], middle: DVec3, first: DVec2) -> Option<Mesh> {
-        let of = |i: usize, j: usize| &stands[(j + B) * ROW + i + B];
+        let across = fineness().across;
+        let line = across + 1 + 2 * B;
+        let of = |i: usize, j: usize| &stands[(j + B) * line + i + B];
         let over = |i: usize, j: usize| of(i, j).water.map_or(-9.0, |water| water - of(i, j).high);
         let shows = |i: usize, j: usize| over(i, j) > -0.02;
         // Out at sea a few squares are enough.
-        let open = (0..=N).step_by(4).all(|j| (0..=N).step_by(4).all(|i| over(i, j) > 4.0));
+        let open = (0..=across).step_by(4).all(|j| (0..=across).step_by(4).all(|i| over(i, j) > 4.0));
         let step = if open { 8 } else { 1 };
-        let mut numbers = vec![u32::MAX; (N + 1) * (N + 1)];
+        let mut numbers = vec![u32::MAX; (across + 1) * (across + 1)];
         let mut mesh = Mesh::default();
-        let every = key.size(land) / N as f64;
-        for j in (0..N).step_by(step) {
-            for i in (0..N).step_by(step) {
+        let every = key.size(land) / across as f64;
+        for j in (0..across).step_by(step) {
+            for i in (0..across).step_by(step) {
                 let corners = [(i, j), (i + step, j), (i, j + step), (i + step, j + step)];
                 if !corners.iter().any(|(i, j)| shows(*i, *j)) || corners.iter().any(|(i, j)| of(*i, *j).water.is_none()) {
                     continue;
                 }
                 let [a, b, c, d] = corners.map(|(i, j)| {
-                    let number = &mut numbers[j * (N + 1) + i];
+                    let number = &mut numbers[j * (across + 1) + i];
                     if *number == u32::MAX {
-                        let way = ways[(j + B) * ROW + i + B];
+                        let way = ways[(j + B) * line + i + B];
                         let level = of(i, j).water.unwrap();
                         let deep = over(i, j);
                         *number = mesh.vertices.len() as u32;
@@ -384,10 +414,6 @@ impl Piece {
 
 /// How near, in its own sizes, a piece may be before it is cut in four.
 const NEAR: f64 = 0.9;
-/// And how near where its shape asks for it, and how much of that shape may be missed, as a
-/// part of the distance: about one point of a picture 1080 high.
-const NEAR_ROUGH: f64 = 2.0;
-const MISSED: f64 = 0.002;
 
 /// Which pieces to draw, seen from a place on or over the planet, given which are made; and
 /// which to make next, each with how much it is wanted: the least number first. What is drawn
@@ -421,7 +447,8 @@ fn cut(land: &Land, eye: DVec3, smallest: u8, made: &dyn Fn(Key) -> Option<Shape
     let size = key.size(land);
     let away = (eye.distance(shape.middle) - shape.reach * 0.9).max(size * 0.02);
     let close = size / away;
-    let finer = key.level < smallest && (close > 1.0 / NEAR || (close > 1.0 / NEAR_ROUGH && shape.rough as f64 > MISSED * away));
+    let fine = fineness();
+    let finer = key.level < smallest && (close > 1.0 / NEAR || (close > 1.0 / fine.near_rough && shape.rough as f64 > fine.missed * away));
     if !finer {
         draw.push(key);
         return;
@@ -516,6 +543,7 @@ mod tests {
 
     #[test]
     fn pieces_beside_each_other_meet() {
+        let across = fineness().across;
         for world in 0..4 {
             let land = land(world);
             let relief = Relief::new(land);
@@ -528,10 +556,10 @@ mod tests {
                 let beside = Key::of(&land, land.globe.beside(key.middle(&land), DVec2::X * key.size(&land)), level);
                 assert_ne!(key, beside);
                 let other = Piece::make(&land, &relief, sun, beside);
-                let edge = |piece: &Piece| -> Vec<DVec3> { piece.ground.vertices[..(N + 1) * (N + 1)].iter().map(|v| piece.shape.middle + Vec3::from(v.position).as_dvec3()).collect() };
+                let edge = |piece: &Piece| -> Vec<DVec3> { piece.ground.vertices[..(across + 1) * (across + 1)].iter().map(|v| piece.shape.middle + Vec3::from(v.position).as_dvec3()).collect() };
                 let (one, other) = (edge(&one), edge(&other));
-                for j in 0..=N {
-                    let p = one[j * (N + 1) + N];
+                for j in 0..=across {
+                    let p = one[j * (across + 1) + across];
                     let near = other.iter().map(|q| q.distance(p)).fold(f64::MAX, f64::min);
                     // The charts' own squares do not meet corner to corner, but they are close.
                     let most = if key.side == beside.side { 0.002 } else { 2.0 };
@@ -543,6 +571,7 @@ mod tests {
 
     #[test]
     fn a_piece_faces_up_and_says_how_rough_it_is() {
+        let across = fineness().across;
         for world in 0..4 {
             let land = land(world);
             let relief = Relief::new(land);
@@ -557,7 +586,7 @@ mod tests {
                 let up = land.globe.way(key.middle(&land)).as_vec3();
                 let verts = &piece.ground.vertices;
                 assert!(verts.iter().all(|v| v.position.iter().chain(&v.normal).chain(&v.color).all(|x| x.is_finite())));
-                for t in piece.ground.indices[..N * N * 6].as_chunks::<3>().0 {
+                for t in piece.ground.indices[..across * across * 6].as_chunks::<3>().0 {
                     let [a, b, c] = t.map(|i| Vec3::from(verts[i as usize].position));
                     let n = (b - a).cross(c - a);
                     let own = Vec3::from(verts[t[0] as usize].normal);
