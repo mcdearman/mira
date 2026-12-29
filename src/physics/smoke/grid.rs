@@ -18,7 +18,8 @@
 //!    it), so that a puff keeps its edges instead of blurring away.
 //! 3. The source lets out smoke, heat and fuel; fuel burns where it is hot enough, into heat and
 //!    smoke; smoke thins and heat is lost.
-//! 4. Heat lifts the air and smoke weighs it down; the wind drags it; swirls are given back.
+//! 4. Heat lifts the air and smoke weighs it down; swirls are given back; the air coming in at
+//!    the windward sides is made the wind's.
 //! 5. The air is made to neither gather nor thin anywhere (a pressure solve, by Jacobi
 //!    iterations from the last step's pressure), so it flows round what is solid and out of the
 //!    box's open sides.
@@ -53,6 +54,9 @@ const GRAVITY: f32 = 9.81;
 /// How much past where its neighbours would have it each cell's pressure is taken, as it is
 /// worked out: some way short of 2, past which it would never settle.
 const OVER_RELAX: f32 = 1.7;
+/// How fast a source's air is brought to its jet's speed, a part a second at its middle: within a
+/// step or two, so that what comes out comes out as fast as it says, whatever goes through it.
+const JET_GRIP: f32 = 20.0;
 /// How many cells apart the wind is looked up at, and filled in between.
 const LATTICE: u32 = 6;
 
@@ -81,7 +85,7 @@ pub struct Behaviour {
 
 impl Default for Behaviour {
     fn default() -> Self {
-        Self { lift: 1.0, weight: 0.02, curl: 0.4, fade: 0.15, cooling: 0.9, drag: 0.6, burn: 8.0, flame: 2500.0, soot: 0.35, swell: 0.6, ignite: 300.0, radiate: 200.0, iterations: 10 }
+        Self { lift: 1.0, weight: 0.02, curl: 0.4, fade: 0.15, cooling: 0.9, drag: 8.0, burn: 8.0, flame: 2500.0, soot: 0.35, swell: 0.6, ignite: 300.0, radiate: 200.0, iterations: 10 }
     }
 }
 
@@ -454,7 +458,7 @@ impl Volume {
         }
         let swell = self.burn(&b, dt);
 
-        // ---- 4. Lifted, dragged, swirled.
+        // ---- 4. Lifted, swirled, and the wind let in.
         self.push(&b, dt);
 
         // ---- 5. Neither gathered nor thinned.
@@ -701,6 +705,11 @@ impl Volume {
             if high <= 0.0 {
                 return 0.0;
             }
+            // Where it would be carried out of the box there is nothing to check it against: what
+            // is outside is not kept, and taken as nothing it would pile up at the box's side.
+            if !inside_grid(forward[i], self.size) {
+                return there;
+            }
             let again = sample(&once, self.size, forward[i]).0;
             (there + 0.5 * (field[i] - again)).clamp(low, high)
         });
@@ -729,27 +738,41 @@ impl Volume {
         };
         let mut cells = Vec::new();
         self.each_near(source.at, radius, |i, w| cells.push((i, w)));
+        cells.retain(|(i, _)| !self.solid[*i]);
+        // As much at the cell nearest its middle as it lets out at its middle: a ball only a few
+        // cells across has none of their middles at its own, and would let out only half as much
+        // and as hot as it says.
+        let most = cells.iter().map(|(_, w)| *w).fold(0.0, f32::max);
+        if most <= 0.0 {
+            return;
+        }
+        // How much of the way its faces go to the jet's speed in this step, at its middle.
+        let grip = 1.0 - (-JET_GRIP * dt).exp();
         let n = self.size;
         for (i, w) in cells {
-            if self.solid[i] {
-                continue;
-            }
+            let w = w / most;
             let f = 0.6 + 0.8 * flicker(i);
             self.smoke[i] = (self.smoke[i] + smoke * w * f * dt).min(MOST_SMOKE);
             self.heat[i] = self.heat[i].max(heat * w * f.min(1.0));
             self.fuel[i] = (self.fuel[i] + fuel * w * f * dt).min(1.0);
             if jet != Vec3::ZERO {
-                // Its faces toward the jet's speed.
+                // Its faces toward the jet's speed, along the jet only: across it the air goes
+                // through the source as it would, so the source is not a wall that the wind has to
+                // go round, with an eddy behind it that pulls what comes out of it down.
                 let toward = jet * (0.7 + 0.6 * flicker(i + 7919));
+                let way = jet.normalize_or_zero().abs();
                 let c = UVec3::new((i % n.x as usize) as u32, ((i / n.x as usize) % n.y as usize) as u32, (i / (n.x * n.y) as usize) as u32);
                 for axis in 0..3 {
+                    if way[axis] <= 0.0 {
+                        continue;
+                    }
                     let size = self.faces[axis].size;
                     for d in 0..2 {
                         let mut at = c;
                         at[axis] += d;
                         let j = (at.x + size.x * (at.y + size.y * at.z)) as usize;
                         let had = self.flow[axis][j];
-                        self.flow[axis][j] = had + (toward[axis] - had) * w.min(1.0) * 0.25;
+                        self.flow[axis][j] = had + (toward[axis] - had) * w * grip * way[axis];
                     }
                 }
             }
@@ -785,9 +808,15 @@ impl Volume {
         swell
     }
 
-    /// Heat lifts, smoke weighs down, the wind drags, swirls are given back.
+    /// Heat lifts, smoke weighs down, swirls are given back, and the air coming in at the box's
+    /// windward sides is made the wind's.
+    ///
+    /// The wind is let in only at the sides it blows in at, in a band a few cells deep (a sponge,
+    /// as it is called): through the rest of the box the air moves only as it is carried, lifted
+    /// and pressed. Pulling the air everywhere toward the wind would hold it to the wind's own way
+    /// everywhere, and the air a rising plume draws in under it and pushes aside over it would be
+    /// taken from it as fast as it came: smoke in a breeze would hardly rise at all.
     fn push(&mut self, b: &Behaviour, dt: f32) {
-        let drag = 1.0 - (-b.drag * dt).exp();
         let n = self.size;
         // What pushes each cell up, and its swirls' push: each face is pushed by the cells either
         // side of it.
@@ -810,11 +839,6 @@ impl Volume {
                     (Some(a), None) | (None, Some(a)) => of(a) * 0.5,
                     (None, None) => 0.0,
                 };
-                let both = |of: &dyn Fn(usize) -> f32| match (before, after) {
-                    (Some(a), Some(b)) => (of(a) + of(b)) * 0.5,
-                    (Some(a), None) | (None, Some(a)) => of(a),
-                    (None, None) => 0.0,
-                };
                 let mut v = old[j];
                 if axis == 1 {
                     v += either(&|i| lift[i]) * dt;
@@ -822,10 +846,42 @@ impl Volume {
                 if let Some(swirl) = &swirl {
                     v += either(&|i| swirl[i][axis]) * dt;
                 }
-                v + (both(&|i| breeze[i][axis]) - v) * drag
+                let windward = self.windward(at.as_vec3() + faces.offset, || match (before, after) {
+                    (Some(a), Some(b)) => (breeze[a] + breeze[b]) * 0.5,
+                    (Some(a), None) | (None, Some(a)) => breeze[a],
+                    (None, None) => Vec3::ZERO,
+                });
+                if let Some((wind, windward)) = windward {
+                    v += (wind[axis] - v) * (1.0 - (-b.drag * windward * dt).exp());
+                }
+                v
             });
             self.flow[axis] = out;
         }
+    }
+
+    /// How far a grid position (in cells, middles at whole numbers) is into the band along the
+    /// sides the wind blows in at, with the wind there (as `wind` gives it, asked only near a
+    /// side): 1 at the box's side where the wind comes in square to it, down to 0 a few cells in,
+    /// and nothing along the sides it goes out at or along. Not the top or the bottom: the wind is
+    /// near enough level.
+    fn windward(&self, g: Vec3, wind: impl FnOnce() -> Vec3) -> Option<(Vec3, f32)> {
+        const BAND: f32 = 3.0;
+        let n = self.size.as_vec3();
+        // How far in from each side across and deep, in cells.
+        let deep = [g.x + 0.5, n.x - 0.5 - g.x, g.z + 0.5, n.z - 0.5 - g.z];
+        if deep.iter().all(|d| *d >= BAND) {
+            return None;
+        }
+        let wind = wind();
+        let speed = wind.length();
+        if speed < 1e-3 {
+            return None;
+        }
+        // How squarely the wind comes in at each of those sides.
+        let coming = [wind.x, -wind.x, wind.z, -wind.z];
+        let most = deep.iter().zip(coming).map(|(d, c)| (1.0 - d / BAND).clamp(0.0, 1.0).powi(2) * (c / speed).clamp(0.0, 1.0)).fold(0.0, f32::max);
+        (most > 0.0).then_some((wind, most))
     }
 
     /// The push that gives each cell's swirl back what stepping takes from it: toward where the air
@@ -1043,6 +1099,12 @@ fn sample(field: &[f32], n: UVec3, g: Vec3) -> (f32, f32, f32) {
     let value = lerp(lerp(x00, x10, t.y), lerp(x01, x11, t.y), t.z);
     let (low, high) = taps.iter().fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
     (value, low, high)
+}
+
+/// Whether a grid position (in cells, middles at whole numbers) is among the middles of a grid of
+/// `size`, so that what is there is worked out from what is in it alone.
+fn inside_grid(g: Vec3, size: UVec3) -> bool {
+    g.cmpge(Vec3::ZERO).all() && g.cmple(size.as_vec3() - 1.0).all()
 }
 
 /// Works out each of `out` from its number and where it is in a grid of `size`, shared among the

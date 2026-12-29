@@ -71,7 +71,9 @@ pub struct Smoke {
     pub fade: f32,
     /// How fast heat is lost, a part a second.
     pub cooling: f32,
-    /// How fast the wind takes up what is in it, a part a second.
+    /// How fast the air coming into the box at its windward sides is made the wind's, a part a
+    /// second at the side itself: through the rest of the box the air goes as it is carried and
+    /// lifted, as it would.
     pub drag: f32,
     /// How fast fuel burns where it is hot enough, a part a second.
     pub burn: f32,
@@ -98,30 +100,31 @@ impl Default for Smoke {
 }
 
 impl Smoke {
-    /// Smoke going up from a chimney or a smouldering heap: grey, warm, rising some metres and
-    /// bending with the wind.
+    /// Smoke going up from a chimney with a stove going well under it (some 250 kelvin over the
+    /// air, out at 3.5 m/s): grey, rising straight up in still air and bending over with the wind,
+    /// still climbing some metres downwind. Its box is 7 metres across and 8 tall.
     pub fn chimney() -> Self {
         Self {
             on: true,
-            across: 20,
+            across: 28,
             tall: 32,
-            cell: 0.22,
+            cell: 0.25,
             above: 0.2,
-            radius: 0.3,
-            height: 0.25,
-            smoke: 5.0,
-            heat: 140.0,
+            radius: 0.4,
+            height: 0.3,
+            smoke: 8.0,
+            heat: 250.0,
             fuel: 0.0,
-            jet: 1.0,
+            jet: 3.5,
             lift: 1.0,
             curl: 0.5,
             fade: 0.05,
-            cooling: 0.5,
-            drag: 0.5,
+            cooling: 0.15,
+            drag: 8.0,
             burn: 8.0,
             soot: 0.4,
-            colour: Color::rgb(0.42, 0.42, 0.43),
-            thickness: 6.0,
+            colour: Color::rgb(0.4, 0.4, 0.42),
+            thickness: 8.0,
             glow: 1.0,
             lean: 1.0,
             rate: 30.0,
@@ -132,24 +135,23 @@ impl Smoke {
     /// smoke going up from it.
     pub fn campfire() -> Self {
         Self {
-            across: 24,
-            tall: 32,
-            cell: 0.1,
+            across: 28,
+            tall: 34,
+            cell: 0.13,
             above: 0.12,
             radius: 0.25,
             height: 0.15,
-            smoke: 1.5,
+            smoke: 3.0,
             heat: 700.0,
             fuel: 8.0,
-            jet: 0.6,
+            jet: 1.0,
             curl: 0.8,
             burn: 14.0,
             fade: 0.08,
-            cooling: 1.6,
-            drag: 0.6,
+            cooling: 0.8,
             soot: 0.5,
-            thickness: 8.0,
-            colour: Color::rgb(0.36, 0.35, 0.34),
+            thickness: 10.0,
+            colour: Color::rgb(0.5, 0.5, 0.51),
             ..Self::chimney()
         }
     }
@@ -170,7 +172,6 @@ impl Smoke {
             curl: 1.0,
             fade: 0.1,
             cooling: 1.1,
-            drag: 0.4,
             soot: 0.8,
             thickness: 7.0,
             colour: Color::rgb(0.2, 0.19, 0.19),
@@ -207,7 +208,7 @@ impl Smoke {
             curl: within(self.curl, 0.0, 2.0, usual.curl),
             fade: within(self.fade, 0.0, 20.0, usual.fade),
             cooling: within(self.cooling, 0.0, 20.0, usual.cooling),
-            drag: within(self.drag, 0.0, 20.0, usual.drag),
+            drag: within(self.drag, 0.0, 50.0, usual.drag),
             burn: within(self.burn, 0.0, 100.0, usual.burn),
             soot: within(self.soot, 0.0, 10.0, usual.soot),
             colour: Color { r: colour(self.colour.r, usual.colour.r), g: colour(self.colour.g, usual.colour.g), b: colour(self.colour.b, usual.colour.b), a: 1.0 },
@@ -251,8 +252,10 @@ impl Smoke {
         let extent = self.cells().as_vec3() * s.cell;
         let flat = Vec3::new(wind.x, 0.0, wind.z);
         let flat = if flat.is_finite() { flat } else { Vec3::ZERO };
-        // A breeze of four metres a second leans it as far as it goes.
-        let lean = (flat / 4.0).clamp_length_max(1.0) * s.lean * 0.4;
+        // A breeze of four metres a second leans it as far as it goes: with what smokes or burns
+        // still some cells in from the side the wind comes in at, where the box lets the wind in.
+        let most = (0.5 - (5.0 * s.cell + s.radius) / extent.x.max(1e-3)).clamp(0.0, 0.4);
+        let lean = (flat / 4.0).clamp_length_max(1.0) * s.lean * most;
         let below = (s.height.max(s.cell) + 3.0 * s.cell - s.above).max(3.0 * s.cell);
         Vec3::new(at.x - extent.x * (0.5 - lean.x), at.y - below, at.z - extent.z * (0.5 - lean.z))
     }

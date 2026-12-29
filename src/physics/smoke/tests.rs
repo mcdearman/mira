@@ -100,6 +100,113 @@ fn it_drifts_downwind_in_a_wind() {
     assert!(side(0.6) > side(-0.6) * 3.0, "{} {}", side(0.6), side(-0.6));
 }
 
+/// A chimney's smoke in a steady breeze, run for `seconds` in the box its settings give it, on the
+/// ground: where its source is, and the box.
+fn chimney_in_a_breeze(speed: f32, seconds: f32) -> (Vec3, Volume) {
+    smoke_in_a_breeze(Smoke::chimney(), speed, seconds)
+}
+
+fn smoke_in_a_breeze(smoke: Smoke, speed: f32, seconds: f32) -> (Vec3, Volume) {
+    let air = wind(speed);
+    let mut volume = Volume::new(smoke.cells(), smoke.cell, smoke.home(Vec3::ZERO, air.now(Vec3::ZERO)));
+    let source = smoke.source(Vec3::ZERO);
+    Scene::on_the_ground(air).run(&mut volume, &smoke.behaviour(), &[source], seconds);
+    (source.at, volume)
+}
+
+/// How high the middle of the smoke is that is between `near` and `far` metres downwind (+X) of
+/// `from`, over `from`.
+fn smoke_height_between(volume: &Volume, from: Vec3, near: f32, far: f32) -> f32 {
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for z in 0..volume.size.z {
+        for y in 0..volume.size.y {
+            for x in 0..volume.size.x {
+                let at = UVec3::new(x, y, z);
+                let p = volume.centre_of(at) - from;
+                if p.x >= near && p.x < far {
+                    let s = volume.smoke[volume.index(at)];
+                    sum += p.y * s;
+                    weight += s;
+                }
+            }
+        }
+    }
+    if weight > 0.0 { sum / weight } else { f32::NAN }
+}
+
+#[test]
+fn a_source_only_a_few_cells_across_is_as_hot_as_it_says() {
+    // A chimney's source, 0.4 m round in cells of 0.25 m: no cell's middle is at its own, and once
+    // the hottest of them was warmed to only 0.4 of what it said.
+    let smoke = Smoke::chimney();
+    let mut volume = Volume::new(smoke.cells(), smoke.cell, smoke.home(Vec3::ZERO, Vec3::ZERO));
+    let source = smoke.source(Vec3::ZERO);
+    let scene = Scene::on_the_ground(still());
+    let mut hottest = 0.0f32;
+    for _ in 0..20 {
+        scene.run(&mut volume, &smoke.behaviour(), &[source], 1.0 / 60.0);
+        hottest = hottest.max(volume.heat.iter().copied().fold(0.0, f32::max));
+    }
+    assert!(hottest > source.heat * 0.85 && hottest <= source.heat, "{hottest} of {}", source.heat);
+}
+
+#[test]
+fn the_air_off_a_source_in_a_breeze_goes_up_through_it_and_not_round_it() {
+    // A chimney's smoke let out slowly (1.2 m/s) into a breeze of 3 m/s. Its source once held all
+    // of the air in it to its own speed, across as well as up, and so stood in the wind as a wall
+    // does, with an eddy behind it: the hot air off it rose at 0.35 m/s. Now the wind goes through
+    // it, and the hot air off it rises at some 0.8 m/s.
+    let (source, volume) = smoke_in_a_breeze(Smoke { jet: 1.2, ..Smoke::chimney() }, 3.0, 6.0);
+    let (mut rising, mut heat) = (0.0, 0.0);
+    for z in 0..volume.size.z {
+        for y in 0..volume.size.y {
+            for x in 0..volume.size.x {
+                let at = UVec3::new(x, y, z);
+                let along = volume.centre_of(at).x - source.x;
+                if (1.0..4.0).contains(&along) {
+                    let h = volume.heat[volume.index(at)];
+                    rising += volume.velocity(at).y * h;
+                    heat += h;
+                }
+            }
+        }
+    }
+    let rising = rising / heat;
+    println!("the hot air rises at {rising} m/s");
+    assert!(heat > 0.0 && rising > 0.55, "the hot air rises at {rising} m/s");
+}
+
+#[test]
+fn smoke_does_not_pile_up_where_it_goes_out_of_the_box() {
+    // Smoke and heat are carried twice (back and forth) to put right how much they blur; where
+    // they would be carried out of the box there is nothing to put them right against, and they
+    // once piled up in a wall along the box's downwind side, twice as thick as the air before it.
+    let (_, volume) = chimney_in_a_breeze(3.0, 6.0);
+    let column = |x: u32| (0..volume.size.z).flat_map(|z| (0..volume.size.y).map(move |y| (y, z))).map(|(y, z)| volume.smoke[volume.index(UVec3::new(x, y, z))]).sum::<f32>();
+    let n = volume.size.x;
+    let (last, before) = (column(n - 1), column(n - 3));
+    assert!(before > 0.1, "it has got there: {before}");
+    assert!(last < before * 1.25, "{last} at the side, {before} two cells in");
+}
+
+#[test]
+fn hot_smoke_rises_as_it_bends_downwind_in_a_breeze() {
+    // A chimney's smoke in a breeze of 3 m/s: it leans well over, and still goes up as it goes,
+    // about as Briggs's plume rise has it ("Plume rise", 1969): some 1.6 (F/U) ^ 1/3 x ^ 2/3 at x
+    // downwind, here near two metres at 4.5 m. As the chimney was before (slower, cooler, its
+    // source a wall in the wind, in a box 4.4 m across) its smoke was 0.17 m up from 1 to 2.5 m
+    // downwind, and none of it got 3.5 m downwind in the box.
+    let (source, volume) = chimney_in_a_breeze(3.0, 6.0);
+    let near = smoke_height_between(&volume, source, 1.0, 2.5);
+    let far = smoke_height_between(&volume, source, 3.5, 5.5);
+    println!("{near} m up from 1 to 2.5 m downwind, {far} m from 3.5 to 5.5 m");
+    assert!(far > 0.9, "well up some metres downwind: {far} m");
+    assert!(far > near + 0.35, "and still rising: {near} m nearer, {far} m further");
+    let middle = middle_of_smoke(&volume);
+    assert!(middle.x > source.x + 1.5, "as it was carried downwind: {middle}, from {source}");
+    assert!(middle.z.abs() < 0.3, "and not across: {middle}");
+}
+
 #[test]
 fn it_goes_round_a_box_in_its_way_and_not_through() {
     let (mut volume, source) = column();
@@ -317,8 +424,23 @@ fn the_column_follows_its_entity() {
     let kept = middle_of_smoke(volume);
     assert!(kept.x < 0.6, "{kept}");
     run(&mut app, 3.0);
-    let later = middle_of_smoke(&plume(&app, chimney).volume);
-    assert!(later.x > 1.0, "and now it rises from where it is: {later}");
+    // What comes out of it now, low down: what came out before has gone up out of the way.
+    let volume = &plume(&app, chimney).volume;
+    let (mut sum, mut weight) = (Vec3::ZERO, 0.0);
+    for z in 0..volume.size.z {
+        for y in 0..volume.size.y {
+            for x in 0..volume.size.x {
+                let at = UVec3::new(x, y, z);
+                if volume.centre_of(at).y < 1.5 {
+                    let s = volume.smoke[volume.index(at)];
+                    sum += volume.centre_of(at) * s;
+                    weight += s;
+                }
+            }
+        }
+    }
+    let later = sum / weight;
+    assert!(later.x > 1.2, "and now it rises from where it is: {later}");
 }
 
 #[test]
