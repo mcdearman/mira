@@ -1969,8 +1969,8 @@ setComponentValue sys entity component json =
 @pub
 setSprite : System -> Entity -> Image -> Float -> Float -> Color -> Bool ! Process
 setSprite sys entity image width height (Color.Color r g b a) =
-  let picture = if imageId image == 0 then "null" else "${imageId image - 1}" in
-  setComponentValue sys entity "mira.Sprite"
+  let picture = if imageId image == 0 then "null" else "${imageId image - 1}"
+  in setComponentValue sys entity "mira.Sprite"
     "{\"image\": ${picture}, \"size\": [${width}, ${height}], \"color\": {\"r\": ${r}, \"g\": ${g}, \"b\": ${b}, \"a\": ${a}}}"
 
 -- An entity's component, by its name, as JSON, if it has it.
