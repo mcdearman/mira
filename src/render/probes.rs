@@ -1,13 +1,21 @@
 //! Light probes: the light arriving from all around, measured on a grid through the scene.
 //!
 //! Tracing the light from every direction at every pixel is too slow and too noisy without a
-//! denoiser. Instead each probe traces a few hundred rays once, when the scene settles, and
-//! keeps what it saw as a linear spherical harmonic (a mean colour, and how the light leans
-//! along each axis). Surfaces then blend the eight probes around them.
+//! denoiser. Instead each probe traces rays and keeps what it saw as a linear spherical
+//! harmonic (a mean colour, and how the light leans along each axis). Surfaces then blend the
+//! eight probes around them.
 //!
-//! The bake runs twice: first the probes see sunlit and skylit surfaces, then surfaces lit by
-//! the probes themselves, so light bounces twice: the glow of a sunlit wall reaches the
-//! shaded side of the street and comes back again.
+//! Live probes (the default) are traced again all the time, a few slices of the grid a frame
+//! within a budget of rays, each time with their rays turned a new way, and blend what they
+//! see into what they saw before. So the light keeps up when the sun moves, the sky changes or
+//! a wall is moved, without a bake. Rays that hit a surface light it by the probes as they
+//! stand, so light bounces once more with every pass over the grid: the glow of a sunlit
+//! wall reaches the shaded side of the street, and comes back again. When the light changes a
+//! lot (the sun turns, something moves), new rays count for more for a while, so the probes
+//! catch up in a second or so rather than drifting.
+//!
+//! Probes that aren't live are baked once the scene settles, twice over (two bounces), and
+//! kept until it changes.
 //!
 //! Probes inside walls see mostly the backs of surfaces; they mark themselves invalid, and
 //! surfaces also give less weight to probes behind them, so light doesn't leak through walls.
@@ -19,8 +27,20 @@ use super::gpu::Gpu;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Probe counts along each axis are kept below this.
 const MAX_PROBES_PER_AXIS: u32 = 256;
-/// Slices of probes (along z) baked each frame.
+/// Slices of probes (along z) baked each frame, when they aren't live.
 const SLICES_PER_FRAME: u32 = 8;
+/// How much of what a live probe sees, each pass over the grid, replaces what it saw: while
+/// the light holds still, while something in the scene moves, and after the sun, the sky or
+/// the scene's makeup has changed. (The first pass replaces all of it.) Light that bounces
+/// takes a pass for each bounce to arrive however much is replaced, so after a change nearly
+/// all is, for a few passes.
+const BLEND_STILL: f32 = 0.25;
+const BLEND_MOVING: f32 = 0.5;
+const BLEND_CHANGED: f32 = 0.9;
+/// Passes over the grid that new rays count for more after a change, easing back to
+/// `BLEND_STILL`, and after something last moved.
+const CATCH_UP_PASSES: u32 = 12;
+const MOVING_PASSES: u32 = 2;
 
 /// Where to place light probes; set as `RayTracingSettings::probes`.
 #[derive(Clone, Copy, Debug)]
@@ -31,8 +51,14 @@ pub struct ProbeGrid {
     pub max: Vec3,
     /// Metres between probes.
     pub spacing: f32,
-    /// Rays each probe traces per bounce.
+    /// Rays each probe traces per bounce, or each time a live probe is traced again.
     pub rays: u32,
+    /// Whether the probes are traced again all the time, so their light keeps up with the
+    /// scene; else they are baked once it settles.
+    pub live: bool,
+    /// Live probes: the most rays traced a frame, all probes together. Fewer rays a frame
+    /// take less time; the light then takes longer to catch up.
+    pub rays_per_frame: u32,
 }
 
 impl ProbeGrid {
@@ -41,8 +67,28 @@ impl ProbeGrid {
             min,
             max,
             spacing,
-            rays: 256,
+            rays: 96,
+            live: true,
+            rays_per_frame: 1 << 19,
         }
+    }
+
+    /// Probes baked once the scene settles, as they were before probes were live.
+    pub fn baked(min: Vec3, max: Vec3, spacing: f32) -> Self {
+        Self {
+            rays: 256,
+            live: false,
+            ..Self::new(min, max, spacing)
+        }
+    }
+
+    /// Slices along z traced in one frame.
+    fn slices_per_frame(&self, dims: [u32; 3]) -> u32 {
+        if !self.live {
+            return SLICES_PER_FRAME;
+        }
+        let per_slice = (dims[0] * dims[1]).max(1) as u64 * self.rays.max(1) as u64;
+        (self.rays_per_frame as u64 / per_slice).clamp(1, dims[2] as u64) as u32
     }
 
     pub(crate) fn dims(&self) -> [u32; 3] {
@@ -50,6 +96,36 @@ impl ProbeGrid {
         // Spacing of nothing (or not a number) makes no more probes than are allowed.
         let most = (MAX_PROBES_PER_AXIS - 1) as f32;
         [n.x, n.y, n.z].map(|n| if n.is_nan() { 1 } else { n.clamp(0.0, most) as u32 + 1 })
+    }
+}
+
+/// The light that falls on the scene from outside it: the sun and the sky. When it changes,
+/// live probes catch up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LightKey {
+    /// Toward the sun, and its colour.
+    pub sun_direction: Vec3,
+    pub sun_color: Vec3,
+    /// The sky's light, as spherical harmonics, and the light added everywhere.
+    pub sky: [Vec3; 9],
+    /// How far the sky is turned about the vertical, and how bright it is.
+    pub sky_turn: f32,
+    pub sky_strength: f32,
+    pub ambient: Vec3,
+}
+
+impl LightKey {
+    /// Whether the light has changed enough to see: the sun turned by more than about a
+    /// third of a degree, or any light grown or faded by more than a fiftieth.
+    pub(crate) fn differs(&self, other: &LightKey) -> bool {
+        let turned = self.sun_direction.normalize_or_zero().dot(other.sun_direction.normalize_or_zero()) < 0.99998;
+        let changed = |a: Vec3, b: Vec3| (a - b).abs().max_element() > 0.02 * a.abs().max(b.abs()).max_element().max(1e-3);
+        turned
+            || changed(self.sun_color, other.sun_color)
+            || changed(self.ambient, other.ambient)
+            || (self.sky_turn - other.sky_turn).abs() > 0.006
+            || changed(Vec3::splat(self.sky_strength), Vec3::splat(other.sky_strength))
+            || self.sky.iter().zip(&other.sky).any(|(a, b)| changed(*a, *b))
     }
 }
 
@@ -94,6 +170,16 @@ pub(crate) struct ProbeVolume {
     baked_scene: Option<(u64, usize)>,
     /// A bake under way: the scene, the bounce, and the next slice of probes along z.
     progress: Option<((u64, usize), u32, u32)>,
+    /// Live probes: the light they were last traced by, the next slice along z, passes over
+    /// the grid still to make with new rays counting for more, and passes made in all.
+    light: Option<LightKey>,
+    cursor: u32,
+    catch_up: u32,
+    /// How much new rays count for while catching up.
+    catch_up_blend: f32,
+    passes: u32,
+    /// Turns each pass's rays a new way.
+    frame: u32,
 }
 
 impl ProbeVolume {
@@ -130,6 +216,12 @@ impl ProbeVolume {
             seen: None,
             baked_scene: None,
             progress: None,
+            light: None,
+            cursor: 0,
+            catch_up: 0,
+            catch_up_blend: BLEND_STILL,
+            passes: 0,
+            frame: 0,
         }
     }
 
@@ -151,9 +243,27 @@ impl ProbeVolume {
     /// Whether to bake this frame: once the scene has held still for a frame, and differs
     /// from the one last baked. A bake runs a few slices of probes a frame, so no one frame
     /// stalls (or trips the operating system's GPU watchdog).
-    pub(crate) fn wants_bake(&mut self, scene: (u64, usize)) -> bool {
-        if self.grid.is_none() {
+    ///
+    /// Live probes are traced every frame; this notes whether the scene or its light changed
+    /// (or something in it moves), so new rays count for more until they catch up.
+    pub(crate) fn wants_bake(&mut self, scene: (u64, usize), light: LightKey, moving: bool) -> bool {
+        let Some(grid) = self.grid else {
             return false;
+        };
+        if grid.live {
+            let changed = self.seen != Some(scene) || self.light.is_some_and(|l| l.differs(&light));
+            self.seen = Some(scene);
+            if self.light.is_none() || changed {
+                self.light = Some(light);
+            }
+            if changed {
+                self.catch_up = CATCH_UP_PASSES;
+                self.catch_up_blend = BLEND_CHANGED;
+            } else if moving && self.catch_up <= MOVING_PASSES {
+                self.catch_up = MOVING_PASSES;
+                self.catch_up_blend = BLEND_MOVING;
+            }
+            return true;
         }
         let settled = self.seen == Some(scene);
         self.seen = Some(scene);
@@ -171,6 +281,74 @@ impl ProbeVolume {
     }
 }
 
+#[cfg(test)]
+impl ProbeVolume {
+    /// Whether a bake has finished and none is under way.
+    /// Live probes: how many times they have been traced over, all of them.
+    #[cfg(test)]
+    pub(crate) fn passes(&self) -> u32 {
+        self.passes
+    }
+
+    pub(crate) fn settled(&self) -> bool {
+        self.baked && self.progress.is_none()
+    }
+
+    /// Forgets which scene was baked, so the next settled frame bakes it again, starting
+    /// from the light the last bake left in the probes.
+    pub(crate) fn bake_again(&mut self) {
+        self.baked_scene = None;
+    }
+
+    /// Each probe's mean light and validity, as the last bounce of the last bake wrote them.
+    pub(crate) fn means(&self, gpu: &Gpu) -> Vec<[f32; 4]> {
+        let [x, y, z] = self.dims;
+        let row = (x * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probes read back"),
+            size: (row * y * z) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.write.textures[0].as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(y) },
+            },
+            wgpu::Extent3d { width: x, height: y, depth_or_array_layers: z },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("the card answers");
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
+        let half = |at: usize| f16_to_f32(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+        let mut means = Vec::new();
+        for k in 0..z {
+            for j in 0..y {
+                for i in 0..x {
+                    let at = ((k * y + j) * row + i * 8) as usize;
+                    means.push([half(at), half(at + 2), half(at + 4), half(at + 6)]);
+                }
+            }
+        }
+        means
+    }
+}
+
+#[cfg(test)]
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = ((h >> 10) & 0x1f) as i32;
+    let fraction = (h & 0x3ff) as f32;
+    sign * match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + fraction / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
 /// Must match `Bake` in `probes.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -178,6 +356,7 @@ struct BakeUniform {
     origin: [f32; 4],
     dims: [u32; 4],
     bounce: [u32; 4],
+    blend: [f32; 4],
 }
 
 pub(crate) struct ProbeBaker {
@@ -248,7 +427,14 @@ impl ProbeBaker {
     /// Records the next few slices of a bake; at the end of each bounce, copies the result
     /// to where shaders read it.
     pub(crate) fn bake(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, volume: &mut ProbeVolume) {
-        let (Some(grid), Some((scene, bounce, first))) = (volume.grid, volume.progress) else {
+        let Some(grid) = volume.grid else {
+            return;
+        };
+        if grid.live {
+            self.trace_live(gpu, encoder, view, volume, grid);
+            return;
+        }
+        let Some((scene, bounce, first)) = volume.progress else {
             return;
         };
         let [x, y, z] = volume.dims;
@@ -258,39 +444,14 @@ impl ProbeBaker {
             depth_or_array_layers: z,
         };
         let last = (first + SLICES_PER_FRAME).min(z);
-        let params = &self.params;
         {
             let uniform = BakeUniform {
                 origin: [grid.min.x, grid.min.y, grid.min.z, grid.spacing],
                 dims: [x, y, z, grid.rays],
                 bounce: [bounce, first, 0, 0],
+                blend: [1.0, 0.0, 0.0, 0.0],
             };
-            gpu.queue.write_buffer(params, 0, bytemuck::bytes_of(&uniform));
-            let mut entries = vec![wgpu::BindGroupEntry {
-                binding: 0,
-                resource: params.as_entire_binding(),
-            }];
-            for (i, view) in volume.write.views.iter().enumerate() {
-                entries.push(wgpu::BindGroupEntry {
-                    binding: i as u32 + 1,
-                    resource: wgpu::BindingResource::TextureView(view),
-                });
-            }
-            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("probe bake"),
-                layout: &self.layout,
-                entries: &entries,
-            });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("probe bake"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, view, &[]);
-                pass.set_bind_group(1, &bind_group, &[]);
-                pass.dispatch_workgroups(x.div_ceil(4), y.div_ceil(4), (last - first).div_ceil(4));
-            }
+            self.dispatch(gpu, encoder, view, volume, &uniform, last - first);
         }
         if last < z {
             volume.progress = Some((scene, bounce, last));
@@ -309,11 +470,134 @@ impl ProbeBaker {
             log::info!("baked {} light probes", x * y * z);
         }
     }
+
+    /// Traces the slices from `uniform.bounce.y` on, `slices` of them, into the scratch copy.
+    fn dispatch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, volume: &ProbeVolume, uniform: &BakeUniform, slices: u32) {
+        let params = &self.params;
+        gpu.queue.write_buffer(params, 0, bytemuck::bytes_of(uniform));
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: params.as_entire_binding(),
+        }];
+        for (i, view) in volume.write.views.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: i as u32 + 1,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("probe bake"),
+            layout: &self.layout,
+            entries: &entries,
+        });
+        let [x, y, _] = volume.dims;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("probe bake"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, view, &[]);
+        pass.set_bind_group(1, &bind_group, &[]);
+        pass.dispatch_workgroups(x.div_ceil(4), y.div_ceil(4), slices.div_ceil(4));
+    }
+
+    /// Live probes: traces the next few slices again, blending into what they saw, and
+    /// copies them to where shaders read them.
+    fn trace_live(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, volume: &mut ProbeVolume, grid: ProbeGrid) {
+        let [x, y, z] = volume.dims;
+        let first = volume.cursor.min(z.saturating_sub(1));
+        let last = (first + grid.slices_per_frame(volume.dims)).min(z);
+        // The first pass replaces the nothing the probes start with; later ones blend.
+        let blend = if volume.passes == 0 {
+            1.0
+        } else if volume.catch_up > 0 {
+            let left = volume.catch_up as f32 / CATCH_UP_PASSES.max(volume.catch_up) as f32;
+            BLEND_STILL + (volume.catch_up_blend - BLEND_STILL) * left.sqrt()
+        } else {
+            BLEND_STILL
+        };
+        let uniform = BakeUniform {
+            origin: [grid.min.x, grid.min.y, grid.min.z, grid.spacing],
+            dims: [x, y, z, grid.rays],
+            bounce: [u32::from(volume.baked), first, volume.frame, 0],
+            blend: [blend, 0.0, 0.0, 0.0],
+        };
+        self.dispatch(gpu, encoder, view, volume, &uniform, last - first);
+        volume.frame = volume.frame.wrapping_add(1);
+        let origin = wgpu::Origin3d { x: 0, y: 0, z: first };
+        let size = wgpu::Extent3d {
+            width: x,
+            height: y,
+            depth_or_array_layers: last - first,
+        };
+        for (from, to) in volume.write.textures.iter().zip(&volume.read.textures) {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { origin, ..from.as_image_copy() },
+                wgpu::TexelCopyTextureInfo { origin, ..to.as_image_copy() },
+                size,
+            );
+        }
+        volume.cursor = if last >= z { 0 } else { last };
+        if last >= z {
+            volume.passes += 1;
+            volume.catch_up = volume.catch_up.saturating_sub(1);
+            if !volume.baked {
+                volume.baked = true;
+                log::info!("{} live light probes traced once over", x * y * z);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn light() -> LightKey {
+        LightKey {
+            sun_direction: Vec3::new(0.3, 0.8, 0.2).normalize(),
+            sun_color: Vec3::splat(10.0),
+            sky: [Vec3::splat(0.5); 9],
+            sky_turn: 0.0,
+            sky_strength: 1.0,
+            ambient: Vec3::ZERO,
+        }
+    }
+
+    #[test]
+    fn live_probes_notice_the_sun_turning_but_not_a_flicker() {
+        let still = light();
+        assert!(!still.differs(&still));
+        let mut nudged = still;
+        nudged.sun_color *= 1.001;
+        assert!(!still.differs(&nudged), "a thousandth brighter is not a change");
+        let mut turned = still;
+        turned.sun_direction = glam::Quat::from_rotation_y(1f32.to_radians()) * still.sun_direction;
+        assert!(still.differs(&turned), "the sun turned a degree");
+        let mut dimmer = still;
+        dimmer.sky[0] *= 0.9;
+        assert!(still.differs(&dimmer), "the sky a tenth dimmer");
+        let mut spun = still;
+        spun.sky_turn = 0.05;
+        assert!(still.differs(&spun), "the sky turned");
+    }
+
+    #[test]
+    fn live_probes_trace_within_their_budget() {
+        let grid = ProbeGrid::new(Vec3::ZERO, Vec3::new(40.0, 10.0, 80.0), 1.0);
+        let dims = grid.dims();
+        let slices = grid.slices_per_frame(dims);
+        let rays = slices as u64 * (dims[0] * dims[1]) as u64 * grid.rays as u64;
+        assert!(slices >= 1 && slices <= dims[2]);
+        assert!(rays <= grid.rays_per_frame as u64 || slices == 1, "{rays} rays a frame");
+        // A budget too small for one slice still traces one, and a huge one no more than all.
+        let tiny = ProbeGrid { rays_per_frame: 1, ..grid };
+        assert_eq!(tiny.slices_per_frame(dims), 1);
+        let huge = ProbeGrid { rays_per_frame: u32::MAX, ..grid };
+        assert_eq!(huge.slices_per_frame(dims), dims[2]);
+        // Baked probes keep their fixed pace.
+        assert_eq!(ProbeGrid::baked(Vec3::ZERO, Vec3::splat(10.0), 1.0).slices_per_frame(dims), SLICES_PER_FRAME);
+    }
 
     #[test]
     fn a_grid_with_no_spacing_still_has_probes() {

@@ -13,6 +13,8 @@ struct Params {
 @group(0) @binding(2) var<storage, read> palette: array<mat4x4<f32>>;
 @group(0) @binding(3) var<storage, read_write> posed: array<f32>;
 @group(0) @binding(4) var<uniform> params: Params;
+// Where each vertex was posed a frame ago, for the motion pass: three floats a vertex.
+@group(0) @binding(5) var<storage, read_write> previous: array<f32>;
 
 @compute @workgroup_size(64)
 fn skin(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -30,6 +32,9 @@ fn skin(@builtin(global_invocation_id) id: vec3<u32>) {
         + palette[o + joints.z] * weights.z + palette[o + joints.w] * weights.w;
     let p = (m * position).xyz;
     let n = normalize((m * normal).xyz + vec3<f32>(0.0, 1e-6, 0.0));
+    previous[i * 3u] = posed[b];
+    previous[i * 3u + 1u] = posed[b + 1u];
+    previous[i * 3u + 2u] = posed[b + 2u];
     posed[b] = p.x;
     posed[b + 1u] = p.y;
     posed[b + 2u] = p.z;

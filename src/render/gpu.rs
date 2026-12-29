@@ -71,6 +71,37 @@ pub fn main_multisample(alpha_to_coverage: bool) -> wgpu::MultisampleState {
     }
 }
 
+/// What a device must have been opened with for Mira to trace rays: ray queries, and an array
+/// of every texture so reflections can show what they hit. A host that opens the device
+/// itself asks for these where the adapter has them, with [`ray_tracing_limits`] and wgpu's
+/// experimental features turned on; [`Gpu::hosted`] then traces rays on it.
+pub const RAY_TRACING_FEATURES: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
+    .union(wgpu::Features::TEXTURE_BINDING_ARRAY)
+    .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
+
+/// `limits` with as much room for the traced scene as the adapter offers (`available`).
+pub fn ray_tracing_limits(limits: wgpu::Limits, available: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_blas_primitive_count: available.max_blas_primitive_count,
+        max_blas_geometry_count: available.max_blas_geometry_count,
+        max_tlas_instance_count: available.max_tlas_instance_count,
+        max_acceleration_structures_per_shader_stage: available.max_acceleration_structures_per_shader_stage,
+        max_binding_array_elements_per_shader_stage: available.max_binding_array_elements_per_shader_stage,
+        ..limits
+    }
+}
+
+/// Whether a device was opened able to trace rays: with [`RAY_TRACING_FEATURES`], and room
+/// for a traced scene and its textures.
+pub fn can_trace(device: &wgpu::Device) -> bool {
+    let limits = device.limits();
+    device.features().contains(RAY_TRACING_FEATURES)
+        && limits.max_tlas_instance_count > 0
+        && limits.max_blas_geometry_count > 0
+        && limits.max_acceleration_structures_per_shader_stage > 0
+        && limits.max_binding_array_elements_per_shader_stage >= super::raytrace::TEXTURE_SLOTS
+}
+
 /// The wgpu device and surface. The targets a frame draws into are made by the render graph
 /// (see `graph`), at the size given here.
 pub struct Gpu {
@@ -98,9 +129,7 @@ impl Gpu {
         let size = window.inner_size();
         log::info!("window {}x{} pixels at {} pixels a point", size.width, size.height, window.scale_factor());
         // Ray queries, and an array of every texture so reflections can show what they hit.
-        let rt_features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
-            | wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
+        let rt_features = RAY_TRACING_FEATURES;
         let open = |backends: wgpu::Backends| {
             // The window stands in for the display it is on, which some platforms need
             // before they can make a surface.
@@ -166,26 +195,16 @@ impl Gpu {
                             | wgpu::Features::INDIRECT_FIRST_INSTANCE
                             | wgpu::Features::TIMESTAMP_QUERY
                             | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)),
-                required_limits: wgpu::Limits {
-                    // Big merged scenery meshes.
-                    max_buffer_size: available.max_buffer_size,
-                    max_blas_primitive_count: if traced { available.max_blas_primitive_count } else { 0 },
-                    max_blas_geometry_count: if traced { available.max_blas_geometry_count } else { 0 },
-                    max_tlas_instance_count: if traced { available.max_tlas_instance_count } else { 0 },
-                    max_acceleration_structures_per_shader_stage: if traced {
-                        available.max_acceleration_structures_per_shader_stage
-                    } else {
-                        0
-                    },
-                    max_binding_array_elements_per_shader_stage: if traced {
-                        available.max_binding_array_elements_per_shader_stage
-                    } else {
-                        0
-                    },
-                    // The rest as WebGPU's defaults, but no more than the device has: the
-                    // iPhone simulator, for one, falls short of a few (it passes 15 values
-                    // between shader stages, not 16).
-                    ..wgpu::Limits::default().or_worse_values_from(&available)
+                required_limits: {
+                    let limits = wgpu::Limits {
+                        // Big merged scenery meshes.
+                        max_buffer_size: available.max_buffer_size,
+                        // The rest as WebGPU's defaults, but no more than the device has: the
+                        // iPhone simulator, for one, falls short of a few (it passes 15 values
+                        // between shader stages, not 16).
+                        ..wgpu::Limits::default().or_worse_values_from(&available)
+                    };
+                    if traced { ray_tracing_limits(limits, &available) } else { limits }
                 },
                 // Ray queries are among the features wgpu calls experimental, and gives
                 // only to a device that was opened saying it accepts them as they are.
@@ -240,8 +259,9 @@ impl Gpu {
     /// A renderer on a device that someone else opened, with no window of its own: frames
     /// are drawn into a texture (see [`frame_texture`](super::frame_texture)) for the host to
     /// show. For an editor, or any program that puts the game inside its own interface.
-    /// `format` is what the frames are drawn as; ray tracing is off, since it depends on
-    /// what the device was opened with.
+    /// `format` is what the frames are drawn as. Rays are traced where the host opened the
+    /// device able to ([`can_trace`]); otherwise the frames are lit as on a card without ray
+    /// queries.
     pub fn hosted(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -260,13 +280,14 @@ impl Gpu {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
+        let ray_tracing = can_trace(&device);
         Self {
             device,
             queue,
             surface: None,
             instance: None,
             config,
-            ray_tracing: false,
+            ray_tracing,
             shaders: ShaderLibrary::engine(),
         }
     }
@@ -361,6 +382,32 @@ impl Gpu {
     pub fn pbr_wgsl(&self) -> String {
         self.compose(&format!("#import {}", compose::PBR))
     }
+}
+
+/// A card that traces rays, opened the way a host would open one for Mira, or nothing on a
+/// machine without one. Software Vulkan (lavapipe) counts.
+#[cfg(test)]
+pub(crate) fn tracing_card() -> Option<(wgpu::Device, wgpu::Queue)> {
+    static ADAPTER: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Adapter)>> = std::sync::OnceLock::new();
+    let (_, adapter) = ADAPTER
+        .get_or_init(|| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = wgpu::Backends::VULKAN;
+            let instance = wgpu::Instance::new(descriptor);
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+            adapter.features().contains(RAY_TRACING_FEATURES).then_some((instance, adapter))
+        })
+        .as_ref()?;
+    let available = adapter.limits();
+    let limits = wgpu::Limits { max_buffer_size: available.max_buffer_size, ..wgpu::Limits::default().or_worse_values_from(&available) };
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: RAY_TRACING_FEATURES,
+        required_limits: ray_tracing_limits(limits, &available),
+        // SAFETY: as for `Gpu::new`.
+        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+        ..Default::default()
+    }))
+    .ok()
 }
 
 /// Something for a test to draw with, if only a card of software, or nothing on a machine that

@@ -51,9 +51,9 @@ pub use environment::{direction_to_uv, uv_to_direction, Environment};
 pub use glass::Glass;
 pub use gltf_scene::{GltfPart, GltfScene, Imported};
 #[cfg(test)]
-pub(crate) use gpu::card;
+pub(crate) use gpu::{card, tracing_card};
 pub use gpu::{
-    samples,
+    samples, can_trace, ray_tracing_limits, RAY_TRACING_FEATURES,
     main_depth_state, main_multisample, Gpu, DEPTH_CLEAR, DEPTH_COMPARE, DEPTH_FORMAT,
     HDR_FORMAT, MOTION_FORMAT, Multisampling, MSAA_SAMPLES,
 };
@@ -684,7 +684,8 @@ fn init_gpu(world: &mut World) {
     };
     gpu::set_multisampling(multisampled);
     scene_targets(world.resource_mut::<RenderGraph>());
-    let gpu = match world.remove_resource::<Host>() {
+    let hosted = world.contains_resource::<Host>();
+    let mut gpu = match world.remove_resource::<Host>() {
         // A host's device, and no window: frames go to a texture the host shows.
         Some(host) => Gpu::hosted(host.device, host.queue, host.format, host.width, host.height),
         None => {
@@ -696,6 +697,13 @@ fn init_gpu(world: &mut World) {
                 .expect("failed to initialize the GPU")
         }
     };
+    // A host's device may trace rays the game didn't ask for.
+    gpu.ray_tracing &= rt_settings.enabled;
+    let active = ActiveRender::resolve(&rt_settings, gpu.ray_tracing, hosted);
+    if let Some(why) = &active.fallback {
+        log::info!("lit without ray tracing: {why}");
+    }
+    world.insert_resource(active);
     let rt = gpu.ray_tracing.then(|| {
         let white = Image::solid([255, 255, 255, 255], true).upload(&gpu.device, &gpu.queue);
         RayTracing::new(&gpu, rt_settings, white)
@@ -811,6 +819,40 @@ fn resize(mut gpu: ResMut<Gpu>, mut events: EventReader<WindowResized>) {
     }
 }
 
+/// What the renderer was asked to light a scene with, and what it lights it with on this
+/// device, so that an editor, a player and a test can say why two pictures of one scene differ.
+/// Made when the renderer starts; `screen_tracing` is kept up to date every frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActiveRender {
+    /// The game asked for rays to be traced (`RayTracingSettings::enabled`).
+    pub ray_tracing_requested: bool,
+    /// Rays are traced for shadows, reflections and light probes.
+    pub ray_tracing: bool,
+    /// Light probes are baked: asked for, and rays are traced.
+    pub probes: bool,
+    /// This frame is traced against the last one on screen instead (`ScreenTracing`).
+    pub screen_tracing: bool,
+    /// Why rays the game asked for aren't traced, if they aren't.
+    pub fallback: Option<String>,
+}
+
+impl ActiveRender {
+    fn resolve(asked: &RayTracingSettings, traced: bool, hosted: bool) -> Self {
+        let fallback = match (asked.enabled, traced) {
+            (true, false) if hosted => Some("the program showing the game opened its graphics device without ray queries".to_string()),
+            (true, false) => Some("this graphics card or its driver has no ray queries (Mira traces rays on Vulkan only)".to_string()),
+            _ => None,
+        };
+        Self {
+            ray_tracing_requested: asked.enabled,
+            ray_tracing: traced,
+            probes: traced && asked.probes.is_some(),
+            screen_tracing: false,
+            fallback,
+        }
+    }
+}
+
 /// The doorway into another space, and whether the frame is traced against the last one.
 fn extract_beside(
     mut frame: ResMut<RenderFrame>,
@@ -819,6 +861,7 @@ fn extract_beside(
     passage: Option<Res<Passage>>,
     tracing: Option<Res<ScreenTracing>>,
     cameras: Query<(&Camera, Option<&ViewTarget>)>,
+    mut active: Option<ResMut<ActiveRender>>,
 ) {
     frame.passage = passage.as_deref().copied();
     let tracing = tracing.as_deref().copied().unwrap_or_default();
@@ -827,6 +870,9 @@ fn extract_beside(
     let seen_through = cameras.iter().find(|(camera, target)| camera.active && target.is_none());
     let perspective = seen_through.is_some_and(|(camera, _)| camera.orthographic_height.is_none());
     frame.traces_screen = tracing.is_on() && post.taa && !gpu.ray_tracing && frame.through.is_none() && perspective;
+    if let Some(active) = active.as_deref_mut() {
+        active.screen_tracing = frame.traces_screen;
+    }
 }
 
 /// Puts on the card what the lighting reads beside the scene: the room's own light when it
@@ -1095,6 +1141,16 @@ fn prepare(    gpu: Res<Gpu>,
     };
     skinner.bound(&mut renderer, &meshes, &frame.skinned);
     renderer.prepare_draws(&gpu, &mut frame, &from);
+    if from.blended {
+        // A figure a skeleton bends moves though its entity stands still.
+        let still: Vec<motion::Moved> = frame
+            .skinned
+            .iter()
+            .filter(|job| !frame.moved.iter().any(|moved| moved.mesh == job.mesh))
+            .map(|job| motion::Moved { mesh: job.mesh, model: job.model, was: job.model, within: job.within })
+            .collect();
+        frame.moved.extend(still);
+    }
     skinner.prepare(&gpu, &renderer, &meshes, &frame.skinned);
 
     // Everything opaque near enough to matter is in the traced scene, seen or not: what's
@@ -1163,15 +1219,17 @@ fn prepare(    gpu: Res<Gpu>,
 }
 
 /// Collects the skinned meshes to pose this frame.
-fn extract_skins(mut frame: ResMut<RenderFrame>, skinned: Query<(&Mesh3d, &Skinned)>) {
+fn extract_skins(mut frame: ResMut<RenderFrame>, skinned: Query<(&Mesh3d, &Skinned, Option<&GlobalTransform>, Option<&Within>)>) {
     frame.skinned.clear();
-    for (mesh, skin) in &skinned {
+    for (mesh, skin, at, within) in &skinned {
         let palette = skin.palette.lock().unwrap_or_else(|e| e.into_inner()).clone();
         frame.skinned.push(skin::SkinJob {
             mesh: mesh.0.id(),
             source: skin.source.id(),
             weights: skin.weights.clone(),
             palette,
+            model: at.map_or(Mat4::IDENTITY, |at| at.0),
+            within: within.copied().unwrap_or_default(),
         });
     }
 }
@@ -1406,7 +1464,17 @@ fn build_traced_scene(world: &mut World, cx: &mut PassContext) {
         rt.build(&mut cx.encoder);
         let scene = rt.scene_key();
         // They keep the light they are baked by, so a sky that is not there yet is waited for.
-        if rt.ready() && !world.resource::<sky::SkyShow>().is_awaited() && rt.probes.wants_bake(scene) {
+        let frame = world.resource::<RenderFrame>();
+        let light = probes::LightKey {
+            sun_direction: frame.sun_direction,
+            sun_color: frame.sun_color,
+            sky: frame.sh,
+            sky_turn: frame.sky_rotation,
+            sky_strength: frame.sky_intensity,
+            ambient: frame.ambient_color,
+        };
+        let moving = rt.any_moving();
+        if rt.ready() && !world.resource::<sky::SkyShow>().is_awaited() && rt.probes.wants_bake(scene, light, moving) {
             let view = &world.resource::<ViewBinding>().bind_group;
             world
                 .resource::<ProbeBaker>()
@@ -1524,7 +1592,7 @@ fn draw_motion(world: &mut World, cx: &mut PassContext) {
         let frame = world.resource::<RenderFrame>();
         let others: Vec<DrawFn> = world.get_resource::<MotionDrawFunctions>().map_or(Vec::new(), |all| all.0.iter().filter(|other| (other.wanted)(world)).map(|other| other.draw).collect());
         let draw = |pass: &mut wgpu::RenderPass<'_>| others.iter().for_each(|draw| draw(world, pass));
-        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), frame, if others.is_empty() { None } else { Some(&draw) })
+        motion.render(world.resource::<Gpu>(), &mut cx.encoder, &target, &depth, world.resource::<MeshRenderer>(), world.get_resource::<skin::Skinner>(), frame, if others.is_empty() { None } else { Some(&draw) })
     });
     if moving {
         cx.note(MOVING);
@@ -1834,4 +1902,298 @@ mod tests {
         assert_eq!(app.world.resource::<Drawn>().0, 2);
         assert!(frame_texture(&app.world).is_some());
     }
+
+    /// A box with a red wall in the sun, lit through light probes: baked, or live.
+    fn probe_box(device: wgpu::Device, queue: wgpu::Queue, live: bool) -> App {
+        let mut app = App::new();
+        let (min, max) = (Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5));
+        let grid = if live { probes::ProbeGrid::new(min, max, 1.0) } else { probes::ProbeGrid::baked(min, max, 1.0) };
+        app.insert_resource(RayTracingSettings {
+            probes: Some(grid),
+            ..Default::default()
+        });
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        let white = Material { color: Color::rgb(0.9, 0.9, 0.9), roughness: 0.8, ..Default::default() };
+        let red = Material { color: Color::rgb(0.9, 0.05, 0.05), roughness: 0.8, ..Default::default() };
+        let slab = |at: Vec3, size: Vec3, material: Material| (Transform::from_translation(at).with_scale(size), Mesh3d(cube), material);
+        app.world.spawn(slab(Vec3::new(0.0, -0.1, 0.0), Vec3::new(8.0, 0.2, 8.0), white));
+        app.world.spawn(slab(Vec3::new(0.0, 3.1, 0.0), Vec3::new(8.0, 0.2, 8.0), white));
+        app.world.spawn(slab(Vec3::new(-3.1, 1.5, 0.0), Vec3::new(0.2, 3.0, 8.0), red));
+        app.world.spawn(slab(Vec3::new(0.0, 1.5, -3.1), Vec3::new(8.0, 3.0, 0.2), white));
+        app.world.spawn((Transform::from_xyz(2.0, 1.5, 2.0).looking_at(Vec3::new(-1.0, 1.0, -1.0), Vec3::Y), Camera::default()));
+        // Low in the sky, so that it comes in under the roof and lights the red wall.
+        app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(-1.0, -0.35, -0.6), Vec3::Y), DirectionalLight::default()));
+        app
+    }
+
+    fn bake(app: &mut App) -> Vec<[f32; 4]> {
+        for _ in 0..400 {
+            app.update();
+            if app.world.resource::<RayTracing>().probes.settled() {
+                let rt = app.world.resource::<RayTracing>();
+                return rt.probes.means(app.world.resource::<Gpu>());
+            }
+        }
+        panic!("the probes never finished baking");
+    }
+
+    /// A first bake, on a card that has never baked these probes, sees the light bounce twice,
+    /// as a bake that starts from the light of the last one does: its second bounce reads its
+    /// first, not the sky. Needs a card that traces rays (software Vulkan does).
+    #[test]
+    fn a_first_probe_bake_bounces_light_as_often_as_a_second() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device, queue, false);
+        assert!(app.world.resource::<ActiveRender>().probes, "{:?}", app.world.resource::<ActiveRender>());
+        let cold = bake(&mut app);
+        app.world.resource_mut::<RayTracing>().probes.bake_again();
+        app.update();
+        let warm = bake(&mut app);
+        let total = |means: &[[f32; 4]]| means.iter().filter(|m| m[3] > 0.5).map(|m| m[0] + m[1] + m[2]).sum::<f32>();
+        let (cold_light, warm_light) = (total(&cold), total(&warm));
+        assert!(warm_light > 0.0);
+        let apart = (cold_light - warm_light).abs() / warm_light;
+        assert!(apart < 0.02, "a first bake gathers {cold_light}, a second {warm_light}: {:.1}% apart", apart * 100.0);
+        // And the red wall's glow is in the probes beside it.
+        let reddest = warm.iter().filter(|m| m[3] > 0.5).map(|m| m[0] - m[1]).fold(f32::MIN, f32::max);
+        assert!(reddest > 0.0, "no probe sees the red wall");
+    }
+
+    /// Turns the box's sun to come from the other side, over the back wall, so that it no
+    /// longer lights the red wall.
+    fn turn_sun(app: &mut App) {
+        for (_, mut transform) in app.world.query::<(&DirectionalLight, &mut Transform)>().iter_mut() {
+            *transform = Transform::IDENTITY.looking_at(Vec3::new(0.6, -0.35, 1.0), Vec3::Y);
+        }
+    }
+
+    /// Runs frames until live probes have been traced over `passes` more times.
+    fn trace_passes(app: &mut App, passes: u32) -> Vec<[f32; 4]> {
+        let start = app.world.resource::<RayTracing>().probes.passes();
+        for _ in 0..400 {
+            app.update();
+            let probes = &app.world.resource::<RayTracing>().probes;
+            if probes.passes() >= start + passes {
+                return probes.means(app.world.resource::<Gpu>());
+            }
+        }
+        panic!("the live probes stopped being traced");
+    }
+
+    fn total_light(means: &[[f32; 4]]) -> f32 {
+        means.iter().filter(|m| m[3] > 0.5).map(|m| m[0] + m[1] + m[2]).sum()
+    }
+
+    fn red_glow(means: &[[f32; 4]]) -> f32 {
+        means.iter().filter(|m| m[3] > 0.5).map(|m| (m[0] - m[1]).max(0.0)).sum()
+    }
+
+    /// Live probes keep up with the sun: once it turns away from the red wall, within a few
+    /// passes over the grid they hold about the light that probes lit by the new sun from the
+    /// start settle on, and the wall's red glow fades. (Not a bake's: live probes keep
+    /// bouncing light, a bake stops at two bounces.) Needs a card that traces rays (software
+    /// Vulkan does).
+    #[test]
+    fn live_probes_follow_the_sun_without_a_bake() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device.clone(), queue.clone(), true);
+        let before = trace_passes(&mut app, 24);
+        assert!(red_glow(&before) > 0.0, "no probe sees the red wall in the sun");
+        turn_sun(&mut app);
+        let after = trace_passes(&mut app, 8);
+
+        let mut fresh = probe_box(device, queue, true);
+        turn_sun(&mut fresh);
+        let settled = trace_passes(&mut fresh, 24);
+
+        let (live, want) = (total_light(&after), total_light(&settled));
+        let apart = (live - want).abs() / want;
+        // A closed white box bounces light more than most places, so settles more slowly.
+        assert!(apart < 0.15, "live probes hold {live} after the sun turned, ones lit by it from the start {want}: {:.1}% apart", apart * 100.0);
+        assert!(
+            red_glow(&after) < red_glow(&before) * 0.5,
+            "the red wall's glow stayed: {} before, {} after",
+            red_glow(&before),
+            red_glow(&after)
+        );
+    }
+
+    /// Live probes keep up with a wall that is moved: once the red wall slides out of the
+    /// box, its red glow fades from the probes within a few passes. Needs a card that traces
+    /// rays (software Vulkan does).
+    #[test]
+    fn live_probes_follow_a_wall_that_moves() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device, queue, true);
+        let before = trace_passes(&mut app, 16);
+        assert!(red_glow(&before) > 0.0, "no probe sees the red wall in the sun");
+        // The red wall is the only one that stands at x = -3.1.
+        for (mut transform, _) in app.world.query::<(&mut Transform, &Mesh3d)>().iter_mut() {
+            if (transform.translation.x + 3.1).abs() < 0.01 {
+                transform.translation.x -= 20.0;
+            }
+        }
+        let after = trace_passes(&mut app, 8);
+        assert!(
+            red_glow(&after) < red_glow(&before) * 0.3,
+            "the moved wall's glow stayed: {} before, {} after",
+            red_glow(&before),
+            red_glow(&after)
+        );
+    }
+
+    /// When rays a game asked for aren't traced, it can be told why, hosted or not.
+    #[test]
+    fn the_renderer_says_why_it_lights_without_rays() {
+        let asked = RayTracingSettings { probes: Some(probes::ProbeGrid::new(Vec3::ZERO, Vec3::ONE, 1.0)), ..Default::default() };
+        let traced = ActiveRender::resolve(&asked, true, true);
+        assert!(traced.ray_tracing && traced.probes && traced.fallback.is_none());
+        let hosted = ActiveRender::resolve(&asked, false, true);
+        assert!(!hosted.probes && hosted.fallback.as_deref().is_some_and(|why| why.contains("opened its graphics device")));
+        let alone = ActiveRender::resolve(&asked, false, false);
+        assert!(alone.fallback.as_deref().is_some_and(|why| why.contains("no ray queries")));
+        // A game that turned rays off isn't falling back from anything.
+        let off = ActiveRender::resolve(&RayTracingSettings { enabled: false, ..asked }, false, false);
+        assert!(!off.ray_tracing_requested && off.fallback.is_none());
+    }
+
+
+    /// What the motion pass wrote in the last frame, read back by a pass of the test's own.
+    #[derive(Default)]
+    struct MotionSeen(std::sync::Mutex<Option<wgpu::Buffer>>);
+
+    fn read_motion(world: &mut World, cx: &mut PassContext) {
+        if !cx.noted(MOVING) {
+            *world.resource::<MotionSeen>().0.lock().unwrap() = None;
+            return;
+        }
+        // The scene is multisampled, as it is by default: resolve it to one sample a pixel to
+        // read it. Nothing is drawn; ending the pass resolves what is there.
+        let motion = cx.view(slots::MOTION).clone();
+        let size = motion.texture().size();
+        let texture = world.resource::<Gpu>().device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("motion resolved"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: gpu::MOTION_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let resolved = texture.create_view(&Default::default());
+        assert!(motion.texture().sample_count() > 1, "the test means to read a multisampled scene");
+        cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("resolve motion"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &motion,
+                resolve_target: Some(&resolved),
+                depth_slice: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let row = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = world.resource::<Gpu>().device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("motion read back"),
+            size: (row * size.height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        cx.encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            wgpu::Extent3d { depth_or_array_layers: 1, ..size },
+        );
+        *world.resource::<MotionSeen>().0.lock().unwrap() = Some(buffer);
+    }
+
+    fn half(bits: u16) -> f32 {
+        let (exponent, fraction) = (((bits >> 10) & 0x1f) as i32, (bits & 0x3ff) as f32);
+        let magnitude = match exponent {
+            0 => fraction * 2f32.powi(-24),
+            31 => f32::INFINITY,
+            e => (1.0 + fraction / 1024.0) * 2f32.powi(e - 15),
+        };
+        if bits & 0x8000 != 0 { -magnitude } else { magnitude }
+    }
+
+    /// A figure that stands still and waves: the arm moves across the picture, the body does
+    /// not, and the blend over time is told so. Needs a graphics card (software will do).
+    #[test]
+    fn a_waving_arm_moves_though_the_figure_stands_still() {
+        let Some((device, queue)) = card() else { return };
+        let mut app = App::new();
+        app.insert_resource(RayTracingSettings { enabled: false, ..Default::default() });
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        app.world.init_resource::<MotionSeen>();
+        app.world
+            .resource_mut::<RenderGraph>()
+            .add(Pass::new("test: read motion", read_motion).reads(&[slots::MOTION]).before("blend over time"));
+        // Two boxes in one mesh: the lower the body, on joint 0; the upper the arm, on joint 1.
+        let mut figure = Mesh::cube(0.9);
+        for corner in &mut figure.vertices {
+            corner.position[1] -= 0.5;
+        }
+        let mut arm = Mesh::cube(0.9);
+        let first = figure.vertices.len() as u32;
+        for corner in &mut arm.vertices {
+            corner.position[1] += 0.5;
+        }
+        figure.vertices.extend(arm.vertices);
+        figure.indices.extend(arm.indices.iter().map(|i| i + first));
+        let joints = figure.vertices.iter().map(|v| if v.position[1] > 0.0 { [1, 0, 0, 0] } else { [0, 0, 0, 0] }).collect();
+        let weights = std::sync::Arc::new(SkinWeights { joints, weights: vec![[1.0, 0.0, 0.0, 0.0]; figure.vertices.len()] });
+        let palette: Palette = std::sync::Arc::new(std::sync::Mutex::new(vec![Mat4::IDENTITY; 2]));
+        let (source, own) = {
+            let meshes = app.world.resource_mut::<Assets<Mesh>>();
+            (meshes.add(figure.clone()), meshes.add(figure))
+        };
+        app.world.spawn((Transform::IDENTITY, Mesh3d(own), Material::default(), Skinned { source, weights, palette: palette.clone() }));
+        app.world.spawn((Transform::from_xyz(0.0, 0.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y), Camera::default()));
+        app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(0.3, -1.0, -0.4), Vec3::Y), DirectionalLight::default()));
+        let mut seen = None;
+        for frame in 0..8 {
+            // The arm swings about the shoulder, a little more each frame; the body holds still.
+            palette.lock().unwrap()[1] = Mat4::from_rotation_z(frame as f32 * 0.15);
+            app.update();
+            seen = app.world.resource::<MotionSeen>().0.lock().unwrap().take();
+        }
+        let buffer = seen.expect("the standing figure was drawn into the motion pass");
+        let gpu = app.world.resource::<Gpu>();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
+        let (width, height) = (gpu.config.width as usize, gpu.config.height as usize);
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
+        let moved = |x: usize, y: usize| {
+            let at = y * row + x * 4;
+            let (dx, dy) = (half(u16::from_le_bytes([bytes[at], bytes[at + 1]])), half(u16::from_le_bytes([bytes[at + 2], bytes[at + 3]])));
+            (dx * dx + dy * dy).sqrt()
+        };
+        // Drawn and moving, or drawn and still; what wasn't drawn holds the clear value, 4.
+        let (mut arm, mut body) = (0, 0);
+        for y in 0..height {
+            for x in 0..width {
+                let m = moved(x, y);
+                if m < 2.0 {
+                    if y < height / 2 && m > 1e-3 {
+                        arm += 1;
+                    }
+                    if y > height / 2 + 2 && m < 1e-4 {
+                        body += 1;
+                    }
+                }
+            }
+        }
+        assert!(arm > 20, "only {arm} pixels of the arm moved");
+        assert!(body > 20, "only {body} pixels of the body held still");
+    }
+
 }

@@ -92,6 +92,8 @@ pub struct Square {
     pub trees: Vec<(Vec3, f32, f32)>,
     /// Chimney pots with a fire lit below.
     pub chimneys: Vec<Vec3>,
+    /// Shop windows of clear glass (middle, size), where the scene can draw it.
+    pub shop_panes: Vec<(Vec3, Vec3)>,
 }
 
 /// A ring: the wall of a round basin, from `inner` to `outer` radius, `y0` to `y1`.
@@ -722,12 +724,14 @@ pub fn build(pal: &Palette) -> Square {
     }
     statues.push(Placement { model: "victory", at: FOUNTAIN + Vec3::Y * globe_top, facing: Vec2::new(-0.2, 1.0), scale: 1.25 });
 
+    let shop_panes = std::mem::take(&mut b.shop_panes);
     let (parts, chimneys) = b.finish();
     // Not every hearth is lit at midday.
     let chimneys = chimneys.into_iter().enumerate().filter(|(k, _)| hash(*k as f32 * 1.7, 3.0) < 0.2).map(|(_, p)| p).collect();
     Square {
         parts,
         chimneys,
+        shop_panes,
         people: people(),
         statues,
         horses,
