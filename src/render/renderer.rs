@@ -114,7 +114,16 @@ impl MeshDraw<'_> {
 struct Batch {
     key: BatchKey,
     instances: Range<u32>,
+    /// Where its draw is among those written out for drawing many at once.
+    arg: u32,
 }
+
+/// What a draw is drawn with: its pipeline, its material, and its vertex and index buffers.
+type DrawState = (*const wgpu::RenderPipeline, *const wgpu::BindGroup, *const wgpu::Buffer, *const wgpu::Buffer);
+
+/// The bytes of a draw written out for an indirect draw: how many indices, how many instances,
+/// the first index, what is added to an index, the first instance.
+const DRAW_ARGS: u64 = 20;
 
 /// One of the main pass's pipelines for meshes, drawing with `shader`.
 fn main_pipeline(
@@ -271,6 +280,11 @@ pub struct MeshRenderer {
     meshes: HashMap<u32, GpuMesh>,
     /// Where meshes drawn as they are share buffers.
     pool: MeshPool,
+    /// Where the processor decides what is seen and the card can begin an indirect draw's
+    /// instances anywhere: every batch's draw written out for the frame, so that a run of
+    /// batches drawn the same way is one command. `MIRA_MULTIDRAW=0` draws them one by one.
+    many_at_once: bool,
+    draw_args: Option<wgpu::Buffer>,
     /// Meshes that keep buffers of their own: those posed by skinning, which writes them.
     own: HashSet<u32>,
     batches: Vec<Batch>,
@@ -425,6 +439,8 @@ impl MeshRenderer {
             seen: None,
             meshes: HashMap::new(),
             pool: MeshPool::new(gpu),
+            many_at_once: gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) && std::env::var("MIRA_MULTIDRAW").as_deref() != Ok("0"),
+            draw_args: None,
             own: HashSet::new(),
             batches: Vec::new(),
             shadow_batches: Vec::new(),
@@ -748,7 +764,7 @@ impl MeshRenderer {
             None
         } else {
             let seen = self.scene.seen(from, |mesh| meshes.get(&mesh).map(|m| (m.center, m.radius)));
-            let batch = |(key, instances): &(BatchKey, Range<u32>)| Batch { key: *key, instances: instances.clone() };
+            let batch = |(key, instances): &(BatchKey, Range<u32>)| Batch { key: *key, instances: instances.clone(), arg: 0 };
             self.batches = seen.batches.iter().map(batch).collect();
             self.shadow_batches = seen.shadow_batches.iter().map(|cascade| cascade.iter().map(batch).collect()).collect();
             frame.moved = seen.moved;
@@ -772,6 +788,9 @@ impl MeshRenderer {
         let sets: Vec<_> = self.batches.iter().chain(self.shadow_batches.iter().flatten()).map(|b| b.key.textures).chain(self.drawn.iter().map(|(key, _)| key.textures)).collect();
         for set in sets {
             self.material(gpu, set);
+        }
+        if !on_card && self.many_at_once {
+            self.write_draw_args(gpu);
         }
 
         let listed = seen.as_ref().map_or_else(|| Culler::listed(&self.scene, from), Vec::len);
@@ -877,6 +896,34 @@ impl MeshRenderer {
         self.images.get(&image)
     }
 
+    /// Writes out every batch's draw, the view's and then each cascade's, each where its
+    /// batch says. One whose mesh or material is not on the card yet draws nothing.
+    fn write_draw_args(&mut self, gpu: &Gpu) {
+        let mut args: Vec<[u32; 5]> = Vec::with_capacity(self.batches.len() + self.shadow_batches.iter().map(Vec::len).sum::<usize>());
+        for batch in self.batches.iter_mut().chain(self.shadow_batches.iter_mut().flatten()) {
+            batch.arg = args.len() as u32;
+            let drawn = self.materials.contains_key(&batch.key.textures).then(|| self.meshes.get(&batch.key.mesh)).flatten();
+            args.push(match drawn.map(|mesh| &mesh.on_card) {
+                Some(OnCard::Pooled(place)) => [place.index_count, batch.instances.len() as u32, place.first_index, place.first_vertex, batch.instances.start],
+                Some(OnCard::Own { index_count, .. }) => [*index_count, batch.instances.len() as u32, 0, 0, batch.instances.start],
+                None => [0; 5],
+            });
+        }
+        if args.is_empty() {
+            return;
+        }
+        let bytes = args.len() as u64 * DRAW_ARGS;
+        if self.draw_args.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
+            self.draw_args = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("draws drawn many at once"),
+                size: bytes.next_power_of_two(),
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        gpu.queue.write_buffer(self.draw_args.as_ref().expect("made above"), 0, bytemuck::cast_slice(&args));
+    }
+
     /// Says which shadow cascade the draws that follow are for.
     pub(crate) fn begin_cascade(&self, cascade: usize) {
         self.cascade.store(cascade, Ordering::Relaxed);
@@ -943,6 +990,29 @@ impl MeshRenderer {
                 if let Some(mesh) = set(pass, key) {
                     mesh.draw_indirect(pass, &culler.draws, culler.draw(view, *number));
                 }
+            }
+            return;
+        }
+        // A run of batches drawn the same way, whose draws were written out one after another,
+        // is drawn with one command, before anything is set for the batch after it.
+        if let Some(args) = self.draw_args.as_ref().filter(|_| self.many_at_once) {
+            let mut run: Option<(Range<u32>, DrawState)> = None;
+            for batch in batches {
+                let (Some(mesh), Some(material)) = (self.mesh_draw(batch.key.mesh), self.materials.get(&batch.key.textures)) else { continue };
+                let p = pipeline(&batch.key);
+                let state = (p as *const _, material as *const _, mesh.vertices as *const _, mesh.indices as *const _);
+                if let Some((going, same)) = &mut run {
+                    if *same == state && going.end == batch.arg {
+                        going.end += 1;
+                        continue;
+                    }
+                    pass.multi_draw_indexed_indirect(args, going.start as u64 * DRAW_ARGS, going.end - going.start);
+                }
+                set(pass, &batch.key);
+                run = Some((batch.arg..batch.arg + 1, state));
+            }
+            if let Some((going, _)) = run {
+                pass.multi_draw_indexed_indirect(args, going.start as u64 * DRAW_ARGS, going.end - going.start);
             }
             return;
         }
