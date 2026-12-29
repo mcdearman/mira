@@ -1903,11 +1903,13 @@ mod tests {
         assert!(frame_texture(&app.world).is_some());
     }
 
-    /// A box with a red wall in the sun, lit through light probes.
-    fn probe_box(device: wgpu::Device, queue: wgpu::Queue) -> App {
+    /// A box with a red wall in the sun, lit through light probes: baked, or live.
+    fn probe_box(device: wgpu::Device, queue: wgpu::Queue, live: bool) -> App {
         let mut app = App::new();
+        let (min, max) = (Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5));
+        let grid = if live { probes::ProbeGrid::new(min, max, 1.0) } else { probes::ProbeGrid::baked(min, max, 1.0) };
         app.insert_resource(RayTracingSettings {
-            probes: Some(probes::ProbeGrid::new(Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5), 1.0)),
+            probes: Some(grid),
             ..Default::default()
         });
         app.add_plugins(crate::prelude::DefaultPlugins);
@@ -1943,7 +1945,7 @@ mod tests {
     #[test]
     fn a_first_probe_bake_bounces_light_as_often_as_a_second() {
         let Some((device, queue)) = tracing_card() else { return };
-        let mut app = probe_box(device, queue);
+        let mut app = probe_box(device, queue, false);
         assert!(app.world.resource::<ActiveRender>().probes, "{:?}", app.world.resource::<ActiveRender>());
         let cold = bake(&mut app);
         app.world.resource_mut::<RayTracing>().probes.bake_again();
@@ -1959,6 +1961,64 @@ mod tests {
         assert!(reddest > 0.0, "no probe sees the red wall");
     }
 
+    /// Turns the box's sun to come from the other side, over the back wall, so that it no
+    /// longer lights the red wall.
+    fn turn_sun(app: &mut App) {
+        for (_, mut transform) in app.world.query::<(&DirectionalLight, &mut Transform)>().iter_mut() {
+            *transform = Transform::IDENTITY.looking_at(Vec3::new(0.6, -0.35, 1.0), Vec3::Y);
+        }
+    }
+
+    /// Runs frames until live probes have been traced over `passes` more times.
+    fn trace_passes(app: &mut App, passes: u32) -> Vec<[f32; 4]> {
+        let start = app.world.resource::<RayTracing>().probes.passes();
+        for _ in 0..400 {
+            app.update();
+            let probes = &app.world.resource::<RayTracing>().probes;
+            if probes.passes() >= start + passes {
+                return probes.means(app.world.resource::<Gpu>());
+            }
+        }
+        panic!("the live probes stopped being traced");
+    }
+
+    fn total_light(means: &[[f32; 4]]) -> f32 {
+        means.iter().filter(|m| m[3] > 0.5).map(|m| m[0] + m[1] + m[2]).sum()
+    }
+
+    fn red_glow(means: &[[f32; 4]]) -> f32 {
+        means.iter().filter(|m| m[3] > 0.5).map(|m| (m[0] - m[1]).max(0.0)).sum()
+    }
+
+    /// Live probes keep up with the sun: once it turns away from the red wall, within a few
+    /// passes over the grid they hold about the light that probes lit by the new sun from the
+    /// start settle on, and the wall's red glow fades. (Not a bake's: live probes keep
+    /// bouncing light, a bake stops at two bounces.) Needs a card that traces rays (software
+    /// Vulkan does).
+    #[test]
+    fn live_probes_follow_the_sun_without_a_bake() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device.clone(), queue.clone(), true);
+        let before = trace_passes(&mut app, 24);
+        assert!(red_glow(&before) > 0.0, "no probe sees the red wall in the sun");
+        turn_sun(&mut app);
+        let after = trace_passes(&mut app, 8);
+
+        let mut fresh = probe_box(device, queue, true);
+        turn_sun(&mut fresh);
+        let settled = trace_passes(&mut fresh, 24);
+
+        let (live, want) = (total_light(&after), total_light(&settled));
+        let apart = (live - want).abs() / want;
+        // A closed white box bounces light more than most places, so settles more slowly.
+        assert!(apart < 0.15, "live probes hold {live} after the sun turned, ones lit by it from the start {want}: {:.1}% apart", apart * 100.0);
+        assert!(
+            red_glow(&after) < red_glow(&before) * 0.5,
+            "the red wall's glow stayed: {} before, {} after",
+            red_glow(&before),
+            red_glow(&after)
+        );
+    }
 
     /// When rays a game asked for aren't traced, it can be told why, hosted or not.
     #[test]

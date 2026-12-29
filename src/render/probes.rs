@@ -30,11 +30,17 @@ const MAX_PROBES_PER_AXIS: u32 = 256;
 /// Slices of probes (along z) baked each frame, when they aren't live.
 const SLICES_PER_FRAME: u32 = 8;
 /// How much of what a live probe sees, each pass over the grid, replaces what it saw: while
-/// the light holds still, after it has changed a lot, and on the first pass.
+/// the light holds still, while something in the scene moves, and after the sun, the sky or
+/// the scene's makeup has changed. (The first pass replaces all of it.) Light that bounces
+/// takes a pass for each bounce to arrive however much is replaced, so after a change nearly
+/// all is, for a few passes.
 const BLEND_STILL: f32 = 0.25;
-const BLEND_CHANGED: f32 = 0.6;
-/// Passes over the grid that new rays count for more, after the light changes.
-const CATCH_UP_PASSES: u32 = 3;
+const BLEND_MOVING: f32 = 0.5;
+const BLEND_CHANGED: f32 = 0.9;
+/// Passes over the grid that new rays count for more after a change, easing back to
+/// `BLEND_STILL`, and after something last moved.
+const CATCH_UP_PASSES: u32 = 12;
+const MOVING_PASSES: u32 = 2;
 
 /// Where to place light probes; set as `RayTracingSettings::probes`.
 #[derive(Clone, Copy, Debug)]
@@ -169,6 +175,8 @@ pub(crate) struct ProbeVolume {
     light: Option<LightKey>,
     cursor: u32,
     catch_up: u32,
+    /// How much new rays count for while catching up.
+    catch_up_blend: f32,
     passes: u32,
     /// Turns each pass's rays a new way.
     frame: u32,
@@ -211,6 +219,7 @@ impl ProbeVolume {
             light: None,
             cursor: 0,
             catch_up: 0,
+            catch_up_blend: BLEND_STILL,
             passes: 0,
             frame: 0,
         }
@@ -247,8 +256,12 @@ impl ProbeVolume {
             if self.light.is_none() || changed {
                 self.light = Some(light);
             }
-            if changed || moving {
+            if changed {
                 self.catch_up = CATCH_UP_PASSES;
+                self.catch_up_blend = BLEND_CHANGED;
+            } else if moving && self.catch_up <= MOVING_PASSES {
+                self.catch_up = MOVING_PASSES;
+                self.catch_up_blend = BLEND_MOVING;
             }
             return true;
         }
@@ -271,6 +284,12 @@ impl ProbeVolume {
 #[cfg(test)]
 impl ProbeVolume {
     /// Whether a bake has finished and none is under way.
+    /// Live probes: how many times they have been traced over, all of them.
+    #[cfg(test)]
+    pub(crate) fn passes(&self) -> u32 {
+        self.passes
+    }
+
     pub(crate) fn settled(&self) -> bool {
         self.baked && self.progress.is_none()
     }
@@ -492,7 +511,8 @@ impl ProbeBaker {
         let blend = if volume.passes == 0 {
             1.0
         } else if volume.catch_up > 0 {
-            BLEND_CHANGED
+            let left = volume.catch_up as f32 / CATCH_UP_PASSES.max(volume.catch_up) as f32;
+            BLEND_STILL + (volume.catch_up_blend - BLEND_STILL) * left.sqrt()
         } else {
             BLEND_STILL
         };
