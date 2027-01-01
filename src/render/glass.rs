@@ -259,11 +259,11 @@ pub(crate) fn draw_glass(world: &mut World, cx: &mut PassContext) {
             pass.set_pipeline(&glass.pipeline);
             pass.set_bind_group(0, &world.resource::<ViewBinding>().bind_group, &[]);
             pass.set_bind_group(1, &group, &[]);
+            let mut bound = None;
             for at in run {
-                let Some((vertices, indices, count)) = meshes.buffers(frame.panes[at].mesh) else { continue };
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..count, 0, at as u32..at as u32 + 1);
+                let Some(mesh) = meshes.mesh_draw(frame.panes[at].mesh) else { continue };
+                mesh.bind(&mut pass, &mut bound);
+                mesh.draw(&mut pass, at as u32..at as u32 + 1);
             }
         }
     });

@@ -1,6 +1,8 @@
 use std::ops::{Deref, DerefMut};
 
-use super::storage::{ComponentTicks, Tick};
+use std::sync::atomic::AtomicU64;
+
+use super::storage::{touch, ComponentTicks, Tick};
 
 /// Mutable access to a component that records a change only when it is actually written to.
 pub struct Mut<'a, T: ?Sized> {
@@ -8,6 +10,8 @@ pub struct Mut<'a, T: ?Sized> {
     pub(crate) ticks: &'a mut ComponentTicks,
     pub(crate) last_run: Tick,
     pub(crate) this_run: Tick,
+    /// Its storage's latest change, raised when this is written to; none for a resource.
+    pub(crate) latest: Option<&'a AtomicU64>,
 }
 
 impl<'a, T: ?Sized> Mut<'a, T> {
@@ -21,6 +25,9 @@ impl<'a, T: ?Sized> Mut<'a, T> {
 
     pub fn set_changed(&mut self) {
         self.ticks.changed = self.this_run;
+        if let Some(latest) = self.latest {
+            touch(latest, self.this_run);
+        }
     }
 
     /// Mutates without marking the value as changed.
@@ -34,11 +41,15 @@ impl<'a, T: ?Sized> Mut<'a, T> {
             ticks: self.ticks,
             last_run: self.last_run,
             this_run: self.this_run,
+            latest: self.latest,
         }
     }
 
     pub fn into_inner(self) -> &'a mut T {
         self.ticks.changed = self.this_run;
+        if let Some(latest) = self.latest {
+            touch(latest, self.this_run);
+        }
         self.value
     }
 }

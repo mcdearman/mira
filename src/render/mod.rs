@@ -18,6 +18,7 @@ mod image;
 mod instances;
 mod lights;
 mod mesh;
+mod mesh_pool;
 mod motion;
 pub mod motion_recording;
 mod particles;
@@ -1032,11 +1033,15 @@ fn sync_instances(
     unshadowed: Query<crate::ecs::Entity, crate::ecs::Added<NotShadowCaster>>,
     placed: Query<crate::ecs::Entity, crate::ecs::Changed<Within>>,
     drawables: Query<Drawable>,
+    mut kept: crate::ecs::Local<(Vec<crate::ecs::Entity>, Vec<instances::Part>)>,
 ) {
     renderer.scene.begin(time.frame_count());
+    // The lists are kept from frame to frame, so that a frame makes none.
+    let (mut touched, mut parts) = std::mem::take(&mut *kept);
     // In order, and each once: an entity's parts lie near its neighbours' in the card's
     // copy, which is then written through from end to end.
-    let mut touched: Vec<crate::ecs::Entity> = std::mem::take(&mut undrawn.0);
+    touched.clear();
+    touched.append(&mut undrawn.0);
     touched.extend(painted.iter().chain(meshed.iter()).chain(levelled.iter()).chain(surfaced.iter()).chain(unshadowed.iter()).chain(placed.iter()));
     touched.sort_unstable();
     // Most of what changes in a frame has only moved, and of that only where it is is
@@ -1050,8 +1055,7 @@ fn sync_instances(
     }
     touched.sort_unstable();
     touched.dedup();
-    let mut parts: Vec<instances::Part> = Vec::new();
-    for entity in touched {
+    for &entity in &touched {
         // Gone, or with nothing left to draw it by.
         let Some((mesh, lods, transform, material, no_shadow, surface, within)) = drawables.get(entity) else {
             renderer.scene.forget(entity);
@@ -1081,6 +1085,7 @@ fn sync_instances(
         }
         renderer.scene.set(entity, &parts);
     }
+    *kept = (touched, parts);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1127,6 +1132,8 @@ fn prepare(    gpu: Res<Gpu>,
     view.write(&gpu, &frame, *mode, sky.shown().mip_count, &shadows, probes);
     renderer.wireframe = *mode == ViewMode::Wireframe;
     shadows.write(&gpu, &frame.cascades);
+    // What skinning poses keeps buffers of its own, which it writes; the rest share the pool.
+    renderer.keep_own(&gpu, &meshes, frame.skinned.iter().map(|job| job.mesh));
     renderer.sync_meshes(&gpu, &mut meshes);
     renderer.sync_images(&gpu, &mut images);
     let from = instances::Viewpoint {

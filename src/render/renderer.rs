@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -8,14 +8,13 @@ use std::{
 };
 
 use glam::Vec3;
-use wgpu::util::DeviceExt;
-
 use super::{
     cull::{self, Culler},
     gpu::{main_depth_state, main_multisample, Gpu, HDR_FORMAT},
     image::Image,
     instances::{Instances, Viewpoint},
     mesh::{Mesh, Vertex},
+    mesh_pool::{own_buffers, MeshPool, Place},
     shadow::{shadow_depth_state, ShadowMaps},
     view::ViewBinding,
     Material, RenderFrame,
@@ -72,15 +71,59 @@ struct GpuMesh {
     /// Bounding sphere in mesh space, for culling.
     center: Vec3,
     radius: f32,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
+    on_card: OnCard,
+}
+
+/// Where a mesh's vertices and indices are on the card.
+enum OnCard {
+    /// In buffers of its own, for one written on the card each frame (posed by skinning).
+    Own { vertices: wgpu::Buffer, indices: wgpu::Buffer, index_count: u32 },
+    /// In one of the pool's pages, with others.
+    Pooled(Place),
+}
+
+/// What drawing a mesh takes: the buffers to bind, and the run of indices with where its
+/// vertices begin. Meshes in the same page share buffers, which need binding once.
+pub(crate) struct MeshDraw<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub base_vertex: i32,
+    pub index_range: Range<u32>,
+}
+
+impl MeshDraw<'_> {
+    /// Binds its buffers, unless `bound` says they are bound already; and says they are now.
+    pub fn bind(&self, pass: &mut wgpu::RenderPass<'_>, bound: &mut Option<(*const wgpu::Buffer, *const wgpu::Buffer)>) {
+        let these = (self.vertices as *const _, self.indices as *const _);
+        if *bound != Some(these) {
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            *bound = Some(these);
+        }
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: Range<u32>) {
+        pass.draw_indexed(self.index_range.clone(), self.base_vertex, instances);
+    }
+
+    pub fn draw_indirect(&self, pass: &mut wgpu::RenderPass<'_>, draws: &wgpu::Buffer, at: u64) {
+        pass.draw_indexed_indirect(draws, at);
+    }
 }
 
 struct Batch {
     key: BatchKey,
     instances: Range<u32>,
+    /// Where its draw is among those written out for drawing many at once.
+    arg: u32,
 }
+
+/// What a draw is drawn with: its pipeline, its material, and its vertex and index buffers.
+type DrawState = (*const wgpu::RenderPipeline, *const wgpu::BindGroup, *const wgpu::Buffer, *const wgpu::Buffer);
+
+/// The bytes of a draw written out for an indirect draw: how many indices, how many instances,
+/// the first index, what is added to an index, the first instance.
+const DRAW_ARGS: u64 = 20;
 
 /// One of the main pass's pipelines for meshes, drawing with `shader`.
 fn main_pipeline(
@@ -235,6 +278,15 @@ pub struct MeshRenderer {
     /// Those numbers on the card.
     seen: Option<SeenOnCard>,
     meshes: HashMap<u32, GpuMesh>,
+    /// Where meshes drawn as they are share buffers.
+    pool: MeshPool,
+    /// Where the processor decides what is seen and the card can begin an indirect draw's
+    /// instances anywhere: every batch's draw written out for the frame, so that a run of
+    /// batches drawn the same way is one command. `MIRA_MULTIDRAW=0` draws them one by one.
+    many_at_once: bool,
+    draw_args: Option<wgpu::Buffer>,
+    /// Meshes that keep buffers of their own: those posed by skinning, which writes them.
+    own: HashSet<u32>,
     batches: Vec<Batch>,
     /// For each shadow cascade, what casts into it.
     shadow_batches: Vec<Vec<Batch>>,
@@ -386,6 +438,10 @@ impl MeshRenderer {
             scene_layout,
             seen: None,
             meshes: HashMap::new(),
+            pool: MeshPool::new(gpu),
+            many_at_once: gpu.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) && std::env::var("MIRA_MULTIDRAW").as_deref() != Ok("0"),
+            draw_args: None,
+            own: HashSet::new(),
             batches: Vec::new(),
             shadow_batches: Vec::new(),
             culler: cull::supported(gpu).then(|| Culler::new(gpu)),
@@ -414,11 +470,26 @@ impl MeshRenderer {
         self.shadow_masked = fresh.shadow_masked;
     }
 
+    /// Has these meshes, and only these, keep buffers of their own from now on: those that
+    /// skinning writes into. One that was in the pool is moved out of it.
+    pub(crate) fn keep_own(&mut self, gpu: &Gpu, meshes: &Assets<Mesh>, own: impl Iterator<Item = u32>) {
+        self.own.clear();
+        self.own.extend(own);
+        for &id in &self.own {
+            let (Some(on_card), Some(mesh)) = (self.meshes.get_mut(&id), meshes.get_by_id(id)) else { continue };
+            if let OnCard::Pooled(place) = on_card.on_card {
+                let (vertices, indices) = own_buffers(gpu, &mesh.vertices, &mesh.indices);
+                on_card.on_card = OnCard::Own { vertices, indices, index_count: mesh.indices.len() as u32 };
+                self.pool.give(place);
+            }
+        }
+    }
+
     /// Uploads meshes that were added or modified, and frees removed ones.
     pub fn sync_meshes(&mut self, gpu: &Gpu, meshes: &mut Assets<Mesh>) {
         let (modified, removed) = meshes.take_changes();
         for id in removed {
-            self.meshes.remove(&id);
+            self.forget_mesh(id);
         }
         for id in modified {
             let Some(mesh) = meshes.get_by_id(id) else {
@@ -430,26 +501,27 @@ impl MeshRenderer {
                 self.scene.remeshed(id);
             }
             if mesh.indices.is_empty() {
-                self.meshes.remove(&id);
+                self.forget_mesh(id);
                 continue;
             }
-            // Skinning writes posed vertices into the buffer, and the ray-traced scene can build
-            // from it directly.
-            let traced = if gpu.ray_tracing { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
-            let vertices = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("mesh vertices"),
-                    contents: bytemuck::cast_slice(&mesh.vertices),
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | traced,
-                });
-            let indices = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("mesh indices"),
-                    contents: bytemuck::cast_slice(&mesh.indices),
-                    usage: wgpu::BufferUsages::INDEX | traced,
-                });
+            let on_card = match self.meshes.get(&id).map(|known| &known.on_card) {
+                // Written again where it is, where it still fits there.
+                Some(OnCard::Pooled(place)) if !self.own.contains(&id) => match self.pool.rewrite(gpu, *place, &mesh.vertices, &mesh.indices) {
+                    Some(place) => OnCard::Pooled(place),
+                    None => {
+                        self.pool.give(*place);
+                        self.pool.put(gpu, &mesh.vertices, &mesh.indices).map_or_else(|| own(gpu, mesh), OnCard::Pooled)
+                    }
+                },
+                _ => {
+                    self.forget_mesh(id);
+                    if self.own.contains(&id) {
+                        own(gpu, mesh)
+                    } else {
+                        self.pool.put(gpu, &mesh.vertices, &mesh.indices).map_or_else(|| own(gpu, mesh), OnCard::Pooled)
+                    }
+                }
+            };
             let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for v in &mesh.vertices {
                 lo = lo.min(Vec3::from(v.position));
@@ -461,16 +533,19 @@ impl MeshRenderer {
                 .iter()
                 .map(|v| Vec3::from(v.position).distance(center))
                 .fold(0.0, f32::max);
-            self.meshes.insert(
-                id,
-                GpuMesh {
-                    center,
-                    radius,
-                    vertices,
-                    indices,
-                    index_count: mesh.indices.len() as u32,
-                },
-            );
+            self.meshes.insert(id, GpuMesh { center, radius, on_card });
+        }
+
+        fn own(gpu: &Gpu, mesh: &Mesh) -> OnCard {
+            let (vertices, indices) = own_buffers(gpu, &mesh.vertices, &mesh.indices);
+            OnCard::Own { vertices, indices, index_count: mesh.indices.len() as u32 }
+        }
+    }
+
+    /// Lets go of a mesh on the card, giving back its room in the pool.
+    fn forget_mesh(&mut self, id: u32) {
+        if let Some(GpuMesh { on_card: OnCard::Pooled(place), .. }) = self.meshes.remove(&id) {
+            self.pool.give(place);
         }
     }
 
@@ -689,15 +764,33 @@ impl MeshRenderer {
             None
         } else {
             let seen = self.scene.seen(from, |mesh| meshes.get(&mesh).map(|m| (m.center, m.radius)));
-            let batch = |(key, instances): &(BatchKey, Range<u32>)| Batch { key: *key, instances: instances.clone() };
+            let batch = |(key, instances): &(BatchKey, Range<u32>)| Batch { key: *key, instances: instances.clone(), arg: 0 };
             self.batches = seen.batches.iter().map(batch).collect();
             self.shadow_batches = seen.shadow_batches.iter().map(|cascade| cascade.iter().map(batch).collect()).collect();
             frame.moved = seen.moved;
             Some(seen.numbers)
         };
+        // Drawn in an order that keeps a pipeline's draws together, and within them those of
+        // one page of the pool and then of one material, so that each is set as seldom as it
+        // can be. What is seen of each batch stays with it, so the order is free to change.
+        let order = |key: &BatchKey| {
+            let page = match meshes.get(&key.mesh).map(|m| &m.on_card) {
+                Some(OnCard::Pooled(place)) => place.page,
+                _ => u32::MAX,
+            };
+            (key.variant, key.surface, page, key.textures)
+        };
+        self.batches.sort_by_key(|batch| order(&batch.key));
+        for cascade in &mut self.shadow_batches {
+            cascade.sort_by_key(|batch| order(&batch.key));
+        }
+        self.drawn.sort_by_key(|(key, _)| order(key));
         let sets: Vec<_> = self.batches.iter().chain(self.shadow_batches.iter().flatten()).map(|b| b.key.textures).chain(self.drawn.iter().map(|(key, _)| key.textures)).collect();
         for set in sets {
             self.material(gpu, set);
+        }
+        if !on_card && self.many_at_once {
+            self.write_draw_args(gpu);
         }
 
         let listed = seen.as_ref().map_or_else(|| Culler::listed(&self.scene, from), Vec::len);
@@ -716,7 +809,13 @@ impl MeshRenderer {
             (Some(seen), _) => gpu.queue.write_buffer(numbers, 0, bytemuck::cast_slice(seen)),
             (None, Some(culler)) => {
                 let meshes = &self.meshes;
-                culler.prepare(gpu, &self.scene, from, numbers, |mesh| meshes.get(&mesh).map(|m| m.index_count));
+                let runs = |mesh: u32| {
+                    Some(match &meshes.get(&mesh)?.on_card {
+                        OnCard::Own { index_count, .. } => (0..*index_count, 0),
+                        OnCard::Pooled(place) => (place.first_index..place.first_index + place.index_count, place.first_vertex as i32),
+                    })
+                };
+                culler.prepare(gpu, &self.scene, from, numbers, runs);
             }
             (None, None) => unreachable!("what is seen is decided here or on the card"),
         }
@@ -758,18 +857,32 @@ impl MeshRenderer {
         }
     }
 
-    /// A mesh's vertex and index buffers on the GPU, and how many indices there are.
-    pub(crate) fn buffers(&self, mesh: u32) -> Option<(&wgpu::Buffer, &wgpu::Buffer, u32)> {
-        self.meshes.get(&mesh).map(|m| (&m.vertices, &m.indices, m.index_count))
+    /// What drawing a mesh takes, once it is on the card.
+    pub(crate) fn mesh_draw(&self, mesh: u32) -> Option<MeshDraw<'_>> {
+        Some(match &self.meshes.get(&mesh)?.on_card {
+            OnCard::Own { vertices, indices, index_count } => MeshDraw { vertices, indices, base_vertex: 0, index_range: 0..*index_count },
+            OnCard::Pooled(place) => {
+                let page = self.pool.page(place.page);
+                MeshDraw { vertices: &page.vertices, indices: &page.indices, base_vertex: place.first_vertex as i32, index_range: place.first_index..place.first_index + place.index_count }
+            }
+        })
     }
 
-    /// A mesh's vertex and index buffers on the GPU.
+    /// The vertex buffer of a mesh that has its own: one skinning writes into, which
+    /// [`keep_own`](Self::keep_own) was told of.
     pub(crate) fn vertex_buffer(&self, mesh: u32) -> Option<&wgpu::Buffer> {
-        self.meshes.get(&mesh).map(|m| &m.vertices)
+        match &self.meshes.get(&mesh)?.on_card {
+            OnCard::Own { vertices, .. } => Some(vertices),
+            OnCard::Pooled(_) => None,
+        }
     }
 
+    /// The index buffer of a mesh that has its own.
     pub(crate) fn index_buffer(&self, mesh: u32) -> Option<&wgpu::Buffer> {
-        self.meshes.get(&mesh).map(|m| &m.indices)
+        match &self.meshes.get(&mesh)?.on_card {
+            OnCard::Own { indices, .. } => Some(indices),
+            OnCard::Pooled(_) => None,
+        }
     }
 
     /// Has an image show a picture that is on the card already, in place of its own.
@@ -781,6 +894,34 @@ impl MeshRenderer {
     /// The uploaded texture for an image.
     pub(crate) fn image_view(&self, image: u32) -> Option<&wgpu::TextureView> {
         self.images.get(&image)
+    }
+
+    /// Writes out every batch's draw, the view's and then each cascade's, each where its
+    /// batch says. One whose mesh or material is not on the card yet draws nothing.
+    fn write_draw_args(&mut self, gpu: &Gpu) {
+        let mut args: Vec<[u32; 5]> = Vec::with_capacity(self.batches.len() + self.shadow_batches.iter().map(Vec::len).sum::<usize>());
+        for batch in self.batches.iter_mut().chain(self.shadow_batches.iter_mut().flatten()) {
+            batch.arg = args.len() as u32;
+            let drawn = self.materials.contains_key(&batch.key.textures).then(|| self.meshes.get(&batch.key.mesh)).flatten();
+            args.push(match drawn.map(|mesh| &mesh.on_card) {
+                Some(OnCard::Pooled(place)) => [place.index_count, batch.instances.len() as u32, place.first_index, place.first_vertex, batch.instances.start],
+                Some(OnCard::Own { index_count, .. }) => [*index_count, batch.instances.len() as u32, 0, 0, batch.instances.start],
+                None => [0; 5],
+            });
+        }
+        if args.is_empty() {
+            return;
+        }
+        let bytes = args.len() as u64 * DRAW_ARGS;
+        if self.draw_args.as_ref().is_none_or(|buffer| buffer.size() < bytes) {
+            self.draw_args = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("draws drawn many at once"),
+                size: bytes.next_power_of_two(),
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        gpu.queue.write_buffer(self.draw_args.as_ref().expect("made above"), 0, bytemuck::cast_slice(&args));
     }
 
     /// Says which shadow cascade the draws that follow are for.
@@ -821,40 +962,64 @@ impl MeshRenderer {
             return;
         };
         pass.set_bind_group(2, instances, &[]);
+        // Each command is set only when it differs from the last draw's: meshes in one page of
+        // the pool share their buffers, and batches of one pipeline and one material follow
+        // each other.
         let mut current: Option<*const wgpu::RenderPipeline> = None;
-        // Where the card decided what the view sees, every batch is drawn with the draw it
-        // filled in, which is of no instances where it saw none.
-        if let Some(culler) = &self.culler {
-            for (key, number) in &self.drawn {
-                let (Some(mesh), Some(material)) = (self.meshes.get(&key.mesh), self.materials.get(&key.textures)) else { continue };
-                let p = pipeline(key);
-                if current != Some(p as *const _) {
-                    pass.set_pipeline(p);
-                    current = Some(p as *const _);
-                }
-                pass.set_bind_group(1, material, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed_indirect(&culler.draws, culler.draw(view, *number));
-            }
-            return;
-        }
-        for batch in batches {
-            let Some(mesh) = self.meshes.get(&batch.key.mesh) else {
-                continue;
-            };
-            let Some(material) = self.materials.get(&batch.key.textures) else {
-                continue;
-            };
-            let p = pipeline(&batch.key);
+        let mut textures: Option<*const wgpu::BindGroup> = None;
+        let mut buffers = None;
+        let mut set = |pass: &mut wgpu::RenderPass<'_>, key: &BatchKey| -> Option<MeshDraw<'a>> {
+            let (Some(mesh), Some(material)) = (self.mesh_draw(key.mesh), self.materials.get(&key.textures)) else { return None };
+            let p = pipeline(key);
             if current != Some(p as *const _) {
                 pass.set_pipeline(p);
                 current = Some(p as *const _);
             }
-            pass.set_bind_group(1, material, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, batch.instances.clone());
+            if textures != Some(material as *const _) {
+                pass.set_bind_group(1, material, &[]);
+                textures = Some(material as *const _);
+            }
+            mesh.bind(pass, &mut buffers);
+            Some(mesh)
+        };
+        // Where the card decided what the view sees, every batch is drawn with the draw it
+        // filled in, which is of no instances where it saw none. Its draw holds where the
+        // mesh's indices and vertices begin.
+        if let Some(culler) = &self.culler {
+            for (key, number) in &self.drawn {
+                if let Some(mesh) = set(pass, key) {
+                    mesh.draw_indirect(pass, &culler.draws, culler.draw(view, *number));
+                }
+            }
+            return;
+        }
+        // A run of batches drawn the same way, whose draws were written out one after another,
+        // is drawn with one command, before anything is set for the batch after it.
+        if let Some(args) = self.draw_args.as_ref().filter(|_| self.many_at_once) {
+            let mut run: Option<(Range<u32>, DrawState)> = None;
+            for batch in batches {
+                let (Some(mesh), Some(material)) = (self.mesh_draw(batch.key.mesh), self.materials.get(&batch.key.textures)) else { continue };
+                let p = pipeline(&batch.key);
+                let state = (p as *const _, material as *const _, mesh.vertices as *const _, mesh.indices as *const _);
+                if let Some((going, same)) = &mut run {
+                    if *same == state && going.end == batch.arg {
+                        going.end += 1;
+                        continue;
+                    }
+                    pass.multi_draw_indexed_indirect(args, going.start as u64 * DRAW_ARGS, going.end - going.start);
+                }
+                set(pass, &batch.key);
+                run = Some((batch.arg..batch.arg + 1, state));
+            }
+            if let Some((going, _)) = run {
+                pass.multi_draw_indexed_indirect(args, going.start as u64 * DRAW_ARGS, going.end - going.start);
+            }
+            return;
+        }
+        for batch in batches {
+            if let Some(mesh) = set(pass, &batch.key) {
+                mesh.draw(pass, batch.instances.clone());
+            }
         }
     }
 }
