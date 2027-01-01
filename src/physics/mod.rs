@@ -574,6 +574,7 @@ impl Plugin for PhysicsPlugin {
             .init_resource::<PhysicsSettings>()
             .register_resource_type::<PhysicsSettings>();
         app.init_resource::<PhysicsWorld>()
+            .reset_on_restart::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
                 (wind::blow, vehicle::drive, crate::water::bear, step.in_set(STEP), publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
