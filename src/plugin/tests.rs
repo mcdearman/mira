@@ -3170,6 +3170,236 @@ fn a_bundled_plugin_is_opened_where_it_is_and_never_reloaded() {
     assert!(app.load_bundled_plugin(workspace.dir.join("no-such-plugin.dll")).is_err());
 }
 
+/// Live Wire's script loaded into an app with what it needs, its clock held where the first
+/// map's seed is 42 (the recorded game's), a frame a thirtieth of a second, and its first
+/// frame run.
+fn live_wire(name: &str) -> (Workspace, App) {
+    use crate::{
+        assets::Assets,
+        audio::SilentAudioPlugin,
+        input::InputPlugin,
+        render::{Image, Mesh},
+        time::Time,
+    };
+    let workspace = Workspace::new(name);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/live_wire/LiveWire.idl");
+    std::fs::copy(script, workspace.dir.join("LiveWire.idl")).unwrap();
+    let mut app = app();
+    app.add_plugins(InputPlugin).add_plugins(SilentAudioPlugin).init_resource::<Assets<Mesh>>().init_resource::<Assets<Image>>();
+    // A new map's seed is 1 and the clock's milliseconds, to a million.
+    app.world.insert_resource(super::WallClock { millis: 1_798_489_000_041, utc_offset_minutes: 0 });
+    app.load_scripts(&workspace.dir).unwrap();
+    assert!(app.script_problems().next().is_none(), "{:?}", app.script_problems().next());
+    app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_secs_f64(1.0 / 30.0)));
+    app.update();
+    (workspace, app)
+}
+
+/// Live Wire keeps what it writes where a player's saved games are: the tests that write
+/// there take turns, and put back what was there.
+static LIVE_WIRE_SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct PutBackFile(PathBuf, Option<Vec<u8>>);
+
+impl Drop for PutBackFile {
+    fn drop(&mut self) {
+        match &self.1 {
+            Some(bytes) => drop(std::fs::write(&self.0, bytes)),
+            None => drop(std::fs::remove_file(&self.0)),
+        }
+    }
+}
+
+fn kept_aside(game: &str, file: &str) -> PutBackFile {
+    let path = crate::save::SaveGames::for_game(game).folder().join(file);
+    let kept = PutBackFile(path.clone(), std::fs::read(&path).ok());
+    let _ = std::fs::remove_file(&path);
+    kept
+}
+
+/// A value of JSON, as much of it as the recorded game uses.
+#[derive(Debug, PartialEq)]
+enum Json {
+    Number(f64),
+    Text(String),
+    List(Vec<Json>),
+    Fields(Vec<(String, Json)>),
+}
+
+/// Reads JSON: numbers, strings without escapes, lists and objects.
+fn json(text: &str) -> Json {
+    fn value(chars: &mut std::iter::Peekable<std::str::Chars>) -> Json {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        match chars.peek().copied() {
+            Some('"') => {
+                chars.next();
+                Json::Text(chars.by_ref().take_while(|&c| c != '"').collect())
+            }
+            Some('[') => {
+                chars.next();
+                let mut items = Vec::new();
+                loop {
+                    while chars.peek().is_some_and(|c| c.is_whitespace() || *c == ',') {
+                        chars.next();
+                    }
+                    if chars.peek() == Some(&']') {
+                        chars.next();
+                        return Json::List(items);
+                    }
+                    items.push(value(chars));
+                }
+            }
+            Some('{') => {
+                chars.next();
+                let mut fields = Vec::new();
+                loop {
+                    while chars.peek().is_some_and(|c| c.is_whitespace() || *c == ',') {
+                        chars.next();
+                    }
+                    if chars.peek() == Some(&'}') {
+                        chars.next();
+                        return Json::Fields(fields);
+                    }
+                    let Json::Text(name) = value(chars) else { panic!("a field's name is a string") };
+                    while chars.peek().is_some_and(|c| c.is_whitespace() || *c == ':') {
+                        chars.next();
+                    }
+                    fields.push((name, value(chars)));
+                }
+            }
+            _ => {
+                let mut number = String::new();
+                while chars.peek().is_some_and(|c| c.is_ascii_digit() || "+-.eE".contains(*c)) {
+                    number.push(chars.next().unwrap());
+                }
+                Json::Number(number.parse().unwrap_or_else(|_| panic!("not a number: {number:?}")))
+            }
+        }
+    }
+    value(&mut text.chars().peekable())
+}
+
+/// Says where two values of the recorded game differ: in shape, in words, in a whole
+/// number, or in a fraction by more than its rounding (to four places) and a float's last
+/// bits; or nothing, when they are the same.
+fn differs(want: &Json, got: &Json, at: &str) -> Option<String> {
+    match (want, got) {
+        (Json::Number(a), Json::Number(b)) => ((a - b).abs() > 6e-5).then(|| format!("{at}: {a} recorded, {b} played")),
+        (Json::Text(a), Json::Text(b)) => (a != b).then(|| format!("{at}: {a:?} recorded, {b:?} played")),
+        (Json::List(a), Json::List(b)) if a.len() == b.len() => a.iter().zip(b).enumerate().find_map(|(i, (x, y))| differs(x, y, &format!("{at}[{i}]"))),
+        (Json::Fields(a), Json::Fields(b)) if a.iter().map(|f| &f.0).eq(b.iter().map(|f| &f.0)) => {
+            a.iter().zip(b).find_map(|((name, x), (_, y))| differs(x, y, &format!("{at}.{name}")))
+        }
+        _ => Some(format!("{at}: {want:?} recorded, {got:?} played")),
+    }
+}
+
+/// Live Wire's rules, ported from the web demo, play the game the demo recorded
+/// (`golden.json`: seed 42, a sixtieth of a second a step, five waves of the cheapest wires,
+/// one cut in the fourth) as it played it: every wire's cost, every bug's place and health
+/// at every checkpoint, every kill and every coin.
+#[test]
+fn live_wire_plays_the_recorded_game() {
+    use crate::signal::Signals;
+    if !have_idyll() {
+        return;
+    }
+    let _turn = LIVE_WIRE_SAVES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _kept = (kept_aside("LiveWire", "check.json"), kept_aside("LiveWire", "best.txt"));
+    let (_workspace, mut app) = live_wire("live-wire-check");
+    app.world.resource_mut::<Signals>().set("livewire.check", 1.0);
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world.resource::<Signals>().number("livewire.checked"), 1.0, "the recorded game was played");
+    let played = std::fs::read_to_string(crate::save::SaveGames::for_game("LiveWire").folder().join("check.json")).expect("and written down");
+    let recorded = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/live_wire/golden.json")).unwrap();
+    let Json::Fields(recorded) = json(&recorded) else { panic!("golden.json is an object") };
+    let Some((_, Json::List(log))) = recorded.iter().find(|(name, _)| name == "log") else { panic!("golden.json has its log") };
+    let lines: Vec<Json> = played.lines().filter(|line| !line.trim().is_empty()).map(json).collect();
+    assert_eq!(lines.len(), log.len(), "as many entries as were recorded");
+    for (i, (want, got)) in log.iter().zip(&lines).enumerate() {
+        if let Some(why) = differs(want, got, &format!("entry {i}")) {
+            panic!("{why}");
+        }
+    }
+}
+
+/// Live Wire plays itself to the end of a game (the cheapest wires, three lines at most,
+/// a wave as soon as one may start): bugs are killed, wire is earned, and the furthest wave
+/// reached is kept.
+#[test]
+fn live_wire_plays_a_game_from_its_script() {
+    use crate::signal::Signals;
+    if !have_idyll() {
+        return;
+    }
+    let _turn = LIVE_WIRE_SAVES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _kept = kept_aside("LiveWire", "best.txt");
+    let (_workspace, mut app) = live_wire("live-wire-autoplay");
+    app.world.resource_mut::<Signals>().set("livewire.autoplay", 1.0);
+    let said = |app: &App, what: &str| app.world.resource::<Signals>().number(&format!("livewire.{what}"));
+    let (mut frames, mut most) = (0, (0.0f64, 0.0f64));
+    let mut phases = std::collections::BTreeSet::new();
+    while said(&app, "games") < 1.0 {
+        assert!(frames < 30_000, "no game was over in {frames} frames: wave {}, kills {}", said(&app, "wave"), said(&app, "kills"));
+        app.update();
+        frames += 1;
+        phases.insert(said(&app, "phase") as i32);
+        most = (most.0.max(said(&app, "kills")), most.1.max(said(&app, "wave")));
+    }
+    assert!(phases.contains(&0) && phases.contains(&1), "built and fought: {phases:?}");
+    assert!(most.0 > 20.0, "bugs were zapped: {most:?}");
+    assert!(most.1 >= 3.0, "waves were held: {most:?}");
+    let best: f64 = std::fs::read_to_string(crate::save::SaveGames::for_game("LiveWire").folder().join("best.txt")).expect("the best is kept").trim().parse().unwrap();
+    assert_eq!(best, said(&app, "best"));
+    assert!(best >= 3.0, "{best}");
+}
+
+/// A wire is run in Live Wire with the mouse: held down on the bulb, drawn to a turret and
+/// let go there, it powers the turret and costs its length; let go on empty board, nothing.
+#[test]
+fn live_wire_runs_a_wire_with_the_mouse() {
+    use crate::{
+        input::{InjectedInput, MouseButton, Played},
+        render::PointerSight,
+        signal::Signals,
+    };
+    if !have_idyll() {
+        return;
+    }
+    let _turn = LIVE_WIRE_SAVES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _kept = kept_aside("LiveWire", "best.txt");
+    let (_workspace, mut app) = live_wire("live-wire-mouse");
+    let said = |app: &App, what: &str| app.world.resource::<Signals>().number(&format!("livewire.{what}"));
+    app.update();
+    assert_eq!(said(&app, "seed"), 42.0, "the recorded game's map");
+    // The board is 100 by 116, with the bulb at (50, 58) the middle of the world.
+    let point = |app: &mut App, x: f32, y: f32| app.world.insert_resource(PointerSight(Some((Vec3::new(x - 50.0, 20.0, y - 58.0), Vec3::NEG_Y))));
+    let drawn = |app: &mut App, from: (f32, f32), to: (f32, f32)| {
+        point(app, from.0, from.1);
+        app.update();
+        app.world.resource_mut::<InjectedInput>().play(Played::Button(MouseButton::Left, true));
+        app.update();
+        for step in 1..=6 {
+            let t = step as f32 / 6.0;
+            point(app, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            app.update();
+        }
+        app.world.resource_mut::<InjectedInput>().play(Played::Button(MouseButton::Left, false));
+        app.update();
+        app.update();
+    };
+    // From the bulb to empty board: no wire.
+    drawn(&mut app, (50.0, 58.0), (50.0, 75.0));
+    assert_eq!((said(&app, "wires"), said(&app, "wire")), (0.0, 70.0));
+    // From the bulb to the zapper at (23, 61), 27 away: the recorded game's first wire.
+    drawn(&mut app, (50.0, 58.0), (23.0, 61.0));
+    assert_eq!((said(&app, "wires"), said(&app, "wire")), (1.0, 43.0));
+}
+
 /// RetroDunk's script loaded into an app with what it needs, a frame a thirtieth of a second,
 /// and its first frame run.
 fn retro_dunk(name: &str) -> (Workspace, App) {

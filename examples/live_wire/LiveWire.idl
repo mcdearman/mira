@@ -1,0 +1,2686 @@
+-- Live Wire: a small tower defense. You run wires from a light bulb to power turrets,
+-- and the bugs crawl back in along those same wires, from every dead end. More firepower
+-- means more ways in.
+--
+-- > cargo run --release --bin mira-play -- examples/live_wire
+--
+-- Drag from the bulb, or from a powered turret at a dead end, to a turret to run a wire to
+-- it; a wire costs its length. Turrets on one line share its power, and a line holds four.
+-- Between waves, tap a wire to take it back for all it cost. In a wave, tap one to cut it:
+-- the bugs on it and past it fall, but it is lost with everything it powered. Space starts
+-- a wave, S changes the speed and N makes a new map.
+--
+-- The rules are the web demo's, ported step for step, so that a seed plays out here as it
+-- does there: `golden.json` beside this file is one game it recorded, and the engine's
+-- tests play it again (`live_wire_plays_the_recorded_game`). Everything seen and heard is
+-- made here, from code.
+
+use Mira as M
+use Mira (Stage, Term, Vec3, Color)
+use Std.Num.Bits (bitXor, bitOr, ushr)
+use Std.Num.Float as F
+use Std.Collections.List as L
+use Std.Collections.Array as A
+use Std.Sort (sortBy)
+use Std.Ordering (Ordering)
+use Std.Ordering.Ordering.*
+use Std.Num.Int as I
+use Std.Bool (not)
+use Std.String as S
+use Std.Char as C
+use Std.Ffi as Ffi
+use Std.Ffi (CType)
+
+-- ---------------------------------------------------------------------------------------
+-- What there is
+
+data Kind = Core | Zap | Burst | Chill
+
+data Breed = Crawler | Runner | Tank
+
+data Phase = Build | Wave | Over | Won
+
+use Kind.*
+use Breed.*
+use Phase.*
+use Fx.*
+
+-- A place on the board: the bulb (0) or a turret. `parent` is what powers it, or -1.
+record Node = { id : Int, x : Float, y : Float, kind : Kind, parent : Int, cd : Float }
+
+-- A bug on the wire into `node`, `d` along it from that end.
+record Bug = {
+  node : Int,
+  d : Float,
+  hp : Float,
+  max : Float,
+  sp : Float,
+  breed : Breed,
+  slow : Float,
+  hurt : Float,
+  inside : Bool
+}
+
+-- A bug still to come: when, at which dead end (0 for straight at the bulb), and what.
+record Spawn = { at : Float, end : Int, breed : Breed }
+
+-- What happened, for the picture and the sound.
+data Fx
+  = Zapped Int Float Float
+  | Pulsed Kind Int
+  | Popped Float Float Int
+  | Dropped Float Float
+  | Bitten
+  | Linked Int
+
+record Game = {
+  seed : Int,
+  rng : UInt32,
+  hp : Int,
+  wire : Int,
+  wave : Int,
+  phase : Phase,
+  time : Float,
+  bugs : List Bug,
+  queue : List Spawn,
+  nodes : Array Node,
+  kills : Int,
+  fx : List Fx
+}
+
+fullHp : Int
+fullHp = 10
+
+waves : Int
+waves = 10
+
+boardWide : Float
+boardWide = 100.0
+
+boardTall : Float
+boardTall = 116.0
+
+perLine : Int
+perLine = 4
+
+startWire : Int
+startWire = 70
+
+bonus : Int
+bonus = 20
+
+range : Kind -> Float
+range Zap = 21.0
+range Burst = 17.0
+range Chill = 20.0
+range Core = 0.0
+
+cooldown : Kind -> Float
+cooldown Zap = 0.5
+cooldown Burst = 1.3
+cooldown Chill = 0.6
+cooldown Core = 0.0
+
+damage : Kind -> Float
+damage Zap = 1.5
+damage Burst = 2.0
+damage Chill = 0.4
+damage Core = 0.0
+
+health : Breed -> Float
+health Crawler = 3.0
+health Runner = 1.8
+health Tank = 11.0
+
+speed : Breed -> Float
+speed Crawler = 4.2
+speed Runner = 7.2
+speed Tank = 2.7
+
+pay : Breed -> Int
+pay Tank = 10
+pay _ = 4
+
+-- ---------------------------------------------------------------------------------------
+-- Numbers as the demo's JavaScript has them
+
+-- The square root rounded as IEEE says, which the browser's is: Std's, then one more step
+-- with what is left over worked out exactly (Dekker's product), for the last bit.
+exactSqrt : Float -> Float
+exactSqrt x
+  | x <= 0.0 = F.sqrt x
+  | otherwise =
+    let y = F.sqrt x
+        (p, q) = twoProduct y y
+    in y + ((x - p) - q) / (2.0 * y)
+
+-- `a * b` as the float nearest it and the exact rest.
+twoProduct : Float -> Float -> (Float, Float)
+twoProduct a b =
+  let p = a * b
+      (ah, al) = split a
+      (bh, bl) = split b
+  in (p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
+
+split : Float -> (Float, Float)
+split a =
+  let c = 134217729.0 * a
+      hi = c - (c - a)
+  in (hi, a - hi)
+
+-- `Math.hypot` as V8 works it out: each side over the larger, squared and summed, the root
+-- of that put back at the larger's scale.
+hypot : Float -> Float -> Float
+hypot x y =
+  let ax = F.abs x
+      ay = F.abs y
+      m = F.max ax ay
+  in if m == 0.0 then 0.0 else exactSqrt ((ax / m) * (ax / m) + (ay / m) * (ay / m)) * m
+
+-- `Math.round`: halves up.
+jsRound : Float -> Int
+jsRound x = let f = floor x in if x - toFloat f >= 0.5 then f + 1 else f
+
+-- 1.12 to the power `k`, as V8's `**` has it (Std's `pow` differs in the last bit), for the
+-- bugs' health as the waves go on.
+toughness : Int -> Float
+toughness k = A.getOr (F.pow 1.12 (toFloat k)) powers k
+
+powers : Array Float
+powers =
+  #[
+    1.0;
+    1.12;
+    1.2544000000000002;
+    1.4049280000000004;
+    1.5735193600000006;
+    1.7623416832000007;
+    1.973822685184001;
+    2.2106814074060814;
+    2.4759631762948113;
+    2.773078757450189;
+    3.105848208344212;
+    3.478549993345518;
+    3.8959759925469806;
+    4.363493111652619;
+    4.887112285050933;
+    5.4735657592570455;
+    6.130393650367892;
+    6.866040888412039;
+    7.689965795021485;
+    8.612761690424064;
+    9.646293093274952;
+    10.803848264467948;
+    12.100310056204103;
+    13.552347262948597;
+    15.178628934502429;
+    17.00006440664272;
+    19.04007213543985;
+    21.324880791692635;
+    23.88386648669575;
+    26.749930465099247;
+    29.95992212091116;
+    33.555112775420504;
+    37.58172630847096;
+    42.09153346548749;
+    47.14251748134599;
+    52.799619579107514;
+    59.135573928600415;
+    66.23184280003247;
+    74.17966393603638;
+    83.08122360836074;
+    93.05097044136406;
+    104.21708689432775;
+    116.72313732164709;
+    130.72991380024476;
+    146.41750345627412;
+    163.98760387102703;
+    183.66611633555033;
+    205.70605029581637;
+    230.39077633131436;
+    258.0376694910721;
+    289.00218983000076;
+    323.6824526096009;
+    362.524346922753;
+    406.02726855348345;
+    454.7505407799015;
+    509.32060567348975;
+    570.4390783543085;
+    638.8917677568256;
+    715.5587798876447;
+    801.4258334741622;
+    897.5969334910618;
+    1005.3085655099893;
+    1125.9455933711881;
+    1261.0590645757309
+  ]
+
+-- The whole numbers from `i` up to, not including, `n`.
+@terminating
+counting : Int -> Int -> List Int
+counting i n
+  | i < n = i :: counting (i + 1) n
+  | otherwise = Nil
+
+-- The lowest of a list by a measure, the first of those that tie, as a stable sort's
+-- first is.
+lowest : {a : Type} -> (a -> Float) -> List a -> Maybe a
+lowest measure Nil = Nothing
+lowest measure (x :: rest) = Just (lowestFrom measure x (measure x) rest)
+
+lowestFrom : {a : Type} -> (a -> Float) -> a -> Float -> List a -> a
+lowestFrom measure best m Nil = best
+lowestFrom measure best m (x :: rest)
+  | measure x < m = lowestFrom measure x (measure x) rest
+  | otherwise = lowestFrom measure best m rest
+
+byAt : Spawn -> Spawn -> Ordering
+byAt a b
+  | a.at < b.at = Less
+  | a.at > b.at = Greater
+  | otherwise = Equal
+
+-- ---------------------------------------------------------------------------------------
+-- Random numbers: mulberry32, kept with the game, so a seed always gives the same game.
+
+rnd : Game -> (Game, Float)
+rnd g =
+  let r = g.rng + 0x6D2B79F5
+      t = bitXor r (ushr r 15) * bitOr 1 r
+      u = bitXor (t + bitXor t (ushr t 7) * bitOr 61 t) t
+  in ({ g | rng = r }, toFloat (bitXor u (ushr u 14)) / 4294967296.0)
+
+-- ---------------------------------------------------------------------------------------
+-- The map
+
+far : Float -> Float -> Float -> Float -> Float
+far ax ay bx by = hypot (ax - bx) (ay - by)
+
+apart : Node -> Node -> Float
+apart a b = far a.x a.y b.x b.y
+
+blank : Node
+blank = Node { id = 0, x = 0.0, y = 0.0, kind = Core, parent = -1, cd = 0.0 }
+
+node : Game -> Int -> Node
+node g i = A.getOr blank g.nodes i
+
+bulb : Node
+bulb = Node { id = 0, x = 50.0, y = 58.0, kind = Core, parent = -1, cd = 0.0 }
+
+-- A new game on the map of `seed`.
+create : Int -> Game
+create seed =
+  let fresh =
+        Game {
+          seed,
+          rng = toUInt32 seed,
+          hp = fullHp,
+          wire = startWire,
+          wave = 1,
+          phase = Build,
+          time = 0.0,
+          bugs = Nil,
+          queue = Nil,
+          nodes = #[bulb;],
+          kills = 0,
+          fx = Nil
+        }
+      placed = scatter fresh
+      near = placed.nodes |> A.toList |> L.drop 1 |> lowest (\n -> apart n bulb) |> nearId
+      (shuffled, kinds) =
+        shuffle placed (A.fromList #[
+          Burst,
+          Burst,
+          Burst,
+          Burst,
+          Chill,
+          Chill,
+          Chill,
+          Zap,
+          Zap,
+          Zap,
+          Zap,
+          Zap
+        ]) 11
+      (nodes, _) = A.foldl (kindOf near) (#[;], kinds) shuffled.nodes
+  in { shuffled | nodes = nodes }
+
+nearId : Maybe Node -> Int
+nearId (Just n) = n.id
+nearId Nothing = 0
+
+-- Every turret but the nearest is given the last kind left, as the demo pops them.
+kindOf : Int -> (Array Node, Array Kind) -> Node -> (Array Node, Array Kind)
+kindOf near (done, kinds) n
+  | n.id == 0 or n.id == near = (A.push done n, kinds)
+  | otherwise = (A.push done { n | kind = A.getOr Zap kinds (A.length kinds - 1) }, arrayPop kinds)
+
+-- Places tried until there are fourteen, all spaced: the bulb and thirteen turrets.
+@terminating
+scatter : Game -> Game
+scatter g =
+  let tried = place { g | nodes = #[bulb;] } 0
+  in if A.length tried.nodes < 14 then scatter tried else tried
+
+@terminating
+place : Game -> Int -> Game
+place g i
+  | i >= 600 or A.length g.nodes >= 14 = g
+  | otherwise =
+    let (g1, a) = rnd g
+        (g2, b) = rnd g1
+        x = toFloat (jsRound (9.0 + a * (boardWide - 18.0)))
+        y = toFloat (jsRound (9.0 + b * (boardTall - 18.0)))
+        spaced = A.all (\n -> far n.x n.y x y >= (if n.id == 0 then 18.0 else 16.0)) g2.nodes
+        p = Node { id = A.length g2.nodes, x, y, kind = Zap, parent = -1, cd = 0.0 }
+    in if spaced then place { g2 | nodes = A.push g2.nodes p } (i + 1) else place g2 (i + 1)
+
+-- Fisher and Yates, from the end down.
+@terminating
+shuffle : Game -> Array Kind -> Int -> (Game, Array Kind)
+shuffle g kinds i
+  | i <= 0 = (g, kinds)
+  | otherwise =
+    let (g1, r) = rnd g
+        j = floor (r * toFloat (i + 1))
+        ki = A.getOr Zap kinds i
+        kj = A.getOr Zap kinds j
+    in shuffle g1 (A.set (A.set kinds i kj) j ki) (i - 1)
+
+-- ---------------------------------------------------------------------------------------
+-- The wires
+
+powered : Game -> Int -> Bool
+powered g i = i == 0 or (node g i).parent >= 0
+
+kids : Game -> Int -> List Int
+kids g i = g.nodes |> A.toList |> L.filter (\n -> n.parent == i) |> L.map (\n -> n.id)
+
+-- The turret on the bulb that a turret's line starts with.
+@terminating
+root : Game -> Int -> Int
+root g i
+  | (node g i).parent == 0 or (node g i).parent < 0 = i
+  | otherwise = root g (node g i).parent
+
+-- A turret and everything powered through it, it first.
+@terminating
+sub : Game -> Int -> List Int
+sub g i = i :: L.concatMap (sub g) (kids g i)
+
+-- How much of its power a turret has: a line's turrets share it.
+share : Game -> Int -> Float
+share g i
+  | i != 0 and powered g i = 1.0 / (1.0 + 0.4 * toFloat (L.length (sub g (root g i)) - 1))
+  | otherwise = 0.0
+
+-- The dead ends, where bugs climb in.
+ends : Game -> List Int
+ends g =
+  g.nodes
+    |> A.toList
+    |> L.filter (\n -> n.id != 0 and n.parent >= 0 and L.isEmpty (kids g n.id))
+    |> L.map (\n -> n.id)
+
+cost : Game -> Int -> Int -> Int
+cost g a b = jsRound (apart (node g a) (node g b))
+
+side : Node -> Node -> Node -> Float
+side a b c = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+crosses : Node -> Node -> Node -> Node -> Bool
+crosses a b c d = side a b c * side a b d < 0.0 and side c d a * side c d b < 0.0
+
+-- How far a point is from the wire from `a` to `b`.
+segDist : Float -> Float -> Node -> Node -> Float
+segDist px py a b =
+  let l = apart a b * apart a b
+      t = F.max 0.0 (F.min 1.0 (((px - a.x) * (b.x - a.x) + (py - a.y) * (b.y - a.y)) / l))
+  in hypot (px - a.x - t * (b.x - a.x)) (py - a.y - t * (b.y - a.y))
+
+-- Why a wire from `a` to `b` can't be run, or "" when it can.
+check : Game -> Int -> Int -> String
+check g a b =
+  let na = node g a
+      nb = node g b
+      inWay = A.any (\p -> p.id != a and p.id != b and segDist p.x p.y na nb < 4.5) g.nodes
+      crossed =
+        A.any (\p ->
+          p.parent >= 0 and not (p.id == a or p.id == b or p.parent == a or p.parent == b) and crosses na nb p (node g p.parent)) g.nodes
+      price = cost g a b
+  in reason g a b inWay crossed price
+
+reason : Game -> Int -> Int -> Bool -> Bool -> Int -> String
+reason g a b inWay crossed price
+  | not (isBuild g.phase) = "You can't build during a wave. Tap a wire to cut it."
+  | not (powered g a) = "Start from the bulb or a powered turret."
+  | powered g b = "That one already has power."
+  | a != 0 and L.length (sub g (root g a)) >= perLine =
+    "Breaker full: ${showInt perLine} turrets per line. Start a new line from the bulb."
+  | inWay = "Another turret is in the way."
+  | crossed = "Wires can't cross."
+  | price > g.wire = "That needs ${showInt price} wire. You have ${showInt g.wire}."
+  | otherwise = ""
+
+isBuild : Phase -> Bool
+isBuild Build = True
+isBuild _ = False
+
+isWave : Phase -> Bool
+isWave Wave = True
+isWave _ = False
+
+isOver : Phase -> Bool
+isOver Over = True
+isOver _ = False
+
+-- Runs a wire, if it may be: the game, and why not ("" when it was).
+connect : Game -> Int -> Int -> (Game, String)
+connect g a b =
+  let e = check g a b
+      price = cost g a b
+  in if e == ""
+    then ({ g | wire = g.wire - price, nodes = A.update g.nodes b (\n ->
+      { n | parent = a, cd = 0.0 }), fx = Linked b :: g.fx }, "")
+    else (g, e)
+
+-- How many bugs the next wave brings: so many for each dead end, and so many besides.
+record Forecast = { each : Int, base : Int, total : Int }
+
+forecast : Game -> Forecast
+forecast g =
+  let n = L.length (ends g)
+      each = 3 + floor (toFloat g.wave * 0.35)
+      base = 3 + 3 * g.wave
+  in Forecast { each, base, total = if n > 0 then n * each + base else 0 }
+
+-- Starts the wave: who comes when, and where.
+start : Game -> (Game, String)
+start g
+  | not (isBuild g.phase) = (g, "Wave already running.")
+  | L.isEmpty (ends g) = (g, "Connect at least one turret first.")
+  | otherwise =
+    let es = A.fromList (ends g)
+        gap = F.max 0.45 (1.1 - 0.05 * toFloat g.wave)
+        (made, _, spawns) =
+          L.foldl (queued gap es) (g, A.replicate (A.length es) 0, Nil) (counting 0 (forecast g).total)
+    in ({ made | queue = sortBy byAt (L.reverse spawns), time = 0.0, phase = Wave }, "")
+
+queued : Float -> Array Int -> (Game, Array Int, List Spawn) -> Int -> (Game, Array Int, List Spawn)
+queued gap es (g, count, spawns) i =
+  let k = i % A.length es
+      (g1, r) = rnd g
+      breed = breedOf g.wave r
+      c = A.getOr 0 count k
+      at = 0.5 + toFloat c * gap + toFloat k * 0.2
+  in (g1, A.set count k (c + 1), Spawn { at, end = A.getOr 0 es k, breed } :: spawns)
+
+breedOf : Int -> Float -> Breed
+breedOf wave r
+  | wave >= 4 and r < 0.12 + 0.01 * toFloat wave = Tank
+  | wave >= 2 and r > 0.72 = Runner
+  | otherwise = Crawler
+
+-- Where a bug is, and the way it is going.
+pos : Game -> Bug -> (Float, Float, Float, Float)
+pos g b =
+  let a = node g b.node
+      p = node g a.parent
+      t = b.d / apart a p
+  in (a.x + (p.x - a.x) * t, a.y + (p.y - a.y) * t, p.x - a.x, p.y - a.y)
+
+-- Cuts the wire into `i`: between waves it is all given back; in a wave the bugs on it and
+-- past it fall, and it is lost with all it powered. Says how many fell.
+cut : Game -> Int -> (Game, Int)
+cut g i
+  | i == 0 or (node g i).parent < 0 or not (isBuild g.phase or isWave g.phase) = (g, 0)
+  | otherwise =
+    let s = sub g i
+        inS = \j -> L.any (\k -> k == j) s
+        refund = if isBuild g.phase then L.foldl (\w j -> w + cost g j (node g j).parent) 0 s else 0
+        lost = L.filter (\b -> inS b.node) g.bugs
+        drops = L.map (\b -> droppedAt (pos g b)) lost
+        cutOff =
+          { g | wire = g.wire + refund, bugs = L.filter (\b ->
+            not (inS b.node)) g.bugs, nodes = A.map (\n ->
+            if inS n.id
+              then { n | parent = -1 }
+              else n) g.nodes, fx = L.append (L.reverse drops) g.fx }
+        es = A.fromList (ends cutOff)
+        (_, queue) = L.foldl (moved inS es) (0, Nil) cutOff.queue
+    in ({ cutOff | queue = L.reverse queue }, L.length lost)
+
+droppedAt : (Float, Float, Float, Float) -> Fx
+droppedAt (x, y, _, _) = Dropped x y
+
+-- A bug still to come at a dead end that is gone goes to the ones left, in turn.
+moved : (Int -> Bool) -> Array Int -> (Int, List Spawn) -> Spawn -> (Int, List Spawn)
+moved inS es (k, done) q
+  | not (inS q.end) = (k, q :: done)
+  | A.length es == 0 = (k, { q | end = 0 } :: done)
+  | otherwise = (k + 1, { q | end = A.getOr 0 es (k % A.length es) } :: done)
+
+-- ---------------------------------------------------------------------------------------
+-- A step of a wave
+
+bite : Game -> Breed -> Game
+bite g breed =
+  let hp = g.hp - (if isTank breed then 2 else 1)
+  in if hp <= 0
+    then { g | hp = 0, phase = Over, fx = Bitten :: g.fx }
+    else { g | hp, fx = Bitten :: g.fx }
+
+isTank : Breed -> Bool
+isTank Tank = True
+isTank _ = False
+
+step : Game -> Float -> Game
+step g dt
+  | not (isWave g.phase) = g
+  | otherwise =
+    let spawned = spawn { g | time = g.time + dt }
+    in if isOver spawned.phase then spawned else afterSpawning spawned dt
+
+afterSpawning : Game -> Float -> Game
+afterSpawning g dt =
+  let walked = walk g dt Nil g.bugs
+  in if isOver walked.phase
+    then walked
+    else afterWalking { walked | bugs = L.filter (\b -> not b.inside) walked.bugs } dt
+
+afterWalking : Game -> Float -> Game
+afterWalking g dt =
+  let fired = L.foldl (fire dt) g (counting 1 (A.length g.nodes))
+      left = { fired | bugs = L.filter (\b -> b.hp > 0.0) fired.bugs, fx = L.take 200 fired.fx }
+  in if L.isEmpty left.queue and L.isEmpty left.bugs
+    then { left | wire = left.wire + bonus, phase = if left.wave == waves
+      then Won
+      else Build, wave = left.wave + 1 }
+    else left
+
+-- The bugs due by now come in.
+@terminating
+spawn : Game -> Game
+spawn g =
+  case g.queue of
+    q :: rest
+      | q.at <= g.time -> arrive { g | queue = rest } q
+      | otherwise -> g
+    Nil -> g
+
+@terminating
+arrive : Game -> Spawn -> Game
+arrive g q
+  | q.end == 0 = let bitten = bite g q.breed in if isOver bitten.phase then bitten else spawn bitten
+  | otherwise =
+    let hp = health q.breed * toughness (g.wave - 1)
+        b =
+          Bug {
+            node = q.end,
+            d = 0.0,
+            hp,
+            max = hp,
+            sp = speed q.breed,
+            breed = q.breed,
+            slow = 0.0,
+            hurt = 0.0,
+            inside = False
+          }
+    in spawn { g | bugs = L.append g.bugs (b :: Nil) }
+
+-- Each bug walks its wire towards the bulb, and one there bites it.
+walk : Game -> Float -> List Bug -> List Bug -> Game
+walk g dt done Nil = { g | bugs = L.reverse done }
+walk g dt done (b :: rest) =
+  let hurt = F.max 0.0 (b.hurt - dt)
+      d = b.d + b.sp * (1.0 - b.slow) * dt
+      slow = F.max 0.0 (b.slow - dt * 0.5)
+      a = node g b.node
+      l = apart a (node g a.parent)
+      moved = { b | hurt, d, slow }
+  in walked g dt done rest moved a l
+
+walked : Game -> Float -> List Bug -> List Bug -> Bug -> Node -> Float -> Game
+walked g dt done rest b a l
+  | b.d < l = walk g dt (b :: done) rest
+  | a.parent == 0 =
+    let bitten = bite g b.breed
+        inside = { b | hp = 0.0, inside = True }
+    in if isOver bitten.phase
+      then { bitten | bugs = L.append (L.reverse (inside :: done)) rest }
+      else walk bitten dt (inside :: done) rest
+  | otherwise = walk g dt ({ b | node = a.parent, d = b.d - l } :: done) rest
+
+-- A turret, if it is ready, shoots what is in its range.
+fire : Float -> Game -> Int -> Game
+fire dt g i =
+  let n = node g i in if n.parent < 0 then g else aim g { n | cd = n.cd - dt * share g i }
+
+aim : Game -> Node -> Game
+aim g n
+  | n.cd > 0.0 = { g | nodes = A.set g.nodes n.id n }
+  | otherwise =
+    let hit = g.bugs |> L.zip (counting 0 (L.length g.bugs)) |> L.filter (inRange g n)
+    in shoot g n hit
+
+inRange : Game -> Node -> (Int, Bug) -> Bool
+inRange g n (_, b) = let (x, y, _, _) = pos g b in b.hp > 0.0 and far x y n.x n.y <= range n.kind
+
+shoot : Game -> Node -> List (Int, Bug) -> Game
+shoot g n Nil = { g | nodes = A.set g.nodes n.id { n | cd = 0.0 } }
+shoot g n hit =
+  let targets =
+        if isZap n.kind
+          then hit |> lowest (\(_, b) -> closeness g b) |> justList |> L.map first
+          else L.map first hit
+      ready = { g | nodes = A.set g.nodes n.id { n | cd = cooldown n.kind } }
+      struck = L.foldl (strike n) ready targets
+  in if isZap n.kind then struck else { struck | fx = Pulsed n.kind n.id :: struck.fx }
+
+closeness : Game -> Bug -> Float
+closeness g b = let (x, y, _, _) = pos g b in far x y bulb.x bulb.y
+
+justList : {a : Type} -> Maybe a -> List a
+justList (Just x) = x :: Nil
+justList Nothing = Nil
+
+isZap : Kind -> Bool
+isZap Zap = True
+isZap _ = False
+
+isChill : Kind -> Bool
+isChill Chill = True
+isChill _ = False
+
+-- One bug is struck by a turret.
+strike : Node -> Game -> Int -> Game
+strike n g k =
+  case L.find (\(j, _) -> j == k) (L.zip (counting 0 (L.length g.bugs)) g.bugs) of
+    Just (_, b) -> struck n g k b
+    Nothing -> g
+
+struck : Node -> Game -> Int -> Bug -> Game
+struck n g k b =
+  let (x, y, _, _) = pos g b
+      hp = b.hp - damage n.kind
+      hit = { b | hp, hurt = 0.12, slow = if isChill n.kind then 0.55 else b.slow }
+      bugs =
+        L.map (\(j, o) -> if j == k then hit else o) (L.zip (counting 0 (L.length g.bugs)) g.bugs)
+      zapped = if isZap n.kind then Zapped n.id x y :: g.fx else g.fx
+  in if hp <= 0.0
+    then { g | bugs, wire = g.wire + pay b.breed, kills = g.kills + 1, fx = Popped x y (pay b.breed) :: zapped }
+    else { g | bugs, fx = zapped }
+
+first : (Int, Bug) -> Int
+first (k, _) = k
+
+-- ---------------------------------------------------------------------------------------
+-- The recorded game: the demo's `golden.js` played again, seed 42, a sixtieth of a second a
+-- step, and written down as it wrote it, for a test to hold against `golden.json`.
+
+goldenStep : Float
+goldenStep = 1.0 / 60.0
+
+goldenLog : () -> List String
+goldenLog () = goldenWaves 5 (create 42) 0 Nil |> L.reverse
+
+@terminating
+goldenWaves : Int -> Game -> Int -> List String -> List String
+goldenWaves upTo g w log
+  | w >= upTo or not (isBuild g.phase) = log
+  | otherwise =
+    let (built, logged) = cheapest g log
+        planned =
+          "{\"forecast\":${shownForecast (forecast built)},\"wires\":${shownWires built}}" :: logged
+        (started, said) = start built
+        starting =
+          "{\"queue\":${shownQueue started.queue}}" :: acted "start" "[]" (quoted said) started planned
+        (played, during) = goldenSteps started w 1 starting
+        after =
+          "{\"after\":${showInt (w + 1)},\"phase\":${quoted (phaseName played.phase)},\"wave\":${showInt played.wave},\"hp\":${showInt played.hp},\"wire\":${showInt played.wire},\"kills\":${showInt played.kills}}"
+    in goldenWaves upTo played (w + 1) (after :: during)
+
+-- The cheapest wire that may be run, again and again, from the bulb (three lines at most)
+-- or a dead end.
+@terminating
+cheapest : Game -> List String -> (Game, List String)
+cheapest g log =
+  let es = ends g
+      from =
+        \s -> powered g s.id and (if s.id == 0 then L.length es < 3 else L.any (\e -> e == s.id) es)
+      wires =
+        g.nodes
+          |> A.toList
+          |> L.filter from
+          |> L.concatMap (\s ->
+            g.nodes |> A.toList |> L.filter (\t ->
+              not (powered g t.id) and check g s.id t.id == "") |> L.map (\t ->
+              (s.id, t.id, cost g s.id t.id)))
+  in case lowest (\(_, _, c) -> toFloat c) wires of
+    Just (a, b, _) ->
+      let (joined, _) = connect g a b
+      in cheapest joined (acted "connect" "[${showInt a},${showInt b}]" "\"\"" joined log)
+    Nothing -> (g, log)
+
+@terminating
+goldenSteps : Game -> Int -> Int -> List String -> (Game, List String)
+goldenSteps g w i log
+  | not (isWave g.phase) = (g, log)
+  | otherwise =
+    let stepped = step g goldenStep
+        (cutAt, cutLog) = if w == 3 and i == 600 then goldenCut stepped i log else (stepped, log)
+        checked = if i % 120 == 0 then checkpoint cutAt i :: cutLog else cutLog
+    in goldenSteps cutAt w (i + 1) checked
+
+goldenCut : Game -> Int -> List String -> (Game, List String)
+goldenCut g i log =
+  let target = A.getOr 0 (A.fromList (ends g)) 0
+      (cutOff, fell) = cut g target
+      line =
+        "{\"do\":\"cut\",\"args\":[${showInt target}],\"returns\":${showInt fell},\"wire\":${showInt cutOff.wire},\"ends\":${shownInts (ends cutOff)},\"step\":${showInt i}}"
+  in (cutOff, line :: log)
+
+checkpoint : Game -> Int -> String
+checkpoint g i =
+  let bugs =
+        g.bugs
+          |> L.map (\b ->
+            "[${quoted (breedName b.breed)},${showInt b.node},${floatShow b.d},${floatShow b.hp}]")
+          |> S.join ","
+  in "{\"step\":${showInt i},\"hp\":${showInt g.hp},\"wire\":${showInt g.wire},\"kills\":${showInt g.kills},\"queued\":${showInt (L.length g.queue)},\"bugs\":[${bugs}]}"
+
+acted : String -> String -> String -> Game -> List String -> List String
+acted op args returns g log =
+  "{\"do\":${quoted op},\"args\":${args},\"returns\":${returns},\"wire\":${showInt g.wire},\"ends\":${shownInts (ends g)}}" :: log
+
+quoted : String -> String
+quoted s = "\"${s}\""
+
+shownInts : List Int -> String
+shownInts xs = "[${xs |> L.map showInt |> S.join ","}]"
+
+shownForecast : Forecast -> String
+shownForecast f =
+  "{\"each\":${showInt f.each},\"base\":${showInt f.base},\"total\":${showInt f.total}}"
+
+shownWires : Game -> String
+shownWires g =
+  let wires =
+        g.nodes
+          |> A.toList
+          |> L.filter (\n -> n.parent >= 0)
+          |> L.map (\n -> "[${showInt n.parent},${showInt n.id}]")
+          |> S.join ","
+  in "[${wires}]"
+
+shownQueue : List Spawn -> String
+shownQueue qs =
+  "[${qs |> L.map (\q -> "[${floatShow q.at},${showInt q.end},${quoted (breedName q.breed)}]") |> S.join ","}]"
+
+breedName : Breed -> String
+breedName Crawler = "crawler"
+breedName Runner = "runner"
+breedName Tank = "tank"
+
+phaseName : Phase -> String
+phaseName Build = "build"
+phaseName Wave = "wave"
+phaseName Over = "over"
+phaseName Won = "won"
+
+-- =======================================================================================
+-- The game in Mira: the board drawn, the pointer read, the sounds made. Everything a frame
+-- needs is kept in blocks the engine holds, so that it is there the next frame and after
+-- the script is built again.
+
+game : String
+game = "LiveWire"
+
+-- What the systems are kept, by place.
+transformAt : Int
+transformAt = 0
+
+spriteAt : Int
+spriteAt = 1
+
+stateAt : Int
+stateAt = 2
+
+noteAt : Int
+noteAt = 3
+
+thingsAt : Int
+thingsAt = 4
+
+looksAt : Int
+looksAt = 5
+
+entitiesAt : Int
+entitiesAt = 6
+
+-- How many floats the game's state may take, and the sprites there are to draw with.
+stateFloats : Int
+stateFloats = 24576
+
+sprites : Int
+sprites = 2400
+
+-- The rules run in steps of exactly a sixtieth of a second, as the recorded game does,
+-- however long a frame takes; and at most so many a frame, after a long pause.
+tick : Float
+tick = 1.0 / 60.0
+
+mostTicks : Int
+mostTicks = 12
+
+-- The camera: how much of the board's units the picture is tall, and where its middle is,
+-- right of the board to leave room for the panel.
+viewTall : Float
+viewTall = 128.0
+
+viewMiddle : Float
+viewMiddle = 28.0
+
+-- ---------------------------------------------------------------------------------------
+-- Colours, as the demo has them
+
+record Rgb = { r : Float, g : Float, b : Float }
+
+hex : Int -> Rgb
+hex n =
+  Rgb {
+    r = toFloat (n / 65536) / 255.0,
+    g = toFloat (n / 256 % 256) / 255.0,
+    b = toFloat (n % 256) / 255.0
+  }
+
+-- Between two colours: `t` of the way from `a` to `b`.
+mix : Rgb -> Rgb -> Float -> Rgb
+mix a b t = Rgb { r = a.r + (b.r - a.r) * t, g = a.g + (b.g - a.g) * t, b = a.b + (b.b - a.b) * t }
+
+plum : Rgb
+plum = hex 0x2b1233
+
+deep : Rgb
+deep = hex 0x1d0a24
+
+cream : Rgb
+cream = hex 0xfff1dc
+
+copper : Rgb
+copper = hex 0xffb84d
+
+copperDark : Rgb
+copperDark = hex 0xc97f2b
+
+mint : Rgb
+mint = hex 0x8ff0cf
+
+bad : Rgb
+bad = hex 0xff6a5c
+
+ice : Rgb
+ice = hex 0x9fd0ff
+
+orange : Rgb
+orange = hex 0xff9d6b
+
+lilac : Rgb
+lilac = hex 0xb995c2
+
+dim : Rgb
+dim = hex 0xd9bcd4
+
+button : Rgb
+button = hex 0x55305f
+
+kindColour : Kind -> Rgb
+kindColour Zap = copper
+kindColour Burst = orange
+kindColour Chill = ice
+kindColour Core = cream
+
+-- ---------------------------------------------------------------------------------------
+-- Sprites: a picture on a square lying flat, turned about the upright by `turn` (its
+-- top is along the square's own x), `along` long that way and `across` wide, `layer` above
+-- the board (higher is drawn over lower), tinted.
+
+record Sprite = {
+  image : Int,
+  colour : Rgb,
+  x : Float,
+  z : Float,
+  layer : Float,
+  along : Float,
+  across : Float,
+  turn : Float
+}
+
+hidden : Sprite
+hidden =
+  Sprite {
+    image = 0,
+    colour = cream,
+    x = 0.0,
+    z = 0.0,
+    layer = -500.0,
+    along = 0.0,
+    across = 0.0,
+    turn = 0.0
+  }
+
+-- The pictures made at the start, by where their numbers are kept.
+solidI : Int
+solidI = 0
+
+discI : Int
+discI = 1
+
+-- Rings of five thicknesses, 2 to 6.
+ringI : Int
+ringI = 2
+
+zapIconI : Int
+zapIconI = 7
+
+burstIconI : Int
+burstIconI = 8
+
+chillIconI : Int
+chillIconI = 9
+
+-- The power arcs, for a line of one to four turrets, 10 to 13.
+arcI : Int
+arcI = 10
+
+arrowI : Int
+arrowI = 14
+
+smileI : Int
+smileI = 15
+
+frownI : Int
+frownI = 16
+
+-- The bugs: crawler-green, tank-green, chilled and struck, each with two strides, 17 to 24.
+bugI : Int
+bugI = 17
+
+dotsI : Int
+dotsI = 25
+
+-- The sounds.
+zapS : Int
+zapS = 30
+
+burstS : Int
+burstS = 31
+
+chillS : Int
+chillS = 32
+
+popS : Int
+popS = 33
+
+snipS : Int
+snipS = 34
+
+linkS : Int
+linkS = 35
+
+flickerS : Int
+flickerS = 36
+
+waveS : Int
+waveS = 37
+
+wonS : Int
+wonS = 38
+
+lostS : Int
+lostS = 39
+
+nopeS : Int
+nopeS = 40
+
+-- How thick each ring picture's line is, against its radius.
+ringRatios : List Float
+ringRatios = #[0.03, 0.07, 0.13, 0.22, 0.36]
+
+-- Board units to the world's: the bulb is at the middle, x across and z down the screen.
+worldX : Float -> Float
+worldX bx = bx - 50.0
+
+worldZ : Float -> Float
+worldZ by = by - 58.0
+
+-- A picture upright, as it is looked at from above, its middle at a place on the board.
+picture : Int -> Rgb -> Float -> Float -> Float -> Float -> Float -> Sprite
+picture image colour bx by layer wide tall =
+  Sprite {
+    image,
+    colour,
+    x = worldX bx,
+    z = worldZ by,
+    layer,
+    along = tall,
+    across = wide,
+    turn = F.pi / 2.0
+  }
+
+-- A picture turned to face the way (`dx`, `dy`) on the board.
+facing : Int -> Rgb -> Float -> Float -> Float -> Float -> Float -> Float -> Float -> Sprite
+facing image colour bx by layer wide long dx dy =
+  Sprite {
+    image,
+    colour,
+    x = worldX bx,
+    z = worldZ by,
+    layer,
+    along = long,
+    across = wide,
+    turn = F.atan2 (0.0 - dy) dx
+  }
+
+disc : Rgb -> Float -> Float -> Float -> Float -> Sprite
+disc colour bx by r layer = picture discI colour bx by layer (2.0 * r) (2.0 * r)
+
+-- A line on the board, `w` wide.
+line : Rgb -> Float -> Float -> Float -> Float -> Float -> Float -> Sprite
+line colour ax ay bx by w layer =
+  let dx = bx - ax
+      dy = by - ay
+      l = F.sqrt (dx * dx + dy * dy)
+  in Sprite {
+    image = solidI,
+    colour,
+    x = worldX ((ax + bx) / 2.0),
+    z = worldZ ((ay + by) / 2.0),
+    layer,
+    along = l,
+    across = w,
+    turn = F.atan2 (0.0 - dy) dx
+  }
+
+-- A ring `r` across to the middle of its line, which is `w` wide.
+ring : Rgb -> Float -> Float -> Float -> Float -> Float -> Sprite
+ring colour bx by r w layer =
+  let ratio = w / F.max 0.01 r
+      pick = ringPick ratio 0 0 1000.0 ringRatios
+      size = 2.0 * (r + w / 2.0)
+  in picture (ringI + pick) colour bx by layer size size
+
+ringPick : Float -> Int -> Int -> Float -> List Float -> Int
+ringPick ratio i best gap Nil = best
+ringPick ratio i best gap (x :: rest)
+  | F.abs (x - ratio) < gap = ringPick ratio (i + 1) i (F.abs (x - ratio)) rest
+  | otherwise = ringPick ratio (i + 1) best gap rest
+
+-- A box with its top left at a place in the world.
+box : Rgb -> Float -> Float -> Float -> Float -> Float -> Sprite
+box colour x0 z0 wide tall layer =
+  Sprite {
+    image = solidI,
+    colour,
+    x = x0 + wide / 2.0,
+    z = z0 + tall / 2.0,
+    layer,
+    along = tall,
+    across = wide,
+    turn = F.pi / 2.0
+  }
+
+-- Words in the bindings' letters (5 pixels by 8, 6 across a letter and 10 down a line),
+-- their top left at a place in the world, `px` a letter's pixel.
+words : Rgb -> Float -> Float -> Float -> Float -> String -> List Sprite
+words colour x0 z0 px layer text =
+  layout text
+    |> L.map (\(c, gx, gy) ->
+      glyphSprite colour (x0 + (toFloat gx + 2.5) * px) (z0 + (toFloat gy + 4.0) * px) px layer c)
+
+-- Each letter that is drawn, and the pixel its top left is at.
+layout : String -> List (Char, Int, Int)
+layout text =
+  S.lines text
+    |> L.zip (counting 0 (L.length (S.lines text)))
+    |> L.concatMap (\(row, line) ->
+      S.chars line |> L.zip (counting 0 (L.length (S.chars line))) |> L.filter (\(_, c) ->
+        c != ' ') |> L.map (\(col, c) -> (c, 6 * col, 10 * row)))
+
+-- How many of a letter's pixels wide the longest line is.
+textWidth : String -> Int
+textWidth text =
+  S.lines text |> L.map (\line -> I.max 0 (6 * L.length (S.chars line) - 1)) |> L.foldl I.max 0
+
+-- A letter's picture is the bindings', by its code: 100 and up stands for it. It covers
+-- 6 of the font's pixels across and 9 down, centred on the letter's middle.
+glyphSprite : Rgb -> Float -> Float -> Float -> Float -> Char -> Sprite
+glyphSprite colour x z px layer c =
+  Sprite {
+    image = 100 + C.code c,
+    colour,
+    x,
+    z,
+    layer,
+    along = 9.0 * px,
+    across = 6.0 * px,
+    turn = F.pi / 2.0
+  }
+
+-- Words centred on `x`.
+centred : Rgb -> Float -> Float -> Float -> Float -> String -> List Sprite
+centred colour x z0 px layer text =
+  words colour (x - toFloat (textWidth text) * px / 2.0) z0 px layer text
+
+-- Lines of words, one under the next.
+paragraph : Rgb -> Float -> Float -> Float -> Float -> List String -> List Sprite
+paragraph colour x0 z0 px layer lines =
+  lines
+    |> L.zip (counting 0 (L.length lines))
+    |> L.concatMap (\(i, text) -> words colour x0 (z0 + toFloat (i * 11) * px) px layer text)
+
+-- ---------------------------------------------------------------------------------------
+-- What the game keeps between frames besides the rules' state: the pointer, what is
+-- picked, the speed, and what is still being shown of what happened.
+
+-- Something shown for a moment: a zap, a burst or a chill's pulse, a pop, a bug falling,
+-- a wire running out to a turret.
+record Shown = {
+  kind : Int,
+  a : Int,
+  x : Float,
+  y : Float,
+  t : Float,
+  life : Float,
+  j : Float,
+  pay : Int
+}
+
+record Ui = {
+  speed : Int,
+  drag : Int,
+  sel : Int,
+  mouseX : Float,
+  mouseY : Float,
+  hasMouse : Bool,
+  noteT : Float,
+  shake : Float,
+  clock : Float,
+  behind : Float,
+  best : Int,
+  games : Int,
+  checked : Bool,
+  shown : List Shown
+}
+
+freshUi : Ui
+freshUi =
+  Ui {
+    speed = 1,
+    drag = -1,
+    sel = -1,
+    mouseX = 0.0,
+    mouseY = 0.0,
+    hasMouse = False,
+    noteT = 0.0,
+    shake = 0.0,
+    clock = 0.0,
+    behind = 0.0,
+    best = 0,
+    games = 0,
+    checked = False,
+    shown = Nil
+  }
+
+kindCode : Kind -> Float
+kindCode Core = 0.0
+kindCode Zap = 1.0
+kindCode Burst = 2.0
+kindCode Chill = 3.0
+
+kindOfCode : Int -> Kind
+kindOfCode 1 = Zap
+kindOfCode 2 = Burst
+kindOfCode 3 = Chill
+kindOfCode _ = Core
+
+breedCode : Breed -> Float
+breedCode Crawler = 0.0
+breedCode Runner = 1.0
+breedCode Tank = 2.0
+
+breedOfCode : Int -> Breed
+breedOfCode 1 = Runner
+breedOfCode 2 = Tank
+breedOfCode _ = Crawler
+
+phaseCode : Phase -> Float
+phaseCode Build = 0.0
+phaseCode Wave = 1.0
+phaseCode Over = 2.0
+phaseCode Won = 3.0
+
+phaseOfCode : Int -> Phase
+phaseOfCode 1 = Wave
+phaseOfCode 2 = Over
+phaseOfCode 3 = Won
+phaseOfCode _ = Build
+
+truthCode : Bool -> Float
+truthCode True = 1.0
+truthCode False = 0.0
+
+-- The game and the rest as numbers, in the order `decode` reads them.
+encode : Game -> Ui -> List Float
+encode g u =
+  let head =
+        #[
+          7.0,
+          toFloat g.seed,
+          toFloat (toInt g.rng),
+          toFloat g.hp,
+          toFloat g.wire,
+          toFloat g.wave,
+          phaseCode g.phase,
+          g.time,
+          toFloat g.kills,
+          toFloat (A.length g.nodes),
+          toFloat (L.length g.bugs),
+          toFloat (L.length g.queue)
+        ]
+      ui =
+        #[
+          toFloat u.speed,
+          toFloat u.drag,
+          toFloat u.sel,
+          u.mouseX,
+          u.mouseY,
+          truthCode u.hasMouse,
+          u.noteT,
+          u.shake,
+          u.clock,
+          u.behind,
+          toFloat u.best,
+          toFloat u.games,
+          truthCode u.checked,
+          toFloat (L.length u.shown)
+        ]
+      nodes =
+        g.nodes
+          |> A.toList
+          |> L.concatMap (\n -> #[toFloat n.id, n.x, n.y, kindCode n.kind, toFloat n.parent, n.cd])
+      bugs =
+        L.concatMap (\b ->
+          #[
+            toFloat b.node,
+            b.d,
+            b.hp,
+            b.max,
+            b.sp,
+            breedCode b.breed,
+            b.slow,
+            b.hurt,
+            truthCode b.inside
+          ]) g.bugs
+      queue = L.concatMap (\q -> #[q.at, toFloat q.end, breedCode q.breed]) g.queue
+      shown =
+        L.concatMap (\e ->
+          #[toFloat e.kind, toFloat e.a, e.x, e.y, e.t, e.life, e.j, toFloat e.pay]) u.shown
+  in L.concat #[head, ui, nodes, bugs, queue, shown]
+
+headFloats : Int
+headFloats = 26
+
+-- The numbers read back: the game and the rest, or none when nothing was kept.
+decode : Array Float -> Maybe (Game, Ui)
+decode xs
+  | A.getOr 0.0 xs 0 != 7.0 = Nothing
+  | otherwise =
+    let at = \i -> A.getOr 0.0 xs i
+        whole = \i -> floor (at i)
+        nNodes = whole 9
+        nBugs = whole 10
+        nQueue = whole 11
+        nShown = whole 25
+        nodesAt = headFloats
+        bugsAt = nodesAt + 6 * nNodes
+        queueAt = bugsAt + 9 * nBugs
+        shownAt = queueAt + 3 * nQueue
+        nodes = counting 0 nNodes |> L.map (\i -> nodeFrom at (nodesAt + 6 * i)) |> A.fromList
+        bugs = counting 0 nBugs |> L.map (\i -> bugFrom at (bugsAt + 9 * i))
+        queue = counting 0 nQueue |> L.map (\i -> spawnFrom at (queueAt + 3 * i))
+        shown = counting 0 nShown |> L.map (\i -> shownFrom at (shownAt + 8 * i))
+        g =
+          Game {
+            seed = whole 1,
+            rng = toUInt32 (whole 2),
+            hp = whole 3,
+            wire = whole 4,
+            wave = whole 5,
+            phase = phaseOfCode (whole 6),
+            time = at 7,
+            bugs,
+            queue,
+            nodes,
+            kills = whole 8,
+            fx = Nil
+          }
+        u =
+          Ui {
+            speed = whole 12,
+            drag = whole 13,
+            sel = whole 14,
+            mouseX = at 15,
+            mouseY = at 16,
+            hasMouse = at 17 > 0.5,
+            noteT = at 18,
+            shake = at 19,
+            clock = at 20,
+            behind = at 21,
+            best = whole 22,
+            games = whole 23,
+            checked = at 24 > 0.5,
+            shown
+          }
+    in Just (g, u)
+
+nodeFrom : (Int -> Float) -> Int -> Node
+nodeFrom at i =
+  Node {
+    id = floor (at i),
+    x = at (i + 1),
+    y = at (i + 2),
+    kind = kindOfCode (floor (at (i + 3))),
+    parent = floor (at (i + 4)),
+    cd = at (i + 5)
+  }
+
+bugFrom : (Int -> Float) -> Int -> Bug
+bugFrom at i =
+  Bug {
+    node = floor (at i),
+    d = at (i + 1),
+    hp = at (i + 2),
+    max = at (i + 3),
+    sp = at (i + 4),
+    breed = breedOfCode (floor (at (i + 5))),
+    slow = at (i + 6),
+    hurt = at (i + 7),
+    inside = at (i + 8) > 0.5
+  }
+
+spawnFrom : (Int -> Float) -> Int -> Spawn
+spawnFrom at i =
+  Spawn { at = at i, end = floor (at (i + 1)), breed = breedOfCode (floor (at (i + 2))) }
+
+shownFrom : (Int -> Float) -> Int -> Shown
+shownFrom at i =
+  Shown {
+    kind = floor (at i),
+    a = floor (at (i + 1)),
+    x = at (i + 2),
+    y = at (i + 3),
+    t = at (i + 4),
+    life = at (i + 5),
+    j = at (i + 6),
+    pay = floor (at (i + 7))
+  }
+
+-- The kept state, read: its length first, then the numbers.
+loadState : M.System -> Maybe (Game, Ui) ! Process
+loadState sys =
+  let block = M.pointer (M.kept sys stateAt)
+      count = floor (readF block 0)
+  in if count <= 0 or count > stateFloats then Nothing else decode (readFs block 1 count)
+
+saveState : M.System -> Game -> Ui -> () ! Process
+saveState sys g u =
+  let block = M.pointer (M.kept sys stateAt)
+      xs = encode g u
+      n = L.length xs
+      trimmed =
+        encode { g | bugs = L.take 300 g.bugs, queue = L.take 300 g.queue } { u | shown = Nil }
+  in if n + 1 > stateFloats
+    then writeFs block (toFloat (L.length trimmed) :: trimmed)
+    else writeFs block (toFloat n :: xs)
+
+readF : M.Ptr -> Int -> Float ! Process
+readF block i =
+  case Ffi.readFloat (Ffi.offset block (8 * i)) CType.F64 of
+    Ok x -> x
+    Err _ -> 0.0
+
+readFs : M.Ptr -> Int -> Int -> Array Float ! Process
+readFs block from count =
+  case Ffi.readFloats (Ffi.offset block (8 * from)) 8 count of
+    Ok xs -> A.fromList xs
+    Err _ -> #[;]
+
+writeFs : M.Ptr -> List Float -> () ! Process
+writeFs block xs = let _ = Ffi.writeFloats block 8 xs in ()
+
+-- What is said under the board, kept as its letters.
+note : M.System -> String ! Process
+note sys =
+  let block = M.pointer (M.kept sys noteAt)
+      n = M.readInt32At block 0
+  in if n <= 0 or n > 1000 then "" else Ffi.readText (Ffi.offset block 4) n
+
+setNote : M.System -> String -> () ! Process
+setNote sys text =
+  let block = M.pointer (M.kept sys noteAt)
+      bytes = counting 0 (I.min 1000 (S.byteLength text)) |> L.map (\i -> byteOr (S.byteAt text i))
+      _ = Ffi.writeInts (Ffi.offset block 4) 1 bytes
+  in M.writeInt32At block 0 (L.length bytes)
+
+-- Something said for five seconds.
+say : M.System -> Ui -> String -> Ui ! Process
+say sys u text = let _ = setNote sys text in { u | noteT = 5.0 }
+
+byteOr : Maybe Int -> Int
+byteOr (Just b) = b
+byteOr Nothing = 32
+
+-- ---------------------------------------------------------------------------------------
+-- Pictures, worked out from code: white, for a sprite's colour to tint, unless they have
+-- colours of their own (the bugs, with their eyes).
+
+-- A picture's pixels from what each place is, in a square `size` across that stands for
+-- the board from -`half` to `half` either way.
+shape : Int -> Float -> (Float -> Float -> (Int, Int, Int, Int)) -> List Int
+shape size half colour =
+  counting 0 (size * size)
+    |> L.concatMap (\i ->
+      channels (colour (pixelAt size half (i % size)) (pixelAt size half (i / size))))
+
+pixelAt : Int -> Float -> Int -> Float
+pixelAt size half p = ((toFloat p + 0.5) / toFloat size * 2.0 - 1.0) * half
+
+channels : (Int, Int, Int, Int) -> List Int
+channels (r, g, b, a) = #[r, g, b, a]
+
+white : (Int, Int, Int, Int)
+white = (255, 255, 255, 255)
+
+clear : (Int, Int, Int, Int)
+clear = (0, 0, 0, 0)
+
+inked : Bool -> (Int, Int, Int, Int)
+inked True = white
+inked False = clear
+
+-- How far a point is from the segment from (`ax`, `ay`) to (`bx`, `by`).
+fromSegment : Float -> Float -> Float -> Float -> Float -> Float -> Float
+fromSegment px py ax ay bx by =
+  let dx = bx - ax
+      dy = by - ay
+      l = dx * dx + dy * dy
+      t = F.max 0.0 (F.min 1.0 (((px - ax) * dx + (py - ay) * dy) / l))
+  in F.hypot (px - ax - t * dx) (py - ay - t * dy)
+
+nearSegments : Float -> Float -> Float -> List (Float, Float, Float, Float) -> Bool
+nearSegments px py w segments =
+  L.any (\(ax, ay, bx, by) -> fromSegment px py ax ay bx by <= w) segments
+
+-- The pictures, kept by number.
+makePictures : M.System -> () ! Process
+makePictures sys =
+  let things = M.pointer (M.kept sys thingsAt)
+      keep = \i image -> M.writeInt32At things i (M.imageId image)
+      _ =
+        keep solidI (M.createImage sys "lw.solid" 2 2 (L.concat #[
+          channels white,
+          channels white,
+          channels white,
+          channels white
+        ]) M.imagePixelated)
+      _ =
+        keep discI (M.createImage sys "lw.disc" 64 64 (shape 64 1.0 (\x y ->
+          inked (x * x + y * y <= 1.0))) 0)
+      _ =
+        L.forEach (\(i, ratio) ->
+          keep (ringI + i) (M.createImage sys "lw.ring.${S.fromInt i}" 96 96 (shape 96 1.0 (\x y ->
+            inked (ringHas ratio (F.hypot x y)))) 0)) (L.zip (counting 0 5) ringRatios)
+      _ =
+        keep zapIconI (M.createImage sys "lw.icon.zap" 32 32 (shape 32 3.0 (\x y ->
+          inked (nearSegments x y 0.45 #[
+            (0.8, 0.0 - 2.4, 0.0 - 1.3, 0.4),
+            (0.0 - 1.3, 0.4, 1.3, 0.0 - 0.1),
+            (1.3, 0.0 - 0.1, 0.0 - 0.8, 2.5)
+          ]))) 0)
+      _ =
+        keep burstIconI (M.createImage sys "lw.icon.burst" 32 32 (shape 32 3.0 (\x y ->
+          inked (nearSegments x y 0.45 rays))) 0)
+      _ =
+        keep chillIconI (M.createImage sys "lw.icon.chill" 32 32 (shape 32 3.0 (\x y ->
+          inked (nearSegments x y 0.45 #[
+            (0.0 - 1.6, 0.0 - 2.1, 1.6, 0.0 - 2.1),
+            (1.6, 0.0 - 2.1, 0.0 - 1.6, 2.1),
+            (0.0 - 1.6, 2.1, 1.6, 2.1),
+            (1.6, 2.1, 0.0 - 1.6, 0.0 - 2.1)
+          ]))) 0)
+      _ =
+        L.forEach (\n ->
+          keep (arcI + n - 1) (M.createImage sys "lw.arc.${S.fromInt n}" 64 64 (shape 64 7.0 (\x y ->
+            inked (arcHas (shareOf n) x y))) 0)) (counting 1 5)
+      _ =
+        keep arrowI (M.createImage sys "lw.arrow" 32 32 (shape 32 3.0 (\x y ->
+          inked (inTriangle (0.0 - y) x))) 0)
+      _ =
+        keep smileI (M.createImage sys "lw.smile" 32 32 (shape 32 3.0 (\x y ->
+          inked (mouth x (y + 2.0 - 1.3) 1.7 0.3 (F.pi - 0.3)))) 0)
+      _ =
+        keep frownI (M.createImage sys "lw.frown" 32 32 (shape 32 3.0 (\x y ->
+          inked (mouth x (y + 2.0 - 3.6) 1.7 (F.pi * 1.15) (F.pi * 1.85)))) 0)
+      _ =
+        L.forEach (\(i, body) ->
+          L.forEach (\stride ->
+            keep (bugI + 2 * i + stride) (M.createImage sys "lw.bug.${S.fromInt i}.${S.fromInt stride}" 32 32 (shape 32 2.0 (bugPixel body (if stride == 0
+              then 0.5
+              else 0.0 - 0.5))) 0)) (counting 0 2)) (L.zip (counting 0 4) #[
+          mint,
+          hex 0x4fc3a1,
+          ice,
+          hex 0xffffff
+        ])
+  in keep dotsI (M.createImage sys "lw.dots" 256 192 (dotted 256 192) M.imagePixelated)
+
+rays : List (Float, Float, Float, Float)
+rays = counting 0 8 |> L.map (\i -> rayOf (toFloat i * F.pi / 4.0))
+
+rayOf : Float -> (Float, Float, Float, Float)
+rayOf a = (F.cos a, F.sin a, 2.4 * F.cos a, 2.4 * F.sin a)
+
+ringHas : Float -> Float -> Bool
+ringHas ratio d = let r = 1.0 / (1.0 + ratio / 2.0) in F.abs (d - r) <= ratio * r / 2.0
+
+-- How much of its power a turret has on a line of `n`.
+shareOf : Int -> Float
+shareOf n = 1.0 / (1.0 + 0.4 * toFloat (n - 1))
+
+-- The power arc: from the top, clockwise, `s` of the way round.
+arcHas : Float -> Float -> Float -> Bool
+arcHas s x y =
+  let d = F.hypot x y
+      a = F.atan2 x (0.0 - y)
+      round = if a < 0.0 then a + F.tau else a
+  in d >= 5.65 and d <= 6.75 and round <= F.tau * s + 0.01
+
+-- The dead end's mark, pointing up: from (0, -2.2) to (-2.6, 1.8) and (2.6, 1.8).
+inTriangle : Float -> Float -> Bool
+inTriangle up x = up >= 0.0 - 1.8 and up <= 2.2 and F.abs x <= 2.6 * (2.2 - up) / 4.0
+
+-- A smile or a frown, an arc of the circle `r` round (0, 0), between two angles.
+mouth : Float -> Float -> Float -> Float -> Float -> Bool
+mouth x y r from to =
+  let d = F.hypot x y
+      a0 = F.atan2 y x
+      a = if a0 < 0.0 then a0 + F.tau else a0
+  in F.abs (d - r) <= 0.4 and a >= from and a <= to
+
+-- A bug seen from above, its head at the top: six legs, a body, a stripe, and two eyes.
+bugPixel : Rgb -> Float -> Float -> Float -> (Int, Int, Int, Int)
+bugPixel body w x y =
+  let ahead = 0.0 - y
+      side = x
+      inBody = (ahead / 1.25) * (ahead / 1.25) + (side / 0.95) * (side / 0.95) <= 1.0
+      legs = L.concatMap (\i -> #[legOf i 1.0 w, legOf i (0.0 - 1.0) w]) #[0.0 - 1.0, 0.0, 1.0]
+      leg = nearSegments ahead side 0.14 legs
+      eye = L.any (\s -> F.hypot (ahead - 0.8) (side - s * 0.42) <= 0.32) #[1.0, 0.0 - 1.0]
+      pupil = L.any (\s -> F.hypot (ahead - 0.93) (side - s * 0.42) <= 0.16) #[1.0, 0.0 - 1.0]
+      stripe = F.abs side <= 0.09 and ahead >= 0.0 - 1.0 and ahead <= 0.3
+  in bugColour body inBody leg eye pupil stripe
+
+bugColour : Rgb -> Bool -> Bool -> Bool -> Bool -> Bool -> (Int, Int, Int, Int)
+bugColour body inBody leg eye pupil stripe
+  | pupil = (29, 10, 36, 255)
+  | eye = (255, 255, 255, 255)
+  | stripe and inBody = (43, 18, 51, 255)
+  | inBody or leg = (floor (body.r * 255.0), floor (body.g * 255.0), floor (body.b * 255.0), 255)
+  | otherwise = clear
+
+legOf : Float -> Float -> Float -> (Float, Float, Float, Float)
+legOf i s w =
+  let swing = if i == 0.0 then w * s else w * s * i in (i * 0.6, 0.0, i * 0.75 + swing, s * 1.55)
+
+-- The board's dots, one every eight units, on plum: the picture behind everything.
+dotted : Int -> Int -> List Int
+dotted w h = counting 0 (w * h) |> L.concatMap (\i -> channels (dotAt (i % w) (i / w)))
+
+dotAt : Int -> Int -> (Int, Int, Int, Int)
+dotAt x y
+  | x % 8 == 2 and y % 8 == 2 = (64, 32, 74, 255)
+  | otherwise = (43, 18, 51, 255)
+
+-- ---------------------------------------------------------------------------------------
+-- Sounds, worked out from code
+
+rate : Int
+rate = 22050
+
+made : Float -> (Float -> Int -> Float) -> List Float
+made seconds wave =
+  counting 0 (floor (seconds * toFloat rate))
+    |> L.map (\i -> F.max (0.0 - 1.0) (F.min 1.0 (wave (toFloat i / toFloat rate) i)))
+
+-- A rough noise, from the sample's number.
+noise : Int -> Float
+noise i = toFloat ((i * 1103515245 + 12345) / 65536 % 32768) / 16384.0 - 1.0
+
+tone : Float -> Float -> Float
+tone hertz t = F.sin (F.tau * hertz * t)
+
+makeSounds : M.System -> () ! Process
+makeSounds sys =
+  let things = M.pointer (M.kept sys thingsAt)
+      keep =
+        \i name seconds wave ->
+          M.writeInt32At things i (M.soundId (M.createSound sys name rate 1 (made seconds wave)))
+      _ =
+        keep zapS "lw.zap" 0.07 (\t i ->
+          (tone (2400.0 - 14000.0 * t) t * 0.5 + noise i * 0.2) * F.exp (0.0 - t * 60.0))
+      _ =
+        keep burstS "lw.burst" 0.25 (\t i ->
+          (tone (110.0 - 120.0 * t) t + noise i * 0.3) * F.exp (0.0 - t * 16.0) * 0.8)
+      _ =
+        keep chillS "lw.chill" 0.3 (\t i ->
+          (tone 1320.0 t * 0.3 + noise i * 0.25) * F.sin (F.pi * t / 0.3) * 0.5)
+      _ =
+        keep popS "lw.pop" 0.12 (\t i -> tone (500.0 + 5000.0 * t) t * F.exp (0.0 - t * 30.0) * 0.6)
+      _ =
+        keep snipS "lw.snip" 0.16 (\t i ->
+          (if t < 0.012 or (t > 0.07 and t < 0.085)
+            then noise i * 0.9
+            else 0.0) + tone 3200.0 t * F.exp (0.0 - t * 40.0) * 0.2)
+      _ =
+        keep linkS "lw.link" 0.22 (\t i ->
+          (tone 880.0 t + 0.5 * tone 1320.0 t) * F.exp (0.0 - t * 14.0) * 0.45)
+      _ =
+        keep flickerS "lw.flicker" 0.45 (\t i ->
+          (if F.sin (F.tau * 90.0 * t) > 0.0
+            then 0.35
+            else 0.0 - 0.35) * (if floor (t * 30.0) % 3 == 1 then 0.15 else 1.0) * (1.0 - t / 0.45))
+      _ =
+        keep waveS "lw.wave" 0.5 (\t i ->
+          (if t < 0.2 then tone 392.0 t else tone 587.0 t) * 0.4 * (1.0 - t / 0.5))
+      _ =
+        keep wonS "lw.won" 1.0 (\t i ->
+          tone (if t < 0.25
+            then 523.0
+            else if t < 0.5 then 659.0 else if t < 0.75 then 784.0 else 1047.0) t * 0.4 * (1.0 - t))
+      _ =
+        keep lostS "lw.lost" 1.1 (\t i ->
+          (tone (330.0 - 180.0 * t) t + (if F.sin (F.tau * 60.0 * t) > 0.0
+            then 0.2
+            else 0.0 - 0.2)) * 0.35 * (1.0 - t / 1.1))
+  in keep nopeS "lw.nope" 0.15 (\t i ->
+    (if F.sin (F.tau * 150.0 * t) > 0.0 then 0.25 else 0.0 - 0.25) * (1.0 - t / 0.15))
+
+thing : M.System -> Int -> Int ! Process
+thing sys i = M.readInt32At (M.pointer (M.kept sys thingsAt)) i
+
+play : M.System -> Int -> Float -> () ! Process
+play sys i volume =
+  let _ = M.playSoundWith sys (M.Sound.Sound (thing sys i)) volume 0.0 1.0 False in ()
+
+-- ---------------------------------------------------------------------------------------
+-- Loading and the start
+
+@export
+mira_plugin_load : Int -> Int -> Int32 ! Process
+mira_plugin_load api app =
+  M.load api app (\p ->
+    let transform = M.lookupComponent p "mira.Transform"
+        sprite = M.registerComponent p "lw.Sprite" 4 4
+        state = M.state p "lw.state" (8 * stateFloats) 8
+        notes = M.state p "lw.note" 1024 4
+        things = M.state p "lw.things" 256 8
+        looks = M.state p "lw.looks" (16 * sprites) 8
+        entities = M.state p "lw.entities" (8 * sprites) 8
+        -- Every sprite is placed and given its look again after a load, which may be a new
+        -- build of this script that draws them otherwise.
+        _ = writeFs looks (L.map (\k -> 0.0 - 2.0) (counting 0 (2 * sprites)))
+        _ =
+          M.keep p #[
+            M.componentId transform,
+            M.componentId sprite,
+            M.address state,
+            M.address notes,
+            M.address things,
+            M.address looks,
+            M.address entities
+          ]
+        -- A flat picture: every surface its own colour, nothing smoothed or glowing.
+        settings =
+          #[
+            M.setting p "view_mode" M.viewUnlit,
+            M.setting p "ray_tracing" 0.0,
+            M.setting p "taa" 0.0,
+            M.setting p "bloom" 0.0,
+            M.setting p "vignette" 0.0,
+            M.setting p "grain" 0.0,
+            M.setting p "sharpen" 0.0
+          ]
+        keys =
+          #[
+            M.bindAction p "press" "MouseLeft",
+            M.bindAction p "press" "Touch",
+            M.bindAction p "start" "Space",
+            M.bindAction p "speed" "KeyS",
+            M.bindAction p "fresh" "KeyN",
+            M.bindAction p "retry" "KeyR"
+          ]
+        added =
+          #[
+            M.addSystem p "setup" Stage.Startup "lw_setup" Nil,
+            M.addSystemWith p "play" Stage.Update "lw_play" #[
+              #[Term.Writes transform, Term.Having sprite]
+            ]
+          ]
+    in loaded settings keys added)
+
+loaded : List Int -> List Int -> List Int -> Int
+loaded settings keys added
+  | L.all (\r -> r == 0) (L.concat #[settings, keys, added]) = 0
+  | otherwise = -1
+
+-- Where in the block of things the square every sprite is drawn on is, and the camera.
+tileAt : Int
+tileAt = 50
+
+eyeAt : Int
+eyeAt = 26
+
+@export
+lw_setup : Int -> Int -> () ! Process
+lw_setup s user =
+  let sys = M.system s user
+      transform = M.keptComponent sys transformAt
+      things = M.pointer (M.kept sys thingsAt)
+      tile = M.meshPlane sys 1.0
+      _ = M.writeInt32At things tileAt (M.meshId tile)
+      _ = makePictures sys
+      _ = makeSounds sys
+      _ = L.forEach (\k -> spawnSprite sys transform tile k) (counting 0 sprites)
+      eye = M.spawn sys
+      _ = M.writeInt64 (Ffi.offset things (8 * eyeAt)) (M.entityId eye)
+      _ = look sys 0.0 0.0
+      _ = M.setCameraOrthographic sys eye viewTall 0.1 100.0
+      _ = M.setWindowTitle sys "Live Wire"
+      _ = M.defineTruth sys "livewire.autoplay" False
+  in M.defineTruth sys "livewire.check" False
+
+-- A sprite of the pool, hidden until it is wanted.
+spawnSprite : M.System -> M.Component -> M.Mesh -> Int -> () ! Process
+spawnSprite sys transform tile k =
+  let e = M.spawn sys
+      _ =
+        M.insertTransform sys e transform (Vec3.Vec3 0.0 (0.0 - 200.0) 0.0) (M.around (Vec3.Vec3 0.0 1.0 0.0) 0.0) (Vec3.Vec3 1.0 1.0 1.0)
+      _ = M.setMesh sys e tile
+      _ = M.writeInt64 (Ffi.offset (M.pointer (M.kept sys entitiesAt)) (8 * k)) (M.entityId e)
+  in M.insertFloats sys e (M.keptComponent sys spriteAt) #[toFloat k]
+
+-- The camera, straight down on the board and the panel beside it, shaken by `dx` and `dz`.
+look : M.System -> Float -> Float -> () ! Process
+look sys dx dz =
+  let things = M.pointer (M.kept sys thingsAt)
+      eye = M.Entity.Entity (M.readInt64 (Ffi.offset things (8 * eyeAt)))
+  in M.insertTransform sys eye (M.keptComponent sys transformAt) (Vec3.Vec3 (viewMiddle + dx) 40.0 dz) (M.around (Vec3.Vec3 1.0 0.0 0.0) (0.0 - F.pi / 2.0)) (Vec3.Vec3 1.0 1.0 1.0)
+
+-- A seed for a new map, from the clock.
+newSeed : M.System -> Int ! Process
+newSeed sys = case M.wallClock sys of M.WallClock.WallClock ms _ -> 1 + ms % 1000000
+
+-- The furthest wave reached, as kept.
+readBest : M.System -> Int ! Process
+readBest sys =
+  case M.readGameText sys game "best.txt" of
+    Just text -> textInt (S.trim text)
+    Nothing -> 0
+
+textInt : String -> Int
+textInt text =
+  case S.toInt text of
+    Just n -> n
+    Nothing -> 0
+
+-- ---------------------------------------------------------------------------------------
+-- A frame
+
+@export
+lw_play : Int -> Int -> () ! Process
+lw_play s user =
+  let sys = M.system s user
+      dt = M.deltaSeconds sys
+      (g0, u0) = current sys
+      u1 = if M.signalIsTrue sys "livewire.check" and not u0.checked then checked sys u0 else u0
+      (g1, u1b) =
+        if M.signalIsTrue sys "livewire.autoplay" then autoplay sys g0 u1 else heard sys g0 u1
+      (g2, u2) = advance sys g1 u1b dt
+      _ = present sys (draw sys g2 u2)
+      _ = look sys (shook u2 70.0 F.sin) (shook u2 60.0 F.cos)
+      _ = saveState sys g2 u2
+  in told sys g2 u2
+
+-- The game as it was left last frame, or a new one.
+current : M.System -> (Game, Ui) ! Process
+current sys =
+  case loadState sys of
+    Just kept -> kept
+    Nothing -> let seed = newSeed sys in (create seed, { freshUi | best = readBest sys })
+
+-- How far the camera is shaken this frame, after a bite.
+shook : Ui -> Float -> (Float -> Float) -> Float
+shook u rate wave = wave (u.clock * rate) * u.shake * 2.0
+
+-- What the game says of itself, for a test or a watching agent.
+told : M.System -> Game -> Ui -> () ! Process
+told sys g u =
+  let say = \name x -> M.setSignalNumber sys "livewire.${name}" x
+      _ = say "phase" (phaseCode g.phase)
+      _ = say "wave" (toFloat g.wave)
+      _ = say "hp" (toFloat g.hp)
+      _ = say "wire" (toFloat g.wire)
+      _ = say "kills" (toFloat g.kills)
+      wired = g.nodes |> A.filter (\n -> n.parent >= 0) |> A.length
+      _ = say "wires" (toFloat wired)
+      _ = say "games" (toFloat u.games)
+      _ = say "best" (toFloat u.best)
+      _ = say "seed" (toFloat g.seed)
+      _ = say "speed" (toFloat u.speed)
+  in say "checked" (truthCode u.checked)
+
+-- The recorded game played again, and what it wrote kept beside the saved games, for the
+-- engine's test to hold against `golden.json`.
+checked : M.System -> Ui -> Ui ! Process
+checked sys u =
+  let _ = M.writeGameText sys game "check.json" (S.unlines (goldenLog ())) in { u | checked = True }
+
+-- ---------------------------------------------------------------------------------------
+-- What the player does
+
+-- What a turret is, said when it is touched.
+about : Kind -> String
+about Zap = "Zapper: hits one bug at a time, fast."
+about Burst = "Burster: hits every bug in range, slowly."
+about Chill = "Chiller: slows every bug in range."
+about Core = ""
+
+-- The turret (or the bulb) nearest a place on the board, if it is near enough to be meant.
+nodeAt : Game -> Float -> Float -> Int
+nodeAt g x y =
+  case lowest (\n -> far n.x n.y x y) (A.toList g.nodes) of
+    Just n
+      | far n.x n.y x y < 8.0 -> n.id
+      | otherwise -> -1
+    Nothing -> -1
+
+-- The wire nearest a place, if it is near enough, by the turret it runs into.
+wireAt : Game -> Float -> Float -> Int
+wireAt g x y =
+  case g.nodes
+    |> A.toList
+    |> L.filter (\n -> n.parent >= 0)
+    |> lowest (\n -> segDist x y n (node g n.parent)) of
+    Just n
+      | segDist x y n (node g n.parent) < 5.0 -> n.id
+      | otherwise -> -1
+    Nothing -> -1
+
+-- A button: what it does, where it is in the world, what it says, and whether it may be
+-- pressed now.
+record Button = {
+  act : Int,
+  x0 : Float,
+  z0 : Float,
+  wide : Float,
+  tall : Float,
+  label : String,
+  live : Bool,
+  bright : Bool
+}
+
+startAct : Int
+startAct = 1
+
+speedAct : Int
+speedAct = 2
+
+freshAct : Int
+freshAct = 3
+
+retryAct : Int
+retryAct = 4
+
+onAct : Int
+onAct = 5
+
+panelX : Float
+panelX = 57.0
+
+ended : Game -> Bool
+ended g = isOver g.phase or isWon g.phase
+
+isWon : Phase -> Bool
+isWon Won = True
+isWon _ = False
+
+buttons : Game -> Ui -> List Button
+buttons g u =
+  let n = L.length (ends g)
+      label = startLabel g n
+      panel =
+        #[
+          Button {
+            act = startAct,
+            x0 = panelX,
+            z0 = 24.0,
+            wide = 49.0,
+            tall = 9.0,
+            label,
+            live = isBuild g.phase,
+            bright = True
+          },
+          Button {
+            act = speedAct,
+            x0 = panelX,
+            z0 = 36.0,
+            wide = 15.0,
+            tall = 9.0,
+            label = "${showInt u.speed}x",
+            live = True,
+            bright = False
+          },
+          Button {
+            act = freshAct,
+            x0 = panelX + 18.0,
+            z0 = 36.0,
+            wide = 31.0,
+            tall = 9.0,
+            label = "New map",
+            live = True,
+            bright = False
+          }
+        ]
+  in if ended g then L.append panel (endButtons g) else panel
+
+startLabel : Game -> Int -> String
+startLabel g n
+  | ended g = "Game over"
+  | isWave g.phase = "Wave running"
+  | n > 0 = "Start: ${showInt (forecast g).total} bugs"
+  | otherwise = "Start wave"
+
+endButtons : Game -> List Button
+endButtons g =
+  let won = isWon g.phase
+      retry =
+        Button {
+          act = retryAct,
+          x0 = -44.0,
+          z0 = 18.0,
+          wide = 28.0,
+          tall = 9.0,
+          label = "Retry map",
+          live = True,
+          bright = False
+        }
+      fresh =
+        Button {
+          act = freshAct,
+          x0 = -14.0,
+          z0 = 18.0,
+          wide = 28.0,
+          tall = 9.0,
+          label = "New map",
+          live = True,
+          bright = not won
+        }
+      on =
+        Button {
+          act = onAct,
+          x0 = 16.0,
+          z0 = 18.0,
+          wide = 28.0,
+          tall = 9.0,
+          label = "Keep going",
+          live = True,
+          bright = True
+        }
+  in if won then #[retry, fresh, on] else #[retry, fresh]
+
+within : Float -> Float -> Button -> Bool
+within x z b = x >= b.x0 and x <= b.x0 + b.wide and z >= b.z0 and z <= b.z0 + b.tall
+
+-- The pointer and the keys, this frame.
+heard : M.System -> Game -> Ui -> (Game, Ui) ! Process
+heard sys g u =
+  let (mx, my, has) = pointed sys u
+      u1 = { u | mouseX = mx, mouseY = my, hasMouse = has }
+      (g2, u2) = if M.actionPressed sys "press" then pressed sys g u1 else (g, u1)
+      (g3, u3) = if M.actionReleased sys "press" then released sys g2 u2 else (g2, u2)
+      (g4, u4) = if M.actionPressed sys "start" then act sys g3 u3 startAct else (g3, u3)
+      (g5, u5) = if M.actionPressed sys "speed" then act sys g4 u4 speedAct else (g4, u4)
+      (g6, u6) = if M.actionPressed sys "fresh" then act sys g5 u5 freshAct else (g5, u5)
+  in if M.actionPressed sys "retry" then act sys g6 u6 retryAct else (g6, u6)
+
+-- Where the pointer is on the board, or where it was.
+pointed : M.System -> Ui -> (Float, Float, Bool) ! Process
+pointed sys u =
+  case M.pointerOnGround sys 0.0 of
+    Just (Vec3.Vec3 x _ z) -> (x + 50.0, z + 58.0, True)
+    Nothing -> (u.mouseX, u.mouseY, False)
+
+pressed : M.System -> Game -> Ui -> (Game, Ui) ! Process
+pressed sys g u =
+  let wx = worldX u.mouseX
+      wz = worldZ u.mouseY
+  in case L.find (\b -> b.live and within wx wz b) (buttons g u) of
+    Just b -> act sys g u b.act
+    Nothing
+      | ended g -> (g, u)
+      | otherwise -> pressedBoard sys g u
+
+-- A press on the board, as the demo takes it.
+pressedBoard : M.System -> Game -> Ui -> (Game, Ui) ! Process
+pressedBoard sys g u
+  | isWave g.phase = snipping sys g u (nodeAt g u.mouseX u.mouseY) (wireAt g u.mouseX u.mouseY)
+  | not (isBuild g.phase) = (g, u)
+  | otherwise = picking sys g u (nodeAt g u.mouseX u.mouseY)
+
+snipping : M.System -> Game -> Ui -> Int -> Int -> (Game, Ui) ! Process
+snipping sys g u n w
+  | w >= 0 and (n < 0 or n == w) =
+    let (cutOff, fell) = cut g w
+        _ = play sys snipS 0.7
+    in (cutOff, say sys u (snipped fell))
+  | otherwise = (g, u)
+
+snipped : Int -> String
+snipped fell
+  | fell == 1 = "Snip. 1 bug dropped."
+  | fell > 1 = "Snip. ${showInt fell} bugs dropped."
+  | otherwise = "Snip."
+
+picking : M.System -> Game -> Ui -> Int -> (Game, Ui) ! Process
+picking sys g u n
+  | n >= 0 and u.sel >= 0 and u.sel != n and not (powered g n) = link sys g u u.sel n
+  | n >= 0 and powered g n =
+    let dragging = { u | drag = n }
+    in if n == 0
+      then (g, dragging)
+      else (g, say sys dragging "${about (node g n).kind} Running at ${showInt (jsRound (share g n * 100.0))}% power.")
+  | n >= 0 = (g, say sys { u | sel = -1 } (about (node g n).kind))
+  | otherwise = takeBack sys g { u | sel = -1 } (wireAt g u.mouseX u.mouseY)
+
+takeBack : M.System -> Game -> Ui -> Int -> (Game, Ui) ! Process
+takeBack sys g u w
+  | w >= 0 =
+    let (back, _) = cut g w
+        _ = play sys snipS 0.5
+    in (back, say sys u "Wire taken back.")
+  | otherwise = (g, u)
+
+released : M.System -> Game -> Ui -> (Game, Ui) ! Process
+released sys g u
+  | u.drag < 0 = (g, u)
+  | otherwise =
+    let n = nodeAt g u.mouseX u.mouseY
+        undragged = { u | drag = -1 }
+    in dropped sys g undragged u.drag n
+
+dropped : M.System -> Game -> Ui -> Int -> Int -> (Game, Ui) ! Process
+dropped sys g u from n
+  | n == from = (g, { u | sel = if u.sel == n then -1 else n })
+  | n >= 0 = link sys g u from n
+  | otherwise = (g, { u | sel = -1 })
+
+-- Runs a wire, or says why not.
+link : M.System -> Game -> Ui -> Int -> Int -> (Game, Ui) ! Process
+link sys g u a b = let (joined, e) = connect g a b in linked sys joined { u | sel = -1 } e
+
+linked : M.System -> Game -> Ui -> String -> (Game, Ui) ! Process
+linked sys g u e
+  | e == "" = let _ = play sys linkS 0.5 in (g, { u | noteT = 0.0 })
+  | otherwise = let _ = play sys nopeS 0.4 in (g, say sys u e)
+
+-- A button pressed, or its key.
+act : M.System -> Game -> Ui -> Int -> (Game, Ui) ! Process
+act sys g u what
+  | what == startAct = starting sys g u
+  | what == speedAct = (g, { u | speed = u.speed % 3 + 1 })
+  | what == freshAct = begin sys u (newSeed sys)
+  | what == retryAct = begin sys u g.seed
+  | what == onAct and isWon g.phase = (wentOn g, u)
+  | otherwise = (g, u)
+
+wentOn : Game -> Game
+wentOn g = { g | phase = Build }
+
+starting : M.System -> Game -> Ui -> (Game, Ui) ! Process
+starting sys g u
+  | not (isBuild g.phase) = (g, u)
+  | otherwise =
+    let (started, e) = start g
+        unpicked = { u | sel = -1, drag = -1 }
+    in if e == "" then startedWave sys started unpicked else (started, say sys unpicked e)
+
+startedWave : M.System -> Game -> Ui -> (Game, Ui) ! Process
+startedWave sys g u = let _ = play sys waveS 0.5 in (g, { u | noteT = 0.0 })
+
+-- A new game on the map of `seed`.
+begin : M.System -> Ui -> Int -> (Game, Ui) ! Process
+begin sys u seed = (create seed, { u | shown = Nil, drag = -1, sel = -1, noteT = 0.0 })
+
+-- When the game plays itself, for trying it unwatched: the cheapest wires, three lines at
+-- most, then the wave, and a new map when it is over.
+autoplay : M.System -> Game -> Ui -> (Game, Ui) ! Process
+autoplay sys g u
+  | ended g = begin sys { u | speed = 3 } (g.seed + 1)
+  | isBuild g.phase =
+    let (built, _) = cheapest g Nil
+        (started, _) = start built
+    in (started, { u | speed = 3 })
+  | otherwise = (g, { u | speed = 3 })
+
+-- ---------------------------------------------------------------------------------------
+-- Time passing
+
+-- The rules stepped for the time gone by, at the game's speed, a sixtieth of a second at a
+-- time; what happened sounded and kept to be shown; and the end of a game kept.
+advance : M.System -> Game -> Ui -> Float -> (Game, Ui) ! Process
+advance sys g u dt =
+  let was = g.phase
+      wanted = u.behind + dt * toFloat u.speed
+      n = I.min mostTicks (floor (wanted / tick))
+      stepped = ticked g n
+      behind = if n >= mostTicks then 0.0 else wanted - toFloat n * tick
+      events = L.reverse stepped.fx
+      _ = sounded sys events
+      bitten = L.any isBite events
+      aged = u.shown |> L.map (\e -> { e | t = e.t - dt }) |> L.filter (\e -> e.t > 0.0)
+      fresh = L.concatMap (shownOf (u.clock * 7.31)) (L.zip (counting 0 (L.length events)) events)
+      later =
+        {
+          u |
+            behind,
+              clock = u.clock + dt,
+              noteT = F.max 0.0 (u.noteT - dt),
+              shake = if bitten then 1.0 else F.max 0.0 (u.shake - dt * 3.0),
+              shown = L.take 160 (L.append aged fresh)
+          }
+      done = { stepped | fx = Nil }
+  in if ended done and not (ended { g | phase = was })
+    then finished sys done later
+    else (done, later)
+
+@terminating
+ticked : Game -> Int -> Game
+ticked g n
+  | n <= 0 = g
+  | otherwise = ticked (step g tick) (n - 1)
+
+isBite : Fx -> Bool
+isBite Bitten = True
+isBite _ = False
+
+-- The sounds of what happened: each kind once a frame, however often it happened.
+sounded : M.System -> List Fx -> () ! Process
+sounded sys events =
+  let has = \test -> L.any test events
+      _ = if has isZapped then play sys zapS 0.18 else ()
+      _ = if has (isPulse Burst) then play sys burstS 0.35 else ()
+      _ = if has (isPulse Chill) then play sys chillS 0.2 else ()
+      _ = if has isPop then play sys popS 0.35 else ()
+      _ = if has isDrop then play sys popS 0.2 else ()
+  in if has isBite then play sys flickerS 0.6 else ()
+
+isZapped : Fx -> Bool
+isZapped (Zapped _ _ _) = True
+isZapped _ = False
+
+isPulse : Kind -> Fx -> Bool
+isPulse Burst (Pulsed Burst _) = True
+isPulse Chill (Pulsed Chill _) = True
+isPulse _ _ = False
+
+isPop : Fx -> Bool
+isPop (Popped _ _ _) = True
+isPop _ = False
+
+isDrop : Fx -> Bool
+isDrop (Dropped _ _) = True
+isDrop _ = False
+
+-- What happened, as something to show for a moment: zaps a little crooked, each its own way.
+shownOf : Float -> (Int, Fx) -> List Shown
+shownOf seed (i, fx) =
+  let j =
+        (F.sin (seed + toFloat i * 12.9898) * 43758.5453 - toFloat (floor (F.sin (seed + toFloat i * 12.9898) * 43758.5453)) - 0.5) * 5.0
+      shown = \kind a x y life pay -> Shown { kind, a, x, y, t = life, life, j, pay } :: Nil
+  in case fx of
+    Zapped a x y -> shown 0 a x y 0.12 0
+    Pulsed Burst a -> shown 1 a 0.0 0.0 0.35 0
+    Pulsed Chill a -> shown 2 a 0.0 0.0 0.4 0
+    Pulsed _ a -> Nil
+    Popped x y pay -> shown 3 0 x y 0.6 pay
+    Dropped x y -> shown 4 0 x y 0.8 0
+    Linked a -> shown 5 a 0.0 0.0 0.4 0
+    Bitten -> Nil
+
+-- The game is over, won or lost: said, and the furthest wave kept.
+finished : M.System -> Game -> Ui -> (Game, Ui) ! Process
+finished sys g u =
+  let reached = if isWon g.phase then waves else g.wave
+      best = I.max u.best reached
+      _ =
+        if best > u.best
+          then (let _ = M.writeGameText sys game "best.txt" (showInt best) in ())
+          else ()
+      _ = play sys (if isWon g.phase then wonS else lostS) 0.6
+  in (g, { u | best, games = u.games + 1, drag = -1, sel = -1 })
+
+-- ---------------------------------------------------------------------------------------
+-- The picture: every sprite this frame, in parts, each part given its own run of the pool
+-- so that one part growing does not move the next one's sprites to others.
+
+-- Exactly `n` sprites: the first `n` of these, then hidden ones.
+fit : Int -> List Sprite -> List Sprite
+fit n xs = fitting n xs
+
+@terminating
+fitting : Int -> List Sprite -> List Sprite
+fitting n xs
+  | n <= 0 = Nil
+  | otherwise =
+    case xs of
+      x :: rest -> x :: fitting (n - 1) rest
+      Nil -> hidden :: fitting (n - 1) Nil
+
+draw : M.System -> Game -> Ui -> List Sprite ! Process
+draw sys g u =
+  let text = note sys
+  in L.concat #[
+    fit 40 (backdrop g u),
+    fit 360 (wires g u),
+    fit 200 (turrets g),
+    fit 200 (marks g u),
+    fit 400 (critters g),
+    fit 400 (happened g u),
+    fit 800 (panel g u text)
+  ]
+
+-- The board's dots, the bulb's glow, and in a pause each powered turret's reach.
+backdrop : Game -> Ui -> List Sprite
+backdrop g u =
+  let k = toFloat g.hp / toFloat fullHp
+      tint = mix (hex 0xffffff) (hex 0xff8070) (u.shake * 0.5)
+      dots =
+        Sprite {
+          image = dotsI,
+          colour = tint,
+          x = viewMiddle,
+          z = 0.0,
+          layer = 0.0,
+          along = 192.0,
+          across = 256.0,
+          turn = F.pi / 2.0
+        }
+      b = node g 0
+      reach = 18.0 + 34.0 * k
+      glow =
+        counting 0 12
+          |> L.map (\i ->
+            disc (mix plum (hex 0xffcd6e) ((0.15 + 0.5 * k) * toFloat (i + 1) / 13.0)) b.x b.y (reach * (1.0 - toFloat i / 12.0)) (0.1 + 0.005 * toFloat i))
+      reaches =
+        if isBuild g.phase
+          then g.nodes
+            |> A.toList
+            |> L.filter (\n -> n.id != 0 and n.parent >= 0)
+            |> L.map (\n -> ring (mix plum (kindColour n.kind) 0.3) n.x n.y (range n.kind) 0.5 0.3)
+          else Nil
+  in dots :: L.append glow reaches
+
+-- The wires, with sparks running along them; the first wire's hint; and a wire being drawn.
+wires : Game -> Ui -> List Sprite
+wires g u =
+  let laid =
+        g.nodes
+          |> A.toList
+          |> L.filter (\n -> n.parent >= 0)
+          |> L.concatMap (\n -> wire g u n (node g n.parent))
+  in L.concat #[laid, hint g u, dragging g u]
+
+wire : Game -> Ui -> Node -> Node -> List Sprite
+wire g u n p =
+  let l = apart n p
+      sparks = sparksFrom (u.clock * 14.0 - 9.0 * toFloat (floor (u.clock * 14.0 / 9.0))) l
+      dots =
+        L.map (\d ->
+          disc (hex 0xfff6d8) (p.x + (n.x - p.x) * d / l) (p.y + (n.y - p.y) * d / l) 0.6 3.0) sparks
+  in line deep (n.x + 0.5) (n.y + 1.0) (p.x + 0.5) (p.y + 1.0) 2.4 1.0 :: line copperDark n.x n.y p.x p.y 2.2 1.5 :: line copper n.x n.y p.x p.y 1.2 2.0 :: dots
+
+@terminating
+sparksFrom : Float -> Float -> List Float
+sparksFrom d l
+  | d >= l = Nil
+  | otherwise = d :: sparksFrom (d + 9.0) l
+
+-- With nothing connected, a dashed line from the bulb to the nearest turret it can reach.
+hint : Game -> Ui -> List Sprite
+hint g u
+  | not (isBuild g.phase) or (g |> ends |> L.isEmpty |> not) or u.drag >= 0 or u.sel >= 0 = Nil
+  | otherwise =
+    let b = node g 0
+        reachable = g.nodes |> A.toList |> L.drop 1 |> L.filter (\n -> check g 0 n.id == "")
+    in case lowest (\n -> apart n b) reachable of
+      Just n -> dashes b n (u.clock * 0.7 - toFloat (floor (u.clock * 0.7)))
+      Nothing -> Nil
+
+dashes : Node -> Node -> Float -> List Sprite
+dashes a b t =
+  let l = apart a b
+      marks = sparksTo 0.0 l
+      dash =
+        \d ->
+          line cream (a.x + (b.x - a.x) * d / l) (a.y + (b.y - a.y) * d / l) (a.x + (b.x - a.x) * F.min l (d + 2.0) / l) (a.y + (b.y - a.y) * F.min l (d + 2.0) / l) 0.8 2.5
+  in disc cream (a.x + (b.x - a.x) * t) (a.y + (b.y - a.y) * t) 2.0 3.5 :: L.map dash marks
+
+@terminating
+sparksTo : Float -> Float -> List Float
+sparksTo d l
+  | d >= l = Nil
+  | otherwise = d :: sparksTo (d + 5.0) l
+
+-- A wire being drawn from the turret held, to the pointer or the turret under it.
+dragging : Game -> Ui -> List Sprite
+dragging g u
+  | u.drag < 0 or not u.hasMouse or not (isBuild g.phase) = Nil
+  | otherwise =
+    let a = node g u.drag
+        t = nodeAt g u.mouseX u.mouseY
+        ok = t >= 0 and t != u.drag and check g u.drag t == ""
+        (bx, by) = if ok then ((node g t).x, (node g t).y) else (u.mouseX, u.mouseY)
+        colour = if ok then cream else (if t >= 0 and t != u.drag then bad else lilac)
+        drawn =
+          if far a.x a.y u.mouseX u.mouseY > 6.0
+            then line colour a.x a.y bx by 1.2 4.0 :: Nil
+            else Nil
+        reach =
+          if ok
+            then ring (kindColour (node g t).kind) (node g t).x (node g t).y (range (node g t).kind) 0.4 4.0 :: Nil
+            else Nil
+    in L.append drawn reach
+
+-- The bulb and the turrets.
+turrets : Game -> List Sprite
+turrets g =
+  L.append (bulbSprites g (node g 0)) (g.nodes |> A.toList |> L.drop 1 |> L.concatMap (turret g))
+
+bulbSprites : Game -> Node -> List Sprite
+bulbSprites g n =
+  let k = toFloat g.hp / toFloat fullHp
+      glass = if k > 0.4 then hex 0xffd77a else hex 0xe39a5a
+  in #[
+    picture solidI (hex 0x8d7a93) n.x (n.y + 7.3) 5.0 5.6 4.6,
+    line (hex 0x5b4a62) (n.x - 2.8) (n.y + 6.7) (n.x + 2.8) (n.y + 6.3) 0.7 5.1,
+    line (hex 0x5b4a62) (n.x - 2.8) (n.y + 8.4) (n.x + 2.8) (n.y + 8.0) 0.7 5.1,
+    disc glass n.x (n.y - 0.5) 7.0 5.2,
+    disc (hex 0xfff3c4) (n.x - 2.0) (n.y - 3.0) 2.2 5.3,
+    disc plum (n.x - 2.3) (n.y - 0.6) 0.9 5.4,
+    disc plum (n.x + 2.3) (n.y - 0.6) 0.9 5.4,
+    picture (if k < 0.4 then frownI else smileI) plum n.x (n.y + 2.0) 5.4 6.0 6.0
+  ]
+
+turret : Game -> Node -> List Sprite
+turret g n =
+  let on = n.parent >= 0
+      c = kindColour n.kind
+      icon = picture (iconOf n.kind) (if on then c else lilac) n.x n.y 6.4 6.0 6.0
+      lineSize = if on then L.length (sub g (root g n.id)) else 0
+      arc = if on then picture (arcI + lineSize - 1) c n.x n.y 6.5 14.0 14.0 :: Nil else Nil
+      body =
+        #[
+          disc deep (n.x + 0.6) (n.y + 1.1) 5.0 6.0,
+          disc (if on then cream else hex 0x7a5685) n.x n.y 5.0 6.1,
+          disc (if on then hex 0xfffaf0 else hex 0x8a6595) (n.x - 0.7) (n.y - 0.8) 4.0 6.2,
+          disc (if on then plum else hex 0x4a2a55) n.x n.y 3.3 6.3,
+          icon
+        ]
+  in L.append body arc
+
+iconOf : Kind -> Int
+iconOf Zap = zapIconI
+iconOf Burst = burstIconI
+iconOf Chill = chillIconI
+iconOf Core = zapIconI
+
+-- The dead ends, where the bugs come in; what is picked; and the turrets it could reach,
+-- with what each would cost.
+marks : Game -> Ui -> List Sprite
+marks g u =
+  let arrows = if isBuild g.phase then L.map (arrowAt g u) (ends g) else Nil
+      src = if u.drag >= 0 then u.drag else u.sel
+      picked = if src >= 0 and isBuild g.phase then options g src else Nil
+  in L.append arrows picked
+
+arrowAt : Game -> Ui -> Int -> Sprite
+arrowAt g u i =
+  let n = node g i
+      p = node g n.parent
+      l = apart n p
+      ux = (n.x - p.x) / l
+      uy = (n.y - p.y) / l
+      o = 9.5 + F.sin (u.clock * 5.0) * 0.7
+  in facing arrowI bad (n.x + ux * o) (n.y + uy * o) 9.0 6.0 6.0 (0.0 - ux) (0.0 - uy)
+
+options : Game -> Int -> List Sprite
+options g src =
+  let a = node g src
+      can = g.nodes |> A.toList |> L.filter (\n -> not (powered g n.id) and check g src n.id == "")
+      each =
+        \n ->
+          ring copper n.x n.y 7.0 0.5 9.0 :: centred copper (worldX n.x) (worldZ (n.y + 8.6)) 0.5 9.0 (showInt (cost g src n.id))
+  in ring cream a.x a.y 8.0 0.7 9.0 :: L.concatMap each can
+
+-- The bugs, with their health over them once they are hurt.
+critters : Game -> List Sprite
+critters g = L.concatMap (critter g) g.bugs
+
+critter : Game -> Bug -> List Sprite
+critter g b =
+  let (x, y, dx, dy) = pos g b
+      r = bugSize b.breed
+      look =
+        if b.hurt > 0.0 then 3 else if b.slow > 0.05 then 2 else if isTank b.breed then 1 else 0
+      stride = if F.sin (b.d * 3.0) > 0.0 then 0 else 1
+      bug = facing (bugI + 2 * look + stride) (hex 0xffffff) x y 10.0 (4.0 * r) (4.0 * r) dx dy
+      bar =
+        if b.hp < b.max
+          then #[
+            box deep (worldX (x - 3.0)) (worldZ (y - r - 3.0)) 6.0 1.0 10.5,
+            box bad (worldX (x - 3.0)) (worldZ (y - r - 3.0)) (6.0 * F.max 0.0 (b.hp / b.max)) 1.0 10.6
+          ]
+          else Nil
+  in bug :: bar
+
+bugSize : Breed -> Float
+bugSize Tank = 3.3
+bugSize Runner = 1.7
+bugSize Crawler = 2.2
+
+-- What just happened: zaps, pulses, pops, falls and new wires.
+happened : Game -> Ui -> List Sprite
+happened g u = L.concatMap (moment g) u.shown
+
+moment : Game -> Shown -> List Sprite
+moment g e =
+  let t = e.t / e.life
+      n = node g e.a
+  in momentOf g e n t
+
+momentOf : Game -> Shown -> Node -> Float -> List Sprite
+momentOf g e n t
+  | e.kind == 0 =
+    let mx = (n.x + e.x) / 2.0 + e.j
+        my = (n.y + e.y) / 2.0 - e.j
+    in #[line (hex 0xfff6d8) n.x n.y mx my 0.8 12.0, line (hex 0xfff6d8) mx my e.x e.y 0.8 12.0]
+  | e.kind == 1 or e.kind == 2 =
+    ring (kindColour n.kind) n.x n.y (range n.kind * (1.0 - t * 0.7)) (F.max 0.25 (1.2 * t)) 12.0 :: Nil
+  | e.kind == 3 =
+    ring mint e.x e.y (5.0 * (1.0 - t) + 1.0) 1.0 12.0 :: centred copper (worldX e.x) (worldZ (e.y - 3.0 - 5.0 * (1.0 - t) - 3.0)) 0.45 12.5 "+${showInt e.pay}"
+  | e.kind == 4 =
+    disc mint e.x (e.y + (1.0 - t) * (1.0 - t) * 26.0) (F.max 0.2 (2.0 * t)) 12.0 :: Nil
+  | e.kind == 5 = ring copper n.x n.y (6.0 + 12.0 * (1.0 - t)) (F.max 0.25 (1.2 * t)) 12.0 :: Nil
+  | otherwise = Nil
+
+-- The panel beside the board: the name, the wave, the bulb and the wire, what is said, the
+-- buttons, and the best so far; and over the board, how a game ended.
+panel : Game -> Ui -> String -> List Sprite
+panel g u said =
+  let x = panelX
+      f = forecast g
+      n = L.length (ends g)
+      wave = if g.wave > waves then showInt g.wave else "${showInt g.wave}/${showInt waves}"
+      stat =
+        \col value label ->
+          L.append (words cream (x + col) (0.0 - 47.0) 0.6 15.0 value) (words dim (x + col) (0.0 - 41.0) 0.38 15.0 label)
+      message = if u.noteT > 0.0 then said else hudLine g n f
+      lines = M.wrapText 16 message
+      best = bestLine u.best
+      back = box deep (x - 3.0) (0.0 - 64.0) 60.0 128.0 14.0
+  in L.concat #[
+    back :: Nil,
+    words cream x (0.0 - 59.0) 0.9 15.0 "Live Wire",
+    stat 0.0 wave "WAVE",
+    stat 22.0 (showInt g.hp) "BULB",
+    stat 35.0 (showInt g.wire) "WIRE",
+    paragraph cream x (0.0 - 31.0) 0.5 15.0 lines,
+    L.concatMap (buttonSprites 15.0) (L.take 3 (buttons g u)),
+    words dim x 48.0 0.45 15.0 best,
+    words dim x 54.0 0.38 15.0 "Space: start wave",
+    words dim x 58.5 0.38 15.0 "S: speed  N: new map",
+    ending g u
+  ]
+
+bestLine : Int -> String
+bestLine best
+  | best >= waves = "Best: all ${showInt waves} waves"
+  | best > 0 = "Best: wave ${showInt best}"
+  | otherwise = ""
+
+hudLine : Game -> Int -> Forecast -> String
+hudLine g n f
+  | isWave g.phase =
+    "Tap a wire to cut it. Bugs on it fall, but the wire and everything past it is lost."
+  | n == 0 = "Drag from the bulb to a turret to power it."
+  | g.wave == 1 and n == 1 =
+    "Bugs climb in at the red dead end. Add turrets in a chain to share power, or on a new line for full power and more bugs."
+  | otherwise =
+    "${showInt n} dead end${if n > 1 then "s" else ""} open, ${showInt f.each} extra bugs each. Up to ${showInt perLine} turrets per line. Tap a wire to take it back."
+
+buttonSprites : Float -> Button -> List Sprite
+buttonSprites layer b =
+  let fill = if b.bright then copper else button
+      faded = if b.live then fill else mix plum fill 0.45
+      ink = if b.bright then plum else cream
+      px = F.min 0.5 ((b.wide - 3.0) / toFloat (I.max 1 (textWidth b.label)))
+  in box faded b.x0 b.z0 b.wide b.tall layer :: centred ink (b.x0 + b.wide / 2.0) (b.z0 + b.tall / 2.0 - 4.0 * px) px (layer + 0.5) b.label
+
+-- How a game ended, over the board.
+ending : Game -> Ui -> List Sprite
+ending g u
+  | not (ended g) = Nil
+  | otherwise =
+    let won = isWon g.phase
+        title = if won then "The light stays on" else "Lights out"
+        said =
+          if won
+            then "You held all ${showInt waves} waves and zapped ${showInt g.kills} bugs. It keeps getting harder from here."
+            else "The bugs reached the bulb on wave ${showInt g.wave}. You zapped ${showInt g.kills}."
+        lines = M.wrapText 28 said
+    in L.concat #[
+      #[
+        box (hex 0x55305f) (0.0 - 47.0) (0.0 - 28.0) 94.0 59.0 20.0,
+        box deep (0.0 - 46.0) (0.0 - 27.0) 92.0 57.0 20.1
+      ],
+      centred cream 0.0 (0.0 - 22.0) (if won then 0.75 else 1.0) 20.5 title,
+      paragraph cream (0.0 - 42.0) (0.0 - 8.0) 0.5 20.5 lines,
+      L.concatMap (buttonSprites 20.5) (endButtons g),
+      centred dim 0.0 9.0 0.45 20.5 (bestLine u.best)
+    ]
+
+-- ---------------------------------------------------------------------------------------
+-- The pool: each sprite put where it is wanted this frame, and given its picture and
+-- colour, only when that has changed. What each was last given is kept as two numbers, one
+-- for where it is and one for how it looks, read and written all at once; a sprite that is
+-- as it was costs nothing more.
+
+present : M.System -> List Sprite -> () ! Process
+present sys wanted =
+  let marks = M.pointer (M.kept sys looksAt)
+      before = readFs marks 0 (2 * sprites)
+      after = wanted |> L.zip (counting 0 sprites) |> L.concatMap (\(k, s) -> placed sys before k s)
+  in writeFs marks after
+
+-- One sprite, and what it is now marked with.
+placed : M.System -> Array Float -> Int -> Sprite -> List Float ! Process
+placed sys before k s =
+  let at = whereMark s
+      was = A.getOr 0.0 before (2 * k + 1)
+      -- A hidden sprite keeps the mark of the look it was last given, which it still has.
+      look = if s.layer < -100.0 then was else lookMark s
+      _ = if at == A.getOr 0.0 before (2 * k) then () else shifted sys k s
+      _ = if look == was then () else restyle sys (spriteEntity sys k) s
+  in #[at, look]
+
+whereMark : Sprite -> Float
+whereMark s
+  | s.layer < -100.0 = -1.0
+  | otherwise =
+    ((((s.x * 1000.003 + s.z) * 0.917 + s.layer * 3.1) + s.along * 5.3) + s.across * 7.7) + s.turn * 13.1
+
+lookMark : Sprite -> Float
+lookMark s =
+  toFloat s.image + 10000.0 * toFloat (channel s.colour.r + 256 * channel s.colour.g + 65536 * channel s.colour.b)
+
+channel : Float -> Int
+channel c = floor (c * 255.0 + 0.5)
+
+-- The entity of sprite `k`, as it was made.
+spriteEntity : M.System -> Int -> M.Entity ! Process
+spriteEntity sys k =
+  M.Entity.Entity (M.readInt64 (Ffi.offset (M.pointer (M.kept sys entitiesAt)) (8 * k)))
+
+shifted : M.System -> Int -> Sprite -> () ! Process
+shifted sys k s =
+  case M.getIn1 sys 0 (spriteEntity sys k) of
+    Just tr -> moveTo tr s
+    Nothing -> ()
+
+moveTo : M.Ptr -> Sprite -> () ! Process
+moveTo tr s
+  | s.layer < -100.0 = M.setTranslation tr (Vec3.Vec3 0.0 (0.0 - 200.0) 0.0)
+  | otherwise =
+    let _ = M.setTranslation tr (Vec3.Vec3 s.x (s.layer * 0.5) s.z)
+        _ = M.setRotation tr (M.around (Vec3.Vec3 0.0 1.0 0.0) s.turn)
+    in M.setScale tr (Vec3.Vec3 s.along 1.0 s.across)
+
+-- A colour as the screen shows it (sRGB, as the demo and the pictures have it) in the light
+-- a material's colour is given in.
+linear : Float -> Float
+linear c
+  | c <= 0.04045 = c / 12.92
+  | otherwise = F.pow ((c + 0.055) / 1.055) 2.4
+
+restyle : M.System -> M.Entity -> Sprite -> () ! Process
+restyle sys e s =
+  let image =
+        if s.image >= 100
+          then M.letterImage sys (s.image - 100)
+          else M.Image.Image (thing sys s.image)
+      _ =
+        M.setMaterial sys e (Color.Color (linear s.colour.r) (linear s.colour.g) (linear s.colour.b) 1.0) (Color.Color 0.0 0.0 0.0 1.0) 1.0 0.0
+      _ = M.setTextures sys e image M.noImage M.noImage
+  in M.setAlphaCutoff sys e 0.5

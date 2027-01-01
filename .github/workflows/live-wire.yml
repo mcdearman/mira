@@ -1,0 +1,159 @@
+name: Live Wire
+
+# Packages the tower defense game of scripts (examples/live_wire) for Windows and for Macs with
+# Apple's own chips, to download and play: mira-play, the game's script built for that
+# machine, and the file that says what to load, in one folder (src/package.rs). Each package
+# is then opened as it would be at home, and has to still be running a minute later.
+on:
+  push:
+    branches: [master]
+    paths:
+    - 'examples/live_wire/**'
+    - 'bindings/idyll/**'
+    - '.github/workflows/live-wire.yml'
+  pull_request:
+    paths:
+    - 'examples/live_wire/**'
+    - 'bindings/idyll/**'
+    - '.github/workflows/live-wire.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: live-wire-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: live-wire-windows
+    # Idyll, which builds the game's script, and the runtimes it builds it with.
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
+    # The C runtime goes in the program, so there is nothing to install beside it; and it is
+    # a program with a window, so no console opens behind it.
+    - name: Build
+      env:
+        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      run: cargo rustc --release -p mira_app --bin mira-play -- -C link-arg=/SUBSYSTEM:WINDOWS -C link-arg=/ENTRY:mainCRTStartup
+    - name: Package
+      run: |
+        target/release/mira-play.exe examples/live_wire --package "dist/Live Wire"
+        mv "dist/Live Wire/live-wire.exe" "dist/Live Wire/Live Wire.exe"
+        ls -lR dist
+        (cd dist && 7z a -tzip live-wire-windows-x86_64.zip "Live Wire" > /dev/null)
+    - uses: actions/upload-artifact@v4
+      with:
+        name: live-wire-windows-x86_64
+        path: dist/live-wire-windows-x86_64.zip
+    - name: Opened as it would be at home
+      timeout-minutes: 6
+      shell: pwsh
+      env:
+        RUST_LOG: info
+      run: |
+        New-Item -ItemType Directory -Force opened, pictures | Out-Null
+        Expand-Archive dist\live-wire-windows-x86_64.zip opened
+        $game = Start-Process "opened\Live Wire\Live Wire.exe" -PassThru -RedirectStandardOutput opened\out.txt -RedirectStandardError opened\err.txt
+        Start-Sleep 60
+        $game.Refresh()
+        "still running: $(-not $game.HasExited), window: '$($game.MainWindowTitle)', code: $($game.ExitCode)"
+        Get-Content opened\out.txt, opened\err.txt | Select-Object -First 60
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        try {
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\pictures\opened-windows.png")
+        } catch { "no picture of the screen: $_" }
+        if ($game.HasExited) { exit 1 }
+        Stop-Process -Id $game.Id
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: live-wire-windows-picture
+        path: pictures/*.png
+        if-no-files-found: ignore
+
+  mac:
+    runs-on: macos-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Rust
+      run: rustup update stable && rustup default stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: live-wire-mac
+    # Built with the newest Xcode, whose linker reads its own SDK, as ci.yml does.
+    - name: Xcode
+      run: |
+        xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+        echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+        sdk="$xcode/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+        echo "SDKROOT=$sdk" >> "$GITHUB_ENV"
+        sudo ln -sfn "$sdk" /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+    - name: Idyll
+      run: sh scripts/install-idyll.sh "$RUNNER_TEMP/idyll"
+    - name: Build
+      run: cargo build --release -p mira_app --bin mira-play
+    # An app: the package's folder is its Contents/MacOS, the program, the built script and
+    # the file that says what to load side by side, as a package has them.
+    - name: Package
+      run: |
+        target/release/mira-play examples/live_wire --package dist/package
+        app="dist/Live Wire.app"
+        mkdir -p "$app/Contents"
+        mv dist/package "$app/Contents/MacOS"
+        cat > "$app/Contents/Info.plist" <<'PLIST'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>Live Wire</string>
+          <key>CFBundleIdentifier</key><string>dev.mira.LiveWire</string>
+          <key>CFBundleExecutable</key><string>live-wire</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.1.0</string>
+          <key>LSMinimumSystemVersion</key><string>13.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        PLIST
+        codesign --force --deep --sign - "$app"
+        ls -lR "$app"
+        (cd dist && ditto -c -k --keepParent "Live Wire.app" live-wire-macos-apple-silicon.zip)
+    - uses: actions/upload-artifact@v4
+      with:
+        name: live-wire-macos-apple-silicon
+        path: dist/live-wire-macos-apple-silicon.zip
+    - name: Opened as it is downloaded
+      timeout-minutes: 5
+      run: |
+        mkdir unpacked && ditto -x -k dist/live-wire-macos-apple-silicon.zip unpacked
+        codesign --verify --deep --strict --verbose=2 "unpacked/Live Wire.app"
+        open -n "unpacked/Live Wire.app"
+        sleep 60
+        pgrep -lf "Live Wire.app/Contents/MacOS/live-wire"
+        mkdir -p pictures && screencapture -x pictures/opened-mac.png || true
+        pkill -f "Live Wire.app/Contents/MacOS/live-wire"
+        ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i live-wire && exit 1 || true
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: live-wire-mac-picture
+        path: pictures/*.png
+        if-no-files-found: ignore
