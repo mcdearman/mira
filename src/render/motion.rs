@@ -4,7 +4,8 @@
 //! writing how far each has come across the picture, and the resolve looks back along that.
 //!
 //! Only meshes whose place changed since the last frame are drawn, so a still scene pays
-//! nothing. Meshes bent by a skeleton move as their entity does and no more.
+//! nothing. Meshes bent by a skeleton are drawn every frame they are posed: the skinning
+//! keeps where each vertex was a frame ago, and those are drawn by their own pipeline.
 
 use glam::Mat4;
 
@@ -13,6 +14,7 @@ use super::{
     mesh::Vertex,
     passage::Within,
     renderer::MeshRenderer,
+    skin::Skinner,
     RenderFrame,
 };
 
@@ -52,6 +54,8 @@ struct MotionUniform {
 
 pub(crate) struct MotionRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// For a mesh a skeleton bends, with where each vertex was a frame ago beside it.
+    skinned: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     instances: wgpu::Buffer,
@@ -80,50 +84,58 @@ impl MotionRenderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("motion"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[
-                    Some(Vertex::layout()),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Instance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![
-                            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
-                            7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4,
-                            12 => Float32,
-                        ],
-                    }),
-                ],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: MOTION_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            // Against the depth the main pass left, without changing it; pulled a little
-            // toward the eye (depth is reversed) so a surface passes against itself.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(DEPTH_COMPARE),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState { constant: 8, slope_scale: 1.5, clamp: 0.0 },
-            }),
-            multisample: wgpu::MultisampleState { count: super::gpu::samples(), mask: !0, alpha_to_coverage_enabled: false },
-            multiview_mask: None,
-            cache: None,
-        });
+        let instance = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
+                7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4,
+                12 => Float32,
+            ],
+        };
+        // Where the skinning had each vertex a frame ago: three floats.
+        let previous = wgpu::VertexBufferLayout {
+            array_stride: 12,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![13 => Float32x3],
+        };
+        let make = |entry_point: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("motion"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    buffers,
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: MOTION_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                // Against the depth the main pass left, without changing it; pulled a little
+                // toward the eye (depth is reversed) so a surface passes against itself.
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(DEPTH_COMPARE),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState { constant: 8, slope_scale: 1.5, clamp: 0.0 },
+                }),
+                multisample: wgpu::MultisampleState { count: super::gpu::samples(), mask: !0, alpha_to_coverage_enabled: false },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make("vs_main", &[Some(Vertex::layout()), Some(instance.clone())]);
+        let skinned = make("vs_skinned", &[Some(Vertex::layout()), Some(instance), Some(previous)]);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("motion view"),
             size: std::mem::size_of::<MotionUniform>() as u64,
@@ -136,7 +148,7 @@ impl MotionRenderer {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
         let room = 256;
-        Self { pipeline, bind_group, uniform, instances: Self::buffer(device, room), room }
+        Self { pipeline, skinned, bind_group, uniform, instances: Self::buffer(device, room), room }
     }
 
     fn buffer(device: &wgpu::Device, room: usize) -> wgpu::Buffer {
@@ -151,7 +163,7 @@ impl MotionRenderer {
     /// Draws how far each moved mesh has come, and then what `others` draws. Returns whether
     /// anything was drawn: if not, the target was left alone and holds nothing to read.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, meshes: &MeshRenderer, frame: &RenderFrame, others: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>) -> bool {
+    pub(crate) fn render(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::TextureView, meshes: &MeshRenderer, skinner: Option<&Skinner>, frame: &RenderFrame, others: Option<&dyn Fn(&mut wgpu::RenderPass<'_>)>) -> bool {
         if frame.moved.is_empty() && others.is_none() {
             return false;
         }
@@ -193,7 +205,6 @@ impl MotionRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(1, self.instances.slice(..));
         let mut bound = None;
@@ -201,6 +212,15 @@ impl MotionRenderer {
             let Some(mesh) = meshes.mesh_draw(moved.mesh) else {
                 continue;
             };
+            // A skinned mesh has buffers of its own, counted from its first vertex, which its
+            // pose of the frame before is read beside.
+            match skinner.and_then(|skinner| skinner.previous(moved.mesh)) {
+                Some(previous) => {
+                    pass.set_pipeline(&self.skinned);
+                    pass.set_vertex_buffer(2, previous.slice(..));
+                }
+                None => pass.set_pipeline(&self.pipeline),
+            }
             mesh.bind(&mut pass, &mut bound);
             mesh.draw(&mut pass, at as u32..at as u32 + 1);
         }

@@ -2,10 +2,12 @@
 //!
 //! An entity with a mesh in its [`Glass`] is drawn by a pass of its own after the rest of the
 //! scene, over a copy of the picture so far. Panes are drawn far ones first, each over what
-//! the ones before it left, so glass is seen through glass. A pane writes no depth, casts no
+//! the ones before it left, so glass is seen through glass. Panes that cover no part of the
+//! picture another pane in the copy's keeping covers share a copy, so a street of shop windows
+//! takes one or two copies, not one a pane; those off the picture are not drawn. A pane writes no depth, casts no
 //! shadow, and is in no reflection but the ones its own shader makes.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4Swizzles};
 
 use super::{
     gpu::{Gpu, DEPTH_COMPARE, DEPTH_FORMAT, HDR_FORMAT},
@@ -147,6 +149,47 @@ impl GlassRenderer {
     }
 }
 
+/// How far a pane may bend what is behind it across the picture, in pixels (see `glass.wgsl`):
+/// a pane reads the copy this far beyond its own edges.
+const BEND: f32 = 40.0;
+
+/// Where on the picture a ball in the world falls, in pixels: the least and most corners,
+/// widened by [`BEND`]. None where it is wholly off the picture; the whole picture where it
+/// reaches behind the eye.
+fn on_picture(view_proj: Mat4, center: Vec3, radius: f32, size: (u32, u32)) -> Option<[f32; 4]> {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let mut low = glam::Vec2::splat(f32::MAX);
+    let mut high = glam::Vec2::splat(f32::MIN);
+    for i in 0..8 {
+        let corner = center + Vec3::new(if i & 1 == 0 { -radius } else { radius }, if i & 2 == 0 { -radius } else { radius }, if i & 4 == 0 { -radius } else { radius });
+        let clip = view_proj * corner.extend(1.0);
+        if clip.w <= 1e-4 {
+            return Some([-BEND, -BEND, w + BEND, h + BEND]);
+        }
+        let ndc = clip.xy() / clip.w;
+        let pixel = glam::Vec2::new((ndc.x * 0.5 + 0.5) * w, (0.5 - ndc.y * 0.5) * h);
+        (low, high) = (low.min(pixel), high.max(pixel));
+    }
+    let rect = [low.x - BEND, low.y - BEND, high.x + BEND, high.y + BEND];
+    (rect[2] >= 0.0 && rect[3] >= 0.0 && rect[0] <= w && rect[1] <= h).then_some(rect)
+}
+
+/// The panes, far to near, gathered into runs that may share one copy of the picture: a
+/// pane starts a new run where it covers any of what one already in the run covers, since it
+/// must see that pane in its copy. Panes off the picture (`None`) are left out.
+fn runs(rects: &[Option<[f32; 4]>]) -> Vec<Vec<usize>> {
+    let overlap = |a: &[f32; 4], b: &[f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for (i, rect) in rects.iter().enumerate() {
+        let Some(rect) = rect else { continue };
+        match runs.last_mut() {
+            Some(run) if !run.iter().any(|&j| rects[j].as_ref().is_some_and(|other| overlap(rect, other))) => run.push(i),
+            _ => runs.push(vec![i]),
+        }
+    }
+    runs
+}
+
 /// The pass: each pane over a copy of the picture as the panes before it left it.
 pub(crate) fn draw_glass(world: &mut World, cx: &mut PassContext) {
     let frame = world.resource::<RenderFrame>();
@@ -189,8 +232,16 @@ pub(crate) fn draw_glass(world: &mut World, cx: &mut PassContext) {
                 wgpu::BindGroupEntry { binding: 2, resource: glass.panes.as_entire_binding() },
             ],
         });
-        for (at, pane) in frame.panes.iter().enumerate() {
-            let Some(mesh) = meshes.mesh_draw(pane.mesh) else { continue };
+        let rects: Vec<Option<[f32; 4]>> = frame
+            .panes
+            .iter()
+            .map(|pane| {
+                let (center, radius) = meshes.bounds(pane.mesh)?;
+                let scale = [pane.model.x_axis, pane.model.y_axis, pane.model.z_axis].map(|axis| axis.truncate().length()).into_iter().fold(0.0, f32::max);
+                on_picture(frame.view_proj, pane.model.transform_point3(center), radius * scale, size)
+            })
+            .collect();
+        for run in runs(&rects) {
             cx.encoder.copy_texture_to_texture(hdr.texture().as_image_copy(), copy.as_image_copy(), copy.size());
             let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("glass"),
@@ -208,8 +259,42 @@ pub(crate) fn draw_glass(world: &mut World, cx: &mut PassContext) {
             pass.set_pipeline(&glass.pipeline);
             pass.set_bind_group(0, &world.resource::<ViewBinding>().bind_group, &[]);
             pass.set_bind_group(1, &group, &[]);
-            mesh.bind(&mut pass, &mut None);
-            mesh.draw(&mut pass, at as u32..at as u32 + 1);
+            let mut bound = None;
+            for at in run {
+                let Some(mesh) = meshes.mesh_draw(frame.panes[at].mesh) else { continue };
+                mesh.bind(&mut pass, &mut bound);
+                mesh.draw(&mut pass, at as u32..at as u32 + 1);
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row of shop windows side by side shares one copy; a pane behind another starts a
+    /// second, so that the near one sees it; panes off the picture take none.
+    #[test]
+    fn panes_share_a_copy_where_they_cover_none_of_each_other() {
+        let rect = |x: f32| Some([x, 100.0, x + 50.0, 200.0]);
+        let street: Vec<_> = (0..12).map(|i| rect(i as f32 * 60.0)).collect();
+        assert_eq!(runs(&street).len(), 1);
+        let behind = vec![rect(0.0), rect(200.0), rect(20.0), rect(400.0)];
+        assert_eq!(runs(&behind), vec![vec![0, 1], vec![2, 3]]);
+        assert_eq!(runs(&[None, rect(0.0), None]), vec![vec![1]]);
+        assert!(runs(&[None, None]).is_empty());
+    }
+
+    /// A pane is placed on the picture where the camera sees it, widened by how far it bends
+    /// what is behind it; one behind the camera is off it, one straddling the eye covers it all.
+    #[test]
+    fn a_pane_falls_where_the_camera_sees_it() {
+        let view_proj = Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1) * Mat4::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let ahead = on_picture(view_proj, Vec3::new(0.0, 0.0, -10.0), 0.5, (400, 400)).unwrap();
+        assert!(ahead[0] < 200.0 && ahead[2] > 200.0 && ahead[2] - ahead[0] < 200.0);
+        assert!(ahead[0] < 200.0 - BEND);
+        assert_eq!(on_picture(view_proj, Vec3::new(40.0, 0.0, -10.0), 0.5, (400, 400)), None);
+        assert_eq!(on_picture(view_proj, Vec3::ZERO, 0.5, (400, 400)), Some([-BEND, -BEND, 400.0 + BEND, 400.0 + BEND]));
+    }
 }

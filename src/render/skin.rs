@@ -1,9 +1,10 @@
 //! Skinning on the GPU: every frame a compute pass poses each skinned mesh by its joint
 //! palette, writing the posed vertices straight into the mesh's own vertex buffer. Drawing,
-//! the shadow cascades and the ray-traced scene then all see the posed figure.
+//! the shadow cascades and the ray-traced scene then all see the posed figure. Before it
+//! overwrites a vertex it keeps where the vertex was, for the motion pass (see `motion.rs`).
 
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{hash_map::Entry, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -21,6 +22,9 @@ pub(crate) struct SkinJob {
     pub source: u32,
     pub weights: Arc<SkinWeights>,
     pub palette: Vec<Mat4>,
+    /// Where the entity is, and which space it is in, for the motion pass.
+    pub model: Mat4,
+    pub within: super::passage::Within,
 }
 
 struct Source {
@@ -41,6 +45,11 @@ pub(crate) struct Skinner {
     params_capacity: usize,
     /// Bind groups and workgroup counts for this frame's dispatches.
     dispatches: Vec<(wgpu::BindGroup, u32)>,
+    /// For each posed mesh, where its vertices were posed the frame before: three floats a
+    /// vertex, written by the skinning just before it poses them again.
+    previous: HashMap<u32, wgpu::Buffer>,
+    /// Meshes posed for the first time this frame, whose last pose is not yet known.
+    fresh: HashSet<u32>,
 }
 
 /// A ball round all the vertices of a mesh that one joint has a part in moving, as it is bound.
@@ -109,6 +118,7 @@ impl Skinner {
                 storage(1, true),
                 storage(2, true),
                 storage(3, false),
+                storage(5, false),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -144,6 +154,8 @@ impl Skinner {
             params: Self::buffer(device, "skin params", PARAMS_STRIDE * 64, wgpu::BufferUsages::UNIFORM),
             params_capacity: 64,
             dispatches: Vec::new(),
+            previous: HashMap::new(),
+            fresh: HashSet::new(),
         }
     }
 
@@ -178,6 +190,9 @@ impl Skinner {
     /// the GPU.
     pub(crate) fn prepare(&mut self, gpu: &Gpu, renderer: &MeshRenderer, meshes: &Assets<Mesh>, jobs: &[SkinJob]) {
         self.dispatches.clear();
+        self.fresh.clear();
+        // A mesh not posed this frame starts afresh when it is next.
+        self.previous.retain(|mesh, _| jobs.iter().any(|job| job.mesh == *mesh));
         if jobs.is_empty() {
             return;
         }
@@ -234,6 +249,18 @@ impl Skinner {
             };
             let offset = palette.len() as u32;
             palette.extend_from_slice(&job.palette);
+            let previous = match self.previous.entry(job.mesh) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => {
+                    self.fresh.insert(job.mesh);
+                    new.insert(device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("skin previous pose"),
+                        size: source.vertices as u64 * 12,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
+                        mapped_at_creation: false,
+                    }))
+                }
+            };
             let p = [source.vertices, offset, 0, 0];
             params[i * PARAMS_STRIDE as usize..][..16].copy_from_slice(bytemuck::bytes_of(&p));
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -257,6 +284,10 @@ impl Skinner {
                         resource: target.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: previous.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: &self.params,
@@ -270,6 +301,12 @@ impl Skinner {
         }
         gpu.queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
         gpu.queue.write_buffer(&self.params, 0, &params);
+    }
+
+    /// Where a posed mesh's vertices were the frame before, three floats each, if it was posed
+    /// then too.
+    pub(crate) fn previous(&self, mesh: u32) -> Option<&wgpu::Buffer> {
+        self.previous.get(&mesh).filter(|_| !self.fresh.contains(&mesh))
     }
 
     /// Records the posing, before anything reads the vertices.

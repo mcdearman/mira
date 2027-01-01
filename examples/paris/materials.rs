@@ -50,20 +50,28 @@ fn halve(image: &Image) -> Image {
     Image::from_rgba(nw as u32, nh as u32, data, image.srgb)
 }
 
+/// Occlusion, roughness and metalness in one picture, as the mesh shader reads them: red,
+/// green, blue. No scan comes with a metalness map, so blue is left at full, where it scales
+/// the material's own `metallic` by one: iron stays metal, and stone (whose `metallic` is
+/// nought) stays stone.
+fn pack_orm(rough: &Image, ao: Option<&Image>) -> Image {
+    let mut orm = rough.clone();
+    for (i, p) in orm.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        p[0] = ao.map_or(255, |ao| ao.data[i * 4]);
+        p[1] = rough.data[i * 4];
+        p[2] = 255;
+        p[3] = 255;
+    }
+    orm
+}
+
 fn scan(name: &str, with_height: bool) -> anyhow::Result<Scan> {
     let file = |kind: &str, ext: &str| asset(&format!("textures/{name}_{kind}.{ext}"));
     let albedo = load(file("diff", "jpg"), true)?;
     let normal = load(file("nor_gl", "jpg"), false)?;
     let rough = load(file("rough", "jpg"), false)?;
     let ao = load(file("ao", "jpg"), false).ok();
-    let mut orm = rough.clone();
-    for (i, p) in orm.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let r = rough.data[i * 4];
-        p[0] = ao.as_ref().map_or(255, |ao| ao.data[i * 4]);
-        p[1] = r;
-        p[2] = 0;
-        p[3] = 255;
-    }
+    let orm = pack_orm(&rough, ao.as_ref());
     let height = if with_height {
         Some(load(file("disp", "png"), false)?)
     } else {
@@ -317,4 +325,30 @@ pub fn load_all(images: &mut Assets<Image>) -> anyhow::Result<Palette> {
             ..Default::default()
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mesh shader takes a surface's metalness as the material's `metallic` times the
+    /// blue of this picture.
+    fn metalness(factor: f32, orm: &Image) -> f32 {
+        (factor * orm.data[2] as f32 / 255.0).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn packing_a_scan_leaves_metal_to_the_material() {
+        let rough = Image::from_rgba(1, 1, vec![180, 180, 180, 255], false);
+        let ao = Image::from_rgba(1, 1, vec![90, 90, 90, 255], false);
+        for orm in [pack_orm(&rough, Some(&ao)), pack_orm(&rough, None)] {
+            // Iron, with no metalness map of its own, is still all metal; stone and wood are not.
+            assert_eq!(metalness(1.0, &orm), 1.0);
+            assert_eq!(metalness(0.6, &orm), 0.6);
+            assert_eq!(metalness(0.0, &orm), 0.0);
+            assert_eq!(orm.data[1], 180, "roughness kept");
+        }
+        assert_eq!(pack_orm(&rough, Some(&ao)).data[0], 90, "occlusion kept");
+        assert_eq!(pack_orm(&rough, None).data[0], 255, "no occlusion map means open");
+    }
 }

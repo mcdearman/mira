@@ -166,7 +166,8 @@ fn hit_surface(hit: RayIntersection) -> HitSurface {
 
 // The light leaving a surface a ray has hit, lit by the sun (with a shadow ray) and by the
 // light around it: the probes' when `bounce` is set, else the sky's, partly blocked. `lod`
-// picks how blurry its texture is.
+// picks how blurry its texture is. Setting `bounce` says the probes hold light to read, even
+// if the view doesn't count them baked yet: a first bake's second bounce reads its first.
 fn shade_hit(hit: RayIntersection, origin: vec3<f32>, dir: vec3<f32>, lod: f32, bounce: bool) -> vec3<f32> {
     let surface = hit_surface(hit);
     let inst = surface.material;
@@ -182,7 +183,7 @@ fn shade_hit(hit: RayIntersection, origin: vec3<f32>, dir: vec3<f32>, lod: f32, 
     let sun = view.sun_color.rgb * saturate(dot(n, l)) * lit / PI;
     var around = sky_irradiance(n) * 0.6;
     if bounce {
-        around = probe_irradiance(at, n) + view.ambient.rgb;
+        around = probe_irradiance_from(at, n, true) + view.ambient.rgb;
     }
     return albedo * (sun + around) + inst.emissive.rgb;
 }
