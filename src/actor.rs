@@ -11,9 +11,9 @@
 //! - A [`Beat`]: what the actor is to do now. Change it (a scene file, a script, an agent with
 //!   `mira_actor_beat`) and the actor starts on it from where it stands.
 //!
-//! A language model never moves a bone here. [`perform`] turns the beat into motion every
-//! frame: a pause first, a glance, a walk to the mark at the beat's pace with as many
-//! hesitations on the way as it asks for, a turn to face, and the line spoken (shown, for now,
+//! A language model never moves a bone here. [`perform`] turns the beat into motion each tick
+//! of the simulation: a pause first, a glance, a walk to the mark at the beat's pace with as
+//! many hesitations on the way as it asks for, a turn to face, and the line spoken (shown, for now,
 //! as words: there is no voice yet). [`look`] turns the head and neck toward what the actor is
 //! looking at, after the clips have posed the body.
 //!
@@ -31,10 +31,10 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     app::{App, Plugin, Stage},
-    ecs::{Entity, With, World},
+    ecs::{Entity, IntoSystems, With, World},
     render::{Animator, Camera, Playing},
-    time::Time,
-    transform::{GlobalTransform, Name, Transform},
+    time::{FixedTime, Time},
+    transform::{GlobalTransform, Interpolate, Name, Transform},
 };
 
 /// A named place on the floor for an actor to go to. Its name is the entity's `mira.Name`;
@@ -298,9 +298,11 @@ fn find<'a>(word: &str, places: &'a HashMap<String, Place>) -> Option<&'a Place>
     })
 }
 
-/// Has every actor perform its beat, one frame's worth.
+/// Has every actor perform its beat, one tick's worth: it runs in `Stage::FixedUpdate`, so a
+/// performance comes out the same at any frame rate, and in a run with no frames at all. An
+/// actor is given an [`Interpolate`], so that it is shown smoothly between ticks.
 pub fn perform(world: &mut World) {
-    let dt = world.get_resource::<Time>().map_or(0.0, Time::delta_secs);
+    let dt = world.get_resource::<FixedTime>().map_or(0.0, FixedTime::timestep_secs);
     if world.get_resource::<Takes>().is_some_and(Takes::is_playing) {
         return;
     }
@@ -310,6 +312,9 @@ pub fn perform(world: &mut World) {
     let actors: Vec<Entity> = world.query_filtered::<Entity, With<Actor>>().iter().collect();
     for entity in actors {
         prepare(world, entity);
+        if !world.has::<Interpolate>(entity) {
+            world.insert(entity, Interpolate::default());
+        }
         let Some(beat) = world.get::<Beat>(entity).cloned() else { continue };
         let Some(mut transform) = world.get::<Transform>(entity).copied() else { continue };
         let Some(mut actor) = world.get::<Actor>(entity).cloned() else { continue };
@@ -840,6 +845,11 @@ pub fn play_take(world: &mut World) {
             transform.translation = pose.translation;
             transform.rotation = pose.rotation;
         }
+        // Put where the take had it, from outside the ticks: not blended back to where the last
+        // tick left it.
+        if let Some(between) = world.get_mut::<Interpolate>(pose.entity) {
+            between.reset();
+        }
         if let Some(playing) = world.get_mut::<Playing>(pose.entity) {
             if playing.clip != pose.clip && !pose.clip.is_empty() {
                 playing.clip = pose.clip.clone();
@@ -872,7 +882,8 @@ impl Plugin for ActorPlugin {
             .register_type::<Actor>()
             .register_type::<Beat>()
             .init_resource::<Takes>()
-            .add_systems(Stage::Update, (play_take, perform))
+            .add_systems(Stage::Update, play_take)
+            .add_systems(Stage::FixedUpdate, perform.before(crate::physics::STEP))
             .add_systems(Stage::Last, (look, record_take));
     }
 }

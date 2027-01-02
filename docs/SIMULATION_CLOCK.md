@@ -96,10 +96,9 @@ For whoever takes the next step, the path of one frame through the engine:
 3. Ticks: `FixedFirst` puts back each `Interpolate` entity's last simulated pose
    (`transform::restore_simulated_transforms`); `FixedUpdate` runs physics
    (`physics::step` in set `physics::STEP`, then wind, vehicles, walkers, water, ropes, cloth,
-   jelly, ragdolls, breakables, blasts); `FixedLast` records the new pose
-   (`record_simulated_transforms`).
-4. `Update`: game logic, and `nav::navigate` and `actor::perform` (which move things by frame
-   time, not by tick).
+   jelly, ragdolls, breakables, blasts; before the step, `nav::navigate` and `actor::perform`);
+   `FixedLast` records the new pose (`record_simulated_transforms`).
+4. `Update`: game logic, and `actor::play_take` (a kept take played back by frame time).
 5. `PostUpdate`: `place_children`, `interpolate_transforms`, `add_global_transforms`,
    `propagate_transforms`; animation (`render::anim_graph`) and debug drawing.
 6. `Extract` (`render::extract` and friends), `Prepare`, `Render`; then panes and extra views.
@@ -110,26 +109,54 @@ For whoever takes the next step, the path of one frame through the engine:
   that ropes, cloth and jelly share (`physics::soft` `this_step`). A gusty scene is the same at
   every frame rate and headless.
 - **Fixed colliders.** Floors, walls and other colliders with no `RigidBody` are found through
-  their `GlobalTransform`. In a frame `PostUpdate` works that out; in the headless runner the
-  stage `Stage::Settle` (`add_global_transforms`, `Parent`/`Children`, `propagate_transforms`)
-  runs before every tick, so a floor put down before the run, or a collider a tick made, is
-  there for the next tick.
+  their `GlobalTransform`. In a frame `PostUpdate` works that out; the stage `Stage::Settle`
+  (`add_global_transforms`, `Parent`/`Children`, `propagate_transforms`) runs once at the end of
+  `App::startup`, so a floor put down before the run, or by a startup system, is there for the
+  first frame's ticks; and in the headless runner before every tick, so a collider a tick made
+  is there for the next tick.
 
 Tests: `windy_and_grounded::a_windy_scene_is_the_same_at_every_frame_rate_and_headless` (gusty
-wind, a flag, a box on the ground: bit-identical at tick 480 at 30, 60, 144 fps and headless) and
-`windy_and_grounded::a_headless_body_lands_on_the_ground_and_stays`.
+wind, a flag, a box on the ground: bit-identical at tick 480 at 30, 60, 144 fps and headless),
+`windy_and_grounded::a_headless_body_lands_on_the_ground_and_stays` and
+`windy_and_grounded::the_first_frames_ticks_see_the_floor` (a box resting on a floor through a
+first frame of 16 ticks).
+
+Seeing the floor from the first tick showed up two bugs that a floor missing for one frame had
+hidden. A walker put down above the ground stood on the air where it was put, taking the drop
+for a stair: fixed (`one_put_down_above_the_ground_lands_on_it`). And a sleeping body woken by
+something coming down on it has no contact with what it lies on that step, so it is pushed into
+the ground, and can sleep there: still open (the ignored
+`what_is_woken_by_a_weight_landing_on_it_is_held_by_the_ground`; the blast test
+`a_stack_of_crates_blown_up_scatters_and_comes_to_rest` allows 3 cm for it).
+
+- **Actors and navigators.** `nav::navigate` and `actor::perform` run in `FixedUpdate`, before
+  the step (`physics::STEP`), and take the tick's length as their time: a walk, a pause, a
+  stop on the way and a turn to face come out the same at any frame rate and headless. One
+  with a character controller sets the velocity the same tick's step moves it by. A navigator
+  with no controller, and every actor, is given an `Interpolate`, so it is shown smoothly
+  between ticks; a take played back puts each actor where the take had it and forgets the
+  blend (milestone 3 bakes and plays takes on ticks). `actor::look`, which turns heads after
+  the clips pose the body, is how a frame shows the actor and stays on frame time.
+
+Test: `walking::a_walk_is_the_same_at_every_frame_rate_and_headless` (an actor crossing to a
+mark round a wall, with a pause and a stop; two walkers passing each other; one with a
+character controller going round the wall: bit-identical places and facings at tick 900 at 30,
+60 and 144 fps and headless, and each got where it was going).
 
 ## Gaps still open
 
-- A game's frames work out places once a frame, after the ticks. So the ticks of a run's very
-  first frame (a run started with a fixed frame step, as tests and offline renders do) don't see
-  fixed colliders yet, and a static collider made during a tick is seen one frame later: after
-  one tick at 144 fps, after up to eight at 30 fps. Settling before the first frame's ticks
-  changed how two walker tests and a blast test settle, so it is left for milestone 2, which decides
-  who writes each transform.
-- `nav::navigate`, `actor::perform`, the walker's player controls, water touch, grass and land
-  read frame time (`Time::delta_secs`); they run in neither the offline runner nor a paused
-  single tick.
+- A game's frames work out places once a frame, after the ticks. So a static collider made
+  during a tick, or put down between two frames from outside the schedule, is seen one frame
+  later: after one tick at 144 fps, after up to eight at 30 fps. Milestone 2 decides who writes
+  each transform.
+- A sleeping body takes the solver's pushes and drops them, so it gives way a little under what
+  rests on it, and one woken by a touch has nothing under it for a step. Stacks and breaking
+  walls rely on the first; the fix is for bodies to wake together, as touching islands.
+- The walker's player controls, water touch, grass and land read frame time
+  (`Time::delta_secs`); they run in neither the offline runner nor a paused single tick. Takes
+  are recorded and played back by frame time (`actor::record_take`, `actor::play_take`).
+- Moving a navigator with no controller, or an actor, from `Update` (a script teleporting it)
+  is undone by its `Interpolate`, as for any body; `Interpolate::reset` after the move keeps it.
 - A reset restores what the scene registry knows. Solver state that plugins keep in
   unregistered components, and pending input that isn't an engine event, is put back only if
   the plugin asks (`reset_on_restart`).
