@@ -304,9 +304,11 @@ fn probe_irradiance_from(p: vec3<f32>, n: vec3<f32>, ready: bool) -> vec3<f32> {
 // ---- Screen probes (see screen_probes.rs) ----------------------------------------------------
 
 // One probe for each tile of the last frame's picture. Layer 0: the light arriving at the
-// surface seen there, divided by π (w: how many frames it has gathered); layer 1: where that
-// surface is (xyz) and which way it faces (w: see `pack_screen_normal`). One binding for both,
-// as the passes that draw water already read nearly as many textures as a card must allow.
+// surface seen there, divided by π, smoothed with the tiles beside it on the same surface (w:
+// how many frames it has gathered); layer 1: where that surface is (xyz) and which way it faces
+// (w: see `pack_screen_normal`); layer 2: the light as gathered, before smoothing, which the
+// next frame's gathering blends with. One binding for all, as the passes that draw water
+// already read nearly as many textures as a card must allow.
 @group(0) @binding(24) var screen_probes: texture_2d_array<f32>;
 
 fn screen_probe_light(tile: vec2<i32>) -> vec4<f32> {
