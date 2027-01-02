@@ -1679,6 +1679,7 @@ dependencies = [
  "lewton",
  "libloading",
  "log",
+ "mira_clusters",
  "mira_derive",
  "mira_ecs",
  "mira_plugin",

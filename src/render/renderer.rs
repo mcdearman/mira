@@ -9,6 +9,7 @@ use std::{
 
 use glam::Vec3;
 use super::{
+    clusters::Dense,
     cull::{self, Culler},
     gpu::{main_depth_state, main_multisample, Gpu, HDR_FORMAT},
     image::Image,
@@ -65,6 +66,14 @@ impl BatchKey {
     fn masked(&self) -> bool {
         self.variant & 1 != 0
     }
+}
+
+/// What [`MeshRenderer::clusters_drawn`] tells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClustersDrawn {
+    pub instances: usize,
+    pub meshes: usize,
+    pub triangles: u64,
 }
 
 struct GpuMesh {
@@ -300,6 +309,8 @@ pub struct MeshRenderer {
     drawn: Vec<(BatchKey, u32)>,
     cascades: usize,
     light_maps: usize,
+    /// Dense meshes, drawn as clusters the card picks for each view.
+    pub(crate) dense: Dense,
 }
 
 impl MeshRenderer {
@@ -449,6 +460,7 @@ impl MeshRenderer {
             cascades: 0,
             light_maps: 0,
             cascade: AtomicUsize::new(0),
+            dense: Dense::new(gpu),
         }
     }
 
@@ -477,6 +489,7 @@ impl MeshRenderer {
         self.own.extend(own);
         for &id in &self.own {
             let (Some(on_card), Some(mesh)) = (self.meshes.get_mut(&id), meshes.get_by_id(id)) else { continue };
+            self.dense.forget(id);
             if let OnCard::Pooled(place) = on_card.on_card {
                 let (vertices, indices) = own_buffers(gpu, &mesh.vertices, &mesh.indices);
                 on_card.on_card = OnCard::Own { vertices, indices, index_count: mesh.indices.len() as u32 };
@@ -534,6 +547,8 @@ impl MeshRenderer {
                 .map(|v| Vec3::from(v.position).distance(center))
                 .fold(0.0, f32::max);
             self.meshes.insert(id, GpuMesh { center, radius, on_card });
+            // After it is placed, which forgets what was known of it before.
+            self.dense.changed(id, mesh, self.own.contains(&id));
         }
 
         fn own(gpu: &Gpu, mesh: &Mesh) -> OnCard {
@@ -544,6 +559,7 @@ impl MeshRenderer {
 
     /// Lets go of a mesh on the card, giving back its room in the pool.
     fn forget_mesh(&mut self, id: u32) {
+        self.dense.forget(id);
         if let Some(GpuMesh { on_card: OnCard::Pooled(place), .. }) = self.meshes.remove(&id) {
             self.pool.give(place);
         }
@@ -792,6 +808,14 @@ impl MeshRenderer {
         if !on_card && self.many_at_once {
             self.write_draw_args(gpu);
         }
+        // Cluster meshes' instances, for the card to pick from in each view.
+        let (meshes, materials) = (&self.meshes, &self.materials);
+        let base = |mesh: u32| match &meshes.get(&mesh)?.on_card {
+            OnCard::Pooled(place) => Some(place.first_vertex as i32),
+            OnCard::Own { .. } => None,
+        };
+        self.dense.prepare(gpu, &self.scene, from, frame.scene_size, base, |key| materials.contains_key(&key.textures));
+        self.dense.bind_instances(gpu, &self.scene_layout, &self.scene);
 
         let listed = seen.as_ref().map_or_else(|| Culler::listed(&self.scene, from), Vec::len);
         if self.seen.as_ref().is_none_or(|on_card| listed > on_card.room) {
@@ -834,6 +858,19 @@ impl MeshRenderer {
         }
     }
 
+    /// How many dense meshes have their clusters and are drawn as clusters.
+    pub fn clusters_ready(&self) -> usize {
+        self.dense.counts().1
+    }
+
+    /// What the picture's view drew of dense meshes in the frame just drawn, as the card
+    /// wrote it. It waits for the card, so it is for a tool or a test, not every frame.
+    pub fn clusters_drawn(&self, gpu: &Gpu) -> ClustersDrawn {
+        let (instances, meshes) = self.dense.counts();
+        let triangles = self.dense.read_draws(gpu, 0).iter().map(|d| d.index_count as u64 / 3).sum();
+        ClustersDrawn { instances, meshes, triangles }
+    }
+
     /// Whether the card decides what each view sees, which the shadows of lights with a
     /// place need.
     pub(crate) fn decides_on_card(&self) -> bool {
@@ -845,6 +882,7 @@ impl MeshRenderer {
         if let Some(culler) = &self.culler {
             culler.run(encoder);
         }
+        self.dense.record(encoder);
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -955,9 +993,41 @@ impl MeshRenderer {
         batches: &[Batch],
         pipeline: impl Fn(&BatchKey) -> &'a wgpu::RenderPipeline,
     ) {
+        self.draw_batches(pass, view, batches, &pipeline);
+        self.draw_dense(pass, view, &pipeline);
+    }
+
+    /// Draws the cluster meshes the card picked clusters of for the view: each batch's
+    /// instances with one command, their triangles from the packed indices.
+    fn draw_dense<'a>(&'a self, pass: &mut wgpu::RenderPass<'_>, view: usize, pipeline: &impl Fn(&BatchKey) -> &'a wgpu::RenderPipeline) {
+        let Some(drawn) = self.dense.drawn(view) else { return };
+        pass.set_bind_group(2, drawn.instances, &[]);
+        pass.set_index_buffer(drawn.packed.slice(..), wgpu::IndexFormat::Uint32);
+        let mut vertices: Option<*const wgpu::Buffer> = None;
+        for (key, run) in drawn.runs {
+            let (Some(mesh), Some(material)) = (self.mesh_draw(key.mesh), self.materials.get(&key.textures)) else { continue };
+            pass.set_pipeline(pipeline(key));
+            pass.set_bind_group(1, material, &[]);
+            if vertices != Some(mesh.vertices as *const _) {
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                vertices = Some(mesh.vertices as *const _);
+            }
+            pass.multi_draw_indexed_indirect(drawn.draws, run.start as u64 * DRAW_ARGS, run.end - run.start);
+        }
+    }
+
+    /// Draws the batches of meshes drawn whole: every mesh but those drawn as clusters here.
+    fn draw_batches<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: usize,
+        batches: &[Batch],
+        pipeline: &impl Fn(&BatchKey) -> &'a wgpu::RenderPipeline,
+    ) {
         if batches.is_empty() && self.drawn.is_empty() {
             return;
         }
+        let whole = |key: &BatchKey| !self.dense.draws(key.mesh, view);
         let Some((_, instances)) = self.seen.as_ref().and_then(|seen| seen.bound.as_ref()) else {
             return;
         };
@@ -986,7 +1056,7 @@ impl MeshRenderer {
         // filled in, which is of no instances where it saw none. Its draw holds where the
         // mesh's indices and vertices begin.
         if let Some(culler) = &self.culler {
-            for (key, number) in &self.drawn {
+            for (key, number) in self.drawn.iter().filter(|(key, _)| whole(key)) {
                 if let Some(mesh) = set(pass, key) {
                     mesh.draw_indirect(pass, &culler.draws, culler.draw(view, *number));
                 }
@@ -997,7 +1067,7 @@ impl MeshRenderer {
         // is drawn with one command, before anything is set for the batch after it.
         if let Some(args) = self.draw_args.as_ref().filter(|_| self.many_at_once) {
             let mut run: Option<(Range<u32>, DrawState)> = None;
-            for batch in batches {
+            for batch in batches.iter().filter(|batch| whole(&batch.key)) {
                 let (Some(mesh), Some(material)) = (self.mesh_draw(batch.key.mesh), self.materials.get(&batch.key.textures)) else { continue };
                 let p = pipeline(&batch.key);
                 let state = (p as *const _, material as *const _, mesh.vertices as *const _, mesh.indices as *const _);
@@ -1016,7 +1086,7 @@ impl MeshRenderer {
             }
             return;
         }
-        for batch in batches {
+        for batch in batches.iter().filter(|batch| whole(&batch.key)) {
             if let Some(mesh) = set(pass, &batch.key) {
                 mesh.draw(pass, batch.instances.clone());
             }

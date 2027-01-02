@@ -2,6 +2,7 @@ mod anim_graph;
 mod animation;
 pub mod bvh;
 mod card_clock;
+mod clusters;
 mod cull;
 pub mod compose;
 mod debug_lines;
@@ -86,7 +87,7 @@ pub use volumetric::VolumetricLight;
 pub use water::Water;
 pub use waves::Waves;
 pub use ripples::Ripples;
-pub use renderer::MeshRenderer;
+pub use renderer::{ClustersDrawn, MeshRenderer};
 pub use screenshot::Screenshot;
 pub use surfaces::MadeOf;
 #[cfg(test)]
@@ -1092,7 +1093,7 @@ fn sync_instances(
 fn prepare(    gpu: Res<Gpu>,
     mut view: ResMut<ViewBinding>,
     mut sky: ResMut<SkyRenderer>,
-    (environment, mut show): (Res<Environment>, ResMut<sky::SkyShow>),
+    (environment, mut show, server): (Res<Environment>, ResMut<sky::SkyShow>, Option<Res<crate::asset_server::AssetServer>>),
     shadows: Res<ShadowMaps>,
     mut renderer: ResMut<MeshRenderer>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1133,6 +1134,8 @@ fn prepare(    gpu: Res<Gpu>,
     renderer.wireframe = *mode == ViewMode::Wireframe;
     shadows.write(&gpu, &frame.cascades);
     // What skinning poses keeps buffers of its own, which it writes; the rest share the pool.
+    // Dense meshes' clusters are kept with the other things processed ahead of use.
+    renderer.dense.cache = server.as_ref().filter(|server| server.cache).map(|server| server.cache_dir());
     renderer.keep_own(&gpu, &meshes, frame.skinned.iter().map(|job| job.mesh));
     renderer.sync_meshes(&gpu, &mut meshes);
     renderer.sync_images(&gpu, &mut images);

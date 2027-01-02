@@ -12,6 +12,7 @@ members = ["crates/mira_app", "crates/mira_ecs", "crates/mira_plugin", "crates/m
 mira_plugin = { path = "crates/mira_plugin" }
 mira_derive = { path = "crates/mira_derive" }
 mira_ecs = { path = "crates/mira_ecs" }
+mira_clusters = { path = "crates/mira_clusters", features = ["wgpu"] }
 libloading = "0.8"
 anyhow = "1"
 bytemuck = { version = "1.13", features = ["derive"] }

@@ -112,6 +112,15 @@ struct Slot {
     was: Mat4,
 }
 
+/// One instance of a batch, as [`Instances::members`] tells it.
+pub(crate) struct Member {
+    pub number: u32,
+    pub model: Mat4,
+    pub origin: Vec3,
+    pub seen: (f32, f32),
+    pub casts_shadow: bool,
+}
+
 /// What deciding whether an instance is seen needs of it, and no more: every view reads this
 /// of every instance every frame, so it is kept small and apart.
 #[derive(Clone, Copy)]
@@ -348,6 +357,17 @@ impl Instances {
     /// it has.
     pub fn batches(&self) -> impl Iterator<Item = (BatchKey, u32, u32)> + '_ {
         self.batches.iter().map(|(key, numbers)| (*key, self.batch_numbers[key], numbers.len() as u32))
+    }
+
+    /// Each instance of the batch `key`: its number, where it is, where its distance from the
+    /// camera is measured from, the distances it is seen over and whether it casts a shadow.
+    /// For the cluster pass, which decides what of each instance is seen for itself.
+    pub fn members(&self, key: &BatchKey) -> impl Iterator<Item = Member> + '_ {
+        self.batches.get(key).into_iter().flatten().filter_map(move |&number| {
+            let slot = self.slots.get(number as usize)?.as_ref()?;
+            let sight = self.sight.get(number as usize)?;
+            Some(Member { number, model: slot.part.model, origin: sight.origin, seen: sight.seen, casts_shadow: sight.casts_shadow })
+        })
     }
 
     /// Says which frame it is, before entities are brought up to date in it.
