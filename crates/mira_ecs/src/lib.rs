@@ -32,7 +32,7 @@ pub use bundle::Bundle;
 pub use change::Mut;
 pub use commands::{CommandQueue, Commands, EntityCommands};
 pub use condition::{not, resource_exists, BoxedCondition, Condition, IntoCondition};
-pub use entity::Entity;
+pub use entity::{Allocation, Entity};
 pub use pool::Pool;
 pub use event::event_update_system;
 pub use event::{EventReader, EventWriter, Events};
@@ -49,7 +49,7 @@ pub use storage::ErasedStorage;
 pub use storage::{Component, ComponentKey, ComponentTicks, DropFn, Tick};
 pub use mira_derive::Component;
 pub use system::{BoxedSystem, IntoSystem, System, SystemMeta, SystemParam, SystemParamFunction};
-pub use world::{NamedComponent, World};
+pub use world::{AllocationError, NamedComponent, World};
 
 pub mod prelude {
     pub use super::{
