@@ -114,6 +114,11 @@ impl SimClock {
         self.tick += 1;
     }
 
+    /// A clock at `tick`, for a restart checkpoint (`take::checkpoint`).
+    pub(crate) fn at(tick: u64, hz: u32) -> Self {
+        Self { tick, ..Self::new(hz) }
+    }
+
 }
 
 /// Frames a second as a fraction: 24/1, or 24000/1001 for 23.976.
@@ -186,6 +191,16 @@ impl SimRng {
     /// The seed the run started from.
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// Where it has got to, for a restart checkpoint (`take::checkpoint`).
+    pub(crate) fn state(&self) -> u64 {
+        self.state
+    }
+
+    /// Numbers from `seed`, got to `state`, for a restart checkpoint.
+    pub(crate) fn resumed(seed: u64, state: u64) -> Self {
+        Self { seed, state }
     }
 
     pub fn next_u64(&mut self) -> u64 {

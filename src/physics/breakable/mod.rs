@@ -222,6 +222,18 @@ pub struct Piece {
 
 impl Component for Piece {}
 
+// For restart checkpoints (`take::checkpoint`): a piece's stillness, which its public fields
+// don't show. Its mesh is how it looks, and not kept.
+impl Piece {
+    pub(crate) fn still(&self) -> (Vec3, Quat, f32) {
+        self.still
+    }
+
+    pub(crate) fn with_still(age: f32, linger: f32, litres: f32, reach: f32, still: (Vec3, Quat, f32)) -> Self {
+        Self { age, linger, litres, reach, still, mesh: None }
+    }
+}
+
 /// New pieces cannot be broken for this long, in seconds, so that what broke apart is not
 /// broken again by its own pieces knocking together.
 const SETTLING: f32 = 0.15;

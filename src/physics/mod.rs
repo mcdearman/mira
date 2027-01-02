@@ -474,6 +474,91 @@ impl PhysicsWorld {
     }
 }
 
+// ---- Restart checkpoints (`take::checkpoint`): the solver's own state, read and put back
+// whole, so that a run restored from one goes on as the run it was taken from.
+
+/// What a body keeps from one step to the next that its public fields don't show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct BodySolverState {
+    pub last_position: Option<Vec3>,
+    pub force: Vec3,
+    pub torque: Vec3,
+    pub impulse: Vec3,
+    pub angular_impulse: Vec3,
+    pub idle: f32,
+    pub sleeping: bool,
+    pub slept_at: Option<(Vec3, Quat)>,
+}
+
+impl RigidBody {
+    pub(crate) fn solver_state(&self) -> BodySolverState {
+        let Self { last_position, force, torque, impulse, angular_impulse, idle, sleeping, slept_at, .. } = *self;
+        BodySolverState { last_position, force, torque, impulse, angular_impulse, idle, sleeping, slept_at }
+    }
+
+    pub(crate) fn set_solver_state(&mut self, state: BodySolverState) {
+        let BodySolverState { last_position, force, torque, impulse, angular_impulse, idle, sleeping, slept_at } = state;
+        (self.last_position, self.force, self.torque, self.impulse, self.angular_impulse) = (last_position, force, torque, impulse, angular_impulse);
+        (self.idle, self.sleeping, self.slept_at) = (idle, sleeping, slept_at);
+    }
+}
+
+/// What the solver starts its next step from, sorted so that it reads the same however its maps
+/// are laid out: each contact's points (`local`, normal impulse, two tangent impulses), each
+/// weld's rest, each warmed joint's impulses (point, angular, three limits, motor), and what the
+/// last step had to rest on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct WarmStarts {
+    pub contacts: Vec<((Entity, Entity, u32), Vec<[f32; 6]>)>,
+    pub welds: Vec<(Entity, Quat)>,
+    pub joints: Vec<(Entity, [f32; 12])>,
+    pub last_world: Option<(usize, Vec3)>,
+}
+
+impl PhysicsWorld {
+    pub(crate) fn warm_starts(&self) -> WarmStarts {
+        let mut contacts: Vec<_> = self
+            .cache
+            .iter()
+            .map(|(key, points)| (*key, points.iter().map(|p| [p.local.x, p.local.y, p.local.z, p.normal, p.tangent[0], p.tangent[1]]).collect()))
+            .collect();
+        contacts.sort_by_key(|(key, _)| *key);
+        let mut welds: Vec<_> = self.weld_rest.iter().map(|(joint, rest)| (*joint, *rest)).collect();
+        welds.sort_by_key(|(joint, _)| *joint);
+        let mut joints: Vec<_> = self
+            .joint_cache
+            .iter()
+            .map(|(joint, w)| {
+                let (p, a, l, m) = (w.point, w.angular, w.limits, w.motor);
+                (*joint, [p.x, p.y, p.z, a.x, a.y, a.z, l[0], l[1], l[2], m.x, m.y, m.z])
+            })
+            .collect();
+        joints.sort_by_key(|(joint, _)| *joint);
+        WarmStarts { contacts, welds, joints, last_world: self.last_world }
+    }
+
+    /// Puts back what [`PhysicsWorld::warm_starts`] read, in place of what this world had.
+    pub(crate) fn set_warm_starts(&mut self, warm: &WarmStarts) {
+        self.cache = warm
+            .contacts
+            .iter()
+            .map(|(key, points)| (*key, points.iter().map(|p| CachedPoint { local: Vec3::new(p[0], p[1], p[2]), normal: p[3], tangent: [p[4], p[5]] }).collect()))
+            .collect();
+        self.weld_rest = warm.welds.iter().copied().collect();
+        self.joint_cache = warm
+            .joints
+            .iter()
+            .map(|(joint, f)| {
+                let warm = JointWarm { point: Vec3::new(f[0], f[1], f[2]), angular: Vec3::new(f[3], f[4], f[5]), limits: [f[6], f[7], f[8]], motor: Vec3::new(f[9], f[10], f[11]) };
+                (*joint, warm)
+            })
+            .collect();
+        self.last_world = warm.last_world;
+    }
+}
+
+// ---- End of restart checkpoint state.
+
 /// One collider as the last step saw it: its shape, where it was and what it is like.
 #[derive(Clone, Debug)]
 pub struct ColliderRecord {

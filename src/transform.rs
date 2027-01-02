@@ -288,6 +288,11 @@ impl Interpolate {
         self.steps.is_none()
     }
 
+    /// Puts back recorded steps, for a restart checkpoint (`take::checkpoint`).
+    pub(crate) fn set_steps(&mut self, steps: Option<(Transform, Transform)>) {
+        self.steps = steps;
+    }
+
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
     pub fn reset(&mut self) {
         self.steps = None;

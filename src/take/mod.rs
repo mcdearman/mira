@@ -16,6 +16,7 @@
 mod bake;
 pub mod checkpoint;
 mod format;
+mod inputs;
 mod play;
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,7 @@ use crate::{sim::Sample, transform::Transform};
 
 pub use bake::{Baker, Teleported, TakePlugin, BAKE};
 pub use format::TakeError;
+pub use inputs::{Input, InputLog};
 pub use play::{Playback, PlaybackStats, Proxy};
 
 /// The version of the file layout [`Take::write`] writes. A reader refuses any other.
