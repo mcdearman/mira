@@ -127,6 +127,8 @@ pub struct FixedTime {
     /// Upper bound on steps per frame, so a long hitch doesn't turn into a spiral of catch-up work.
     pub max_steps: u32,
     accumulator: Duration,
+    /// Whole ticks let go because a frame owed more than `max_steps`.
+    dropped: u64,
 }
 
 impl Default for FixedTime {
@@ -143,6 +145,7 @@ impl FixedTime {
             timestep: Duration::from_secs_f64(1.0 / hz),
             max_steps: 8,
             accumulator: Duration::ZERO,
+            dropped: 0,
         }
     }
 
@@ -156,6 +159,17 @@ impl FixedTime {
             return 0.0;
         }
         self.accumulator.as_secs_f32() / self.timestep_secs()
+    }
+
+    /// Whole ticks let go so far because frames owed more than `max_steps`: time the
+    /// simulation will never catch up on. See `docs/SIMULATION_CLOCK.md`.
+    pub fn dropped_ticks(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Forgets the time owed, as a reset of the simulation does.
+    pub(crate) fn clear(&mut self) {
+        self.accumulator = Duration::ZERO;
     }
 
     /// Makes the next frame step at least once, however little time it takes.
@@ -172,13 +186,17 @@ impl FixedTime {
         }
         let most = self.max_steps.max(1);
         let mut steps = 0;
-        while self.accumulator >= self.timestep {
+        while self.accumulator >= self.timestep && steps < most {
             self.accumulator -= self.timestep;
             steps += 1;
-            if steps >= most {
-                self.accumulator = Duration::ZERO;
-                break;
-            }
+        }
+        // More owed than a frame may run: the whole ticks left are let go, and counted; what is
+        // less than a tick is kept, as on any other frame.
+        let left = self.accumulator.as_nanos() / self.timestep.as_nanos();
+        if left > 0 {
+            self.dropped += left as u64;
+            self.accumulator = Duration::from_nanos((self.accumulator.as_nanos() % self.timestep.as_nanos()) as u64);
+            log::debug!("{left} simulation ticks let go: the frame owed more than {most}");
         }
         steps
     }
@@ -188,7 +206,7 @@ pub struct TimePlugin;
 
 impl Plugin for TimePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Time>().init_resource::<FixedTime>();
+        app.init_resource::<Time>().init_resource::<FixedTime>().init_resource::<crate::sim::SimClock>();
     }
 }
 
@@ -210,6 +228,19 @@ mod tests {
         time.resync();
         time.tick();
         assert_eq!(time.delta(), Duration::ZERO);
+    }
+
+    /// A frame that owes more ticks than it may run lets the whole ones go, counted, and
+    /// keeps what is less than a tick, as any other frame does.
+    #[test]
+    fn a_frame_owing_too_much_counts_what_it_lets_go_and_keeps_the_rest() {
+        let mut fixed = FixedTime::from_hz(100.0);
+        fixed.max_steps = 2;
+        assert_eq!(fixed.accumulate(Duration::from_millis(55)), 2);
+        assert_eq!(fixed.dropped_ticks(), 3);
+        assert!((fixed.overstep_fraction() - 0.5).abs() < 1e-4, "{}", fixed.overstep_fraction());
+        assert_eq!(fixed.accumulate(Duration::from_millis(5)), 1);
+        assert_eq!(fixed.dropped_ticks(), 3);
     }
 
     #[test]

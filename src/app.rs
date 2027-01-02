@@ -7,6 +7,7 @@ use crate::{
     plugin::{NativePlugins, PluginEvents},
     reflect::{Reflect, TypeRegistry},
     render::RenderPlugin,
+    sim::{SimClock, SimRng},
     time::{FixedTime, Time, TimePlugin},
     transform::TransformPlugin,
     window::WindowPlugin,
@@ -91,6 +92,11 @@ pub struct App {
     /// Whether a fixed step has run since the event buffers last moved on.
     fixed_ran: bool,
     frames_without_fixed: u32,
+    /// What a reset of the simulation clears or puts back, besides the scene: each event
+    /// buffer, and the resources plugins asked for with [`App::reset_on_restart`].
+    resets: Vec<fn(&mut World)>,
+    /// The world as [`App::keep_start`] found it.
+    start: Option<crate::sim::Start>,
     pub(crate) debug: Option<crate::remote::DebugServer>,
     pub(crate) mcp: Option<crate::mcp_http::McpEndpoint>,
     // Last, so it is dropped last: the world's values may have destructors in plugin code.
@@ -111,6 +117,8 @@ impl App {
             started: false,
             fixed_ran: false,
             frames_without_fixed: 0,
+            resets: Vec::new(),
+            start: None,
             debug: None,
             mcp: None,
             native: NativePlugins::default(),
@@ -225,6 +233,7 @@ impl App {
                 Stage::First,
                 event_update_system::<E>.run_if(|due: crate::ecs::Res<EventsDue>| due.0),
             );
+            self.resets.push(|world| world.resource_mut::<Events<E>>().clear());
         }
         self
     }
@@ -264,16 +273,21 @@ impl App {
         let frame = self.begin_live_frame();
         self.settle_events_due(frame);
         let mut fixed_steps = 0;
+        let one_tick = self.world.get_resource::<FixedTime>().map(|fixed| fixed.timestep);
         if let Some(time) = self.world.get_resource_mut::<Time>() {
             match frame {
                 Frame::Run => time.tick(),
                 Frame::Step(step) => time.advance_by(step),
+                Frame::Tick => time.advance_by(one_tick.unwrap_or_default()),
                 Frame::Hold => time.hold(),
             }
             let delta = time.delta();
             if let Some(fixed) = self.world.get_resource_mut::<FixedTime>() {
-                if frame != Frame::Hold {
-                    fixed_steps = fixed.accumulate(delta);
+                match frame {
+                    Frame::Hold => {}
+                    // One tick, and the time owed left as it was.
+                    Frame::Tick => fixed_steps = 1,
+                    _ => fixed_steps = fixed.accumulate(delta),
                 }
             }
         }
@@ -282,12 +296,7 @@ impl App {
             self.run_stage(stage);
         }
         for _ in 0..fixed_steps {
-            for stage in FIXED_STAGES {
-                self.run_stage(stage);
-            }
-        }
-        if fixed_steps > 0 {
-            self.fixed_ran = true;
+            self.run_tick();
         }
         for stage in LATE_STAGES {
             // A paused game doesn't simulate, and does everything else.
@@ -334,18 +343,23 @@ impl App {
         let Some(live) = self.world.get_resource_mut::<Live>() else {
             return Frame::Run;
         };
-        if live.take_resume() {
+        let (resumed, paused_by_failure) = (live.take_resume(), live.is_paused_by_failure());
+        if resumed {
             for schedule in self.schedules.values_mut() {
                 schedule.resume();
             }
-        } else if live.is_paused_by_failure()
+            // The wall time that passed while paused is not owed to the simulation.
+            if let Some(time) = self.world.get_resource_mut::<Time>() {
+                time.resync();
+            }
+        } else if paused_by_failure
             && self.schedules.values().all(|schedule| schedule.suspended() == 0)
         {
             // Every system that failed has been replaced by new code.
-            live.failures_repaired();
+            self.world.resource_mut::<Live>().failures_repaired();
         }
         // Signals are as of the last frame run, which is the one a step just finished.
-        let waited_for = live.until().map(str::to_owned);
+        let waited_for = self.world.resource::<Live>().until().map(str::to_owned);
         let came_true = waited_for.is_some_and(|name| {
             self.world
                 .get_resource::<crate::signal::Signals>()
@@ -354,6 +368,109 @@ impl App {
         let live = self.world.resource_mut::<Live>();
         live.check_until(came_true);
         live.begin_frame()
+    }
+
+    /// Sets how many ticks make a second of simulation: the fixed stages' step, and the
+    /// simulation clock's seconds. The tick count stays as it is.
+    pub fn set_tick_rate(&mut self, hz: u32) -> &mut Self {
+        self.world.init_resource::<SimClock>();
+        self.world.init_resource::<FixedTime>();
+        let clock = self.world.resource_mut::<SimClock>();
+        clock.set_hz(hz);
+        let timestep = clock.timestep();
+        self.world.resource_mut::<FixedTime>().timestep = timestep;
+        self
+    }
+
+    /// Steps the simulation one tick: the fixed stages once, then the clock on by one. What
+    /// a game's frames do as many times as the wall clock says, and what
+    /// [`App::run_to_tick`] does with no frames at all. See [`crate::sim`].
+    pub fn step_tick(&mut self) {
+        self.startup();
+        self.run_tick();
+    }
+
+    fn run_tick(&mut self) {
+        self.world.init_resource::<SimClock>();
+        let timestep = self.world.get_resource::<FixedTime>().map(|fixed| fixed.timestep);
+        let clock = self.world.resource_mut::<SimClock>();
+        if let Some(timestep) = timestep {
+            clock.follow(timestep);
+        }
+        for stage in FIXED_STAGES {
+            self.run_stage(stage);
+        }
+        self.world.resource_mut::<SimClock>().advance();
+        self.fixed_ran = true;
+    }
+
+    /// Steps the simulation tick by tick until it reaches `tick`, as fast as it goes: no
+    /// frames, no window, nothing drawn, and no tick skipped. Returns how many ticks ran: none
+    /// if the simulation is already there or past it.
+    pub fn run_to_tick(&mut self, tick: u64) -> u64 {
+        self.startup();
+        self.world.init_resource::<SimClock>();
+        let mut ran = 0;
+        while self.world.resource::<SimClock>().tick() < tick {
+            self.run_tick();
+            ran += 1;
+        }
+        ran
+    }
+
+    /// Keeps the world as it is now, to go back to with [`App::reset`]: its scene (what is
+    /// registered, as [`crate::reflect::Scene`] keeps it), its clock and its random numbers.
+    /// Call it at tick 0, once the scene is built.
+    pub fn keep_start(&mut self) {
+        self.startup();
+        let scene = self.world.contains_resource::<TypeRegistry>().then(|| {
+            self.world
+                .resource_scope(|world, registry: &mut TypeRegistry| crate::reflect::Scene::capture(world, registry))
+        });
+        self.start = Some(crate::sim::Start {
+            scene,
+            clock: self.world.get_resource::<SimClock>().copied().unwrap_or_default(),
+            random: self.world.get_resource::<SimRng>().cloned(),
+        });
+    }
+
+    /// Puts the simulation back as [`App::keep_start`] kept it: the scene, the clock, the
+    /// random numbers; with no time owed, no event waiting, and what plugins asked for with
+    /// [`App::reset_on_restart`] made afresh. Run again from there, the same build makes
+    /// the same run. Does nothing if nothing was kept.
+    pub fn reset(&mut self) {
+        let Some(start) = &self.start else {
+            log::warn!("reset: no start was kept (`App::keep_start`)");
+            return;
+        };
+        if let Some(scene) = &start.scene {
+            let restored = self
+                .world
+                .resource_scope(|world, registry: &mut TypeRegistry| scene.restore(world, registry));
+            for problem in &restored.skipped {
+                log::warn!("reset: {problem}");
+            }
+        }
+        self.world.insert_resource(start.clock);
+        if let Some(random) = start.random.clone() {
+            self.world.insert_resource(random);
+        }
+        if let Some(fixed) = self.world.get_resource_mut::<FixedTime>() {
+            fixed.clear();
+        }
+        if let Some(time) = self.world.get_resource_mut::<Time>() {
+            time.rewind_to(std::time::Duration::ZERO, 0);
+        }
+        for reset in self.resets.clone() {
+            reset(&mut self.world);
+        }
+    }
+
+    /// Makes a reset of the simulation ([`App::reset`]) put in a fresh `R`: for what a
+    /// plugin keeps from tick to tick outside the scene, as a solver its warm starts.
+    pub fn reset_on_restart<R: Default + 'static>(&mut self) -> &mut Self {
+        self.resets.push(|world| world.insert_resource(R::default()));
+        self
     }
 
     /// Every system in a stage, in the order they run, with how long each last took.
