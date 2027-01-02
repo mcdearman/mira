@@ -2302,6 +2302,20 @@ mod tests {
         for _ in 0..80 {
             app.update();
         }
+        if app.world.resource::<RayTracing>().governor.as_ref().unwrap().governor.decisions < 2 {
+            // Some cards offer the stamps and give back nothing but zeros (Windows' software
+            // card does): the governor then goes over to timing whole frames, which is the
+            // fallback this checks there. Give it the frames it waits for before that.
+            for _ in 0..160 {
+                app.update();
+            }
+            let governed = app.world.resource::<RayTracing>().governor.as_ref().unwrap();
+            if governed.measure == lighting::Measure::Frame {
+                eprintln!("this card's clock gave no times; the governor times whole frames");
+                assert!(governed.governor.decisions >= 2, "{} decisions after falling back", governed.governor.decisions);
+                return;
+            }
+        }
         let governed = app.world.resource::<RayTracing>().governor.as_ref().unwrap();
         assert_eq!(governed.measure, lighting::Measure::Card, "the card's clock gave no times");
         let g = &governed.governor;
