@@ -1,6 +1,7 @@
 //! How a dense mesh comes out as clusters, and how many triangles views at different
 //! distances need from it: `cargo run --release -p mira_clusters --example numbers [level]`.
-//! Level 9 is a ball of 5.2 million triangles.
+//! Level 9 is a ball of 5.2 million triangles. With a folder after the level
+//! (`numbers 9 /tmp/clusters`), it also keeps the clusters there and times reading them back.
 
 use std::{collections::HashMap, time::Instant};
 
@@ -75,6 +76,30 @@ fn main() {
     let started = Instant::now();
     let mesh = ClusterMesh::build(&positions, &indices);
     let built = started.elapsed();
+    if let Some(dir) = std::env::args().nth(2) {
+        let dir = std::path::Path::new(&dir);
+        // The first call may find nothing there and build; the second always reads.
+        let started = Instant::now();
+        let first = ClusterMesh::build_cached(&positions, &indices, Some(dir));
+        let first_took = started.elapsed();
+        let started = Instant::now();
+        let key = mira_clusters::cache_key(&positions, &indices);
+        let keyed = started.elapsed();
+        let read = ClusterMesh::build_cached(&positions, &indices, Some(dir));
+        let read_took = started.elapsed();
+        assert_eq!(read.indices, mesh.indices, "the cache gave other clusters");
+        assert_eq!(first.clusters.len(), mesh.clusters.len());
+        let size = std::fs::metadata(dir.join(format!("{key}.clusters"))).map_or(0, |m| m.len());
+        println!(
+            "cached in {}: first call {:.2} s, then read back in {:.3} s \
+             ({:.3} s of it the key), {:.1} MB",
+            dir.display(),
+            first_took.as_secs_f32(),
+            read_took.as_secs_f32(),
+            keyed.as_secs_f32(),
+            size as f64 / 1e6
+        );
+    }
     let levels = mesh.groups.iter().map(|g| g.depth).max().unwrap_or(0) + 1;
     let stored = mesh.indices.len() / 3;
     println!("source: {source} triangles, {} vertices", positions.len());
