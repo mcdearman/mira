@@ -1,7 +1,19 @@
 //! What the card's cluster pass (`clusters.wgsl`) reads, as the processor writes it.
 
-/// The pass's source, for the engine to make its pipelines from.
-pub const SHADER: &str = include_str!("clusters.wgsl");
+/// The pass's source, for the engine to make its pipelines from: the occlusion test, then the
+/// pass itself.
+pub const SHADER: &str = concat!(
+    include_str!("occlusion.wgsl"),
+    include_str!("clusters.wgsl")
+);
+
+/// The depth pyramid's passes (see [`DepthPyramid`]).
+pub const DEPTH_PYRAMID: &str = include_str!("depth_pyramid.wgsl");
+
+/// `fn occluded(pyramid, occlusion, center, radius) -> bool` and its `Occlusion`, with no
+/// bindings of their own: for any pass that tests spheres against a [`DepthPyramid`] to put
+/// before its own source.
+pub const OCCLUSION: &str = include_str!("occlusion.wgsl");
 
 use bytemuck::{Pod, Zeroable};
 
@@ -63,6 +75,20 @@ pub struct GpuView {
     pub works: u32,
     /// How many indices the packed buffer has room for.
     pub room: u32,
+}
+
+/// What `occluded` needs to know of a depth pyramid. Must match `Occlusion` in
+/// `occlusion.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuOcclusion {
+    /// World space to clip space, columns first, as the pyramid's depth was drawn.
+    pub view_proj: [[f32; 4]; 4],
+    /// The size in pixels of the depth the pyramid was made from.
+    pub screen: [f32; 2],
+    /// 1 for reversed depth (1 near, 0 at infinity), 0 for ordinary (0 near, 1 far).
+    pub reversed: u32,
+    pub _pad: u32,
 }
 
 /// An indexed indirect draw. Must match `Draw` in `clusters.wgsl`; the processor fills in
