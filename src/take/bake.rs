@@ -54,6 +54,8 @@ impl Plugin for TakePlugin {
 pub struct Baker {
     take: Take,
     keys: HashMap<Entity, u32>,
+    /// Bodies that jumped (`Interpolate::reset`) since the last sample.
+    jumped: std::collections::HashSet<Entity>,
     open: Option<Chunk>,
     /// Where to write the take each time a chunk fills, marked incomplete, so a bake cut short
     /// keeps what it had.
@@ -90,6 +92,7 @@ impl Baker {
                 chunks: Vec::new(),
             },
             keys: HashMap::new(),
+            jumped: std::collections::HashSet::new(),
             open: None,
             path: None,
             dirty: false,
@@ -266,18 +269,22 @@ fn capture(world: &mut World, tick: u64) {
     if !(tick - baker.take.header.first_tick).is_multiple_of(every) {
         // No sample this tick; but what went is gone from the tick it went.
         baker.mark_gone(tick, |entity| world.get::<RigidBody>(entity).is_some());
+        // A jump between samples is kept for the next one, so it isn't blended across.
+        let jumped: Vec<Entity> = world.query::<(Entity, &crate::transform::Interpolate, &RigidBody)>().iter().filter(|(_, i, _)| i.jumped()).map(|(e, ..)| e).collect();
+        baker.jumped.extend(jumped);
         world.insert_resource(baker);
         return;
     }
     let mut seen: Vec<(Entity, Transform, Vec3, Vec3, bool)> = world
-        .query::<(Entity, &Transform, &RigidBody, Option<&Teleported>)>()
+        .query::<(Entity, &Transform, &RigidBody, Option<&Teleported>, Option<&crate::transform::Interpolate>)>()
         .iter()
-        .map(|(e, t, b, jumped)| (e, *t, b.linear_velocity, b.angular_velocity, jumped.is_some()))
+        .map(|(e, t, b, marked, between)| (e, *t, b.linear_velocity, b.angular_velocity, marked.is_some() || between.is_some_and(|i| i.jumped())))
         .collect();
     seen.sort_by_key(|(e, ..)| (e.index(), e.generation()));
     let seen_now: std::collections::HashSet<Entity> = seen.iter().map(|(e, ..)| *e).collect();
     let mut poses = Vec::with_capacity(seen.len());
     for (entity, transform, linear, angular, jumped) in seen {
+        let jumped = jumped || baker.jumped.remove(&entity);
         let key = match baker.keys.get(&entity) {
             Some(key) => *key,
             None => {

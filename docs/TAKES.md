@@ -112,6 +112,9 @@ way to the next.
 - **Teleport.** Put `take::Teleported` on an entity the tick it jumps (a respawn, a reset), and
   its next sample is marked a jump. Nothing is blended into it: right up to the moment of that
   sample, the track stays at the one before. The baker takes the marker off once it has seen it.
+  `Interpolate::reset()`, which the engine already asks for after a teleport, counts the same
+  for a body that has an `Interpolate`, with no marker. A jump between samples marks the next
+  sample.
 
 ## Shutter samples
 

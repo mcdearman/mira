@@ -259,6 +259,12 @@ pub struct Interpolate {
     /// Where it is drawn this frame, in its parent's space: the blend of `steps`.
     #[reflect(skip)]
     shown: Option<Transform>,
+    /// `reset` was called since the last tick was recorded.
+    #[reflect(skip)]
+    reset_since: bool,
+    /// The last recorded tick came after a `reset`: the entity got there by a jump.
+    #[reflect(skip)]
+    jumped: bool,
 }
 
 impl Component for Interpolate {}
@@ -319,6 +325,13 @@ impl Interpolate {
     pub fn reset(&mut self) {
         self.steps = None;
         self.shown = None;
+        self.reset_since = true;
+    }
+
+    /// Whether the last recorded tick came after a [`Interpolate::reset`]: the entity got
+    /// there by a jump (a teleport), so nothing should blend into it. A baked take marks it so.
+    pub fn jumped(&self) -> bool {
+        self.jumped
     }
 }
 
@@ -334,6 +347,7 @@ pub(crate) fn record_simulated_transforms(mut query: Query<(&Transform, &mut Int
     for (transform, mut interpolate) in &mut query {
         let previous = interpolate.steps.map_or(*transform, |(_, current)| current);
         interpolate.steps = Some((previous, *transform));
+        interpolate.jumped = std::mem::take(&mut interpolate.reset_since);
     }
 }
 

@@ -66,6 +66,10 @@ fn script(world: &mut World) {
         let jumper = named(world, "jumper").unwrap();
         world.get_mut::<Transform>(jumper).unwrap().translation.y += 10.0;
         world.insert(jumper, Teleported);
+        // The other way to say so: the engine's own reset of what is blended.
+        let hopper = named(world, "hopper").unwrap();
+        world.get_mut::<Transform>(hopper).unwrap().translation.y += 10.0;
+        world.get_mut::<Interpolate>(hopper).unwrap().reset();
     }
 }
 
@@ -114,6 +118,7 @@ fn build(scene: Scene) -> App {
     }
     world.spawn((Transform::from_xyz(0.0, 2.0, 6.0), RigidBody::dynamic(), Collider::sphere(0.25), Name::new("doomed")));
     world.spawn((Transform::from_xyz(5.0, 1.0, 0.0), RigidBody::dynamic(), Collider::sphere(0.25), Name::new("jumper"), Interpolate::default()));
+    world.spawn((Transform::from_xyz(-5.0, 1.0, 0.0), RigidBody::dynamic(), Collider::sphere(0.25), Name::new("hopper"), Interpolate::default()));
     if !scene.camera_first {
         world.spawn((Transform::from_xyz(0.0, 3.0, 10.0), Camera::default(), Name::new("camera")));
     }
@@ -230,6 +235,11 @@ fn boundaries_are_kept_at_their_ticks() {
     let after = take.sample(jumper, moment(JUMP + 1, 0.0)).unwrap();
     assert!(after.translation.y - before.translation.y > 9.0);
     assert_eq!(app.world.query::<&Teleported>().iter().count(), 0, "the marker stayed");
+    let hopper = key_of(&take, "hopper");
+    for tick in 0..=END {
+        let teleport = take.sample_pose(hopper, moment(tick, 0.0)).unwrap().teleport;
+        assert_eq!(teleport, tick == JUMP + 1, "hopper, tick {tick}");
+    }
     let _ = std::fs::remove_file(&path);
 }
 
@@ -257,7 +267,7 @@ fn a_bake_sampled_every_few_ticks() {
         };
         if tick % 4 == 0 {
             assert_eq!(bits(&sampled), bits(transform), "{name} at {tick}");
-        } else if name != "jumper" || !(JUMP..JUMP + 4).contains(tick) {
+        } else if !["jumper", "hopper"].contains(&name.as_str()) || !(JUMP..JUMP + 4).contains(tick) {
             // A blend of the samples either side: near the live pose, not on it.
             assert!((sampled.translation - transform.translation).length() < 0.05, "{name} at {tick}: {sampled:?} {transform:?}");
         }
@@ -266,6 +276,12 @@ fn a_bake_sampled_every_few_ticks() {
     assert_eq!(take.tracks[key_of(&take, "late") as usize].born, 204);
     assert_eq!(Take::read(&path).unwrap(), take);
     let _ = std::fs::remove_file(&path);
+    // A jump between samples (at tick 251) is kept for the next sample, 252, by marker or reset.
+    for name in ["jumper", "hopper"] {
+        let key = key_of(&take, name);
+        let jumps: Vec<u64> = take.chunks.iter().flat_map(|c| &c.frames).filter(|f| f.pose(key).is_some_and(|p| p.teleport)).map(|f| f.tick).collect();
+        assert_eq!(jumps, [252], "{name}");
+    }
 }
 
 /// A take written as it bakes is there, marked incomplete, with every chunk filled so far, when

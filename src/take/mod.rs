@@ -145,7 +145,8 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn pose(&self, key: u32) -> Option<&Pose> {
+    /// Where track `key` is at this tick, if it is there.
+    pub fn pose(&self, key: u32) -> Option<&Pose> {
         self.poses.binary_search_by_key(&key, |(k, _)| *k).ok().map(|i| &self.poses[i].1)
     }
 }
