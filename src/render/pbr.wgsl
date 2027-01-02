@@ -238,11 +238,103 @@ fn sample_cascade(cascade: u32, world_position: vec3<f32>) -> f32 {
 // ---- Light probes (see probes.rs) ------------------------------------------------------------
 
 // Per probe: the mean light arriving (w: 1 if the probe is in the open, 0 inside a wall), and
-// how it leans along x, y and z.
+// how it leans along x, y and z (w: how far the probe has been moved from its place in the
+// grid, in spacings, out of the way of walls). `probe_mean` keeps a tile of texels for each
+// probe, `PROBE_TILE` of them: the first its mean light, the second the place in the world it
+// was traced for (w: 1 if it was moved the last time it was traced), and the rest how far its
+// rays went each way (see `probe_reach`).
 @group(0) @binding(12) var probe_mean: texture_3d<f32>;
 @group(0) @binding(13) var probe_x: texture_3d<f32>;
 @group(0) @binding(14) var probe_y: texture_3d<f32>;
 @group(0) @binding(15) var probe_z: texture_3d<f32>;
+
+// Must match `TILE` and the rest in probes.rs.
+const PROBE_TILE = vec2<i32>(5, 4);
+// How far its rays went is kept for directions on an octahedral map this many a side, two to
+// a texel, as the mean distance and the mean of its square, in spacings and no farther than
+// `PROBE_REACH`.
+const PROBE_REACH_SIDE = 6;
+const PROBE_REACH = 3.0;
+
+// The texel of a probe's tile in `probe_mean`, the probe kept at `texel` of the other three.
+fn probe_tile(texel: vec3<i32>, k: i32) -> vec3<i32> {
+    return vec3<i32>(texel.x * PROBE_TILE.x + k % PROBE_TILE.x, texel.y * PROBE_TILE.y + k / PROBE_TILE.x, texel.z);
+}
+
+// A direction as a point on the octahedral map, from -1 to 1 along each side, and back.
+fn probe_octahedral(d: vec3<f32>) -> vec2<f32> {
+    let a = d / max(abs(d.x) + abs(d.y) + abs(d.z), 1e-6);
+    if a.z >= 0.0 {
+        return a.xy;
+    }
+    return (1.0 - abs(a.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), a.xy >= vec2<f32>(0.0));
+}
+
+fn probe_octahedral_direction(uv: vec2<f32>) -> vec3<f32> {
+    var d = vec3<f32>(uv, 1.0 - abs(uv.x) - abs(uv.y));
+    let t = max(-d.z, 0.0);
+    d.x += select(t, -t, d.x >= 0.0);
+    d.y += select(t, -t, d.y >= 0.0);
+    return normalize(d);
+}
+
+// The direction a texel of the reach map stands for.
+fn probe_reach_direction(at: vec2<i32>) -> vec3<f32> {
+    return probe_octahedral_direction((vec2<f32>(at) + 0.5) / f32(PROBE_REACH_SIDE) * 2.0 - 1.0);
+}
+
+// A texel of the map just past its edge is the one across the fold, as the map wraps round.
+fn probe_reach_fold(at: vec2<i32>) -> vec2<i32> {
+    let last = PROBE_REACH_SIDE - 1;
+    var a = at;
+    if a.x < 0 {
+        a = vec2<i32>(0, last - a.y);
+    } else if a.x > last {
+        a = vec2<i32>(last, last - a.y);
+    }
+    if a.y < 0 {
+        a = vec2<i32>(last - a.x, 0);
+    } else if a.y > last {
+        a = vec2<i32>(last - a.x, last);
+    }
+    return a;
+}
+
+fn probe_reach_at(texel: vec3<i32>, at: vec2<i32>) -> vec2<f32> {
+    let index = at.y * PROBE_REACH_SIDE + at.x;
+    let pair = textureLoad(probe_mean, probe_tile(texel, 2 + index / 2), 0);
+    return select(pair.xy, pair.zw, (index & 1) == 1);
+}
+
+// How far a probe's rays went toward `dir`, on average, and the mean of the square of it, in
+// spacings: between the four nearest directions kept.
+fn probe_reach(texel: vec3<i32>, dir: vec3<f32>) -> vec2<f32> {
+    let t = (probe_octahedral(dir) * 0.5 + 0.5) * f32(PROBE_REACH_SIDE) - 0.5;
+    let base = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    var sum = vec2<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let o = vec2<i32>(i & 1, i >> 1);
+        let w = select(1.0 - f, f, o == vec2<i32>(1));
+        sum += probe_reach_at(texel, probe_reach_fold(base + o)) * (w.x * w.y);
+    }
+    return sum;
+}
+
+// How well a probe sees a point `r` spacings away, toward which its rays went `reach` (the
+// mean and the mean square): fully where they went as far on average, and past that no more
+// than the share of them that could have, by Chebyshev's bound (as DDGI does), cubed and
+// crushed when small so that a wall between shuts the probe out.
+fn probe_sees(reach: vec2<f32>, r: f32) -> f32 {
+    if r <= reach.x {
+        return 1.0;
+    }
+    let variance = max(abs(reach.y - reach.x * reach.x), 1e-4);
+    let past = r - reach.x;
+    let bound = variance / (variance + past * past);
+    let seen = max(bound * bound * bound, 0.05);
+    return select(seen, seen * seen * seen / 0.04, seen < 0.2);
+}
 
 // Where a probe of the grid is kept in the textures. Probes that follow the camera (the
 // view's flag is 2) are kept at their place in the world, wrapped round the textures, so that
@@ -269,7 +361,8 @@ fn probe_irradiance_from(p: vec3<f32>, n: vec3<f32>, ready: bool) -> vec3<f32> {
     let spacing = view.probe_origin.w;
     let dims = vec3<i32>(view.probe_dims.xyz);
     // Nudged off the surface, toward the probes in front of it.
-    let g = (p + n * 0.3 * spacing - view.probe_origin.xyz) / spacing;
+    let nudged = p + n * 0.3 * spacing;
+    let g = (nudged - view.probe_origin.xyz) / spacing;
     if (!ready || any(g < vec3<f32>(-0.5)) || any(g > vec3<f32>(dims) - 0.5)) && here < 0.5 {
         return sky_irradiance(n) * select(0.6, 0.0, here > 0.5);
     }
@@ -277,28 +370,40 @@ fn probe_irradiance_from(p: vec3<f32>, n: vec3<f32>, ready: bool) -> vec3<f32> {
     let f = g - floor(g);
     var sum = vec3<f32>(0.0);
     var weight = 0.0;
+    // The weight the probes would have if each saw the surface: too little means none is in
+    // the open near it.
+    var open = 0.0;
     for (var i = 0; i < 8; i++) {
         let o = vec3<i32>(i & 1, (i >> 1) & 1, (i >> 2) & 1);
         let cell = clamp(base + o, vec3<i32>(0), dims - 1);
+        let texel = probe_texel(cell);
         let t = select(1.0 - f, f, o == vec3<i32>(1));
         var w = max(t.x * t.y * t.z, 1e-4);
+        let mean = textureLoad(probe_mean, probe_tile(texel, 0), 0);
+        let lean_x = textureLoad(probe_x, texel, 0);
+        let lean_y = textureLoad(probe_y, texel, 0);
+        let lean_z = textureLoad(probe_z, texel, 0);
+        // Where the probe stands, moved out of the way of walls.
+        let probe = view.probe_origin.xyz + (vec3<f32>(cell) + vec3<f32>(lean_x.w, lean_y.w, lean_z.w)) * spacing;
         // Probes behind the surface see the wrong side of it.
-        let to = view.probe_origin.xyz + vec3<f32>(cell) * spacing - p;
+        let to = probe - p;
         let facing = (dot(to / max(length(to), 1e-4), n) + 1.0) * 0.5;
         w *= facing * facing + 0.02;
-        let mean = textureLoad(probe_mean, probe_texel(cell), 0);
         w *= mean.w;
+        open += w;
+        // And probes whose rays toward it stopped short, at a wall between, don't see it.
+        let away = nudged - probe;
+        let r = length(away);
+        w *= probe_sees(probe_reach(texel, away / max(r, 1e-6)), r / spacing);
         // Irradiance / π of radiance mean + lean·ω is mean + ⅔ lean·n.
-        let lean = textureLoad(probe_x, probe_texel(cell), 0).rgb * n.x
-            + textureLoad(probe_y, probe_texel(cell), 0).rgb * n.y
-            + textureLoad(probe_z, probe_texel(cell), 0).rgb * n.z;
+        let lean = lean_x.rgb * n.x + lean_y.rgb * n.y + lean_z.rgb * n.z;
         sum += max(mean.rgb + lean * (2.0 / 3.0), vec3<f32>(0.0)) * w;
         weight += w;
     }
-    if weight < 1e-5 {
+    if open < 1e-5 {
         return sky_irradiance(n) * select(0.4, 0.0, here > 0.5);
     }
-    return sum / weight;
+    return sum / max(weight, 1e-20);
 }
 
 // ---- Screen probes (see screen_probes.rs) ----------------------------------------------------
