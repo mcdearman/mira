@@ -1445,6 +1445,8 @@ fn frame_graph() -> RenderGraph {
         .add(Pass::new("culling", cull_scene).writes(&[SEEN]))
         .add(Pass::new("shadows", draw_shadows).reads(&[SKINNED, SEEN]).writes(&[SHADOW_MAPS]))
         .add(Pass::new("main", draw_scene).reads(&[SKINNED, SEEN, SHADOW_MAPS, TRACED_SCENE]).writes(&[HDR_MSAA, HDR, DEPTH]))
+        // Dense meshes' clusters that last frame's depth hid, tested against this frame's.
+        .add(Pass::new("clusters late", draw_clusters_late).reads(&[HDR_MSAA, HDR, DEPTH]).writes(&[HDR_MSAA, HDR, DEPTH]))
         // Glass reflects what the last frame kept, so this frame's distances are kept after it.
         // Over the scene and before the glass, which shows it.
         .add(Pass::new("water", water::draw_water).reads(&[HDR, DEPTH, SHADOW_MAPS]).writes(&[HDR_MSAA, HDR, DEPTH, BENEATH]))
@@ -1535,6 +1537,42 @@ fn draw_shadows(world: &mut World, cx: &mut PassContext) {
     frame.maps_hold = frame.shadows && frame.through.is_none();
 }
 
+/// Dense meshes drawn as clusters: this frame's depth pyramid is made from the picture just
+/// drawn, and what last frame's hid is tested again against it and drawn over the picture.
+fn draw_clusters_late(world: &mut World, cx: &mut PassContext) {
+    if world.resource::<RenderFrame>().through.is_some() {
+        return;
+    }
+    let depth = cx.view(slots::DEPTH).clone();
+    if !world.resource_mut::<MeshRenderer>().dense.late(&mut cx.encoder, &depth) {
+        return;
+    }
+    // With several samples a pixel, over the main pass's samples, which it kept for this, and
+    // resolved into `HDR` again.
+    let multisampled = gpu::samples() > 1;
+    let resolved = cx.view(slots::HDR).clone();
+    let colour = if multisampled { cx.view(slots::HDR_MSAA).clone() } else { resolved.clone() };
+    let mut pass = cx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clusters late"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &colour,
+            resolve_target: multisampled.then_some(&resolved),
+            depth_slice: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_bind_group(0, &world.resource::<ViewBinding>().bind_group, &[]);
+    world.resource::<MeshRenderer>().draw_late(&mut pass);
+}
+
 /// The scene itself: everything opaque, the sky, then what is blended over them.
 fn draw_scene(world: &mut World, cx: &mut PassContext) {
     // With several samples a pixel the scene is drawn into a target of its own and resolved
@@ -1550,7 +1588,8 @@ fn draw_scene(world: &mut World, cx: &mut PassContext) {
             depth_slice: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: if multisampled { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                // Kept where dense meshes' late phase draws over them.
+                store: if multisampled && !world.resource::<MeshRenderer>().dense.may_draw_late() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

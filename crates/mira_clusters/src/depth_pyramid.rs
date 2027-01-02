@@ -237,6 +237,11 @@ impl DepthPyramid {
         self.screen
     }
 
+    /// How many samples a pixel the depth it is made from has.
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
+
     pub fn levels(&self) -> u32 {
         self.texture.mip_level_count()
     }

@@ -23,7 +23,7 @@ use std::{
 
 use glam::Mat4;
 use mira_clusters::{
-    gpu::{Buffers, ClusterPass, GpuCluster, GpuDraw, GpuGroup, GpuView, GpuWork, CASTS_SHADOW},
+    gpu::{Depth, DepthPyramid, EARLY, KEPT_HEADER, LATE, ONCE, Buffers, ClusterPass, GpuCluster, GpuDraw, GpuGroup, GpuView, GpuWork, CASTS_SHADOW},
     ClusterMesh,
 };
 
@@ -90,9 +90,16 @@ struct Waiting {
 /// What one view picks with and into.
 struct ViewSet {
     buffers: Buffers,
-    bind: wgpu::BindGroup,
+    /// Bound with the pyramid that is last frame's when `last` is 0, and when it is 1.
+    bind: [wgpu::BindGroup; 2],
+    /// For the picture's view where it picks in two phases: the late phase's view over the
+    /// same buffers, bound with the pyramid that is this frame's when `now` is 0, and 1.
+    late: Option<(Buffers, [wgpu::BindGroup; 2])>,
     /// How many draws the buffers have room for.
     draws: usize,
+    /// The early phase's draws, copied before the late phase picks into the same buffer:
+    /// for telling what was drawn.
+    early: wgpu::Buffer,
 }
 
 pub(crate) struct Dense {
@@ -127,6 +134,18 @@ pub(crate) struct Dense {
     /// their looks as for every mesh, and `numbers` as the list of those seen.
     instances: Option<((u64, u64), wgpu::BindGroup)>,
     buffers_made: u64,
+    /// Two depth pyramids of the picture, where occlusion is on: each frame one is last
+    /// frame's, which the early phase tests against, and the other is made from this frame's
+    /// depth for the late phase and the next frame. `now` says which is this frame's.
+    pyramids: Option<[DepthPyramid; 2]>,
+    now: usize,
+    /// The view last frame's pyramid was drawn from, where there is one.
+    last: Option<Mat4>,
+    /// This frame's view, which is the next frame's last once its pyramid is made.
+    this: Mat4,
+    /// Whether this frame picks in two phases, and whether the late phase has picked.
+    two_phase: bool,
+    late_picked: bool,
 }
 
 impl Dense {
@@ -164,6 +183,12 @@ impl Dense {
             used: 0,
             instances: None,
             buffers_made: 0,
+            pyramids: None,
+            now: 0,
+            last: None,
+            this: Mat4::IDENTITY,
+            two_phase: false,
+            late_picked: false,
         }
     }
 
@@ -372,6 +397,7 @@ impl Dense {
             return;
         }
         self.upload_works(gpu);
+        self.ready_pyramids(gpu, scene_size);
 
         // The picture's view and then each cascade's. What is fine enough is judged from the
         // camera in each, so a shadow is as fine as what casts it looks.
@@ -379,9 +405,12 @@ impl Dense {
         let views: Vec<(Mat4, f32, u32)> = std::iter::once((from.view_proj, PIXELS, 0))
             .chain(from.cascades.iter().map(|&m| (m, SHADOW_PIXELS, 1)))
             .collect();
+        self.this = from.view_proj;
+        self.two_phase = false;
+        self.late_picked = false;
         for (at, (view_proj, pixels, shadow)) in views.into_iter().enumerate() {
             let planes = unit_planes(view_proj).map(|(n, d)| [n.x, n.y, n.z, d]);
-            let view = GpuView {
+            let mut view = GpuView {
                 planes,
                 eye: from.camera.to_array(),
                 pixels_per_unit,
@@ -390,11 +419,49 @@ impl Dense {
                 works: self.works.len() as u32,
                 room: room(at),
                 shadow,
+                phase: ONCE,
                 ..bytemuck::Zeroable::zeroed()
             };
+            // The picture's view, where there is a pyramid of last frame's depth: what that
+            // hides is set aside early and tested again against this frame's, late.
+            let mut late = None;
+            if let (0, Some(pyramids)) = (at, &self.pyramids) {
+                late = Some(GpuView { phase: LATE, occlude: 1, occlusion: pyramids[self.now].occlusion(view_proj.to_cols_array_2d()), ..view });
+                if let Some(last) = self.last {
+                    view.phase = EARLY;
+                    view.occlude = 1;
+                    view.occlusion = pyramids[1 - self.now].occlusion(last.to_cols_array_2d());
+                    self.two_phase = true;
+                }
+            }
             self.ready_view(gpu, at, &view);
+            if let (Some(late), Some((buffers, _))) = (late, self.views.get(at).and_then(|set| set.late.as_ref())) {
+                gpu.queue.write_buffer(&buffers.view, 0, bytemuck::bytes_of(&late));
+            }
         }
         self.used = 1 + from.cascades.len();
+    }
+
+    /// Makes the two pyramids at the picture's size and samples, unless `MIRA_OCCLUSION=0`
+    /// turns occlusion off; a new size forgets last frame's. Each frame the other one is this
+    /// frame's.
+    fn ready_pyramids(&mut self, gpu: &Gpu, size: (u32, u32)) {
+        let wanted = std::env::var("MIRA_OCCLUSION").as_deref() != Ok("0");
+        let samples = super::gpu::samples();
+        let size = [size.0.max(1), size.1.max(1)];
+        if !wanted {
+            if self.pyramids.take().is_some() {
+                self.views.clear();
+            }
+            self.last = None;
+            return;
+        }
+        if self.pyramids.as_ref().is_none_or(|p| p[0].screen() != size || p[0].samples() != samples) {
+            self.pyramids = Some([0, 1].map(|_| DepthPyramid::new(&gpu.device, size, samples, Depth::Reversed)));
+            self.last = None;
+            self.views.clear();
+        }
+        self.now = 1 - self.now;
     }
 
     fn upload_works(&mut self, gpu: &Gpu) {
@@ -455,7 +522,7 @@ impl Dense {
                 work: self.work_buffer.clone().expect("uploaded before"),
                 kept: empty(
                     "clusters kept",
-                    16 + (MOST_KEPT >> if at == 0 { 0 } else { 2 }) as u64 * 8,
+                    KEPT_HEADER + 2 * (MOST_KEPT >> if at == 0 { 0 } else { 2 }) as u64 * 8,
                     U::STORAGE | U::COPY_SRC,
                 ),
                 counts: empty("cluster triangle counts", draws as u64 * 4, U::STORAGE),
@@ -471,11 +538,27 @@ impl Dense {
                     U::STORAGE | U::INDEX,
                 ),
             };
-            let bind = self.pass.bind(&gpu.device, &buffers);
+            // The picture's view picks in two phases against the pyramids, which take turns
+            // being last frame's and this frame's: bound both ways round.
+            let (bind, late) = match (&self.pyramids, at) {
+                (Some(pyramids), 0) => {
+                    let late = buffers.with_view(&gpu.device, view);
+                    let early = [0, 1].map(|last| self.pass.bind_with_pyramid(&gpu.device, &buffers, pyramids[last].view()));
+                    let binds = [0, 1].map(|now| self.pass.bind_with_pyramid(&gpu.device, &late, pyramids[now].view()));
+                    (early, Some((late, binds)))
+                }
+                _ => {
+                    let bind = self.pass.bind(&gpu.device, &buffers);
+                    ([bind.clone(), bind], None)
+                }
+            };
+            let early = empty("cluster draws early", draws as u64 * DRAW, U::COPY_SRC);
             let set = ViewSet {
                 buffers,
                 bind,
+                late,
                 draws,
+                early,
             };
             if at < self.views.len() {
                 self.views[at] = set;
@@ -515,12 +598,38 @@ impl Dense {
         for set in self.views.iter().take(self.used) {
             self.pass.record(
                 encoder,
-                &set.bind,
+                &set.bind[1 - self.now],
                 &set.buffers,
                 self.works.len() as u32,
                 self.most_clusters,
             );
         }
+    }
+
+    /// Whether the late phase may draw this frame, so that the main pass keeps its samples
+    /// for it to draw over.
+    pub fn may_draw_late(&self) -> bool {
+        self.two_phase && self.used > 0
+    }
+
+    /// After the picture is drawn: makes this frame's pyramid from its depth, and where this
+    /// frame picks in two phases, tests again what last frame's hid. Says whether the late
+    /// phase picked anything to draw, with [`Dense::drawn`] for the picture's view.
+    pub fn late(&mut self, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView) -> bool {
+        let Some(pyramids) = &mut self.pyramids else { return false };
+        if self.used == 0 {
+            return false;
+        }
+        pyramids[self.now].record(encoder, depth);
+        self.last = Some(self.this);
+        let Some((buffers, binds)) = self.views.first().and_then(|set| set.late.as_ref()) else { return false };
+        if self.two_phase {
+            let early = &self.views[0].early;
+            encoder.copy_buffer_to_buffer(&buffers.draws, 0, early, 0, early.size());
+            self.pass.record_late(encoder, &binds[self.now], buffers, MOST_KEPT);
+            self.late_picked = true;
+        }
+        self.late_picked
     }
 
     /// The bindings the mesh shaders read instances through for these draws, made again
@@ -585,6 +694,16 @@ impl Dense {
         let Some(set) = self.views.get(view) else {
             return Vec::new();
         };
+        self.read(gpu, &set.buffers.draws)
+    }
+
+    /// The picture's early phase's draws in the frame just drawn, where it picked in two
+    /// phases; [`read_draws`](Self::read_draws) then tells the late phase's.
+    pub fn read_early_draws(&self, gpu: &Gpu) -> Option<Vec<GpuDraw>> {
+        self.late_picked.then(|| self.read(gpu, &self.views[0].early))
+    }
+
+    fn read(&self, gpu: &Gpu, buffer: &wgpu::Buffer) -> Vec<GpuDraw> {
         let size = (self.works.len() as u64 * DRAW).max(DRAW);
         let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cluster draws read"),
@@ -593,7 +712,7 @@ impl Dense {
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&set.buffers.draws, 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
         gpu.queue.submit([encoder.finish()]);
         staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
@@ -634,6 +753,7 @@ fn projection_scale(view_proj: Mat4) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
 
     #[test]
     fn the_projections_scale_is_read_back_from_a_view_projection() {

@@ -19,6 +19,8 @@ use mira::render::{Gpu, MeshRenderer, Screenshot, Vertex};
 struct Asked {
     /// Frames drawn before measuring, once the clusters are ready.
     warm: u64,
+    /// Whether a wall stands in front of the left half of the field, hiding what is behind it.
+    wall: bool,
     side: u32,
     level: u32,
     frames: u64,
@@ -37,6 +39,7 @@ struct Measuring {
 fn asked() -> Asked {
     let mut asked = Asked {
         warm: 40,
+        wall: false,
         side: 10,
         level: 8,
         frames: 30,
@@ -49,12 +52,13 @@ fn asked() -> Asked {
             Some(("level", v)) => asked.level = v.parse().expect("level=<0 to 9>"),
             Some(("frames", v)) => asked.frames = v.parse().expect("frames=<how many>"),
             Some(("warm", v)) => asked.warm = v.parse().expect("warm=<how many>"),
+            Some(("wall", v)) => asked.wall = v != "off",
             Some(("shot", v)) => asked.shot = Some(v.into()),
             Some(("size", v)) => {
                 let (w, h) = v.split_once('x').expect("size=<wide>x<high>");
                 asked.size = (w.parse().expect("size"), h.parse().expect("size"));
             }
-            _ => panic!("not understood: {arg} (side=, level=, frames=, warm=, shot=, size=)"),
+            _ => panic!("not understood: {arg} (side=, level=, frames=, warm=, wall=on, shot=, size=)"),
         }
     }
     asked
@@ -170,6 +174,10 @@ fn field(
             ..Default::default()
         },
     ));
+    if asked.wall {
+        let wall = server.cube(&mut meshes, 1.0);
+        commands.spawn((Transform::from_xyz(middle - 3.0, 2.0, 0.0).with_scale(Vec3::new(6.0, 4.0, 0.3)), Mesh3d(wall), Material { color: Color::rgb(0.55, 0.35, 0.3), roughness: 0.8, ..Default::default() }));
+    }
     commands.spawn((
         Transform::from_xyz(middle - 0.6, 2.6, 2.4)
             .looking_at(Vec3::new(middle, 0.6, -middle * 2.0), Vec3::Y),
@@ -212,8 +220,6 @@ fn measure(world: &mut World) {
             let took = at.elapsed().as_secs_f64() * 1e3 / (frame - began) as f64;
             let asked = world.resource::<Asked>();
             let source = (20u64 << (2 * asked.level)) * (asked.side * asked.side) as u64;
-            let stats = world.resource::<FrameStats>();
-            let processor = stats.mean().as_secs_f64() * 1e3;
             let drawn = world
                 .resource::<MeshRenderer>()
                 .clusters_drawn(world.resource::<Gpu>());
@@ -230,9 +236,8 @@ fn measure(world: &mut World) {
                 "  a frame:         {took:9.1} ms, over {} frames",
                 frame - began
             );
-            println!("  the engine's:    {processor:9.1} ms of it");
             if clustered {
-                println!("  drawn:           {} instances of {} cluster meshes, {} triangles in the picture", drawn.instances, drawn.meshes, drawn.triangles);
+                println!("  drawn:           {} instances of {} cluster meshes, {} triangles in the picture ({} of them late)", drawn.instances, drawn.meshes, drawn.triangles, drawn.late);
             }
             if let Some(shot) = asked.shot.clone() {
                 world.resource_mut::<Screenshot>().request(shot);

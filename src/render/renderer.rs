@@ -8,6 +8,8 @@ use std::{
 };
 
 use glam::Vec3;
+use mira_clusters::gpu::GpuDraw;
+
 use super::{
     clusters::Dense,
     cull::{self, Culler},
@@ -74,6 +76,8 @@ pub struct ClustersDrawn {
     pub instances: usize,
     pub meshes: usize,
     pub triangles: u64,
+    /// Of the triangles, those drawn late: hidden by last frame's depth, not by this frame's.
+    pub late: u64,
 }
 
 struct GpuMesh {
@@ -867,8 +871,12 @@ impl MeshRenderer {
     /// wrote it. It waits for the card, so it is for a tool or a test, not every frame.
     pub fn clusters_drawn(&self, gpu: &Gpu) -> ClustersDrawn {
         let (instances, meshes) = self.dense.counts();
-        let triangles = self.dense.read_draws(gpu, 0).iter().map(|d| d.index_count as u64 / 3).sum();
-        ClustersDrawn { instances, meshes, triangles }
+        let sum = |draws: Vec<GpuDraw>| draws.iter().map(|d| d.index_count as u64 / 3).sum::<u64>();
+        let (early, late) = match self.dense.read_early_draws(gpu) {
+            Some(early) => (sum(early), sum(self.dense.read_draws(gpu, 0))),
+            None => (sum(self.dense.read_draws(gpu, 0)), 0),
+        };
+        ClustersDrawn { instances, meshes, triangles: early + late, late }
     }
 
     /// Whether the card decides what each view sees, which the shadows of lights with a
@@ -888,11 +896,24 @@ impl MeshRenderer {
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         match (&self.wire, self.wireframe) {
             (Some(wire), true) => self.draw_with(pass, 0, &self.batches, |_| wire),
-            _ => self.draw_with(pass, 0, &self.batches, |key| {
-                let own = key.surface.checked_sub(1).and_then(|at| self.surfaces.get(at as usize));
-                own.and_then(|surface| surface.pipelines[key.variant as usize].as_ref()).unwrap_or(&self.pipelines[key.variant as usize])
-            }),
+            _ => self.draw_with(pass, 0, &self.batches, |key| self.main_pipeline(key)),
         }
+    }
+
+    /// Draws, over the picture, the clusters of dense meshes that last frame's depth hid and
+    /// this frame's does not: the late phase's, after the main pass.
+    pub(crate) fn draw_late(&self, pass: &mut wgpu::RenderPass<'_>) {
+        match (&self.wire, self.wireframe) {
+            (Some(wire), true) => self.draw_dense(pass, 0, &|_| wire),
+            _ => self.draw_dense(pass, 0, &|key| self.main_pipeline(key)),
+        }
+    }
+
+    /// The main pass's pipeline for a batch: its surface shader's, where it has one that
+    /// could be built, or the standard one of its variant.
+    fn main_pipeline(&self, key: &BatchKey) -> &wgpu::RenderPipeline {
+        let own = key.surface.checked_sub(1).and_then(|at| self.surfaces.get(at as usize));
+        own.and_then(|surface| surface.pipelines[key.variant as usize].as_ref()).unwrap_or(&self.pipelines[key.variant as usize])
     }
 
     /// What drawing a mesh takes, once it is on the card.
