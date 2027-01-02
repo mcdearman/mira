@@ -2193,6 +2193,137 @@ mod tests {
         assert!(apart < 0.03 && mean_difference < 12.0, "brightness {:.1}% apart, pixels {mean_difference:.1} apart", apart * 100.0);
     }
 
+    /// A closed box split down the middle by a thin wall, 10 cm thick where the probes stand a
+    /// metre apart. The half on -x has no roof and lies in the sun; the half on +x is roofed
+    /// over and shut, so no light reaches it but what leaks through the wall. Seen from `eye`
+    /// toward `at`, without the blend over time, so each frame stands alone.
+    fn divided_box(device: wgpu::Device, queue: wgpu::Queue, eye: Vec3, at: Vec3, exposure: f32) -> App {
+        let grid = probes::ProbeGrid::new(Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5), 1.0);
+        let mut app = App::new();
+        app.insert_resource(RayTracingSettings { probes: Some(grid), ..Default::default() });
+        app.insert_resource(PostProcess { taa: false, exposure, ..Default::default() });
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        // Grey, not white: in a closed white box light bounces round for so long that the
+        // first pass's guess at the light (the sky's, everywhere) takes many passes to fade.
+        let grey = Material { color: Color::rgb(0.5, 0.5, 0.5), roughness: 0.8, ..Default::default() };
+        let slab = |at: Vec3, size: Vec3| (Transform::from_translation(at).with_scale(size), Mesh3d(cube), grey);
+        app.world.spawn(slab(Vec3::new(0.0, -0.1, 0.0), Vec3::new(8.0, 0.2, 8.0)));
+        for x in [-3.1, 3.1] {
+            app.world.spawn(slab(Vec3::new(x, 1.5, 0.0), Vec3::new(0.2, 3.0, 8.0)));
+        }
+        for z in [-3.1, 3.1] {
+            app.world.spawn(slab(Vec3::new(0.0, 1.5, z), Vec3::new(8.0, 3.0, 0.2)));
+        }
+        // The dividing wall, halfway between two planes of probes, and the dark half's roof.
+        app.world.spawn(slab(Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.1, 3.0, 6.2)));
+        app.world.spawn(slab(Vec3::new(1.6, 3.1, 0.0), Vec3::new(3.3, 0.2, 8.0)));
+        app.world.spawn((Transform::from_translation(eye).looking_at(at, Vec3::Y), Camera::default()));
+        // High, in over the open top onto the dividing wall and the floor at its foot.
+        app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(0.35, -1.0, -0.25), Vec3::Y), DirectionalLight::default()));
+        app
+    }
+
+    /// Where the divided box is seen from: in its dark half, toward the foot of the dividing
+    /// wall, eight times as exposed so that any light there shows; and in its sunlit half,
+    /// toward the same.
+    const DARK_VIEW: (Vec3, Vec3, f32) = (Vec3::new(2.7, 2.2, 2.7), Vec3::new(0.0, 0.2, -0.8), 8.0);
+    const LIT_VIEW: (Vec3, Vec3, f32) = (Vec3::new(-2.7, 2.2, 2.7), Vec3::new(0.0, 0.2, -0.8), 1.0);
+
+    /// What the divided box shows once its live probes have settled: the mean brightness of
+    /// its dark half and its lit half as seen from each, and the mean light of the probes in
+    /// each half.
+    #[derive(Clone, Copy)]
+    struct Divided {
+        dark: f32,
+        lit: f32,
+        dark_probes: f32,
+        lit_probes: f32,
+    }
+
+    fn divided_box_light(card: impl Fn() -> Card) -> Option<Divided> {
+        let mut seen = Vec::new();
+        let mut probes = (0.0, 0.0);
+        for (eye, at, exposure) in [DARK_VIEW, LIT_VIEW] {
+            let (device, queue) = card()?;
+            let mut app = divided_box(device, queue, eye, at, exposure);
+            // Long enough for the first pass's guess at the light to have faded.
+            let means = trace_passes(&mut app, 48);
+            // Six probes along x, from -2.5: the first three in the lit half.
+            let half = |lit: bool| {
+                let light: Vec<f32> = means.iter().enumerate().filter(|(n, _)| (n % 6 < 3) == lit).map(|(_, m)| m[0] + m[1] + m[2]).collect();
+                light.iter().sum::<f32>() / light.len() as f32
+            };
+            probes = (half(false), half(true));
+            app.update();
+            seen.push(brightness(&read_frame(&app)));
+        }
+        Some(Divided { dark: seen[0], lit: seen[1], dark_probes: probes.0, lit_probes: probes.1 })
+    }
+
+    /// Light doesn't leak through a wall thinner than the probes are apart: the shut half of
+    /// the divided box, which no light reaches, stays dark beside the wall, though the probes
+    /// just across it are sunlit. Each probe keeps how far its rays went each way, and
+    /// surfaces give next to no weight to a probe whose rays toward them stopped short of
+    /// them. Needs a card that traces rays (software Vulkan does).
+    #[test]
+    fn light_does_not_leak_through_a_thin_wall() {
+        let Some(seen) = divided_box_light(tracing_card) else { return };
+        assert_dark_beside_the_wall(&seen, "traced");
+    }
+
+    /// As `light_does_not_leak_through_a_thin_wall`, with the probes traced in software.
+    /// Needs a card (software Vulkan, opened without ray queries, will do).
+    #[test]
+    fn light_does_not_leak_through_a_thin_wall_traced_in_software() {
+        let Some(seen) = divided_box_light(card) else { return };
+        assert_dark_beside_the_wall(&seen, "software");
+    }
+
+    fn assert_dark_beside_the_wall(seen: &Divided, how: &str) {
+        let Divided { dark, lit, dark_probes, lit_probes } = *seen;
+        eprintln!("divided box, {how}: dark half {dark:.2} (8× exposed), lit half {lit:.2}; probes {dark_probes:.4} dark, {lit_probes:.4} lit");
+        assert!(lit > 100.0, "the sunlit half is dim: {lit}");
+        assert!(dark < 40.0, "light leaks through the wall: the dark half shows {dark:.2}");
+        assert!(dark_probes < lit_probes * 0.01, "light leaks through the wall: probes in the dark half hold {dark_probes:.4}, in the lit half {lit_probes:.4}");
+    }
+
+    /// A probe that stands inside something moves out of it, a little way, and is then in the
+    /// open and lights what is round it: here a column of three probes inside a pillar half a
+    /// metre thick, in the probe box. Probes nowhere near a wall stay where they are. Needs a
+    /// card that traces rays (software Vulkan does).
+    #[test]
+    fn probes_inside_a_pillar_move_out_of_it() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device, queue, true);
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        let pillar = Vec3::new(-1.5, 1.5, -0.5);
+        app.world.spawn((Transform::from_translation(pillar).with_scale(Vec3::new(0.5, 3.0, 0.5)), Mesh3d(cube), Material::default()));
+        let means = trace_passes(&mut app, 8);
+        let probes = &app.world.resource::<RayTracing>().probes;
+        let offsets = probes.offsets(app.world.resource::<Gpu>());
+        // Six probes along x and z and three up, from (-2.5, 0.5, -2.5), a metre apart.
+        let place = |n: usize| Vec3::new(-2.5 + (n % 6) as f32, 0.5 + (n / 6 % 3) as f32, -2.5 + (n / 18) as f32);
+        let mut inside = 0;
+        for (n, (mean, offset)) in means.iter().zip(&offsets).enumerate() {
+            let at = place(n);
+            if (at.x - pillar.x).abs() < 0.01 && (at.z - pillar.z).abs() < 0.01 {
+                inside += 1;
+                let now = at + *offset;
+                let out = (now.x - pillar.x).abs().max((now.z - pillar.z).abs());
+                assert!(out > 0.25, "the probe at {at} stands at {now}, still inside the pillar");
+                assert!(offset.abs().max_element() < 0.45, "the probe at {at} moved out of its cell, by {offset}");
+                assert!(mean[3] > 0.5, "the probe at {at}, moved to {now}, is still marked invalid: {}", mean[3]);
+                assert!(mean[0] + mean[1] + mean[2] > 0.0, "the probe at {at}, moved to {now}, holds no light");
+            } else if (at.x - pillar.x).abs() > 1.5 && (at.z - pillar.z).abs() > 1.5 {
+                // Half a metre from the box's walls, floor and roof, as far as a probe can be.
+                assert!(offset.length() < 1e-3, "the probe at {at}, well clear of the pillar, moved by {offset}");
+            }
+        }
+        assert_eq!(inside, 3);
+    }
+
     fn brightness(pixels: &[[u8; 4]]) -> f32 {
         pixels.iter().map(|p| p[0] as f32 + p[1] as f32 + p[2] as f32).sum::<f32>() / pixels.len() as f32
     }
@@ -2284,6 +2415,115 @@ mod tests {
         }
         assert!(!was_on.world.resource::<RenderFrame>().screen_probes_now);
         assert_eq!(most_apart(&read_frame(&was_on), &read_frame(&never)), 0, "screen probes turned off still change the frame");
+    }
+
+    /// The root mean square of how far a frame's pixels are from another's.
+    fn rms_apart(a: &[[u8; 4]], b: &[[u8; 4]]) -> f32 {
+        let sum: f32 = a.iter().zip(b).flat_map(|(p, q)| (0..3).map(move |k| (p[k] as f32 - q[k] as f32).powi(2))).sum();
+        (sum / (3 * a.len()) as f32).sqrt()
+    }
+
+    /// A frame's screen probe light, tile by tile, and the frame drawn.
+    type ProbeFrame = (Vec<[f32; 4]>, Vec<[u8; 4]>);
+
+    /// The probe box with screen probes as set, without the blend over time, once the world
+    /// probes have settled: over the next 30 frames, with the camera still, each frame's
+    /// screen probe light (as shading reads it) and the frame drawn.
+    fn screen_probe_run(settings: ScreenProbeSettings) -> Option<Vec<ProbeFrame>> {
+        screen_probe_run_in(settings, |_| {})
+    }
+
+    fn screen_probe_run_in(settings: ScreenProbeSettings, scene: impl FnOnce(&mut App)) -> Option<Vec<ProbeFrame>> {
+        let (device, queue) = tracing_card()?;
+        let mut app = probe_box(device, queue, true);
+        scene(&mut app);
+        app.insert_resource(PostProcess { taa: false, ..Default::default() });
+        app.insert_resource(settings);
+        let _ = trace_passes(&mut app, 16);
+        let frames = (0..30)
+            .map(|_| {
+                app.update();
+                let light = app.world.resource::<screen_probes::ScreenProbes>().read_light(app.world.resource::<Gpu>(), 0);
+                (light, read_frame(&app))
+            })
+            .collect();
+        assert!(app.world.resource::<RenderFrame>().screen_probes_now);
+        Some(frames)
+    }
+
+    /// How far screen probes' light is from what they settle on with many rays, over the
+    /// last 20 of 30 frames: the root mean square of the brightness apart at each tile that
+    /// sees a surface, over the mean brightness. And the same of the frames drawn, in levels
+    /// of 255.
+    fn screen_probe_noise(few: &[ProbeFrame], many: &[ProbeFrame]) -> (f32, f32) {
+        let lum = |t: &[f32; 4]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+        let (mut apart, mut sum, mut n) = (0.0f32, 0.0f32, 0);
+        for ((a, _), (b, _)) in few[10..].iter().zip(&many[10..]) {
+            for (a, b) in a.iter().zip(b).filter(|(a, b)| a[3] > 0.0 && b[3] > 0.0) {
+                apart += (lum(a) - lum(b)).powi(2);
+                sum += lum(b);
+                n += 1;
+            }
+        }
+        let pixels = few[10..].iter().zip(&many[10..]).map(|((_, a), (_, b))| rms_apart(a, b).powi(2)).sum::<f32>() / (few.len() - 10) as f32;
+        ((apart / n as f32).sqrt() / (sum / n as f32), pixels.sqrt())
+    }
+
+    /// Screen probes' light smoothed over the tiles beside each on the same surface is much
+    /// nearer what they settle on with many rays than their light unsmoothed is, at a few rays
+    /// a frame: the blotches a tile or so wide that the rays of neighbouring tiles leave are
+    /// mostly gone, in the probes and in the picture. And the light overall stays as it was.
+    /// Needs a card that traces rays (software Vulkan does).
+    #[test]
+    fn smoothing_screen_probes_takes_out_most_of_their_noise() {
+        let few = ScreenProbeSettings { tile: 4, rays: 4, ..ScreenProbeSettings::on() };
+        let rough = ScreenProbeSettings { smooth: 0, ..few };
+        let Some(rough_settled) = screen_probe_run(ScreenProbeSettings { rays: 256, ..rough }) else { return };
+        let rough_run = screen_probe_run(rough).expect("a card");
+        let smooth_settled = screen_probe_run(ScreenProbeSettings { rays: 256, ..few }).expect("a card");
+        let smooth_run = screen_probe_run(few).expect("a card");
+        let (rough_tiles, rough_pixels) = screen_probe_noise(&rough_run, &rough_settled);
+        let (smooth_tiles, smooth_pixels) = screen_probe_noise(&smooth_run, &smooth_settled);
+        assert!(smooth_tiles < rough_tiles * 0.7, "smoothed, the probes are {smooth_tiles:.4} off what they settle on, unsmoothed {rough_tiles:.4}");
+        assert!(smooth_pixels < rough_pixels * 0.8, "smoothed, the frames are {smooth_pixels:.3} off, unsmoothed {rough_pixels:.3}");
+        let (a, b) = (brightness(&smooth_run[29].1), brightness(&rough_run[29].1));
+        assert!((a - b).abs() / b < 0.02, "smoothing changes the brightness from {b} to {a}");
+    }
+
+    /// A small, very bright lamp in the probe box, out of the camera's sight: a screen probe
+    /// whose ray happens on it sees a hundred times the light around it.
+    fn lamp(app: &mut App) {
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        let glow = Material { color: Color::rgb(1.0, 1.0, 1.0), emissive: Color::rgb(60.0, 50.0, 40.0), ..Default::default() };
+        app.world.spawn((Transform::from_xyz(2.2, 0.3, 2.2).with_scale(Vec3::splat(0.25)), Mesh3d(cube), glow));
+    }
+
+    /// Where a few rays sometimes hit a small, very bright thing, screen probes that keep each
+    /// ray to a few times the light they steadily see sparkle far less than ones that don't,
+    /// and the picture is hardly darker for it. Needs a card that traces rays (software Vulkan
+    /// does).
+    #[test]
+    fn screen_probes_keep_single_bright_rays_from_sparkling() {
+        let few = ScreenProbeSettings { tile: 8, rays: 4, smooth: 0, ..ScreenProbeSettings::on() };
+        let Some(settled) = screen_probe_run_in(ScreenProbeSettings { rays: 256, firefly: 0.0, ..few }, lamp) else { return };
+        let unkept = screen_probe_run_in(ScreenProbeSettings { firefly: 0.0, ..few }, lamp).expect("a card");
+        let kept = screen_probe_run_in(few, lamp).expect("a card");
+        let (unkept_tiles, unkept_pixels) = screen_probe_noise(&unkept, &settled);
+        let (kept_tiles, kept_pixels) = screen_probe_noise(&kept, &settled);
+        assert!(kept_tiles < unkept_tiles * 0.5, "kept down, the probes are {kept_tiles:.4} off what many rays settle on, not kept down {unkept_tiles:.4}");
+        assert!(kept_pixels < unkept_pixels * 0.7, "kept down, the frames are {kept_pixels:.3} off, not kept down {unkept_pixels:.3}");
+        // What the lamp gives is mostly in the few rays that are kept down, so some of its
+        // light is lost; the rest of the light is not.
+        let lum = |t: &[f32; 4]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+        let light = |run: &[ProbeFrame]| {
+            let seen: Vec<f32> = run[10..].iter().flat_map(|(tiles, _)| tiles.iter().filter(|t| t[3] > 0.0).map(lum)).collect();
+            seen.iter().sum::<f32>() / seen.len() as f32
+        };
+        let frames = |run: &[ProbeFrame]| run[10..].iter().map(|(_, frame)| brightness(frame)).sum::<f32>() / (run.len() - 10) as f32;
+        let (a, b) = (light(&kept), light(&unkept));
+        assert!((a - b).abs() / b < 0.06, "keeping bright rays down changes the probes' light from {b} to {a}");
+        let (a, b) = (frames(&kept), frames(&unkept));
+        assert!((a - b).abs() / b < 0.02, "keeping bright rays down changes the brightness from {b} to {a}");
     }
 
     /// When rays a game asked for aren't traced, it can be told why, hosted or not.
