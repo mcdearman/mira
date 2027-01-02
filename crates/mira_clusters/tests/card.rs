@@ -97,7 +97,8 @@ fn the_card_keeps_the_clusters_the_processor_would_and_packs_their_triangles() {
         first_group: 0,
         first_source: 0,
         draw: 0,
-        _pad: [0; 2],
+        flags: 0,
+        _pad: 0,
     };
     let works = [
         base,
@@ -232,4 +233,92 @@ fn the_card_keeps_the_clusters_the_processor_would_and_packs_their_triangles() {
         *have.entry(tri(t)).or_insert(0) += 1;
     }
     assert_eq!(have, want);
+}
+
+#[test]
+fn a_shadows_view_keeps_nothing_of_a_thing_that_casts_none() {
+    let Some((device, queue)) = card() else {
+        eprintln!("no card here, not even a software one: skipped");
+        return;
+    };
+    let (positions, indices) = ball::ball(4);
+    let mesh = ClusterMesh::build(&positions, &indices);
+    let clusters = mesh.gpu_clusters();
+    let groups = mesh.gpu_groups();
+    let eye = [0.0, 0.0, 6.0];
+    let half = 40f32.to_radians();
+    let base = GpuWork {
+        model: identity([-1.5, 0.0, 0.0]),
+        scale: 1.0,
+        first_cluster: 0,
+        clusters: clusters.len() as u32,
+        first_group: 0,
+        first_source: 0,
+        draw: 0,
+        flags: mira_clusters::gpu::CASTS_SHADOW,
+        _pad: 0,
+    };
+    // The same ball twice, side by side: the first casts a shadow, the second does not.
+    let works = [
+        base,
+        GpuWork {
+            model: identity([1.5, 0.0, 0.0]),
+            draw: 1,
+            flags: 0,
+            ..base
+        },
+    ];
+    let room = indices.len() as u32 * 4;
+    let kept_by = |shadow: u32| {
+        let view = GpuView {
+            planes: planes(eye, half),
+            eye,
+            pixels_per_unit: 1.0 / half.tan() * 0.5 * 1080.0,
+            near: 0.01,
+            pixels: 1.0,
+            works: 2,
+            room,
+            shadow,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let draws = [
+            GpuDraw::default(),
+            GpuDraw {
+                first_instance: 1,
+                ..Default::default()
+            },
+        ];
+        let pass = ClusterPass::new(&device);
+        let buffers = Buffers::new(
+            &device,
+            &view,
+            &clusters,
+            &groups,
+            &mesh.indices,
+            &works,
+            &draws,
+            clusters.len() as u32 * 2,
+            room,
+        );
+        let bind = pass.bind(&device, &buffers);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        pass.record(&mut encoder, &bind, &buffers, 2, clusters.len() as u32);
+        queue.submit([encoder.finish()]);
+        let got: Vec<GpuDraw> = read(&device, &queue, &buffers.draws);
+        (got[0].index_count, got[1].index_count)
+    };
+    let (first, second) = kept_by(0);
+    assert!(
+        first > 0 && second > 0,
+        "the picture's view keeps both: {first}, {second}"
+    );
+    let (first, second) = kept_by(1);
+    assert!(
+        first > 0,
+        "the ball that casts a shadow keeps its clusters in a shadow's view"
+    );
+    assert_eq!(
+        second, 0,
+        "the ball that casts none keeps nothing in a shadow's view"
+    );
 }

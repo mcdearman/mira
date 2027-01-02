@@ -660,7 +660,8 @@ fn kept_with_occlusion(occlude: bool) -> Option<Vec<usize>> {
         first_group: 0,
         first_source: 0,
         draw,
-        _pad: [0; 2],
+        flags: 0,
+        _pad: 0,
     };
     // One ball behind the wall, one beside it.
     let works = [at(-6.0, 0), at(6.0, 1)];

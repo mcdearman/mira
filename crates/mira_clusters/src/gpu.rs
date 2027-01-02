@@ -58,8 +58,13 @@ pub struct GpuWork {
     pub first_source: u32,
     /// The draw this instance's triangles go to.
     pub draw: u32,
-    pub _pad: [u32; 2],
+    /// [`CASTS_SHADOW`] where the instance casts a shadow.
+    pub flags: u32,
+    pub _pad: u32,
 }
+
+/// In [`GpuWork::flags`]: the instance is drawn into shadows' views.
+pub const CASTS_SHADOW: u32 = 1;
 
 /// The view the pass picks for. Must match `View` in `clusters.wgsl`.
 #[repr(C)]
@@ -79,7 +84,9 @@ pub struct GpuView {
     pub occlusion: GpuOcclusion,
     /// 1 to leave out clusters the pyramid hides, 0 to keep them whatever it holds.
     pub occlude: u32,
-    pub _pad: [u32; 3],
+    /// 1 for a shadow's view, which keeps only what casts a shadow.
+    pub shadow: u32,
+    pub _pad: [u32; 2],
 }
 
 /// What `occluded` needs to know of a depth pyramid. Must match `Occlusion` in

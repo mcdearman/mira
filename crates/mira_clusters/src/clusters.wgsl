@@ -49,7 +49,9 @@ struct Work {
     first_group: u32,
     first_source: u32,
     draw: u32,
-    _pad: vec2<u32>,
+    // Bit 0: it casts a shadow.
+    flags: u32,
+    _pad: u32,
 }
 
 struct View {
@@ -69,7 +71,8 @@ struct View {
     // 1 to leave out clusters the pyramid hides, 0 (the default) to keep them.
     occlude: u32,
     // Not a vec3, which would be placed 16 bytes in.
-    _pad0: u32,
+    // 1 for a shadow's view, which keeps only what casts a shadow.
+    shadow: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -146,7 +149,7 @@ fn pick(@builtin(workgroup_id) group_id: vec3<u32>, @builtin(local_invocation_in
     }
     let w = work[at];
     let local = group_id.x * 64u + lane;
-    if local >= w.clusters {
+    if local >= w.clusters || (view.shadow != 0u && (w.flags & 1u) == 0u) {
         return;
     }
     let c = clusters[w.first_cluster + local];

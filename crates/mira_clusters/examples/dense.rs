@@ -315,7 +315,8 @@ fn main() {
             first_group: 0,
             first_source: 0,
             draw: i as u32,
-            _pad: [0; 2],
+            flags: 0,
+            _pad: 0,
         })
         .collect();
     let draws: Vec<GpuDraw> = (0..works.len() as u32)
