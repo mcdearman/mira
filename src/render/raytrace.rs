@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use glam::Mat4;
 use wgpu::util::DeviceExt;
 
-use super::{gpu::Gpu, lighting::{Governed, LightingTier}, mesh::Mesh, probes::{ProbeGrid, ProbeVolume}, soft_bvh::{BlasId, SoftScene}, Color};
+use super::{gpu::Gpu, lighting::{Governed, LightingTier, Measure}, mesh::Mesh, probes::{ProbeGrid, ProbeVolume}, soft_bvh::{BlasId, SoftScene}, Color};
 use crate::assets::Assets;
 
 /// The most instances the ray-traced scene holds at once.
@@ -50,11 +50,13 @@ pub struct RayTracingSettings {
     /// [`LightingTier::Phone`] tier keeps what they trace within the time a frame has spare.
     pub software: bool,
     /// How much live lighting the device is given: phones default to
-    /// [`LightingTier::Phone`] (a coarser grid, fewer rays, a governor keeping frames to 30 a
-    /// second, no screen probes), everything else to [`LightingTier::Desktop`], lit as asked.
+    /// [`LightingTier::Phone`] (a coarser grid, fewer rays, a governor keeping the card's
+    /// frames to 30 a second, no screen probes, probes read without their visibility),
+    /// everything else to [`LightingTier::Desktop`], lit as asked.
     /// `MIRA_LIGHTING_TIER=phone` or `=desktop` says otherwise.
     pub tier: LightingTier,
-    /// The frame time, in milliseconds, that a governor keeps live probes' rays within: none
+    /// The frame time, in milliseconds, that a governor keeps live probes' rays within (the
+    /// card's time over the frame where its clock says it, else the whole frame's): none
     /// for the tier's own (33.3 on a phone, no governor on a computer), and nothing (0) for no
     /// governor. `MIRA_FRAME_TARGET_MS` says otherwise (`off` for none).
     pub frame_target_ms: Option<f32>,
@@ -458,7 +460,11 @@ impl RayTracing {
                 }
                 probes
             },
-            governor: settings.probes.and_then(|grid| settings.tier.governor(settings.frame_target_ms, &grid)).map(Governed::new),
+            governor: settings.probes.and_then(|grid| settings.tier.governor(settings.frame_target_ms, &grid)).map(|governor| {
+                // The card's own time where its clock can say it, else the whole frame's.
+                let measure = if super::card_clock::can_stamp(device) { Measure::Card } else { Measure::Frame };
+                Governed::new(governor, measure)
+            }),
             soft: (!hardware).then(|| SoftTrace::new(device)),
         }
     }

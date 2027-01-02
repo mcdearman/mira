@@ -257,6 +257,8 @@ pub(crate) struct ProbeVolume {
     /// phone), rather than the whole slice; and the next row of the slice at `cursor`.
     bands: bool,
     row: u32,
+    /// Which volume this is, of all made: the bind group over its textures is kept by it.
+    serial: u64,
 }
 
 impl ProbeVolume {
@@ -304,6 +306,10 @@ impl ProbeVolume {
             stopped: false,
             bands: false,
             row: 0,
+            serial: {
+                static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         }
     }
 
@@ -501,6 +507,11 @@ pub(crate) struct ProbeBaker {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
+    /// The bind group over the parameters and a volume's textures, made the first time that
+    /// volume is traced and kept (with the volume's serial) rather than made every frame.
+    group: std::sync::Mutex<Option<(u64, wgpu::BindGroup)>>,
+    /// Bind groups made, for a test to count.
+    made: std::sync::atomic::AtomicU32,
 }
 
 impl ProbeBaker {
@@ -559,7 +570,15 @@ impl ProbeBaker {
             pipeline,
             layout,
             params,
+            group: Default::default(),
+            made: Default::default(),
         }
+    }
+
+    /// The bind groups made for tracing so far.
+    #[cfg(test)]
+    pub(crate) fn groups_made(&self) -> u32 {
+        self.made.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Records the next few slices of a bake; at the end of each bounce, copies the result
@@ -610,21 +629,27 @@ impl ProbeBaker {
     fn dispatch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, volume: &ProbeVolume, uniform: &BakeUniform, slices: u32) {
         let params = &self.params;
         gpu.queue.write_buffer(params, 0, bytemuck::bytes_of(uniform));
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: params.as_entire_binding(),
-        }];
-        for (i, view) in volume.write.views.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: i as u32 + 1,
-                resource: wgpu::BindingResource::TextureView(view),
+        let mut group = self.group.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if group.as_ref().is_none_or(|(serial, _)| *serial != volume.serial) {
+            let mut entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: params.as_entire_binding(),
+            }];
+            for (i, view) in volume.write.views.iter().enumerate() {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: i as u32 + 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                });
+            }
+            self.made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("probe bake"),
+                layout: &self.layout,
+                entries: &entries,
             });
+            *group = Some((volume.serial, bind_group));
         }
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("probe bake"),
-            layout: &self.layout,
-            entries: &entries,
-        });
+        let bind_group = &group.as_ref().expect("made above").1;
         let x = volume.dims[0];
         let rows = uniform.rows[1] - uniform.rows[0];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -633,7 +658,7 @@ impl ProbeBaker {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, view, &[]);
-        pass.set_bind_group(1, &bind_group, &[]);
+        pass.set_bind_group(1, bind_group, &[]);
         pass.dispatch_workgroups(x.div_ceil(4), rows.div_ceil(4), slices.div_ceil(4));
     }
 

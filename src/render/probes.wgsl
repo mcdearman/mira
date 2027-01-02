@@ -75,14 +75,16 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
     let spin = f32(h & 0xffffu) / 65536.0 * 6.2831853;
     let lean = (f32(h >> 16u) / 65536.0 - 0.5) / f32(rays);
 
+#ifndef PHONE_LIGHTING
     // For each texel of the reach map: the weight of the rays it gathers, and their distance
-    // and its square, weighted.
+    // and its square, weighted. (Not on a phone, whose fragments don't read it.)
     var toward: array<vec3<f32>, REACH_TEXELS>;
     var reach: array<vec3<f32>, REACH_TEXELS>;
     for (var k = 0; k < REACH_TEXELS; k++) {
         toward[k] = probe_reach_direction(vec2<i32>(k % PROBE_REACH_SIDE, k / PROBE_REACH_SIDE));
         reach[k] = vec3<f32>(0.0);
     }
+#endif
     var mean = vec3<f32>(0.0);
     var gx = vec3<f32>(0.0);
     var gy = vec3<f32>(0.0);
@@ -129,6 +131,7 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
         gx += light * dir.x;
         gy += light * dir.y;
         gz += light * dir.z;
+#ifndef PHONE_LIGHTING
         // What lies past the back of a surface is hidden from the probe however far off the
         // surface is: counted as nearer. Each direction of the map gathers the rays within
         // about fifteen degrees of it (cosine to the 32nd).
@@ -142,6 +145,7 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
             let w = c16 * c16;
             reach[k] += vec3<f32>(w, w * d, w * d * d);
         }
+#endif
     }
     let n = f32(rays);
 
@@ -189,6 +193,7 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
     textureStore(out_x, id, vec4<f32>(now_x, moved.x));
     textureStore(out_y, id, vec4<f32>(now_y, moved.y));
     textureStore(out_z, id, vec4<f32>(now_z, moved.z));
+#ifndef PHONE_LIGHTING
     // How far the rays went, two directions to a texel; a direction none of this pass's rays
     // came near keeps what it had.
     for (var pair = 0; pair < REACH_TEXELS / 2; pair++) {
@@ -216,4 +221,5 @@ fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
         }
         textureStore(out_mean, at, now);
     }
+#endif
 }

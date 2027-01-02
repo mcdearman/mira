@@ -391,10 +391,13 @@ fn probe_irradiance_from(p: vec3<f32>, n: vec3<f32>, ready: bool) -> vec3<f32> {
         w *= facing * facing + 0.02;
         w *= mean.w;
         open += w;
-        // And probes whose rays toward it stopped short, at a wall between, don't see it.
+#ifndef PHONE_LIGHTING
+        // And probes whose rays toward it stopped short, at a wall between, don't see it. (Not
+        // on a phone, where the four loads a probe this takes cost too much.)
         let away = nudged - probe;
         let r = length(away);
         w *= probe_sees(probe_reach(texel, away / max(r, 1e-6)), r / spacing);
+#endif
         // Irradiance / π of radiance mean + lean·ω is mean + ⅔ lean·n.
         let lean = lean_x.rgb * n.x + lean_y.rgb * n.y + lean_z.rgb * n.z;
         sum += max(mean.rgb + lean * (2.0 / 3.0), vec3<f32>(0.0)) * w;

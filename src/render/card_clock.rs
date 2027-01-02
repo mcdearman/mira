@@ -12,6 +12,9 @@ use std::time::Duration;
 
 use super::Gpu;
 
+/// What the card took over each pass of a frame, by the pass's name.
+pub(crate) type PassTimes = Vec<(&'static str, Duration)>;
+
 /// The most passes of a frame that are timed.
 const MOST: u32 = 63;
 const STAMP: u64 = std::mem::size_of::<u64>() as u64;
@@ -27,6 +30,7 @@ struct Stamps {
 /// A frame whose stamps have been asked for, and whether the card has given them.
 struct Asked {
     passes: Vec<&'static str>,
+    tag: Option<u32>,
     given: Arc<AtomicBool>,
 }
 
@@ -37,13 +41,19 @@ pub(crate) struct CardClock {
     stamps: Option<Stamps>,
     /// The passes stamped so far in the frame being recorded, if this one is stamped.
     stamping: Option<Vec<&'static str>>,
+    /// What the frame being recorded is marked with, to be given back with its times.
+    tag: Option<u32>,
     asked: Option<Asked>,
+}
+
+/// Whether the card can stamp the time between passes, so that the clock times them.
+pub(crate) fn can_stamp(device: &wgpu::Device) -> bool {
+    device.features().contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
 }
 
 impl CardClock {
     pub(crate) fn new(gpu: &Gpu) -> Self {
-        let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let stamps = gpu.device.features().contains(wanted).then(|| {
+        let stamps = can_stamp(&gpu.device).then(|| {
             let size = (MOST as u64 + 1) * STAMP;
             let buffer = |label, usage| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
             Stamps {
@@ -53,12 +63,12 @@ impl CardClock {
                 period: gpu.queue.get_timestamp_period() as f64,
             }
         });
-        Self { stamps, stamping: None, asked: None }
+        Self { stamps, stamping: None, tag: None, asked: None }
     }
 
     /// What the card took over each pass of the last frame it has answered for, once, when
-    /// the answer comes.
-    pub(crate) fn answer(&mut self) -> Option<Vec<(&'static str, Duration)>> {
+    /// the answer comes, with what that frame was marked with.
+    pub(crate) fn answer(&mut self) -> Option<(PassTimes, Option<u32>)> {
         let stamps = self.stamps.as_ref()?;
         if !self.asked.as_ref()?.given.load(Ordering::Acquire) {
             return None;
@@ -75,7 +85,7 @@ impl CardClock {
                 .collect()
         });
         stamps.read.unmap();
-        times
+        times.map(|times| (times, asked.tag))
     }
 
     /// Before the first pass records: stamps the start of the frame, unless the last frame
@@ -84,6 +94,13 @@ impl CardClock {
         let Some(stamps) = self.stamps.as_ref().filter(|_| self.asked.is_none()) else { return };
         encoder.write_timestamp(&stamps.set, 0);
         self.stamping = Some(Vec::new());
+        self.tag = None;
+    }
+
+    /// Marks the frame being recorded, if it is stamped, with something to be given back
+    /// with its times: which budget of rays the light probes were traced at, say.
+    pub(crate) fn mark(&mut self, tag: Option<u32>) {
+        self.tag = tag;
     }
 
     /// After a pass has recorded: stamps its end.
@@ -114,6 +131,6 @@ impl CardClock {
                 told.store(true, Ordering::Release);
             }
         });
-        self.asked = Some(Asked { passes, given });
+        self.asked = Some(Asked { passes, tag: self.tag.take(), given });
     }
 }

@@ -722,6 +722,9 @@ fn init_gpu(world: &mut World) {
         _ => rt_settings.software,
     };
     gpu.soft_tracing = !gpu.ray_tracing && rt_settings.enabled && soft_allowed && rt_settings.probes.is_some();
+    // A phone's shaders read the light probes without their visibility, which costs too much
+    // there. Settled before any shader is built.
+    gpu.phone_lighting = rt_settings.tier == LightingTier::Phone;
     let active = ActiveRender::resolve(&rt_settings, gpu.ray_tracing, gpu.soft_tracing, hosted);
     if let Some(why) = &active.fallback {
         log::info!("lit without ray tracing: {why}");
@@ -731,7 +734,10 @@ fn init_gpu(world: &mut World) {
     }
     if let (true, Some(grid)) = (active.probes, rt_settings.probes.filter(|_| rt_settings.tier == LightingTier::Phone)) {
         let budget = match rt_settings.tier.governor(rt_settings.frame_target_ms, &grid) {
-            Some(g) => format!("{} rays a frame to start, kept to frames under {:.1} ms", g.budget().unwrap_or(0), g.target_ms()),
+            Some(g) => {
+                let timed = if card_clock::can_stamp(&gpu.device) { "the card's time of a frame" } else { "frames (the card has no clock)" };
+                format!("{} rays a frame to start, kept to {timed} under {:.1} ms", g.budget().unwrap_or(0), g.target_ms())
+            }
             None => format!("{} rays a frame, with no governor", grid.rays_per_frame),
         };
         log::info!("lighting tier phone: probes {} m apart, {} rays each, {budget}", grid.spacing, grid.rays);
@@ -1399,7 +1405,18 @@ fn render(world: &mut World) {
             world.insert_resource(Offscreen(texture));
         }
     }
-    let clock = world.remove_resource::<CardClock>();
+    // What the passes take is timed twice over: here, recording their work, and on the card,
+    // which says a few frames later how long it took to do it.
+    let mut clock = world.remove_resource::<CardClock>().unwrap_or_else(|| CardClock::new(world.resource::<Gpu>()));
+    let on_card = clock.answer();
+    // A governor of the light probes' rays, where it times the card, is given the card's time
+    // of a frame of the window's own, with the budget that frame was traced at.
+    if let Some((times, Some(generation))) = &on_card {
+        if let Some(governed) = world.get_resource_mut::<RayTracing>().and_then(|rt| rt.governor.as_mut()) {
+            let took: std::time::Duration = times.iter().map(|(_, took)| *took).sum();
+            governed.card(took.as_secs_f32() * 1000.0, *generation);
+        }
+    }
     let gpu = world.resource::<Gpu>();
     let frame_texture = match &output {
         Some(output) => output.texture.clone(),
@@ -1409,10 +1426,6 @@ fn render(world: &mut World) {
     // but the picture that is shown.
     views.insert(slots::FRAME, frame_texture.create_view(&wgpu::TextureViewDescriptor::default()));
     let mut context = PassContext::new(&gpu.device, &gpu.queue, views);
-    // What the passes take is timed twice over: here, recording their work, and on the card,
-    // which says a few frames later how long it took to do it.
-    let mut clock = clock.unwrap_or_else(|| CardClock::new(gpu));
-    let on_card = clock.answer();
     clock.begin(&mut context.encoder);
     if !has_camera {
         let view = context.view(slots::FRAME).clone();
@@ -1437,9 +1450,13 @@ fn render(world: &mut World) {
     context.finish();
     let graph = world.resource_mut::<RenderGraph>();
     graph.timed(took);
-    if let Some(on_card) = on_card {
+    if let Some((on_card, _)) = on_card {
         graph.timed_on_card(on_card);
     }
+    // The window's own frame is marked with the budget its probes were traced at; a view
+    // beside it, or a frame with nothing to see, isn't one the governor times.
+    let own = has_camera && world.resource::<RenderFrame>().through.is_none();
+    clock.mark(world.get_resource::<RayTracing>().and_then(|rt| rt.governor.as_ref()).filter(|_| own).map(|g| g.generation()));
 
     // The frame is done, with what is drawn over it; a screenshot is of the two together.
     let gpu = world.resource::<Gpu>();
@@ -2190,6 +2207,8 @@ mod tests {
         let mut phone = phone_box(device, queue, 64, 0.0);
         let active = phone.world.resource::<ActiveRender>().clone();
         assert!(active.soft_probes && active.lighting_tier == LightingTier::Phone, "{active:?}");
+        // Drawn with a phone's shaders: the probes read without their visibility.
+        assert!(phone.world.resource::<Gpu>().shader_defines().contains(&compose::PHONE_LIGHTING));
         let rt = phone.world.resource::<RayTracing>();
         assert!(rt.governor().is_none());
         assert_eq!((rt.settings.probes.unwrap().spacing, rt.settings.probes.unwrap().rays), (2.0, lighting::PHONE_RAYS_PER_PROBE));
@@ -2205,6 +2224,7 @@ mod tests {
         let Some((device, queue)) = card() else { return };
         let mut computer = probe_box(device, queue, true);
         assert_eq!(computer.world.resource::<ActiveRender>().lighting_tier, LightingTier::Desktop);
+        assert!(!computer.world.resource::<Gpu>().shader_defines().contains(&compose::PHONE_LIGHTING));
         trace_passes(&mut computer, 24);
         let on_computer = frame_light(&read_frame(&computer));
         // And the box with no probes, to see that the two are nearer each other than to it.
@@ -2255,6 +2275,43 @@ mod tests {
         let rt = fast.world.resource::<RayTracing>();
         assert!(rt.probes.passes() > passes + 20, "{} passes in 40 frames", rt.probes.passes() - passes);
         assert!(rt.governor().unwrap().budget().is_some_and(|b| b > lighting::PHONE_START_RAYS), "{:?}", rt.governor().unwrap().budget());
+    }
+
+    /// On a card whose clock stamps the passes, a phone's governor times the card's own work
+    /// rather than the whole frame, and is given the card's times of the frames traced at the
+    /// budget as it stands: with a target far off, it raises the rays on them. Needs a card
+    /// that stamps the time between passes (software Vulkan does).
+    #[test]
+    fn a_phones_governor_times_the_card_where_it_can() {
+        let Some((device, queue)) = gpu::stamping_card() else { return };
+        let mut app = phone_box(device, queue, lighting::PHONE_START_RAYS, 60_000.0);
+        assert_eq!(app.world.resource::<RayTracing>().governor.as_ref().unwrap().measure, lighting::Measure::Card);
+        for _ in 0..80 {
+            app.update();
+        }
+        let governed = app.world.resource::<RayTracing>().governor.as_ref().unwrap();
+        assert_eq!(governed.measure, lighting::Measure::Card, "the card's clock gave no times");
+        let g = &governed.governor;
+        eprintln!("card-timed governor: {} decisions, card at {:?} ms, {:?} rays", g.decisions, g.frame_ms(), g.budget());
+        assert!(g.decisions >= 2, "{} decisions in 80 frames", g.decisions);
+        // Times of the card, not of frames held up by anything else: less than the frame.
+        assert!(g.frame_ms().is_some_and(|ms| ms > 0.0), "{:?}", g.frame_ms());
+        assert!(g.budget().is_some_and(|b| b > lighting::PHONE_START_RAYS), "{:?}", g.budget());
+    }
+
+    /// A phone's live probes cost the processor little each frame: one pass of one dispatch,
+    /// with the bind group of the textures it writes made once, not every frame. Needs a card
+    /// (software Vulkan, opened without ray queries, will do).
+    #[test]
+    fn a_phones_probes_make_their_bind_group_once() {
+        let Some((device, queue)) = card() else { return };
+        let mut app = phone_box(device, queue, 64, 0.0);
+        let passes = app.world.resource::<RayTracing>().probes.passes();
+        for _ in 0..40 {
+            app.update();
+        }
+        assert!(app.world.resource::<RayTracing>().probes.passes() > passes + 2, "the probes weren't traced");
+        assert_eq!(app.world.resource::<ProbeBaker>().groups_made(), 1);
     }
 
     /// The last frame drawn, as RGBA8 pixels.

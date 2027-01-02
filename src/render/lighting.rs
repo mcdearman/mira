@@ -6,7 +6,17 @@
 //! of rays a frame that the governor scales to the frame time: up while frames come in well
 //! under the target, down when they run over it, and off altogether when even the least
 //! budget runs over. The probes then keep the light they last held, and tracing comes back
-//! once there is room for it again. On a computer nothing changes unless asked.
+//! once there is room for it again. Fragments read the probes without their visibility
+//! (`PHONE_LIGHTING` in the shaders), which would cost them 32 more texture loads. On a
+//! computer nothing changes unless asked.
+//!
+//! The frame time the governor goes by is the card's: how long the card took over the
+//! frame's passes, as its clock says a frame or two later (see `card_clock`), given back
+//! with the budget that frame was traced at so that frames traced before a change don't
+//! count after it. A phone held up by its processor, with the card idle half the frame,
+//! then keeps its rays, which would do nothing for the frame rate if cut. Where the card has
+//! no clock (or it gives no times), the whole frame is timed instead; there a stop that
+//! makes the frames no quicker is undone, as the rays weren't what held them up.
 //!
 //! `MIRA_LIGHTING_TIER=phone` (or `desktop`) picks the tier, to try a phone's lighting on a
 //! computer, and `MIRA_FRAME_TARGET_MS` the governor's target (`0` or `off` turns it off, so
@@ -151,9 +161,17 @@ const WAKE: u32 = 3;
 const MOST_WAKE: u32 = 48;
 const RELAPSE: u32 = 10;
 const STEADY: u32 = 30;
+/// A stop that leaves frames quicker by less than this, in milliseconds or this share of the
+/// target if that is more, saved nothing: what holds the frames up is not the rays (a slow
+/// processor, say, where the card's own time isn't known). Tracing then starts again at the
+/// least budget, and for `PINNED` windows frames over the target there don't stop it again.
+const SAVED_NOTHING_MS: f32 = 0.5;
+const SAVED_NOTHING: f32 = 0.015;
+const PINNED: u32 = 30;
 
 /// Keeps the light probes' rays a frame within the time frames have to spare: fed each
-/// frame's time, it answers the budget for the next, or none while tracing is off.
+/// frame's time (the card's, or the whole frame's), it answers the budget for the next, or
+/// none while tracing is off.
 ///
 /// Each decision looks at a fresh window of frames traced at the budget as it stands (after
 /// skipping the frame or two the card is behind). Over the target, the budget is cut; with
@@ -161,7 +179,8 @@ const STEADY: u32 = 30;
 /// frame over the target from below `UNDER` of it, so the budget settles rather than swings.
 /// At the least budget and still over, tracing stops. While it is off the governor knows what
 /// the least budget cost (the frames before it stopped, less those after) and starts it again
-/// only when the frames would have room for that.
+/// only when the frames would have room for that; a stop that made the frames no quicker is
+/// undone, as the rays were not what held them up.
 #[derive(Clone, Debug)]
 pub struct FrameGovernor {
     target: f32,
@@ -169,11 +188,16 @@ pub struct FrameGovernor {
     most: u32,
     budget: u32,
     on: bool,
+    /// Frames skipped after each change, and how many are still to skip.
+    settle: u32,
     skip: u32,
     window: Vec<f32>,
     /// The median of the last window decided on.
     last: Option<f32>,
     strikes: u32,
+    /// Windows left in which frames over the target at the least budget don't count toward
+    /// stopping, after a stop that saved nothing.
+    pinned: u32,
     /// While off: the median the least budget ran at when tracing stopped, and the first
     /// window's after; windows in a row with room for it, and how many are needed.
     stopped_at: f32,
@@ -199,10 +223,12 @@ impl FrameGovernor {
             most,
             budget: start.clamp(least, most),
             on: true,
+            settle: SETTLE_FRAMES,
             skip: SETTLE_FRAMES,
             window: Vec::with_capacity(WINDOW),
             last: None,
             strikes: 0,
+            pinned: 0,
             stopped_at: 0.0,
             off_first: None,
             room: 0,
@@ -225,6 +251,14 @@ impl FrameGovernor {
     /// The median frame time of the last window decided on.
     pub fn frame_ms(&self) -> Option<f32> {
         self.last
+    }
+
+    /// Frames to skip after each change before they count, and starts a fresh window: none
+    /// where each time given is known to be of a frame traced at the budget as it stands.
+    pub(crate) fn settle_frames(&mut self, frames: u32) {
+        self.settle = frames;
+        self.skip = frames;
+        self.window.clear();
     }
 
     /// Takes a frame's time, in milliseconds; answers the budget for the next frame.
@@ -258,12 +292,13 @@ impl FrameGovernor {
             if self.since_wake >= STEADY {
                 self.wake = WAKE;
             }
+            self.pinned = self.pinned.saturating_sub(1);
             if median > target * OVER {
                 if self.budget > self.least {
                     let cut = if median > target * FAR_OVER { CUT_HARD } else { CUT };
                     self.budget = ((self.budget as f32 * cut) as u32).max(self.least);
                     self.strikes = 0;
-                } else {
+                } else if self.pinned == 0 {
                     self.strikes += 1;
                     if self.strikes >= STRIKES {
                         self.stop(median);
@@ -275,6 +310,16 @@ impl FrameGovernor {
                     self.budget = ((self.budget as f32 * RAISE).ceil() as u32).min(self.most);
                 }
             }
+        } else if self.off_first.is_none() && self.stopped_at - median < SAVED_NOTHING_MS.max(target * SAVED_NOTHING) {
+            // The first window without tracing: no quicker, so the rays weren't the trouble.
+            self.on = true;
+            self.budget = self.least;
+            self.since_wake = 0;
+            self.pinned = PINNED;
+            log::info!(
+                "lighting governor: frames at {median:.1} ms without live light probes, as slow as with them; traced again at {} rays a frame, as something else holds the frames up",
+                self.budget
+            );
         } else {
             let first = *self.off_first.get_or_insert(median);
             // What the least budget cost: the frames with it, less those without.
@@ -293,7 +338,7 @@ impl FrameGovernor {
         }
         if (self.on, self.budget) != was {
             self.changes += 1;
-            self.skip = SETTLE_FRAMES;
+            self.skip = self.settle;
             if self.on && was.0 {
                 log::debug!("lighting governor: frames at {median:.1} ms (target {target:.1}), {} light probe rays a frame", self.budget);
             }
@@ -317,13 +362,31 @@ impl FrameGovernor {
     }
 }
 
-/// A governor and the clock it measures frames by: the time from one frame's tracing to the
-/// next's, which takes in the whole frame, the wait for the display included.
+/// What a governor measures a frame by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Measure {
+    /// The card's own time over the frame's passes, as its clock says a frame or two later:
+    /// what the rays add to, and nothing of a processor that holds the frame up, where cutting
+    /// rays would only cut the light.
+    Card,
+    /// The whole frame, from one frame's tracing to the next, the wait for the display
+    /// included: where the card has no clock.
+    Frame,
+}
+
+/// Frames, while the card is timed, after which a clock that has given no time of a frame
+/// (or given nothing but zero) is taken to have none, and the whole frame is timed instead.
+const CARD_SILENT_FRAMES: u32 = 120;
+
+/// A governor and the clock it measures frames by.
 pub(crate) struct Governed {
     pub(crate) governor: FrameGovernor,
+    pub(crate) measure: Measure,
     last: Option<Instant>,
     /// When the state was last written to the log at info level.
     told: Option<Instant>,
+    /// Frames since the card's clock last gave a time, while the card is timed.
+    unanswered: u32,
 }
 
 /// How often the governor's state is written to the log at info level, so that a phone's log
@@ -331,28 +394,71 @@ pub(crate) struct Governed {
 const TELL_EVERY_SECS: u64 = 30;
 
 impl Governed {
-    pub(crate) fn new(governor: FrameGovernor) -> Self {
-        Self { governor, last: None, told: None }
+    pub(crate) fn new(mut governor: FrameGovernor, measure: Measure) -> Self {
+        if measure == Measure::Card {
+            // Each of the card's times comes with the budget its frame was traced at, so none
+            // need be skipped.
+            governor.settle_frames(0);
+        }
+        Self { governor, measure, last: None, told: None, unanswered: 0 }
+    }
+
+    /// Which budget the frames traced now are traced at: it changes whenever the budget or
+    /// whether tracing is on does. The card's time of a frame is given back with it.
+    pub(crate) fn generation(&self) -> u32 {
+        self.governor.changes
     }
 
     /// Notes that a frame is being traced now; answers the budget for it.
     pub(crate) fn tick(&mut self) -> Option<u32> {
-        let now = Instant::now();
-        let budget = match self.last.replace(now) {
-            Some(last) => self.governor.frame(now.duration_since(last).as_secs_f32() * 1000.0),
-            None => self.governor.budget(),
-        };
+        self.tick_at(Instant::now())
+    }
+
+    pub(crate) fn tick_at(&mut self, now: Instant) -> Option<u32> {
+        let since = self.last.replace(now).map(|last| now.duration_since(last).as_secs_f32() * 1000.0);
+        match self.measure {
+            Measure::Frame => {
+                if let Some(ms) = since {
+                    self.governor.frame(ms);
+                }
+            }
+            Measure::Card => {
+                self.unanswered += 1;
+                if self.unanswered > CARD_SILENT_FRAMES {
+                    log::info!("lighting governor: the card's clock gives no times; frames are timed whole instead");
+                    self.measure = Measure::Frame;
+                    self.governor.settle_frames(SETTLE_FRAMES);
+                }
+            }
+        }
         let told = *self.told.get_or_insert(now);
         if now.duration_since(told).as_secs() >= TELL_EVERY_SECS {
             self.told = Some(now);
             let g = &self.governor;
+            let what = match self.measure {
+                Measure::Card => "the card's frames",
+                Measure::Frame => "frames",
+            };
             match (g.budget(), g.frame_ms()) {
-                (Some(rays), Some(ms)) => log::info!("lighting governor: frames at {ms:.1} ms (target {:.1}), {rays} light probe rays a frame", g.target),
-                (None, Some(ms)) => log::info!("lighting governor: frames at {ms:.1} ms (target {:.1}), live light probes off", g.target),
+                (Some(rays), Some(ms)) => log::info!("lighting governor: {what} at {ms:.1} ms (target {:.1}), {rays} light probe rays a frame", g.target),
+                (None, Some(ms)) => log::info!("lighting governor: {what} at {ms:.1} ms (target {:.1}), live light probes off", g.target),
                 _ => {}
             }
         }
-        budget
+        self.governor.budget()
+    }
+
+    /// The card's time over a frame's passes, in milliseconds, which the frame was traced in
+    /// at `generation`. Times of frames traced at another budget than the present one are let
+    /// go; so is everything while the whole frame is timed.
+    pub(crate) fn card(&mut self, ms: f32, generation: u32) {
+        if self.measure != Measure::Card || !ms.is_finite() || ms <= 0.0 {
+            return;
+        }
+        self.unanswered = 0;
+        if generation == self.generation() {
+            self.governor.frame(ms);
+        }
     }
 }
 
@@ -526,6 +632,103 @@ mod tests {
             }
         }
         assert_eq!(g.decisions, 0);
+    }
+
+    #[test]
+    fn a_stop_that_saves_nothing_is_undone() {
+        let mut g = phone();
+        // 39 ms frames however many rays are traced: something else holds them up. Cut to the
+        // least and stopped, the frames are no quicker, so tracing starts again at the least
+        // and keeps going.
+        let budgets = run(&mut g, 2000, 39.0, 0.0);
+        assert_eq!(*budgets.last().unwrap(), Some(PHONE_MIN_RAYS));
+        let off = budgets.iter().filter(|b| b.is_none()).count();
+        assert!(off < 100, "off for {off} of 2,000 frames");
+    }
+
+    /// A frame of a game whose processor takes `cpu_ms` a frame and whose card takes `base`
+    /// ms and `per_ray` ms a ray, run through a governor measuring as `measure`. The card's
+    /// time of each frame comes back `late` frames after it, as its clock's does.
+    fn run_governed(governed: &mut Governed, frames: u32, cpu_ms: f32, base: f32, per_ray: f32, late: usize) -> Vec<Option<u32>> {
+        let start = Instant::now();
+        let mut asked: std::collections::VecDeque<(f32, u32)> = Default::default();
+        let mut budgets = Vec::new();
+        for i in 0..frames {
+            let now = start + std::time::Duration::from_secs_f32(i as f32 * cpu_ms.max(base) / 1000.0);
+            let budget = governed.tick_at(now);
+            budgets.push(budget);
+            asked.push_back((frame_time(base, per_ray, budget), governed.generation()));
+            // The clock answers for one frame in two.
+            if asked.len() > late {
+                let (ms, generation) = asked.pop_front().unwrap();
+                if i % 2 == 0 {
+                    governed.card(ms, generation);
+                }
+            }
+        }
+        budgets
+    }
+
+    #[test]
+    fn a_slow_processor_and_a_quick_card_keep_the_rays_when_the_card_is_timed() {
+        // The phone measured: 38 ms of processor a frame, the card's 17 ms of it (which rays
+        // add to at 1 µs each).
+        let mut card = Governed::new(phone(), Measure::Card);
+        let budgets = run_governed(&mut card, 600, 38.0, 17.0, 0.001, 2);
+        assert!(budgets.iter().all(|b| b.is_some_and(|b| b >= PHONE_START_RAYS)), "the rays were cut: {:?}", budgets.iter().min());
+        let last = budgets.last().unwrap().unwrap();
+        assert!(last > PHONE_START_RAYS, "{last}");
+        assert!(frame_time(17.0, 0.001, Some(last)) <= PHONE_FRAME_TARGET_MS * OVER, "the card was taken over the target, at {last} rays");
+        // Timed by the whole frame, the same frames would cut the rays to the least.
+        let mut frame = Governed::new(phone(), Measure::Frame);
+        let budgets = run_governed(&mut frame, 600, 38.0, 17.0, 0.001, 2);
+        assert_eq!(*budgets.last().unwrap(), Some(PHONE_MIN_RAYS));
+    }
+
+    #[test]
+    fn a_slow_card_is_cut_when_timed() {
+        let mut card = Governed::new(phone(), Measure::Card);
+        // 20 ms of card without rays and 5 µs a ray: 4,096 rays take it to 40 ms.
+        let budgets = run_governed(&mut card, 600, 10.0, 20.0, 0.005, 3);
+        let last = budgets.last().unwrap().expect("the least budget fits");
+        let ms = frame_time(20.0, 0.005, Some(last));
+        assert!((PHONE_FRAME_TARGET_MS * UNDER..=PHONE_FRAME_TARGET_MS * OVER).contains(&ms), "settled at {last} rays, {ms:.1} ms");
+    }
+
+    #[test]
+    fn the_cards_times_of_frames_traced_at_another_budget_do_not_count() {
+        let mut card = Governed::new(phone(), Measure::Card);
+        let was = card.generation();
+        for _ in 0..WINDOW {
+            card.card(50.0, was);
+        }
+        assert!(card.governor.budget().unwrap() < PHONE_START_RAYS, "not cut");
+        let (decisions, budget) = (card.governor.decisions, card.governor.budget());
+        // Frames that were on the card before the cut answer late: they say nothing of it.
+        for _ in 0..4 * WINDOW {
+            card.card(50.0, was);
+        }
+        assert_eq!((card.governor.decisions, card.governor.budget()), (decisions, budget));
+    }
+
+    #[test]
+    fn a_card_whose_clock_says_nothing_is_timed_by_the_frame() {
+        let mut card = Governed::new(phone(), Measure::Card);
+        let start = Instant::now();
+        let mut now = start;
+        for _ in 0..CARD_SILENT_FRAMES + 1 {
+            now += std::time::Duration::from_millis(50);
+            card.tick_at(now);
+            // A clock that answers nothing but zero is no clock.
+            card.card(0.0, card.generation());
+        }
+        assert_eq!(card.measure, Measure::Frame);
+        // And 50 ms frames then cut the rays.
+        for _ in 0..40 {
+            now += std::time::Duration::from_millis(50);
+            card.tick_at(now);
+        }
+        assert!(card.governor.budget().is_none_or(|b| b < PHONE_START_RAYS), "{:?}", card.governor.budget());
     }
 
     #[test]
