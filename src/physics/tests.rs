@@ -1080,15 +1080,10 @@ fn bodies_joined_to_each_other_sleep_together_once_they_are_still() {
 }
 
 /// What lies asleep on the ground and is woken by a weight coming down on it keeps the ground
-/// under it: it is not pushed down into it that step, unheld, to sleep again lower down.
-///
-/// Known to fail: a sleeper woken by a touch is given no contact with what it lies on that
-/// step, so the board is pushed 2.4 cm down, through its thickness. Giving it those contacts
-/// back was tried; it shows that a sleeper gives way under what rests on it (it takes the
-/// solver's pushes and drops them), which stacks and the brick wall a car goes through rely
-/// on, so the fix is how things wake together, and is left for that.
+/// under it: it is not pushed down into it that step, unheld, to sleep again lower down. (It
+/// was: a sleeper woken by a touch was given no contact with what it lay on that step, and the
+/// board went 2.4 cm down, through its thickness.)
 #[test]
-#[ignore = "known: a woken sleeper has nothing under it for a step"]
 fn what_is_woken_by_a_weight_landing_on_it_is_held_by_the_ground() {
     let mut sim = Sim::new();
     sim.ground();
@@ -1103,7 +1098,44 @@ fn what_is_woken_by_a_weight_landing_on_it_is_held_by_the_ground() {
         lowest = lowest.min(sim.at(board).y);
     }
     // Pressed into the ground a little, as anything the weight lands on is: no more than the
-    // 5 mm overlap that contacts leave be. Unheld, it went 2.4 cm down, through its thickness.
+    // 5 mm overlap that contacts leave be.
     assert!(lowest > rest - 0.005, "the board was pushed from {rest} down to {lowest}");
     assert!(sim.at(weight).y > 0.25 + 0.025 - 0.01, "the weight rests on the board: {}", sim.at(weight).y);
 }
+
+/// A crate dropped on a sleeping stack wakes the stack together: no crate in it is pushed down
+/// into the one below (to 5 mm), and a stack beside it that nothing touched sleeps on.
+#[test]
+fn a_weight_on_a_sleeping_stack_wakes_the_stack_together() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let half = 0.25;
+    let stack = |sim: &mut Sim, x: f32| -> Vec<Entity> {
+        (0..3).map(|i| sim.body(Vec3::new(x, half + i as f32 * (2.0 * half + 0.002) + 0.002, 0.0), Collider::cuboid(Vec3::splat(half)), RigidBody::dynamic())).collect()
+    };
+    let hit = stack(&mut sim, 0.0);
+    let apart = stack(&mut sim, 5.0);
+    sim.run(3.0);
+    for &c in hit.iter().chain(&apart) {
+        assert!(sim.world.get::<RigidBody>(c).unwrap().is_sleeping(), "the stacks settle and sleep");
+    }
+    let rest: Vec<f32> = hit.iter().map(|&c| sim.at(c).y).collect();
+    let beside: Vec<Vec3> = apart.iter().map(|&c| sim.at(c)).collect();
+    let top = rest[2] + half;
+    sim.body(Vec3::new(0.0, top + 0.2 + 0.05, 0.0), Collider::cuboid(Vec3::splat(0.2)), RigidBody::dynamic().with_mass(40.0));
+    let mut lowest = rest.clone();
+    for _ in 0..120 {
+        sim.run(1.0 / 60.0);
+        for (low, &c) in lowest.iter_mut().zip(&hit) {
+            *low = low.min(sim.at(c).y);
+        }
+    }
+    for (i, (low, rest)) in lowest.iter().zip(&rest).enumerate() {
+        assert!(*low > rest - 0.005, "crate {i} was pushed from {rest} down to {low}");
+    }
+    for (c, was) in apart.iter().zip(&beside) {
+        assert!(sim.world.get::<RigidBody>(*c).unwrap().is_sleeping(), "the stack nothing touched woke");
+        assert_eq!(sim.at(*c), *was, "the stack nothing touched moved");
+    }
+}
+

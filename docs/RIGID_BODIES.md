@@ -84,6 +84,24 @@ tick, and between ticks, each pose has one writer:
   sideways was woken and fell straight back asleep, as the wake gave it no weight on the platform
   for friction to carry it by.
 
+## Waking together
+
+A sleeping body costs nothing: its contacts with what else is at rest (the ground, the crate
+it sits on, another sleeper) are not looked for. When something moving touches a sleeper, the
+step now wakes, at once and with its weight, every sleeper it rests in with: the board under a
+weight, the whole stack a crate lands on. Those are found by the pairs of resting things the
+broad phase saw overlapping this tick. Their contacts with what they lie on are then looked for
+in the same tick, so nothing woken is pushed into what holds it up, and each stays awake until it
+has been still for 0.6 s again. Before, a sleeper woken by a touch had nothing under it for that
+tick: a board a 50 kg crate landed on went 2.4 cm down through the ground and slept again there.
+
+Tests (in `src/physics/tests.rs`, at 60 ticks a second):
+`what_is_woken_by_a_weight_landing_on_it_is_held_by_the_ground` (a woken board sinks no more
+than 5 mm: it sinks 0.75 mm, against 2.4 cm before), and
+`a_weight_on_a_sleeping_stack_wakes_the_stack_together` (no crate of a sleeping stack hit from
+above is pushed more than 5 mm into the one below, and a stack beside it that nothing touched
+sleeps on, unmoved; the stack sinks at most 0.75 mm, against 5.4 mm before).
+
 ## Tests
 
 ```sh
