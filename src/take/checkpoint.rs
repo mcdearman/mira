@@ -413,7 +413,13 @@ impl Checkpoint {
         }
 
         // ---- Colliders with no body: put back as they were, those of triangles or ground left to
-        // the scene.
+        // the scene; one the run no longer had, taken off.
+        let statics: HashSet<Entity> = self.statics.iter().map(|s| s.entity).collect();
+        for entity in order_of::<Collider>(world) {
+            if !bodies.contains(&entity) && !statics.contains(&entity) {
+                world.remove::<Collider>(entity);
+            }
+        }
         for s in &self.statics {
             if let Some(collider) = &s.collider {
                 if let Some(transform) = s.transform {
@@ -443,7 +449,7 @@ impl Checkpoint {
         for b in &self.breakables {
             match (&b.breaking, world.get_mut::<Breaking>(b.entity)) {
                 // How it looks is kept where it is; only what the step reads is put back.
-                (Some((age, cut)), Some(had)) => (had.age, had.cut) = (*age, cut.clone()),
+                (Some((age, cut)), Some(had)) => (had.age, had.cut, had.hit) = (*age, cut.clone(), None),
                 (breaking, _) => {
                     let breaking = breaking.as_ref().map(|(age, cut)| Breaking { age: *age, cut: cut.clone(), ..Breaking::default() });
                     put_or_remove(world, b.entity, breaking);
@@ -648,7 +654,7 @@ pub fn keep_checkpoints(app: &mut App, to_tick: u64, every: u64) -> Result<Vec<C
     let mut kept = Vec::new();
     loop {
         let tick = app.world.resource::<SimClock>().tick();
-        if tick % every == 0 {
+        if tick.is_multiple_of(every) {
             kept.push(Checkpoint::capture(&app.world)?);
         }
         if tick >= to_tick {

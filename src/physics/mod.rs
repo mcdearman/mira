@@ -503,13 +503,17 @@ impl RigidBody {
     }
 }
 
+/// A contact's warm start: the pair and which of their shapes, and each point's `local`, normal
+/// impulse and two tangent impulses.
+pub(crate) type WarmContact = ((Entity, Entity, u32), Vec<[f32; 6]>);
+
 /// What the solver starts its next step from, sorted so that it reads the same however its maps
 /// are laid out: each contact's points (`local`, normal impulse, two tangent impulses), each
 /// weld's rest, each warmed joint's impulses (point, angular, three limits, motor), and what the
 /// last step had to rest on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WarmStarts {
-    pub contacts: Vec<((Entity, Entity, u32), Vec<[f32; 6]>)>,
+    pub contacts: Vec<WarmContact>,
     pub welds: Vec<(Entity, Quat)>,
     pub joints: Vec<(Entity, [f32; 12])>,
     pub last_world: Option<(usize, Vec3)>,
