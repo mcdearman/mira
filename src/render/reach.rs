@@ -105,16 +105,17 @@ impl Reach {
 #[allow(clippy::type_complexity)]
 pub(super) fn reach(
     time: Res<Time>,
-    mut reachers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Reach, &mut Animator)>,
+    mut reachers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, Option<&crate::transform::Interpolate>, &mut Reach, &mut Animator)>,
     mut eased: Local<std::collections::HashMap<(Entity, usize), Eased>>,
 ) {
     let dt = time.delta_secs().clamp(0.0, 0.1);
     let mut kept = std::collections::HashMap::with_capacity(eased.len());
-    for (entity, transform, global, parent, mut reach, mut animator) in &mut reachers {
+    for (entity, transform, global, parent, interpolate, mut reach, mut animator) in &mut reachers {
         let reach = &mut *reach;
         let model = match (parent, global) {
             (Some(_), Some(global)) => global.0,
-            _ => transform.matrix(),
+            // Drawn between its ticks, if it is.
+            _ => crate::transform::Interpolate::drawn(transform, interpolate).matrix(),
         };
         let inverse = model.inverse();
         let rate = 1.0 - (-dt / reach.ease.max(1e-3) * 3.0).exp();

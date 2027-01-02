@@ -924,7 +924,9 @@ fn a_gait_beside_it_says_which_legs_there_are_and_is_led() {
     for (k, side) in ["Left", "Right"].into_iter().enumerate() {
         let at = bone_at(&app, person, &strange(side, "foot"));
         let own = of(&app, person);
-        let drawn = app.world.get::<Transform>(person).unwrap().matrix().transform_point3(own.local(own.shown.place[LEG[k] + 2], 1.78));
+        // Where the walker is drawn, between its ticks: its Transform is where the last one left it.
+        let place = crate::transform::Interpolate::drawn(app.world.get::<Transform>(person).unwrap(), app.world.get::<crate::transform::Interpolate>(person));
+        let drawn = place.matrix().transform_point3(own.local(own.shown.place[LEG[k] + 2], 1.78));
         assert!(at.distance(drawn) < 0.01, "{side}: {at} {drawn}");
     }
     app.world.remove::<Walker>(person);
