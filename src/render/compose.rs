@@ -33,6 +33,10 @@ pub const RAY_TRACING: &str = "RAY_TRACING";
 /// Defined where the card has no ray queries and the light probes trace rays in software
 /// (`rt_soft.wgsl`).
 pub const SOFT_TRACING: &str = "SOFT_TRACING";
+/// Defined for a phone's lighting tier (`LightingTier::Phone`): the light probes are read
+/// without their visibility (how far each one's rays went, which keeps light from leaking
+/// through walls), which costs a fragment four texture loads a probe, and baked without it.
+pub const PHONE_LIGHTING: &str = "PHONE_LIGHTING";
 /// Defined where the scene is drawn with several samples a pixel, and its depth and what
 /// moved are read as such.
 pub const MSAA: &str = "MSAA";
@@ -271,7 +275,7 @@ mod tests {
             crate::shader!("../voxel/voxel.wgsl"),
         ];
         for shader in shaders {
-            for defines in [&[][..], &[RAY_TRACING][..], &[SOFT_TRACING][..]] {
+            for defines in [&[][..], &[RAY_TRACING][..], &[SOFT_TRACING][..], &[SOFT_TRACING, PHONE_LIGHTING][..], &[RAY_TRACING, PHONE_LIGHTING][..]] {
                 let whole = library.compose(shader.embedded, defines).unwrap_or_else(|mistake| panic!("{}: {mistake}", shader.name));
                 if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&whole) {
                     panic!("{} with {defines:?}:\n{}", shader.name, wrong.emit_to_string(&whole));
@@ -281,7 +285,7 @@ mod tests {
         // The probes are traced only where rays are, by the card or in software.
         // The passes that trace rays, built only where rays are traced.
         for shader in [crate::shader!("probes.wgsl"), crate::shader!("screen_probes.wgsl")] {
-            for defines in [&[RAY_TRACING][..], &[SOFT_TRACING][..]] {
+            for defines in [&[RAY_TRACING][..], &[SOFT_TRACING][..], &[SOFT_TRACING, PHONE_LIGHTING][..], &[RAY_TRACING, PHONE_LIGHTING][..]] {
                 let whole = library.compose(shader.embedded, defines).unwrap();
                 if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&whole) {
                     panic!("{} with {defines:?}:\n{}", shader.name, wrong.emit_to_string(&whole));
@@ -347,6 +351,24 @@ mod tests {
             if let Err(wrong) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
                 panic!("with {defines:?}:\n{}", wrong.emit_to_string(&whole));
             }
+        }
+    }
+
+    /// A phone's lighting leaves out the probes' visibility: fragments don't look up how far
+    /// each probe's rays went (four loads a probe, 32 a fragment), and the probes' bake doesn't
+    /// gather it. What else is drawn is as on a computer.
+    #[test]
+    fn a_phones_lighting_leaves_out_the_probes_visibility() {
+        let library = ShaderLibrary::engine();
+        let lookup = "probe_sees(probe_reach(";
+        for traced in [RAY_TRACING, SOFT_TRACING] {
+            let computer = library.compose("#import mira::pbr", &[traced]).unwrap();
+            let phone = library.compose("#import mira::pbr", &[traced, PHONE_LIGHTING]).unwrap();
+            assert!(computer.contains(lookup) && !phone.contains(lookup), "{traced}");
+            let bake = crate::shader!("probes.wgsl").embedded;
+            let computer = library.compose(bake, &[traced]).unwrap();
+            let phone = library.compose(bake, &[traced, PHONE_LIGHTING]).unwrap();
+            assert!(computer.contains("reach[k] +=") && !phone.contains("reach[k] +="), "{traced}");
         }
     }
 

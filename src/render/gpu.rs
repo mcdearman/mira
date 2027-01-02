@@ -119,6 +119,8 @@ pub struct Gpu {
     pub ray_tracing: bool,
     /// Whether the light probes trace rays in software, where the card has no ray queries.
     pub soft_tracing: bool,
+    /// Whether shaders are built for a phone's lighting tier: see `compose::PHONE_LIGHTING`.
+    pub phone_lighting: bool,
     /// The shader modules a shader may import by name: the engine's, and any a plugin adds
     /// before it builds its pipelines. See `compose`.
     pub shaders: ShaderLibrary,
@@ -255,6 +257,7 @@ impl Gpu {
             config,
             ray_tracing: traced,
             soft_tracing: false,
+            phone_lighting: false,
             shaders: ShaderLibrary::engine(),
         })
     }
@@ -292,6 +295,7 @@ impl Gpu {
             config,
             ray_tracing,
             soft_tracing: false,
+            phone_lighting: false,
             shaders: ShaderLibrary::engine(),
         }
     }
@@ -344,7 +348,8 @@ impl Gpu {
 }
 
 impl Gpu {
-    /// What is defined for shaders built on this device: `RAY_TRACING` where it traces rays.
+    /// What is defined for shaders built on this device: `RAY_TRACING` where it traces rays,
+    /// `PHONE_LIGHTING` for a phone's lighting tier.
     pub fn shader_defines(&self) -> Vec<&'static str> {
         let mut defines = if self.ray_tracing {
             vec![compose::RAY_TRACING]
@@ -355,6 +360,9 @@ impl Gpu {
         };
         if samples() > 1 {
             defines.push(compose::MSAA);
+        }
+        if self.phone_lighting {
+            defines.push(compose::PHONE_LIGHTING);
         }
         defines
     }
@@ -433,4 +441,17 @@ pub(crate) fn card() -> Option<(wgpu::Device, wgpu::Queue)> {
         })
         .as_ref()?;
     pollster::block_on(adapter.request_device(&Default::default())).ok()
+}
+
+/// As [`card`], opened to stamp the time between passes, as the renderer opens a card that can:
+/// nothing where it can't.
+#[cfg(test)]
+pub(crate) fn stamping_card() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    if !adapter.features().contains(wanted) {
+        return None;
+    }
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features: wanted, ..Default::default() })).ok()
 }

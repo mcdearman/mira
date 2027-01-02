@@ -117,12 +117,24 @@ impl ProbeGrid {
     }
 
     /// Slices along z traced in one frame.
+    #[cfg(test)]
     fn slices_per_frame(&self, dims: [u32; 3]) -> u32 {
+        self.slices_within(dims, self.rays_per_frame)
+    }
+
+    /// Slices along z traced in one frame, within `budget` rays.
+    fn slices_within(&self, dims: [u32; 3], budget: u32) -> u32 {
         if !self.live {
             return SLICES_PER_FRAME;
         }
         let per_slice = (dims[0] * dims[1]).max(1) as u64 * self.rays.max(1) as u64;
-        (self.rays_per_frame as u64 / per_slice).clamp(1, dims[2] as u64) as u32
+        (budget as u64 / per_slice).clamp(1, dims[2] as u64) as u32
+    }
+
+    /// Rows along y of one slice traced in one frame, within `budget` rays, from `row` on.
+    fn rows_within(&self, dims: [u32; 3], budget: u32, row: u32) -> u32 {
+        let per_row = dims[0].max(1) as u64 * self.rays.max(1) as u64;
+        (budget as u64 / per_row).clamp(1, dims[1].saturating_sub(row).max(1) as u64) as u32
     }
 
     /// The probe counts, no more along x and y than a probe's tile leaves room for in a 3D
@@ -237,6 +249,16 @@ pub(crate) struct ProbeVolume {
     /// Where the grid's first probe is now: `min`, or for a grid that follows the camera,
     /// where the camera has taken it.
     origin: Vec3,
+    /// Live probes: the rays they may trace this frame, where a governor says (else the
+    /// grid's `rays_per_frame`), and whether it has stopped them, keeping the light they hold.
+    budget: Option<u32>,
+    stopped: bool,
+    /// Whether a budget too small for a slice traces part of one, a few rows at a time (on a
+    /// phone), rather than the whole slice; and the next row of the slice at `cursor`.
+    bands: bool,
+    row: u32,
+    /// Which volume this is, of all made: the bind group over its textures is kept by it.
+    serial: u64,
 }
 
 impl ProbeVolume {
@@ -280,7 +302,27 @@ impl ProbeVolume {
             passes: 0,
             frame: 0,
             origin: grid.map_or(Vec3::ZERO, |g| g.min),
+            budget: None,
+            stopped: false,
+            bands: false,
+            row: 0,
+            serial: {
+                static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         }
+    }
+
+    /// Lets a budget too small for a whole slice trace part of one, a few rows at a time.
+    pub(crate) fn trace_in_bands(&mut self) {
+        self.bands = true;
+    }
+
+    /// What a governor says this frame's live probes may trace: a budget of rays, or none,
+    /// to stop tracing them and keep the light they hold.
+    pub(crate) fn govern(&mut self, budget: Option<u32>) {
+        self.stopped = budget.is_none();
+        self.budget = budget;
     }
 
     /// Takes a grid that follows the camera to where it now is, a whole spacing at a time.
@@ -458,12 +500,18 @@ struct BakeUniform {
     dims: [u32; 4],
     bounce: [u32; 4],
     blend: [f32; 4],
+    rows: [u32; 4],
 }
 
 pub(crate) struct ProbeBaker {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
+    /// The bind group over the parameters and a volume's textures, made the first time that
+    /// volume is traced and kept (with the volume's serial) rather than made every frame.
+    group: std::sync::Mutex<Option<(u64, wgpu::BindGroup)>>,
+    /// Bind groups made, for a test to count.
+    made: std::sync::atomic::AtomicU32,
 }
 
 impl ProbeBaker {
@@ -522,7 +570,15 @@ impl ProbeBaker {
             pipeline,
             layout,
             params,
+            group: Default::default(),
+            made: Default::default(),
         }
+    }
+
+    /// The bind groups made for tracing so far.
+    #[cfg(test)]
+    pub(crate) fn groups_made(&self) -> u32 {
+        self.made.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Records the next few slices of a bake; at the end of each bounce, copies the result
@@ -547,6 +603,7 @@ impl ProbeBaker {
                 dims: [x, y, z, grid.rays],
                 bounce: [bounce, first, 0, u32::from(grid.follow)],
                 blend: [1.0, 0.0, 0.0, 0.0],
+                rows: [0, y, 0, 0],
             };
             self.dispatch(gpu, encoder, view, volume, &uniform, last - first);
         }
@@ -572,38 +629,58 @@ impl ProbeBaker {
     fn dispatch(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, volume: &ProbeVolume, uniform: &BakeUniform, slices: u32) {
         let params = &self.params;
         gpu.queue.write_buffer(params, 0, bytemuck::bytes_of(uniform));
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: params.as_entire_binding(),
-        }];
-        for (i, view) in volume.write.views.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: i as u32 + 1,
-                resource: wgpu::BindingResource::TextureView(view),
+        let mut group = self.group.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if group.as_ref().is_none_or(|(serial, _)| *serial != volume.serial) {
+            let mut entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: params.as_entire_binding(),
+            }];
+            for (i, view) in volume.write.views.iter().enumerate() {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: i as u32 + 1,
+                    resource: wgpu::BindingResource::TextureView(view),
+                });
+            }
+            self.made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("probe bake"),
+                layout: &self.layout,
+                entries: &entries,
             });
+            *group = Some((volume.serial, bind_group));
         }
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("probe bake"),
-            layout: &self.layout,
-            entries: &entries,
-        });
-        let [x, y, _] = volume.dims;
+        let bind_group = &group.as_ref().expect("made above").1;
+        let x = volume.dims[0];
+        let rows = uniform.rows[1] - uniform.rows[0];
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("probe bake"),
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, view, &[]);
-        pass.set_bind_group(1, &bind_group, &[]);
-        pass.dispatch_workgroups(x.div_ceil(4), y.div_ceil(4), slices.div_ceil(4));
+        pass.set_bind_group(1, bind_group, &[]);
+        pass.dispatch_workgroups(x.div_ceil(4), rows.div_ceil(4), slices.div_ceil(4));
     }
 
     /// Live probes: traces the next few slices again, blending into what they saw, and
-    /// copies them to where shaders read them.
+    /// copies them to where shaders read them. Where the budget is too small for a slice and
+    /// the probes are traced in bands, the next few rows of a slice instead.
     fn trace_live(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::BindGroup, volume: &mut ProbeVolume, grid: ProbeGrid) {
+        if volume.stopped {
+            return;
+        }
         let [x, y, z] = volume.dims;
+        let budget = volume.budget.unwrap_or(grid.rays_per_frame);
         let first = volume.cursor.min(z.saturating_sub(1));
-        let last = (first + grid.slices_per_frame(volume.dims)).min(z);
+        let per_slice = x as u64 * y as u64 * grid.rays.max(1) as u64;
+        let banded = volume.bands && (volume.row > 0 || (budget as u64) < per_slice);
+        let (top, bottom) = if banded {
+            let top = volume.row.min(y.saturating_sub(1));
+            (top, top + grid.rows_within(volume.dims, budget, top))
+        } else {
+            (0, y)
+        };
+        let last = if banded { first + 1 } else { (first + grid.slices_within(volume.dims, budget)).min(z) };
         // The first pass replaces the nothing the probes start with; later ones blend.
         let blend = if volume.passes == 0 {
             1.0
@@ -619,17 +696,26 @@ impl ProbeBaker {
             dims: [x, y, z, grid.rays],
             bounce: [u32::from(volume.baked), first, volume.frame, u32::from(grid.follow)],
             blend: [blend, 0.0, 0.0, 0.0],
+            rows: [top, bottom, 0, 0],
         };
         self.dispatch(gpu, encoder, view, volume, &uniform, last - first);
         volume.frame = volume.frame.wrapping_add(1);
-        let origin = wgpu::Origin3d { x: 0, y: 0, z: first };
         for (i, (from, to)) in volume.write.textures.iter().zip(&volume.read.textures).enumerate() {
+            let tile = if i == 0 { TILE[1] } else { 1 };
+            let origin = wgpu::Origin3d { x: 0, y: top * tile, z: first };
+            let size = wgpu::Extent3d { height: (bottom - top) * tile, ..extent(i, volume.dims, last - first) };
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo { origin, ..from.as_image_copy() },
                 wgpu::TexelCopyTextureInfo { origin, ..to.as_image_copy() },
-                extent(i, volume.dims, last - first),
+                size,
             );
         }
+        if bottom < y {
+            // Part of a slice: the rest of it comes next.
+            volume.row = bottom;
+            return;
+        }
+        volume.row = 0;
         volume.cursor = if last >= z { 0 } else { last };
         if last >= z {
             volume.passes += 1;
@@ -690,6 +776,19 @@ mod tests {
         assert_eq!(huge.slices_per_frame(dims), dims[2]);
         // Baked probes keep their fixed pace.
         assert_eq!(ProbeGrid::baked(Vec3::ZERO, Vec3::splat(10.0), 1.0).slices_per_frame(dims), SLICES_PER_FRAME);
+    }
+
+    #[test]
+    fn a_budget_too_small_for_a_slice_traces_rows_of_one() {
+        let grid = ProbeGrid { rays: 32, ..ProbeGrid::new(Vec3::ZERO, Vec3::new(26.0, 9.0, 40.0), 1.0) };
+        let dims = grid.dims();
+        assert_eq!(dims[..2], [27, 10]);
+        // A row is 27 probes of 32 rays, 864 rays.
+        assert_eq!(grid.rows_within(dims, 4096, 0), 4);
+        // Never none, and never past the slice's last row.
+        assert_eq!(grid.rows_within(dims, 1, 0), 1);
+        assert_eq!(grid.rows_within(dims, 4096, 8), 2);
+        assert_eq!(grid.rows_within(dims, u32::MAX, 0), 10);
     }
 
     #[test]
