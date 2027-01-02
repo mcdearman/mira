@@ -1078,3 +1078,32 @@ fn bodies_joined_to_each_other_sleep_together_once_they_are_still() {
     sim.run(1.0 / 60.0);
     assert!(!sim.world.get::<RigidBody>(a).unwrap().is_sleeping(), "the other woke with it");
 }
+
+/// What lies asleep on the ground and is woken by a weight coming down on it keeps the ground
+/// under it: it is not pushed down into it that step, unheld, to sleep again lower down.
+///
+/// Known to fail: a sleeper woken by a touch is given no contact with what it lies on that
+/// step, so the board is pushed 2.4 cm down, through its thickness. Giving it those contacts
+/// back was tried; it shows that a sleeper gives way under what rests on it (it takes the
+/// solver's pushes and drops them), which stacks and the brick wall a car goes through rely
+/// on, so the fix is how things wake together, and is left for that.
+#[test]
+#[ignore = "known: a woken sleeper has nothing under it for a step"]
+fn what_is_woken_by_a_weight_landing_on_it_is_held_by_the_ground() {
+    let mut sim = Sim::new();
+    sim.ground();
+    let board = sim.body(Vec3::new(0.0, 0.0125, 0.0), Collider::cuboid(Vec3::new(0.4, 0.0125, 0.4)), RigidBody::dynamic());
+    sim.run(2.0);
+    assert!(sim.world.get::<RigidBody>(board).unwrap().is_sleeping(), "the board lies still and sleeps");
+    let rest = sim.at(board).y;
+    let weight = sim.body(Vec3::new(0.0, 0.25 + 0.025 + 0.02, 0.0), Collider::cuboid(Vec3::splat(0.25)), RigidBody::dynamic().with_mass(50.0));
+    let mut lowest = rest;
+    for _ in 0..120 {
+        sim.run(1.0 / 60.0);
+        lowest = lowest.min(sim.at(board).y);
+    }
+    // Pressed into the ground a little, as anything the weight lands on is: no more than the
+    // 5 mm overlap that contacts leave be. Unheld, it went 2.4 cm down, through its thickness.
+    assert!(lowest > rest - 0.005, "the board was pushed from {rest} down to {lowest}");
+    assert!(sim.at(weight).y > 0.25 + 0.025 - 0.01, "the weight rests on the board: {}", sim.at(weight).y);
+}

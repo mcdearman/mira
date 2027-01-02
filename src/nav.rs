@@ -18,10 +18,10 @@ use std::collections::BinaryHeap;
 use glam::{IVec3, Vec2, Vec3};
 
 use crate::{
-    ecs::{Component, Query, Res},
+    ecs::{Commands, Component, IntoSystems, Query, Res},
     physics::{CharacterController, PhysicsWorld},
-    time::Time,
-    transform::{Parent, Placed, Transform, Within},
+    time::FixedTime,
+    transform::{Interpolate, Parent, Placed, Transform, Within},
     voxel::{BlockRegistry, VoxelWorld},
 };
 
@@ -380,7 +380,10 @@ pub struct NavPlugin;
 
 impl crate::app::Plugin for NavPlugin {
     fn build(&self, app: &mut crate::app::App) {
-        app.add_systems(crate::app::Stage::Update, navigate).register_type::<Navigator>();
+        // On the simulation's ticks, before the physics step, so that a controller's walker
+        // goes the way it was sent in the same tick, and so that a walk comes out the same at
+        // any frame rate and in a run with no frames at all.
+        app.add_systems(crate::app::Stage::FixedUpdate, navigate.before(crate::physics::STEP)).register_type::<Navigator>();
     }
 }
 
@@ -416,15 +419,26 @@ struct Seen {
 }
 
 /// Finds the way for each navigator whose goal has changed, and moves every one along its
-/// way, keeping out of the others' way.
+/// way, keeping out of the others' way: one tick's worth, in `Stage::FixedUpdate`. One moved
+/// here (with no controller) is given an [`Interpolate`], so that it is shown smoothly between
+/// ticks.
 #[allow(clippy::type_complexity)]
-pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, placed: Placed, mut walkers: Query<(crate::ecs::Entity, &mut Navigator, &mut Transform, Option<&mut CharacterController>, Option<&Parent>)>) {
+pub(crate) fn navigate(
+    fixed: Option<Res<FixedTime>>,
+    grid: Option<Res<NavGrid>>,
+    placed: Placed,
+    mut commands: Commands,
+    mut walkers: Query<(crate::ecs::Entity, &mut Navigator, &mut Transform, Option<&mut CharacterController>, Option<&Parent>, Option<&Interpolate>)>,
+) {
     let Some(grid) = grid else { return };
-    let dt = time.delta_secs();
+    let dt = fixed.map_or(0.0, |fixed| fixed.timestep_secs());
     let flat = |v: Vec3| Vec2::new(v.x, v.z);
     // First the ways, and where each means to go.
     let mut seen: Vec<Seen> = Vec::new();
-    for (entity, mut nav, at, _, parent) in &mut walkers {
+    for (entity, mut nav, at, controller, parent, interpolate) in &mut walkers {
+        if controller.is_none() && interpolate.is_none() {
+            commands.entity(entity).insert(Interpolate::default());
+        }
         // Where it is in the world, whatever it is under there.
         let Some(at) = Within::of(parent, &placed).map(|within| within.out(at.translation)) else { continue };
         // A goal that moved within the cell it was in (one chasing something, say) keeps its
@@ -560,7 +574,7 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, placed: Plac
         .collect();
     // Then each is moved: along its way, and aside as it steers, never off the grid.
     for (me, (aside, there)) in seen.iter().zip(steers) {
-        let Some((_, mut nav, mut at, mut controller, parent)) = walkers.get_mut(me.entity) else { continue };
+        let Some((_, mut nav, mut at, mut controller, parent, _)) = walkers.get_mut(me.entity) else { continue };
         let Some(within) = Within::of(parent, &placed) else { continue };
         if there {
             nav.arrived = true;
@@ -621,6 +635,7 @@ pub(crate) fn navigate(time: Res<Time>, grid: Option<Res<NavGrid>>, placed: Plac
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::Time;
 
     /// A plain twelve cells square, a metre a cell, with a wall across it at z = 6 from the
     /// left edge to x = 8: the way round is by the right.
@@ -739,7 +754,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
         app.world.insert_resource(walled());
-        app.add_systems(Stage::Update, navigate);
+        app.add_systems(Stage::FixedUpdate, navigate);
         app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(50)));
         for speed in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MAX, -3.0] {
             let mut nav = Navigator::new(speed);
@@ -762,7 +777,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
         app.world.insert_resource(walled());
-        app.add_systems(Stage::Update, navigate);
+        app.add_systems(Stage::FixedUpdate, navigate);
         app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(50)));
         let walker = app.world.spawn((Transform::from_xyz(2.5, 0.0, 2.5), Navigator::new(4.0)));
         let goal = Vec3::new(2.5, 0.0, 10.5);
@@ -806,7 +821,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(crate::time::TimePlugin).add_plugins(crate::transform::TransformPlugin);
         app.world.insert_resource(NavGrid::flat(Vec2::ZERO, 1.0, 20, 20, 0.0));
-        app.add_systems(Stage::Update, navigate);
+        app.add_systems(Stage::FixedUpdate, navigate);
         app.world.resource_mut::<Time>().set_fixed_step(Some(std::time::Duration::from_millis(50)));
         app
     }

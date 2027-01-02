@@ -36,8 +36,9 @@ pub enum Stage {
     /// Records and submits the frame.
     Render,
     /// Works out where everything is in the world (`GlobalTransform`) for the simulation when
-    /// no frame does: before every tick of [`App::run_to_tick`]. Not a stage of a frame;
-    /// `PostUpdate` does this there.
+    /// no frame has: once at the end of [`App::startup`], for the first frame's ticks, and
+    /// before every tick of [`App::run_to_tick`]. Not a stage of a frame; `PostUpdate` does
+    /// this there.
     Settle,
 }
 
@@ -255,6 +256,9 @@ impl App {
         for stage in [Stage::PreStartup, Stage::Startup] {
             self.run_stage(stage);
         }
+        // Where everything is, before the first frame's ticks: a floor put down before the run,
+        // or by a startup system, holds up what rests on it from the first tick.
+        self.run_stage(Stage::Settle);
     }
 
     /// Runs one frame.
