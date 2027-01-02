@@ -157,7 +157,7 @@ fn the_card_keeps_the_clusters_the_processor_would_and_packs_their_triangles() {
     queue.submit([encoder.finish()]);
 
     let raw: Vec<u32> = read(&device, &queue, &buffers.kept);
-    let mut kept: Vec<[u32; 2]> = bytemuck::cast_slice(&raw[4..]).to_vec();
+    let mut kept: Vec<[u32; 2]> = bytemuck::cast_slice(&raw[8..]).to_vec();
     kept.truncate(raw[0] as usize);
     assert!(
         kept.iter().all(|k| k[0] == 0),

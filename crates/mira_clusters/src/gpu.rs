@@ -86,8 +86,18 @@ pub struct GpuView {
     pub occlude: u32,
     /// 1 for a shadow's view, which keeps only what casts a shadow.
     pub shadow: u32,
-    pub _pad: [u32; 2],
+    /// [`ONCE`], [`EARLY`] or [`LATE`].
+    pub phase: u32,
+    pub _pad: u32,
 }
+
+/// In [`GpuView::phase`]: pick once, what is hidden left out for good.
+pub const ONCE: u32 = 0;
+/// The early phase of two: what last frame's pyramid hides is set aside, to be tested again
+/// against this frame's with [`ClusterPass::record_late`].
+pub const EARLY: u32 = 1;
+/// The late phase: only what the early phase set aside.
+pub const LATE: u32 = 2;
 
 /// What `occluded` needs to know of a depth pyramid. Must match `Occlusion` in
 /// `occlusion.wgsl`.
@@ -175,7 +185,7 @@ const _: () = assert!(ORIGINAL == u32::MAX);
 #[cfg(feature = "wgpu")]
 pub use depth_pyramid::DepthPyramid;
 #[cfg(feature = "wgpu")]
-pub use pass::{Buffers, ClusterPass};
+pub use pass::{Buffers, ClusterPass, KEPT_HEADER};
 
 #[cfg(feature = "wgpu")]
 #[path = "depth_pyramid.rs"]
@@ -188,14 +198,16 @@ mod pass {
     use super::*;
 
     /// The buffers the pass reads and writes, made together so that they fit one another.
+    #[derive(Clone)]
     pub struct Buffers {
         pub view: wgpu::Buffer,
         pub clusters: wgpu::Buffer,
         pub groups: wgpu::Buffer,
         pub source: wgpu::Buffer,
         pub work: wgpu::Buffer,
-        /// How many clusters were kept, the size `pack` is dispatched with, and which
-        /// (instance, cluster) they were: 16 bytes, then 8 for each.
+        /// How many clusters were kept, the size `pack` is dispatched with, how many were set
+        /// aside to test again, and which (instance, cluster) they were: 32 bytes, then 8 for
+        /// each, the kept in the first half and those set aside in the second.
         pub kept: wgpu::Buffer,
         pub counts: wgpu::Buffer,
         /// The size `pack` is dispatched with, copied out of `kept`: a buffer the card reads a
@@ -251,7 +263,7 @@ mod pass {
                 work: init("cluster work", bytemuck::cast_slice(work), U::STORAGE),
                 kept: empty(
                     "clusters kept",
-                    16 + most_kept.max(1) as u64 * 8,
+                    KEPT_HEADER + 2 * most_kept.max(1) as u64 * 8,
                     U::STORAGE,
                 ),
                 pack_size: empty("cluster pack size", 12, U::INDIRECT),
@@ -270,12 +282,32 @@ mod pass {
         }
     }
 
+    impl Buffers {
+        /// The same buffers with a view of their own: for the late phase, whose view is
+        /// another, picking into the same lists and draws after the early phase's are drawn.
+        pub fn with_view(&self, device: &wgpu::Device, view: &GpuView) -> Self {
+            let view = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cluster view"),
+                contents: bytemuck::bytes_of(view),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            Buffers {
+                view,
+                ..self.clone()
+            }
+        }
+    }
+
+    /// The bytes before the list in [`Buffers::kept`].
+    pub const KEPT_HEADER: u64 = 32;
+
     /// The three pipelines of `clusters.wgsl` and how they are bound.
     pub struct ClusterPass {
         pub layout: wgpu::BindGroupLayout,
         /// Bound in place of a depth pyramid when the view does not ask for occlusion.
         no_pyramid: wgpu::TextureView,
         pick: wgpu::ComputePipeline,
+        pick_late: wgpu::ComputePipeline,
         lay_out: wgpu::ComputePipeline,
         pack: wgpu::ComputePipeline,
     }
@@ -349,6 +381,7 @@ mod pass {
             ClusterPass {
                 no_pyramid,
                 pick: pipeline("pick"),
+                pick_late: pipeline("pick_late"),
                 lay_out: pipeline("lay_out"),
                 pack: pipeline("pack"),
                 layout,
@@ -409,6 +442,7 @@ mod pass {
             most_clusters: u32,
         ) {
             encoder.clear_buffer(&b.kept, 0, Some(4));
+            encoder.clear_buffer(&b.kept, 16, Some(4));
             encoder.clear_buffer(&b.counts, 0, None);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("clusters"),
@@ -429,6 +463,39 @@ mod pass {
             encoder.copy_buffer_to_buffer(&b.kept, 4, &b.pack_size, 0, 12);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("clusters packed"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, bind, &[]);
+            pass.set_pipeline(&self.pack);
+            pass.dispatch_workgroups_indirect(&b.pack_size, 0);
+        }
+
+        /// The late phase of two: what the early phase set aside (at most `most_retested`) is
+        /// tested against this frame's pyramid, and what it shows is laid out and packed into
+        /// the same draws, which the early phase's drawing has used already.
+        pub fn record_late(
+            &self,
+            encoder: &mut wgpu::CommandEncoder,
+            bind: &wgpu::BindGroup,
+            b: &Buffers,
+            most_retested: u32,
+        ) {
+            encoder.clear_buffer(&b.kept, 0, Some(4));
+            encoder.clear_buffer(&b.counts, 0, None);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("clusters late"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, bind, &[]);
+            let groups = most_retested.div_ceil(64).max(1);
+            pass.set_pipeline(&self.pick_late);
+            pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+            pass.set_pipeline(&self.lay_out);
+            pass.dispatch_workgroups(1, 1, 1);
+            drop(pass);
+            encoder.copy_buffer_to_buffer(&b.kept, 4, &b.pack_size, 0, 12);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("clusters late packed"),
                 timestamp_writes: None,
             });
             pass.set_bind_group(0, bind, &[]);

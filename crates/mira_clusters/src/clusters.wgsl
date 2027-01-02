@@ -73,7 +73,9 @@ struct View {
     // Not a vec3, which would be placed 16 bytes in.
     // 1 for a shadow's view, which keeps only what casts a shadow.
     shadow: u32,
-    _pad1: u32,
+    // 0 to pick once; 1 for the early phase of two, which sets aside what the pyramid hides
+    // to be tested again; 2 for the late phase, which tests only those.
+    phase: u32,
     _pad2: u32,
 }
 
@@ -97,10 +99,14 @@ struct Keep {
 @group(0) @binding(3) var<storage, read> source: array<u32>;
 @group(0) @binding(4) var<storage, read> work: array<Work>;
 // How many clusters were kept, the workgroups `pack` is dispatched with (read by the card
-// itself as an indirect dispatch, 4 bytes in), and which clusters they were.
+// itself as an indirect dispatch, 4 bytes in), how many were left out in the early phase only
+// because last frame's depth hid them, and the clusters: the kept in the first half of the
+// list, those to test again in the second.
 struct Kept {
     count: atomic<u32>,
     pack_size: array<u32, 3>,
+    retest: atomic<u32>,
+    _pad: array<u32, 3>,
     list: array<Keep>,
 }
 
@@ -160,14 +166,47 @@ fn pick(@builtin(workgroup_id) group_id: vec3<u32>, @builtin(local_invocation_in
         return;
     }
     if view.occlude != 0u && occluded(pyramid, view.occlusion, center, radius) {
+        if view.phase == EARLY {
+            let again = atomicAdd(&kept.retest, 1u);
+            if again < half() {
+                kept.list[half() + again] = Keep(at, w.first_cluster + local);
+            }
+        }
         return;
     }
+    keep(Keep(at, w.first_cluster + local), w.draw, c.triangles);
+}
+
+const EARLY: u32 = 1u;
+
+// The kept and the set aside have half of the list each.
+fn half() -> u32 {
+    return arrayLength(&kept.list) / 2u;
+}
+
+fn keep(k: Keep, draw: u32, triangles: u32) {
     let slot = atomicAdd(&kept.count, 1u);
-    if slot >= arrayLength(&kept.list) {
+    if slot >= half() {
         return;
     }
-    kept.list[slot] = Keep(at, w.first_cluster + local);
-    atomicAdd(&counts[w.draw], c.triangles);
+    kept.list[slot] = k;
+    atomicAdd(&counts[draw], triangles);
+}
+
+// The late phase: what the early phase set aside, tested against this frame's pyramid.
+@compute @workgroup_size(64)
+fn pick_late(@builtin(workgroup_id) group_id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = (group_id.x + group_id.y * WIDE) * 64u + lane;
+    if at >= min(atomicLoad(&kept.retest), half()) {
+        return;
+    }
+    let k = kept.list[half() + at];
+    let w = work[k.work];
+    let c = clusters[k.cluster];
+    if occluded(pyramid, view.occlusion, world(w, c.center), c.radius * w.scale) {
+        return;
+    }
+    keep(k, w.draw, c.triangles);
 }
 
 @compute @workgroup_size(1)
@@ -182,7 +221,7 @@ fn lay_out() {
         draws[d].first_index = start;
         start += given;
     }
-    let n = min(atomicLoad(&kept.count), arrayLength(&kept.list));
+    let n = min(atomicLoad(&kept.count), half());
     kept.pack_size[0] = min(n, WIDE);
     kept.pack_size[1] = (n + WIDE - 1u) / WIDE;
     kept.pack_size[2] = 1u;
@@ -193,7 +232,7 @@ var<workgroup> base: u32;
 @compute @workgroup_size(128)
 fn pack(@builtin(workgroup_id) group_id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let at = group_id.x + group_id.y * WIDE;
-    let n = min(atomicLoad(&kept.count), arrayLength(&kept.list));
+    let n = min(atomicLoad(&kept.count), half());
     // Every lane reaches the barrier, so none leaves before it.
     let k = kept.list[min(at, n - 1u)];
     let c = clusters[k.cluster];

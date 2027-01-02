@@ -705,7 +705,7 @@ fn kept_with_occlusion(occlude: bool) -> Option<Vec<usize>> {
     queue.submit([encoder.finish()]);
     let raw: Vec<u32> = read(&device, &queue, &buffers.kept);
     let mut by_work = vec![0; works.len()];
-    for k in raw[4..].chunks(2).take(raw[0] as usize) {
+    for k in raw[8..].chunks(2).take(raw[0] as usize) {
         by_work[k[0] as usize] += 1;
     }
     Some(by_work)
@@ -724,4 +724,136 @@ fn the_cluster_pass_leaves_out_what_the_pyramid_hides_only_when_told_to() {
     );
     assert_eq!(with[0], 0, "a ball behind the wall kept clusters");
     assert_eq!(with[1], without[1], "a ball beside the wall lost clusters");
+}
+
+/// A reversed depth cleared to 0: nothing drawn, everything infinitely far.
+fn cleared(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> wgpu::Texture {
+    let texture = depth_texture(device, size, 1);
+    let view = texture.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    queue.submit([encoder.finish()]);
+    texture
+}
+
+#[test]
+fn what_last_frame_hid_is_tested_again_against_this_frames_depth_and_drawn_if_seen() {
+    let Some((device, queue)) = card() else {
+        eprintln!("no card here, not even a software one: skipped");
+        return;
+    };
+    let size = [160, 97];
+    let view_proj = reversed(size, 0.1);
+    // Last frame a wall stood in front of the first ball; this frame nothing does.
+    let last = walled(&device, &queue, size, Depth::Reversed, &view_proj);
+    let now = cleared(&device, &queue, size);
+    let mut last_pyramid = DepthPyramid::new(&device, size, 1, Depth::Reversed);
+    let mut pyramid = DepthPyramid::new(&device, size, 1, Depth::Reversed);
+
+    let (positions, indices) = ball::ball(4);
+    let mesh = ClusterMesh::build(&positions, &indices);
+    let clusters = mesh.gpu_clusters();
+    let groups = mesh.gpu_groups();
+    let at = |x: f32, draw: u32| GpuWork {
+        model: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [x, 0.0, -10.0, 1.0],
+        ],
+        scale: 1.0,
+        first_cluster: 0,
+        clusters: clusters.len() as u32,
+        first_group: 0,
+        first_source: 0,
+        draw,
+        flags: 0,
+        _pad: 0,
+    };
+    let works = [at(-6.0, 0), at(6.0, 1)];
+    let room = indices.len() as u32 * 2;
+    let view = |occlusion, phase| GpuView {
+        planes: planes(&view_proj),
+        eye: [0.0; 3],
+        pixels_per_unit: 0.5 * size[1] as f32,
+        near: 0.1,
+        pixels: 0.02,
+        works: works.len() as u32,
+        room,
+        occlusion,
+        occlude: 1,
+        phase,
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let early = view(last_pyramid.occlusion(view_proj), mira_clusters::gpu::EARLY);
+    let late = view(pyramid.occlusion(view_proj), mira_clusters::gpu::LATE);
+    let draws = [GpuDraw::default(); 2];
+    let pass = ClusterPass::new(&device);
+    let buffers = Buffers::new(
+        &device,
+        &early,
+        &clusters,
+        &groups,
+        &mesh.indices,
+        &works,
+        &draws,
+        clusters.len() as u32 * 2,
+        room,
+    );
+    let late_buffers = buffers.with_view(&device, &late);
+    let early_bind = pass.bind_with_pyramid(&device, &buffers, last_pyramid.view());
+    let late_bind = pass.bind_with_pyramid(&device, &late_buffers, pyramid.view());
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    last_pyramid.record(&mut encoder, &last.create_view(&Default::default()));
+    pass.record(
+        &mut encoder,
+        &early_bind,
+        &buffers,
+        works.len() as u32,
+        clusters.len() as u32,
+    );
+    queue.submit([encoder.finish()]);
+    let early_draws: Vec<GpuDraw> = read(&device, &queue, &buffers.draws);
+    assert_eq!(
+        early_draws[0].index_count, 0,
+        "the ball behind last frame's wall was drawn early"
+    );
+    assert!(
+        early_draws[1].index_count > 0,
+        "the ball beside the wall was not drawn early"
+    );
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    pyramid.record(&mut encoder, &now.create_view(&Default::default()));
+    pass.record_late(
+        &mut encoder,
+        &late_bind,
+        &late_buffers,
+        clusters.len() as u32 * 2,
+    );
+    queue.submit([encoder.finish()]);
+    let late_draws: Vec<GpuDraw> = read(&device, &queue, &late_buffers.draws);
+    assert!(
+        late_draws[0].index_count > 0,
+        "the ball the wall no longer hides was not drawn late"
+    );
+    assert_eq!(
+        late_draws[1].index_count, 0,
+        "the ball drawn early was drawn again late"
+    );
 }
