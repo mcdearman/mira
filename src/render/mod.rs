@@ -1599,12 +1599,22 @@ fn draw_motion(world: &mut World, cx: &mut PassContext) {
     }
 }
 
+/// Set to forget what the renderer has blended over time (temporal anti-aliasing) before the
+/// next frame: after a camera cut, or a jump in a take's playback. Cleared once done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResetHistory(pub bool);
+
 /// Left by the motion pass when something moved, and so the motion target holds something.
 const MOVING: &str = "moving";
 
 /// Temporal anti-aliasing: each frame blended with those before it. Without it, the scene
 /// goes on as it was drawn.
 fn blend_over_time(world: &mut World, cx: &mut PassContext) {
+    // A jump in a take's playback, or a camera cut: what came before is no guide to this frame.
+    if world.get_resource::<ResetHistory>().is_some_and(|reset| reset.0) {
+        world.resource_mut::<ResetHistory>().0 = false;
+        world.resource_mut::<taa::Taa>().reset();
+    }
     let blended = world.resource::<PostProcess>().taa;
     let unjittered = world.resource::<RenderFrame>().unjittered_view_proj;
     let nudge = world.resource::<RenderFrame>().jitter;

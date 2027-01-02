@@ -302,7 +302,7 @@ fn restore_simulated_transforms(mut query: Query<(&mut Transform, &Interpolate)>
     }
 }
 
-fn record_simulated_transforms(mut query: Query<(&Transform, &mut Interpolate)>) {
+pub(crate) fn record_simulated_transforms(mut query: Query<(&Transform, &mut Interpolate)>) {
     for (transform, mut interpolate) in &mut query {
         let previous = interpolate.steps.map_or(*transform, |(_, current)| current);
         interpolate.steps = Some((previous, *transform));
@@ -464,7 +464,7 @@ pub(crate) fn place_of(world: &World, entity: Entity) -> Option<Mat4> {
 #[derive(Default)]
 pub(crate) struct Placing(pub Vec<fn(&mut World)>);
 
-fn place_children(world: &mut World) {
+pub(crate) fn place_children(world: &mut World) {
     for place in world.get_resource::<Placing>().map_or(Vec::new(), |all| all.0.clone()) {
         place(world);
     }

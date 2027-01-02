@@ -13,7 +13,7 @@
 //! until then but a look at the step's contacts.
 
 mod fracture;
-mod look;
+pub(crate) mod look;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wall;
