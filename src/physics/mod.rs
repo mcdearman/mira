@@ -525,7 +525,8 @@ struct Body {
     idle: f32,
     /// Where a kinematic body is to end the tick, exactly.
     goal: Option<(Vec3, Quat)>,
-    /// Woken this step by a kinematic body moving against it.
+    /// Woken this step by something moving against it, or against what it rests in: awake
+    /// until it and what it rests with have been still a while again.
     stirred: bool,
 }
 
@@ -854,68 +855,117 @@ fn step(
     world.sensor_overlaps.clear();
     let mut manifolds: Vec<(usize, usize, Manifold)> = Vec::new();
     let mut scratch = Vec::new();
-    for (i, j) in pairs {
-        let (ra, rb) = (&records[i], &records[j]);
-        if ra.entity == rb.entity || (ra.body.is_none() && rb.body.is_none()) {
-            continue;
-        }
-        if ra.layers & rb.mask == 0 || rb.layers & ra.mask == 0 {
-            continue;
-        }
-        if !unjoined.is_empty() && unjoined.contains(&if ra.entity < rb.entity { (ra.entity, rb.entity) } else { (rb.entity, ra.entity) }) {
-            continue;
-        }
-        // Static: no body, or a dynamic one with no mass. Resting: static, asleep, or a
-        // kinematic body standing still.
-        let fixed = |r: &ColliderRecord| r.body.is_none_or(|b| list[b].is_static() && list[b].kind == BodyKind::Dynamic);
-        let resting = |r: &ColliderRecord| {
-            r.body.is_none_or(|b| {
-                let x = &list[b];
-                x.sleeping || (x.kind == BodyKind::Dynamic && x.is_static()) || (x.kind == BodyKind::Kinematic && x.v == Vec3::ZERO && x.w == Vec3::ZERO)
-            })
-        };
-        let (static_a, static_b, asleep_a, asleep_b) = (fixed(ra), fixed(rb), resting(ra), resting(rb));
-        if (static_a && static_b) || (asleep_a && asleep_b && !ra.sensor && !rb.sensor) {
-            continue;
-        }
-        // Only something that can be pushed makes a contact worth solving: a kinematic body
-        // passes through statics and other kinematics (though sensors still notice it).
-        let pushable = |r: &ColliderRecord| r.body.is_some_and(|b| list[b].inv_mass > 0.0);
-        if !pushable(ra) && !pushable(rb) && !ra.sensor && !rb.sensor {
-            continue;
-        }
-        scratch.clear();
-        collide::contact(&ra.shape, &ra.iso, &rb.shape, &rb.iso, &mut scratch);
-        if scratch.is_empty() {
-            continue;
-        }
-        if ra.sensor || rb.sensor {
-            if scratch.iter().any(|m| m.points.iter().any(|p| p.1 > 0.0)) {
-                let (s, o) = if ra.sensor { (ra.entity, rb.entity) } else { (rb.entity, ra.entity) };
-                world.sensor_overlaps.push((s, o));
+    // Pairs of things both at rest, not looked at unless one of them wakes this step.
+    let mut at_rest: Vec<(usize, usize)> = Vec::new();
+    let mut candidates = pairs;
+    for pass in 0..2 {
+        for (i, j) in candidates.drain(..) {
+            let (ra, rb) = (&records[i], &records[j]);
+            if ra.entity == rb.entity || (ra.body.is_none() && rb.body.is_none()) {
+                continue;
             }
-            continue;
+            if ra.layers & rb.mask == 0 || rb.layers & ra.mask == 0 {
+                continue;
+            }
+            if !unjoined.is_empty() && unjoined.contains(&if ra.entity < rb.entity { (ra.entity, rb.entity) } else { (rb.entity, ra.entity) }) {
+                continue;
+            }
+            // Static: no body, or a dynamic one with no mass. Resting: static, asleep, or a
+            // kinematic body standing still.
+            let fixed = |r: &ColliderRecord| r.body.is_none_or(|b| list[b].is_static() && list[b].kind == BodyKind::Dynamic);
+            let resting = |r: &ColliderRecord| {
+                r.body.is_none_or(|b| {
+                    let x = &list[b];
+                    x.sleeping || (x.kind == BodyKind::Dynamic && x.is_static()) || (x.kind == BodyKind::Kinematic && x.v == Vec3::ZERO && x.w == Vec3::ZERO)
+                })
+            };
+            let (static_a, static_b, asleep_a, asleep_b) = (fixed(ra), fixed(rb), resting(ra), resting(rb));
+            if static_a && static_b {
+                continue;
+            }
+            if asleep_a && asleep_b && !ra.sensor && !rb.sensor {
+                if pass == 0 {
+                    at_rest.push((i, j));
+                }
+                continue;
+            }
+            // Only something that can be pushed makes a contact worth solving: a kinematic body
+            // passes through statics and other kinematics (though sensors still notice it).
+            let pushable = |r: &ColliderRecord| r.body.is_some_and(|b| list[b].inv_mass > 0.0);
+            if !pushable(ra) && !pushable(rb) && !ra.sensor && !rb.sensor {
+                continue;
+            }
+            scratch.clear();
+            collide::contact(&ra.shape, &ra.iso, &rb.shape, &rb.iso, &mut scratch);
+            if scratch.is_empty() {
+                continue;
+            }
+            if ra.sensor || rb.sensor {
+                if scratch.iter().any(|m| m.points.iter().any(|p| p.1 > 0.0)) {
+                    let (s, o) = if ra.sensor { (ra.entity, rb.entity) } else { (rb.entity, ra.entity) };
+                    world.sensor_overlaps.push((s, o));
+                }
+                continue;
+            }
+            for m in scratch.drain(..) {
+                manifolds.push((i, j, m));
+            }
         }
-        for m in scratch.drain(..) {
-            manifolds.push((i, j, m));
+        if pass == 1 {
+            break;
         }
-    }
 
-    // A sleeping body touched by a moving one wakes: moving of itself, not by the pull of this
-    // step's gravity, or what rests awake on a sleeper wakes it.
-    let moving = |b: &Body| if b.kind == BodyKind::Dynamic && b.inv_mass > 0.0 { b.v - gravity * dt } else { b.v };
-    for (i, j, _) in &manifolds {
-        let (bi, bj) = (records[*i].body, records[*j].body);
-        for (x, y) in [(bi, bj), (bj, bi)] {
-            if let (Some(x), Some(y)) = (x, y) {
-                if list[x].sleeping && !list[y].sleeping && (moving(&list[y]).length() + list[y].w.length()) > 0.05 {
-                    list[x].rouse(false);
-                    // A kinematic body moving under or against it (a platform, a lift, a door)
-                    // keeps it awake, though this step gives it nothing to hold it by: it has
-                    // no weight on what carries it until the next.
-                    list[x].stirred |= list[y].kind == BodyKind::Kinematic;
+        // A sleeping body touched by a moving one wakes: moving of itself, not by the pull of this
+        // step's gravity, or what rests awake on a sleeper wakes it.
+        let moving = |b: &Body| if b.kind == BodyKind::Dynamic && b.inv_mass > 0.0 { b.v - gravity * dt } else { b.v };
+        let mut woken = vec![false; list.len()];
+        for (i, j, _) in &manifolds {
+            let (bi, bj) = (records[*i].body, records[*j].body);
+            for (x, y) in [(bi, bj), (bj, bi)] {
+                if let (Some(x), Some(y)) = (x, y) {
+                    if list[x].sleeping && !list[y].sleeping && (moving(&list[y]).length() + list[y].w.length()) > 0.05 {
+                        woken[x] = true;
+                    }
                 }
             }
+        }
+        // What is woken wakes with everything asleep that it rests in, as one: the board under a
+        // weight, the whole stack a crate lands on. Each is then given its weight and what it lies
+        // on, so that nothing woken is pushed into what holds it up.
+        if woken.contains(&true) {
+            let mut island: Vec<usize> = (0..list.len()).collect();
+            fn root(island: &mut [usize], mut x: usize) -> usize {
+                while island[x] != x {
+                    island[x] = island[island[x]];
+                    x = island[x];
+                }
+                x
+            }
+            for &(i, j) in &at_rest {
+                if let (Some(a), Some(b)) = (records[i].body, records[j].body) {
+                    if list[a].sleeping && list[b].sleeping {
+                        let (a, b) = (root(&mut island, a), root(&mut island, b));
+                        island[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+            let mut waking = vec![false; list.len()];
+            for (x, _) in woken.iter().enumerate().filter(|(_, &w)| w) {
+                let r = root(&mut island, x);
+                waking[r] = true;
+            }
+            for (x, body) in list.iter_mut().enumerate() {
+                if waking[root(&mut island, x)] && body.sleeping {
+                    body.rouse(true);
+                    body.stirred = true;
+                }
+            }
+            // What the woken rest on and against, looked at now.
+            candidates = at_rest
+                .iter()
+                .copied()
+                .filter(|&(i, j)| [records[i].body, records[j].body].into_iter().flatten().any(|b| !list[b].sleeping))
+                .collect();
         }
     }
 
@@ -1092,7 +1142,7 @@ fn step(
         if body.sleeping && in_joint[i] {
             (body.sleeping, body.slept_at) = (false, None);
         }
-        // Woken by something animated moving against it: awake, and still for no time yet.
+        // Woken by something moving against it: awake, and still for no time yet.
         if body.sleeping && b.stirred {
             (body.sleeping, body.slept_at, body.idle) = (false, None, 0.0);
         }
