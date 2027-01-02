@@ -48,6 +48,13 @@ fn nearest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, tmax: f32, flags: u32) 
     return still;
 }
 
+// What a ray met, by the name `probes.wgsl` knows it by, which `rt_soft.wgsl` also answers to.
+alias TraceHit = RayIntersection;
+
+fn trace_missed(hit: RayIntersection) -> bool {
+    return hit.kind == RAY_QUERY_INTERSECTION_NONE;
+}
+
 // A basis with `n` as its third axis.
 fn basis(n: vec3<f32>) -> mat3x3<f32> {
     let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.99);
@@ -204,5 +211,5 @@ fn traced_irradiance(p: vec3<f32>, n: vec3<f32>, cheap: bool) -> vec3<f32> {
     if view.probe_dims.w < 0.5 {
         return sky_irradiance(n);
     }
-    return probe_irradiance(p, n) + view.ambient.rgb;
+    return gathered_irradiance(p, n, cheap) + view.ambient.rgb;
 }

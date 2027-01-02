@@ -117,6 +117,8 @@ pub struct Gpu {
     pub config: wgpu::SurfaceConfiguration,
     /// Hardware ray queries are available and enabled.
     pub ray_tracing: bool,
+    /// Whether the light probes trace rays in software, where the card has no ray queries.
+    pub soft_tracing: bool,
     /// The shader modules a shader may import by name: the engine's, and any a plugin adds
     /// before it builds its pipelines. See `compose`.
     pub shaders: ShaderLibrary,
@@ -252,6 +254,7 @@ impl Gpu {
             instance: Some(instance),
             config,
             ray_tracing: traced,
+            soft_tracing: false,
             shaders: ShaderLibrary::engine(),
         })
     }
@@ -288,6 +291,7 @@ impl Gpu {
             instance: None,
             config,
             ray_tracing,
+            soft_tracing: false,
             shaders: ShaderLibrary::engine(),
         }
     }
@@ -342,7 +346,13 @@ impl Gpu {
 impl Gpu {
     /// What is defined for shaders built on this device: `RAY_TRACING` where it traces rays.
     pub fn shader_defines(&self) -> Vec<&'static str> {
-        let mut defines = if self.ray_tracing { vec![compose::RAY_TRACING] } else { vec![] };
+        let mut defines = if self.ray_tracing {
+            vec![compose::RAY_TRACING]
+        } else if self.soft_tracing {
+            vec![compose::SOFT_TRACING]
+        } else {
+            vec![]
+        };
         if samples() > 1 {
             defines.push(compose::MSAA);
         }

@@ -30,6 +30,9 @@ use super::Shader;
 pub const PBR: &str = "mira::pbr";
 /// Defined for shaders built on a device that traces rays.
 pub const RAY_TRACING: &str = "RAY_TRACING";
+/// Defined where the card has no ray queries and the light probes trace rays in software
+/// (`rt_soft.wgsl`).
+pub const SOFT_TRACING: &str = "SOFT_TRACING";
 /// Defined where the scene is drawn with several samples a pixel, and its depth and what
 /// moved are read as such.
 pub const MSAA: &str = "MSAA";
@@ -84,7 +87,9 @@ impl ShaderLibrary {
             .add("mira::passage", crate::shader!("passage.wgsl"))
             .add("mira::pbr::core", crate::shader!("pbr.wgsl"))
             .add("mira::pbr::traced", crate::shader!("rt_on.wgsl"))
-            .add("mira::pbr::untraced", crate::shader!("rt_off.wgsl"));
+            .add("mira::pbr::untraced", crate::shader!("rt_off.wgsl"))
+            .add("mira::pbr::soft", crate::shader!("rt_soft.wgsl"))
+            .add("mira::soft_bvh", crate::shader!("soft_bvh.wgsl"));
         library
     }
 
@@ -266,17 +271,22 @@ mod tests {
             crate::shader!("../voxel/voxel.wgsl"),
         ];
         for shader in shaders {
-            for defines in [&[][..], &[RAY_TRACING][..]] {
+            for defines in [&[][..], &[RAY_TRACING][..], &[SOFT_TRACING][..]] {
                 let whole = library.compose(shader.embedded, defines).unwrap_or_else(|mistake| panic!("{}: {mistake}", shader.name));
                 if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&whole) {
                     panic!("{} with {defines:?}:\n{}", shader.name, wrong.emit_to_string(&whole));
                 }
             }
         }
-        // The probes are baked only where rays are traced.
-        let probes = library.compose(crate::shader!("probes.wgsl").embedded, &[RAY_TRACING]).unwrap();
-        if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&probes) {
-            panic!("probes.wgsl:\n{}", wrong.emit_to_string(&probes));
+        // The probes are traced only where rays are, by the card or in software.
+        // The passes that trace rays, built only where rays are traced.
+        for shader in [crate::shader!("probes.wgsl"), crate::shader!("screen_probes.wgsl")] {
+            for defines in [&[RAY_TRACING][..], &[SOFT_TRACING][..]] {
+                let whole = library.compose(shader.embedded, defines).unwrap();
+                if let Err(wrong) = wgpu::naga::front::wgsl::parse_str(&whole) {
+                    panic!("{} with {defines:?}:\n{}", shader.name, wrong.emit_to_string(&whole));
+                }
+            }
         }
     }
 

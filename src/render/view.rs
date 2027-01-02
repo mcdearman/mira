@@ -100,6 +100,8 @@ pub(crate) struct Beside {
     /// The last frame's distances and colours (see `screen_trace.rs`).
     pub last_depth: wgpu::TextureView,
     pub last_color: wgpu::TextureView,
+    /// The screen probes' light and places (see `screen_probes.rs`).
+    pub screen_probes: wgpu::TextureView,
 }
 
 impl Beside {
@@ -124,6 +126,18 @@ impl Beside {
             probes: [0; 4].map(|_| probe.clone()),
             room_picture: picture.clone(),
             last_depth: empty(wgpu::TextureDimension::D2, wgpu::TextureFormat::R32Float),
+            screen_probes: device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("nothing"),
+                    size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 2 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: super::screen_probes::FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }),
             last_color: picture,
         }
     }
@@ -197,7 +211,21 @@ impl ViewBinding {
             ),
             entry(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
         ];
-        if scene.is_some() {
+        if scene.is_some_and(|rt| rt.is_soft()) {
+            // Traced in software, by the light probes alone: the scene's hierarchies, its
+            // triangles and instances, and the materials of what a ray hits.
+            let compute = |binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            entries.extend([compute(5), compute(18), compute(23), compute(9)]);
+        } else if scene.is_some() {
             let fragment = |binding, ty, count| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
@@ -238,6 +266,8 @@ impl ViewBinding {
         };
         entries.extend((12..16).map(|probes| picture(probes, wgpu::TextureViewDimension::D3, true)));
         entries.extend([picture(20, wgpu::TextureViewDimension::D2, false), picture(21, wgpu::TextureViewDimension::D2, true), picture(22, wgpu::TextureViewDimension::D2, true)]);
+        // The screen probes' light and places, read texel by texel.
+        entries.push(picture(24, wgpu::TextureViewDimension::D2Array, false));
         // The lights with a place, read where surfaces are shaded.
         for binding in [16, 17] {
             entries.push(wgpu::BindGroupLayoutEntry {
@@ -338,16 +368,27 @@ impl ViewBinding {
                 resource: wgpu::BindingResource::TextureView(&shadows.light_array_view),
             },
         ]);
-        let views = scene.map(|rt| rt.texture_views()).unwrap_or_default();
-        if let Some(rt) = scene {
+        let views = scene.filter(|rt| !rt.is_soft()).map(|rt| rt.texture_views()).unwrap_or_default();
+        if let Some(soft) = scene.and_then(|rt| rt.soft.as_ref()) {
+            let rt = scene.unwrap();
+            entries.extend([
+                wgpu::BindGroupEntry { binding: 5, resource: soft.nodes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 18, resource: soft.triangles.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 23, resource: soft.instances.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: rt.instance_buffer.as_entire_binding() },
+            ]);
+        } else if let Some(rt) = scene {
+            let (Some(still), Some(moving)) = (&rt.still.tlas, &rt.moving.tlas) else {
+                unreachable!("a scene traced by the card has its structures");
+            };
             entries.extend([
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: rt.still.tlas.as_binding(),
+                    resource: still.as_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 18,
-                    resource: rt.moving.tlas.as_binding(),
+                    resource: moving.as_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -375,8 +416,8 @@ impl ViewBinding {
                 },
             ]);
         }
-        let pictures = scene.map_or(&beside.probes, |rt| rt.probes.views()).iter().chain([&beside.last_depth, &beside.last_color, &beside.room_picture]);
-        entries.extend((12..16).chain(20..23).zip(pictures).map(|(binding, view)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }));
+        let pictures = scene.map_or(&beside.probes, |rt| rt.probes.views()).iter().chain([&beside.last_depth, &beside.last_color, &beside.room_picture, &beside.screen_probes]);
+        entries.extend((12..16).chain(20..23).chain(24..25).zip(pictures).map(|(binding, view)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) }));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("view bind group"),
             layout,
@@ -399,6 +440,14 @@ impl ViewBinding {
         (self.beside.last_depth, self.beside.last_color) = (depth, color);
     }
 
+    /// Puts the screen probes' light and places where the lighting looks for them, or takes
+    /// them away.
+    pub(crate) fn gather_at(&mut self, probes: Option<wgpu::TextureView>) {
+        let probes = probes.unwrap_or_else(|| self.nothing.screen_probes.clone());
+        self.stale |= self.beside.screen_probes != probes;
+        self.beside.screen_probes = probes;
+    }
+
     /// Sends a frame's lights, sorted into the view's cells. Answers whether there is a new
     /// buffer for them, in which case [`rebind`](Self::rebind) is to be called.
     pub(crate) fn write_lights(&mut self, gpu: &Gpu, grid: &LightGrid) -> bool {
@@ -410,7 +459,9 @@ impl ViewBinding {
     /// ray is not traced against it while it is empty. After `write`, which is before the
     /// traced scene has been brought up to date.
     pub(crate) fn say_traced(&self, gpu: &Gpu, any_moving: bool) {
-        let said = [if any_moving { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0];
+        // Only the first of the four: the rest say what the screen probes hold, written with
+        // the rest of the view.
+        let said = if any_moving { 1.0f32 } else { 0.0 };
         let at = std::mem::offset_of!(ViewUniform, traced) as u64;
         gpu.queue.write_buffer(&self.buffer, at, bytemuck::bytes_of(&said));
     }
@@ -459,8 +510,9 @@ impl ViewBinding {
                 frame.jitter.x,
                 frame.jitter.y,
             ],
-            // Said once the traced scene is up to date: see `say_traced`.
-            traced: [0.0; 4],
+            // x is said once the traced scene is up to date: see `say_traced`. Then whether the
+            // screen probes hold light this frame, and the side of their tiles.
+            traced: [0.0, if frame.screen_probes_now { 1.0 } else { 0.0 }, frame.screen_probes.map_or(16.0, |s| s.tile as f32), 0.0],
             light_shadows: std::array::from_fn(|map| frame.light_shadows.get(map).copied().unwrap_or_default().to_cols_array_2d()),
             passage: frame.passage.map_or([[0.0; 4]; super::passage::UNIFORM], |passage| passage.uniform()),
             room: probes[2],

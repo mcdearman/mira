@@ -86,7 +86,10 @@ fn main() -> anyhow::Result<()> {
             enabled: true,
             max_distance: 500.0,
             probes: Some(probe_grid()),
+            ..Default::default()
         })
+        // `MIRA_SCREEN_PROBES=1` gathers bounced light at what is on the screen too.
+        .insert_resource(mira::render::ScreenProbeSettings { enabled: std::env::var("MIRA_SCREEN_PROBES").as_deref() == Ok("1"), ..Default::default() })
         .add_plugins(DefaultPlugins)
         .add_plugins(PhysicsPlugin)
         .add_plugins(smoke::plugin)

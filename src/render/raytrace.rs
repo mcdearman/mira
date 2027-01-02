@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use glam::Mat4;
 use wgpu::util::DeviceExt;
 
-use super::{gpu::Gpu, mesh::Mesh, probes::{ProbeGrid, ProbeVolume}, Color};
+use super::{gpu::Gpu, mesh::Mesh, probes::{ProbeGrid, ProbeVolume}, soft_bvh::{BlasId, SoftScene}, Color};
 use crate::assets::Assets;
 
 /// The most instances the ray-traced scene holds at once.
@@ -44,6 +44,11 @@ pub struct RayTracingSettings {
     /// with the scene (or, with `ProbeGrid::baked`, baked once it settles). Without
     /// them surfaces see only the sky's light, as if nothing stood around them.
     pub probes: Option<ProbeGrid>,
+    /// Where the card has no ray queries (Metal, DirectX 12, most phones), whether the light
+    /// probes trace rays in software instead, through hierarchies built on the processor.
+    /// Shadows and reflections are then lit as without rays. On by default on computers, off
+    /// on phones, where it costs too much for now.
+    pub software: bool,
 }
 
 impl Default for RayTracingSettings {
@@ -52,20 +57,28 @@ impl Default for RayTracingSettings {
             enabled: true,
             max_distance: 400.0,
             probes: None,
+            software: !cfg!(any(target_os = "android", target_os = "ios")),
         }
     }
 }
 
 struct Geometry {
+    /// The hardware's copy: its vertex and index buffers, and the structure built from them.
+    /// A scene traced in software keeps its own copy instead, in `soft`.
+    hardware: Option<HardwareGeometry>,
+    soft: Option<BlasId>,
+    built: bool,
+    /// Rebuilt every frame, from vertices the GPU poses (a skinned figure).
+    dynamic: bool,
+}
+
+struct HardwareGeometry {
     positions: wgpu::Buffer,
     indices: wgpu::Buffer,
     /// Bytes from one vertex position to the next.
     stride: u64,
     size: wgpu::BlasTriangleGeometrySizeDescriptor,
     blas: wgpu::Blas,
-    built: bool,
-    /// Rebuilt every frame, from vertices the GPU poses (a skinned figure).
-    dynamic: bool,
 }
 
 /// An instance traced against: which geometry, where, which instance of the scene it is
@@ -81,7 +94,8 @@ struct Entry {
 /// One of the two structures rays are traced against, and what is in it. An instance keeps
 /// its place for as long as it is there, so only the places that change are told to it.
 pub(crate) struct Structure {
-    pub(crate) tlas: wgpu::Tlas,
+    /// The hardware's top-level structure; none where rays are traced in software.
+    pub(crate) tlas: Option<wgpu::Tlas>,
     entries: Vec<Option<Entry>>,
     free: Vec<u32>,
     room: u32,
@@ -93,12 +107,14 @@ pub(crate) struct Structure {
 }
 
 impl Structure {
-    fn new(device: &wgpu::Device, label: &str, room: u32, base: u32, flags: wgpu::AccelerationStructureFlags) -> Self {
-        let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
-            label: Some(label),
-            max_instances: room,
-            flags,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    fn new(device: &wgpu::Device, label: &str, room: u32, base: u32, flags: wgpu::AccelerationStructureFlags, hardware: bool) -> Self {
+        let tlas = hardware.then(|| {
+            device.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: Some(label),
+                max_instances: room,
+                flags,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            })
         });
         Self { tlas, entries: Vec::new(), free: Vec::new(), room, base, unplaced: Vec::new(), built: false }
     }
@@ -142,21 +158,28 @@ impl Structure {
         let mut build = !self.built || !unplaced.is_empty();
         for place in unplaced {
             let Some(entry) = &self.entries[place as usize] else {
-                self.tlas[place as usize] = None;
+                if let Some(tlas) = &mut self.tlas {
+                    tlas[place as usize] = None;
+                }
                 continue;
             };
             let g = entry.geometry.0 as usize;
             if !geometry[g].built && !pending.contains(&g) {
                 // Not built yet: left out this frame, and tried again the next.
-                self.tlas[place as usize] = None;
+                if let Some(tlas) = &mut self.tlas {
+                    tlas[place as usize] = None;
+                }
                 self.unplaced.push(place);
                 continue;
             }
+            let (Some(tlas), Some(hardware)) = (&mut self.tlas, &geometry[g].hardware) else {
+                continue;
+            };
             let t = entry.transform.transpose().to_cols_array();
             // Row-major 3x4: the first three rows of the (column-major) matrix.
             let rows: [f32; 12] = t[..12].try_into().unwrap();
             // The custom index finds the instance's material: both are kept by place.
-            self.tlas[place as usize] = Some(wgpu::TlasInstance::new(&geometry[g].blas, rows, self.base + place, 0xff));
+            tlas[place as usize] = Some(wgpu::TlasInstance::new(&hardware.blas, rows, self.base + place, 0xff));
         }
         // A figure that is posed again each frame moves under the instance that shows it.
         build |= pending.iter().any(|g| geometry[*g].dynamic) && self.entries.iter().flatten().any(|entry| geometry[entry.geometry.0 as usize].dynamic);
@@ -258,6 +281,74 @@ pub struct RayTracing {
     /// Changes whenever the bindings shaders see must be rebuilt.
     pub(crate) generation: u64,
     pub(crate) probes: ProbeVolume,
+    /// Where the card has no ray queries: the scene as `soft_bvh.rs` keeps it, traced in an
+    /// ordinary shader by the light probes alone.
+    pub(crate) soft: Option<SoftTrace>,
+}
+
+/// The scene traced in software, and the buffers the card reads it from.
+pub(crate) struct SoftTrace {
+    scene: SoftScene,
+    pub(crate) nodes: wgpu::Buffer,
+    pub(crate) triangles: wgpu::Buffer,
+    pub(crate) instances: wgpu::Buffer,
+    /// Geometry has been added since the buffers were last made: everything is sent again.
+    stale: bool,
+    /// Something placed has changed since the top level was last built.
+    moved: bool,
+}
+
+impl SoftTrace {
+    fn new(device: &wgpu::Device) -> Self {
+        let mut scene = SoftScene::new();
+        scene.set_instances(&[]);
+        let nodes = storage(device, "soft trace nodes", &scene.node_bytes());
+        let triangles = storage(device, "soft trace triangles", scene.triangle_bytes());
+        let instances = storage(device, "soft trace instances", scene.instance_bytes());
+        Self { scene, nodes, triangles, instances, stale: false, moved: false }
+    }
+}
+
+/// A picture's mean colour in linear light, for a surface traced in software: as its
+/// processed form says, or worked out from a sample of its pixels; mid grey if neither is
+/// there yet.
+pub(crate) fn mean_color(images: &crate::assets::Assets<super::Image>, id: u32) -> [f32; 3] {
+    let Some(image) = images.get_by_id(id) else { return [0.5; 3] };
+    if let Some(processed) = &image.processed {
+        return processed.average;
+    }
+    let pixels = image.data.len() / 4;
+    if pixels == 0 {
+        return [0.5; 3];
+    }
+    let linear = |c: u8| {
+        let c = c as f32 / 255.0;
+        if !image.srgb {
+            c
+        } else if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let step = (pixels / 4096).max(1);
+    let mut sum = [0.0f32; 3];
+    let mut n = 0.0;
+    for p in (0..pixels).step_by(step) {
+        for (k, total) in sum.iter_mut().enumerate() {
+            *total += linear(image.data[p * 4 + k]);
+        }
+        n += 1.0;
+    }
+    sum.map(|t| t / n)
+}
+
+/// Bytes with room after them to grow into, so that a buffer made of them needn't be made
+/// again for every few instances more.
+fn grown(bytes: &[u8]) -> Vec<u8> {
+    let mut grown = bytes.to_vec();
+    grown.resize((bytes.len() + bytes.len() / 2).next_multiple_of(16).max(16), 0);
+    grown
 }
 
 fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
@@ -278,9 +369,19 @@ fn storage(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer 
 
 impl RayTracing {
     pub(crate) fn new(gpu: &Gpu, settings: RayTracingSettings, white: wgpu::TextureView) -> Self {
+        Self::with(gpu, settings, white, true)
+    }
+
+    /// The scene traced in software, on a card without ray queries: only the light probes
+    /// trace it.
+    pub(crate) fn software(gpu: &Gpu, settings: RayTracingSettings, white: wgpu::TextureView) -> Self {
+        Self::with(gpu, settings, white, false)
+    }
+
+    fn with(gpu: &Gpu, settings: RayTracingSettings, white: wgpu::TextureView, hardware: bool) -> Self {
         let device = &gpu.device;
-        let still = Structure::new(device, "scene at rest", MAX_INSTANCES, 0, wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE);
-        let moving = Structure::new(device, "scene moving", MAX_MOVING, MAX_INSTANCES, wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD);
+        let still = Structure::new(device, "scene at rest", MAX_INSTANCES, 0, wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, hardware);
+        let moving = Structure::new(device, "scene moving", MAX_MOVING, MAX_INSTANCES, wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD, hardware);
         let places = (MAX_INSTANCES + MAX_MOVING) as usize;
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hit instances"),
@@ -323,7 +424,13 @@ impl RayTracing {
             sampler,
             generation: 1,
             probes: ProbeVolume::new(gpu, settings.probes),
+            soft: (!hardware).then(|| SoftTrace::new(device)),
         }
+    }
+
+    /// Whether the scene is traced in software, by the light probes alone.
+    pub(crate) fn is_soft(&self) -> bool {
+        self.soft.is_some()
     }
 
     /// Adds triangles to trace against; place them with [`Self::add_fixed`] or per frame.
@@ -335,40 +442,46 @@ impl RayTracing {
         uvs: &[[f32; 2]],
         indices: &[u32],
     ) -> GeometryId {
-        let device = &gpu.device;
-        let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-            vertex_format: wgpu::VertexFormat::Float32x3,
-            vertex_count: positions.len() as u32,
-            index_format: Some(wgpu::IndexFormat::Uint32),
-            index_count: Some(indices.len() as u32),
-            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
-        };
-        let blas = device.create_blas(
-            &wgpu::CreateBlasDescriptor {
-                label: Some("blas"),
-                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-            },
-            wgpu::BlasGeometrySizeDescriptors::Triangles {
-                descriptors: vec![size.clone()],
-            },
-        );
-        let input = |label, contents: &[u8]| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage: wgpu::BufferUsages::BLAS_INPUT,
-            })
-        };
-        self.geometry.push(Geometry {
-            positions: input("blas positions", bytemuck::cast_slice(positions)),
-            indices: input("blas indices", bytemuck::cast_slice(indices)),
-            stride: 12,
-            size,
-            blas,
-            built: false,
-            dynamic: false,
-        });
+        if let Some(soft) = &mut self.soft {
+            // Built here and now, on the processor.
+            let blas = soft.scene.add_blas(positions, indices);
+            soft.stale = true;
+            self.geometry.push(Geometry { hardware: None, soft: Some(blas), built: true, dynamic: false });
+        } else {
+            let device = &gpu.device;
+            let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+                vertex_format: wgpu::VertexFormat::Float32x3,
+                vertex_count: positions.len() as u32,
+                index_format: Some(wgpu::IndexFormat::Uint32),
+                index_count: Some(indices.len() as u32),
+                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+            };
+            let blas = device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("blas"),
+                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: vec![size.clone()],
+                },
+            );
+            let input = |label, contents: &[u8]| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage: wgpu::BufferUsages::BLAS_INPUT,
+                })
+            };
+            let hardware = HardwareGeometry {
+                positions: input("blas positions", bytemuck::cast_slice(positions)),
+                indices: input("blas indices", bytemuck::cast_slice(indices)),
+                stride: 12,
+                size,
+                blas,
+            };
+            self.geometry.push(Geometry { hardware: Some(hardware), soft: None, built: false, dynamic: false });
+        }
 
         let first_vertex = (self.hit_vertices.len() / HIT_STRIDE) as u32;
         for (i, n) in normals.iter().enumerate() {
@@ -409,6 +522,7 @@ impl RayTracing {
 
     /// The traced copy of a skinned mesh: built from its GPU vertex buffer (the engine's
     /// `Vertex`, positions first) and rebuilt every frame as it moves.
+    /// Not for a scene traced in software, which can't follow vertices the GPU poses.
     pub(crate) fn skinned_geometry(&mut self, gpu: &Gpu, id: u32, mesh: &Mesh, vertices: &wgpu::Buffer, indices: &wgpu::Buffer) -> GeometryId {
         if let Some(g) = self.meshes.get(&id) {
             return *g;
@@ -430,15 +544,14 @@ impl RayTracing {
                 descriptors: vec![size.clone()],
             },
         );
-        self.geometry.push(Geometry {
+        let hardware = HardwareGeometry {
             positions: vertices.clone(),
             indices: indices.clone(),
             stride: std::mem::size_of::<super::mesh::Vertex>() as u64,
             size,
             blas,
-            built: false,
-            dynamic: true,
-        });
+        };
+        self.geometry.push(Geometry { hardware: Some(hardware), soft: None, built: false, dynamic: true });
         // Reflections shade it with its rest-pose normals: near enough.
         let first_vertex = (self.hit_vertices.len() / HIT_STRIDE) as u32;
         for v in &mesh.vertices {
@@ -643,18 +756,70 @@ impl RayTracing {
             let stretch = &self.materials[run.start as usize..run.end as usize];
             gpu.queue.write_buffer(&self.instance_buffer, run.start as u64 * STRIDE, bytemuck::cast_slice(stretch));
         }
+        self.upload_soft(gpu);
+    }
+
+    /// A scene traced in software: its top level built again on the processor when anything
+    /// in it changed, and sent with what changed. New geometry sends everything again.
+    fn upload_soft(&mut self, gpu: &Gpu) {
+        if self.soft.is_none() {
+            return;
+        }
+        let changed_still = self.still.tell(&self.geometry, &[]);
+        let changed_moving = self.moving.tell(&self.geometry, &[]);
+        let soft = self.soft.as_mut().unwrap();
+        soft.moved |= changed_still || changed_moving;
+        if !soft.moved && !soft.stale {
+            return;
+        }
+        soft.moved = false;
+        let placed: Vec<(BlasId, Mat4, u32)> = [&self.still, &self.moving]
+            .into_iter()
+            .flat_map(|structure| {
+                let geometry = &self.geometry;
+                structure.entries.iter().enumerate().filter_map(move |(place, entry)| {
+                    let entry = entry.as_ref()?;
+                    let blas = geometry[entry.geometry.0 as usize].soft?;
+                    Some((blas, entry.transform, structure.base + place as u32))
+                })
+            })
+            .collect();
+        soft.scene.set_instances(&placed);
+        let device = &gpu.device;
+        let nodes = soft.scene.node_bytes();
+        let fits = |buffer: &wgpu::Buffer, bytes: usize| bytes as u64 <= buffer.size();
+        if soft.stale || !fits(&soft.nodes, nodes.len()) {
+            soft.stale = false;
+            soft.nodes = storage(device, "soft trace nodes", &grown(&nodes));
+            soft.triangles = storage(device, "soft trace triangles", soft.scene.triangle_bytes());
+            self.generation += 1;
+        } else {
+            gpu.queue.write_buffer(&soft.nodes, 0, &nodes[..32]);
+            gpu.queue.write_buffer(&soft.nodes, soft.scene.tlas_byte_offset(), soft.scene.tlas_bytes());
+        }
+        let instances = soft.scene.instance_bytes();
+        if fits(&soft.instances, instances.len()) && !instances.is_empty() {
+            gpu.queue.write_buffer(&soft.instances, 0, instances);
+        } else {
+            soft.instances = storage(device, "soft trace instances", &grown(instances));
+            self.generation += 1;
+        }
     }
 
     /// Records the acceleration structure builds for this frame: new geometry, geometry
     /// that moves, and each top-level structure in which an instance has changed.
     pub(crate) fn build(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        // A scene traced in software is brought up to date when it is uploaded.
+        if self.soft.is_some() {
+            return;
+        }
         // Build a few million triangles' worth of new geometry a frame at most: a big scene
         // built all at once can keep the GPU busy long enough for Windows to reset it.
         let mut budget = 2_000_000u32;
         let pending: Vec<usize> = (0..self.geometry.len())
             .filter(|i| !self.geometry[*i].built && !self.geometry[*i].dynamic)
             .take_while(|i| {
-                let triangles = self.geometry[*i].size.index_count.unwrap_or(0) / 3;
+                let triangles = self.geometry[*i].hardware.as_ref().map_or(0, |h| h.size.index_count.unwrap_or(0) / 3);
                 let go = budget > 0;
                 budget = budget.saturating_sub(triangles);
                 go
@@ -670,15 +835,15 @@ impl RayTracing {
         }
         let mut structures: Vec<&wgpu::Tlas> = Vec::new();
         if build_still {
-            structures.push(&self.still.tlas);
+            structures.extend(&self.still.tlas);
         }
         if build_moving {
-            structures.push(&self.moving.tlas);
+            structures.extend(&self.moving.tlas);
         }
         let entries: Vec<wgpu::BlasBuildEntry> = pending
             .iter()
-            .map(|&i| {
-                let g = &self.geometry[i];
+            .filter_map(|&i| self.geometry[i].hardware.as_ref())
+            .map(|g| {
                 wgpu::BlasBuildEntry {
                     blas: &g.blas,
                     geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {

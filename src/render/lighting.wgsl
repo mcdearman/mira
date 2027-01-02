@@ -6,4 +6,8 @@
 #import mira::pbr::traced
 #else
 #import mira::pbr::untraced
+// Where the light probes trace rays in software, what they trace with.
+#ifdef SOFT_TRACING
+#import mira::pbr::soft
+#endif
 #endif
