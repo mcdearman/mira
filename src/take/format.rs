@@ -25,7 +25,8 @@
 //! ```
 //!
 //! An incomplete take is written the same way, with `complete` 0; a file cut off partway through
-//! a chunk is read up to the last whole chunk.
+//! a chunk is read up to the last whole chunk, and reads as incomplete whatever its header says.
+//! Its `last_tick` is read as the last tick it holds a sample of.
 
 use std::io::{self, Read, Write};
 
@@ -200,19 +201,27 @@ pub(super) fn read(input: &mut impl Read) -> Result<Take, TakeError> {
     let tracks = (0..counted(r_u32(input)?)?).map(|key| read_track(key, input)).collect::<Result<Vec<_>, _>>()?;
     let count = counted(r_u32(input)?)?;
     let mut chunks = Vec::new();
+    // A file that ends before its last chunk does (a bake cut short, a copy that stopped)
+    // keeps the chunks it has whole, and reads as incomplete whatever its header says.
+    let mut cut_short = false;
     for _ in 0..count {
-        // A take cut short mid-chunk keeps what came before.
-        match read_chunk(input, tracks.len() as u32) {
-            Ok(chunk) => chunks.push(chunk),
-            Err(TakeError::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof && !header.complete => break,
-            Err(e) => return Err(e),
+        match read_chunk(input, tracks.len() as u32)? {
+            Some(chunk) => chunks.push(chunk),
+            None => {
+                cut_short = true;
+                break;
+            }
         }
     }
     let mut take = Take { header, tracks, chunks };
+    if cut_short {
+        take.header.complete = false;
+    }
     if !take.header.complete {
         // What the file holds, not what the header hoped.
-        if let Some(last) = take.chunks.last().and_then(|c| c.frames.last()) {
-            take.header.last_tick = take.header.last_tick.min(last.tick);
+        match take.chunks.last().and_then(|c| c.frames.last()) {
+            Some(last) => take.header.last_tick = take.header.last_tick.min(last.tick),
+            None => take.header.last_tick = take.header.first_tick,
         }
     }
     Ok(take)
@@ -265,41 +274,66 @@ fn read_track(key: u32, input: &mut impl Read) -> Result<Track, TakeError> {
     Ok(Track { key, name, look: TrackLook { shapes, color, inside, stuff }, born, gone })
 }
 
-fn read_chunk(input: &mut impl Read, tracks: u32) -> Result<Chunk, TakeError> {
-    let start = r_u64(input)?;
-    let end = r_u64(input)?;
-    let len = r_u64(input)?;
+/// One chunk, or `None` if the file ends before it does.
+fn read_chunk(input: &mut impl Read, tracks: u32) -> Result<Option<Chunk>, TakeError> {
+    let mut head = [0; 24];
+    if !whole(input, &mut head)? {
+        return Ok(None);
+    }
+    let word = |i: usize| u64::from_le_bytes(head[i * 8..i * 8 + 8].try_into().expect("eight bytes"));
+    let (start, end, len) = (word(0), word(1), word(2));
     if len > u64::from(MOST) * 64 {
         return Err(TakeError::Corrupt("chunk too long"));
     }
+    if end < start {
+        return Err(TakeError::Corrupt("chunk ends before it starts"));
+    }
     let mut body = vec![0; len as usize];
-    input.read_exact(&mut body)?;
+    if !whole(input, &mut body)? {
+        return Ok(None);
+    }
+    // The chunk is all here: from now on, running out is a fault in it, not a file cut short.
+    let short = |_: io::Error| TakeError::Corrupt("chunk shorter than it says");
     let body = &mut body.as_slice();
     let mut frames = Vec::new();
-    for _ in 0..counted(r_u32(body)?)? {
-        let tick = r_u64(body)?;
-        let n = counted(r_u32(body)?)?;
+    for _ in 0..counted(r_u32(body).map_err(short)?)? {
+        let tick = r_u64(body).map_err(short)?;
+        if tick < start || tick >= end {
+            return Err(TakeError::Corrupt("frame outside its chunk"));
+        }
+        let n = counted(r_u32(body).map_err(short)?)?;
         let mut poses = Vec::with_capacity(n as usize);
         for _ in 0..n {
-            let key = r_u32(body)?;
+            let key = r_u32(body).map_err(short)?;
             if key >= tracks {
                 return Err(TakeError::Corrupt("pose of no track"));
             }
-            poses.push((
-                key,
-                Pose {
-                    translation: r_vec3(body)?,
-                    rotation: r_quat(body)?,
-                    scale: r_vec3(body)?,
-                    linear_velocity: r_vec3(body)?,
-                    angular_velocity: r_vec3(body)?,
-                    teleport: r_u8(body)? & 1 != 0,
-                },
-            ));
+            let pose = read_pose(body).map_err(short)?;
+            poses.push((key, pose));
         }
         frames.push(Frame { tick, poses });
     }
-    Ok(Chunk { start, end, frames })
+    Ok(Some(Chunk { start, end, frames }))
+}
+
+fn read_pose(body: &mut impl Read) -> io::Result<Pose> {
+    Ok(Pose {
+        translation: r_vec3(body)?,
+        rotation: r_quat(body)?,
+        scale: r_vec3(body)?,
+        linear_velocity: r_vec3(body)?,
+        angular_velocity: r_vec3(body)?,
+        teleport: r_u8(body)? & 1 != 0,
+    })
+}
+
+/// Fills `buf`, or says the input ended first.
+fn whole(input: &mut impl Read, buf: &mut [u8]) -> Result<bool, TakeError> {
+    match input.read_exact(buf) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn counted(n: u32) -> Result<u32, TakeError> {

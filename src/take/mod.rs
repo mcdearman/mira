@@ -157,13 +157,28 @@ pub struct Take {
 }
 
 impl Take {
-    /// Writes the take to `path`, the whole of it.
+    /// Writes the take to `path`, the whole of it: first beside it (the same name with
+    /// `.part` after it), then moved over it, so a write cut short never spoils what the file
+    /// held before.
     pub fn write(&self, path: impl AsRef<Path>) -> Result<(), TakeError> {
-        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let path = path.as_ref();
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        let part = std::path::PathBuf::from(part);
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
         format::write(self, &mut file)?;
         use std::io::Write;
         file.flush()?;
+        drop(file);
+        std::fs::rename(&part, path)?;
         Ok(())
+    }
+
+    /// Whether this take was baked from what `fingerprint` was worked out from (see
+    /// [`Baker::fingerprint_of`]), by this build's solver. If not, it is out of date: bake it
+    /// again.
+    pub fn matches(&self, fingerprint: u64) -> bool {
+        self.header.fingerprint == fingerprint && self.header.solver_version == SOLVER_VERSION
     }
 
     /// Reads a take from `path`. Refuses another format version; reads an incomplete take
@@ -194,19 +209,6 @@ impl Take {
         self.chunks.get(i).filter(|c| c.start <= tick)
     }
 
-    /// The sampled frames either side of `tick`: the last at or before it and the first after it.
-    fn around(&self, tick: u64) -> (Option<&Frame>, Option<&Frame>) {
-        let every = u64::from(self.header.sample_every.max(1));
-        let first = self.header.first_tick;
-        if tick < first {
-            return (None, self.frame(first));
-        }
-        let before = first + (tick - first) / every * every;
-        let before_frame = self.frame(before);
-        let after_frame = if before == tick { self.frame(tick) } else { self.frame(before + every) };
-        (before_frame, after_frame)
-    }
-
     /// Whether the take covers the moment `sample`: between its first and last samples.
     pub fn covers(&self, sample: Sample) -> bool {
         let t = sample.tick as f64 + sample.fraction;
@@ -223,6 +225,13 @@ impl Take {
 
     /// As [`Take::sample`], with velocities blended too.
     pub fn sample_pose(&self, key: u32, sample: Sample) -> Option<Pose> {
+        // A fraction of a whole tick or more, or below none, is moved into the tick.
+        let sample = if (0.0..1.0).contains(&sample.fraction) {
+            sample
+        } else {
+            let at = (sample.tick as f64 + sample.fraction).max(0.0);
+            Sample { tick: at.floor() as u64, fraction: at - at.floor() }
+        };
         if !self.covers(sample) {
             return None;
         }
@@ -231,22 +240,21 @@ impl Take {
         if at < track.born as f64 || track.gone.is_some_and(|g| at >= g as f64) {
             return None;
         }
+        // The sampled tick at or before the moment, and the one after it.
         let every = u64::from(self.header.sample_every.max(1));
-        let (before, after) = self.around(sample.tick);
-        let a = before.and_then(|f| f.pose(key).map(|p| (f.tick, *p)));
-        let b = after.and_then(|f| f.pose(key).map(|p| (f.tick, *p)));
-        match (a, b) {
-            (Some((ta, pa)), Some((tb, pb))) if tb > ta => {
-                let t = ((at - ta as f64) / (tb - ta) as f64).clamp(0.0, 1.0) as f32;
-                if pb.teleport {
-                    return Some(if t >= 1.0 { pb } else { pa });
-                }
-                Some(blend(&pa, &pb, t))
-            }
-            (Some((_, pa)), _) => Some(pa),
-            // Born between two samples: it shows from its first one.
-            (None, Some((tb, pb))) if tb.saturating_sub(sample.tick) < every => Some(pb),
-            _ => None,
+        let first = self.header.first_tick;
+        let before = first + (sample.tick - first) / every * every;
+        let a = *self.frame(before)?.pose(key)?;
+        if before == sample.tick && sample.fraction == 0.0 {
+            // A sampled tick: the sample itself, not a blend that rounds it.
+            return Some(a);
+        }
+        match self.frame(before + every).and_then(|f| f.pose(key)) {
+            // The track jumps at the next sample: it stays where it was until then.
+            Some(b) if b.teleport => Some(a),
+            Some(b) => Some(blend(&a, b, ((at - before as f64) / every as f64) as f32)),
+            // The last sample of the take, or of a track gone before the next one.
+            None => Some(a),
         }
     }
 
@@ -267,9 +275,11 @@ fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
     }
 }
 
-/// The moments a film frame's shutter is open for, for motion blur: `count` samples spread
-/// evenly over the shutter, centred on the frame. `angle` is the shutter angle in degrees
-/// (180 is open half the frame); the frame's moment is `frame` of a shot at `rate`.
+/// The moments a film frame's shutter is open for, for motion blur: the time the shutter is
+/// open, centred on the frame's moment, cut into `count` equal parts, and the middle of each.
+/// `angle` is the shutter angle in degrees (180 is open half the frame, 360 the whole of it,
+/// so that one frame's samples follow on evenly from the last's); the frame's moment is
+/// `frame` of a shot at `rate`. A moment before tick 0 is taken as tick 0.
 pub fn shutter_samples(clock: &crate::sim::SimClock, frame: u64, rate: crate::sim::FrameRate, angle: f64, count: u32) -> Vec<Sample> {
     let centre = clock.sample_frame(frame, rate);
     let count = count.max(1);
@@ -279,7 +289,7 @@ pub fn shutter_samples(clock: &crate::sim::SimClock, frame: u64, rate: crate::si
     let centre_ticks = centre.tick as f64 + centre.fraction;
     (0..count)
         .map(|i| {
-            let offset = if count == 1 { 0.0 } else { (f64::from(i) / f64::from(count - 1) - 0.5) * open };
+            let offset = ((f64::from(i) + 0.5) / f64::from(count) - 0.5) * open;
             let t = (centre_ticks + offset).max(0.0);
             Sample { tick: t.floor() as u64, fraction: t - t.floor() }
         })
@@ -318,6 +328,14 @@ impl Fingerprint {
 
     pub fn get(&self) -> u64 {
         self.0
+    }
+}
+
+/// Text written into a fingerprint is hashed as its UTF-8 bytes: `write!(hash, "{x:?}")`.
+impl std::fmt::Write for Fingerprint {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.add(s.as_bytes());
+        Ok(())
     }
 }
 

@@ -8,9 +8,9 @@ use super::{Chunk, Fingerprint, Frame, Pose, Take, TakeHeader, Track, TrackLook,
 use crate::{
     app::{App, Plugin, Stage},
     ecs::{Component, Entity, IntoSystems, World},
-    physics::{breakable::Breakable, Collider, RigidBody, Shape},
+    physics::{breakable::Breakable, Collider, Grown, Joint, JointMotor, RigidBody, Shape},
     sim::SimClock,
-    transform::{Name, Transform},
+    transform::{Name, Parent, Transform},
 };
 
 /// The set the baker runs in: in `FixedLast`, after each tick's pose has been recorded.
@@ -49,7 +49,8 @@ pub struct Baker {
     path: Option<PathBuf>,
     /// Filled chunks not yet on disk.
     dirty: bool,
-    started: bool,
+    /// The last tick kept or looked at.
+    seen: Option<u64>,
 }
 
 impl Baker {
@@ -81,7 +82,7 @@ impl Baker {
             open: None,
             path: None,
             dirty: false,
-            started: false,
+            seen: None,
         }
     }
 
@@ -92,13 +93,19 @@ impl Baker {
         self
     }
 
-    /// A fingerprint of what a run is made from: every rigid body's collider, body settings and
-    /// starting pose in entity order, the physics settings, the tick rate, the seed, and
-    /// `inputs` (whatever else the run reads: a scripted release's tick, recorded input). Not
-    /// cameras, lights or looks.
+    /// A fingerprint of what a run is made from: the solver version, `inputs` (whatever else
+    /// the run reads: a scripted release's tick, recorded input), the clock (its rate and
+    /// tick), the seed, the physics settings, and every simulated entity in entity order (each
+    /// rigid body, collider and joint: its transform and those of what it is under, its body,
+    /// collider, breakable, motor and joint settings). Not cameras, lights, looks or names:
+    /// changing those keeps a take good.
+    ///
+    /// Work it out once the scene is set up, before the first tick, as the bake starts: a body's
+    /// pose and velocity are in it, so the same scene a few ticks on has another.
     pub fn fingerprint_of(world: &mut World, inputs: &[u8]) -> u64 {
+        use std::fmt::Write;
         let mut hash = Fingerprint::default();
-        hash.add(SOLVER_VERSION.as_bytes()).add(inputs);
+        hash.add(SOLVER_VERSION.as_bytes()).add_u64(inputs.len() as u64).add(inputs);
         if let Some(clock) = world.get_resource::<SimClock>() {
             hash.add_u64(u64::from(clock.hz())).add_u64(clock.tick());
         }
@@ -106,18 +113,50 @@ impl Baker {
             hash.add_u64(rng.seed());
         }
         if let Some(settings) = world.get_resource::<crate::physics::PhysicsSettings>() {
-            hash.add(format!("{settings:?}").as_bytes());
+            let _ = write!(hash, "{settings:?}");
         }
-        let mut bodies: Vec<(Entity, String)> = world
-            .query::<(Entity, &Transform, &RigidBody, Option<&Collider>, Option<&Breakable>)>()
+        let mut simulated: Vec<Entity> = world
+            .query::<(Entity, Option<&RigidBody>, Option<&Collider>, Option<&Joint>, Option<&Grown>)>()
             .iter()
-            .map(|(e, t, b, c, br)| (e, format!("{t:?}{b:?}{c:?}{br:?}")))
+            .filter(|(_, body, collider, joint, grown)| body.is_some() || collider.is_some() || joint.is_some() || grown.is_some())
+            .map(|(e, ..)| e)
             .collect();
-        bodies.sort_by_key(|(e, _)| (e.index(), e.generation()));
-        for (_, text) in bodies {
-            hash.add(text.as_bytes());
+        simulated.sort_by_key(|e| (e.index(), e.generation()));
+        // Entities are named by their place in this list, so an entity added elsewhere (a
+        // camera) changes nothing.
+        let rank: HashMap<Entity, usize> = simulated.iter().enumerate().map(|(i, e)| (*e, i)).collect();
+        for &entity in &simulated {
+            let _ = write!(
+                hash,
+                "|{:?}{:?}{:?}{:?}{:?}{:?}",
+                world.get::<Transform>(entity),
+                world.get::<RigidBody>(entity),
+                world.get::<Collider>(entity),
+                world.get::<Breakable>(entity),
+                world.get::<JointMotor>(entity),
+                world.get::<Grown>(entity),
+            );
+            if let Some(joint) = world.get::<Joint>(entity) {
+                let _ = write!(hash, "joint {:?} {:?} {:?} {:?} {:?}", rank.get(&joint.a), joint.b.map(|b| rank.get(&b)), joint.anchor_a, joint.anchor_b, joint.kind);
+            }
+            // What it is under moves it: a simulated parent by its place, any other by where it is.
+            let mut under = world.get::<Parent>(entity).map(|p| p.0);
+            for _ in 0..64 {
+                let Some(parent) = under else { break };
+                if let Some(place) = rank.get(&parent) {
+                    let _ = write!(hash, "under {place}");
+                    break;
+                }
+                let _ = write!(hash, "under {:?}", world.get::<Transform>(parent));
+                under = world.get::<Parent>(parent).map(|p| p.0);
+            }
         }
         hash.get()
+    }
+
+    /// The key of the track that follows `entity`, while the baker follows it.
+    pub fn key(&self, entity: Entity) -> Option<u32> {
+        self.keys.get(&entity).copied()
     }
 
     /// The take so far.
@@ -142,6 +181,16 @@ impl Baker {
     pub fn begin(world: &mut World) {
         let tick = world.get_resource::<SimClock>().map_or(0, SimClock::tick);
         capture(world, tick);
+    }
+
+    /// Marks gone from `tick` each track whose entity `here` no longer finds.
+    fn mark_gone(&mut self, tick: u64, here: impl Fn(Entity) -> bool) {
+        let mut went: Vec<(Entity, u32)> = self.keys.iter().filter(|(e, _)| !here(**e)).map(|(e, k)| (*e, *k)).collect();
+        went.sort_by_key(|(_, k)| *k);
+        for (entity, key) in went {
+            self.take.tracks[key as usize].gone = Some(tick);
+            self.keys.remove(&entity);
+        }
     }
 
     fn close_chunk(&mut self) {
@@ -192,14 +241,20 @@ fn capture(world: &mut World, tick: u64) {
     let Some(mut baker) = world.remove_resource::<Baker>() else {
         return;
     };
-    if !baker.started {
-        baker.started = true;
+    if baker.seen.is_some_and(|seen| tick <= seen) {
+        // Kept already (`Baker::begin`, then the first tick's own run).
+        world.insert_resource(baker);
+        return;
+    }
+    if baker.seen.is_none() {
         baker.take.header.first_tick = tick;
         baker.take.header.last_tick = tick;
     }
+    baker.seen = Some(tick);
     let every = u64::from(baker.take.header.sample_every);
-    let first = baker.take.header.first_tick;
-    if tick < first || (tick - first) % every != 0 || baker.open.as_ref().and_then(|c| c.frames.last()).is_some_and(|f| f.tick >= tick) {
+    if !(tick - baker.take.header.first_tick).is_multiple_of(every) {
+        // No sample this tick; but what went is gone from the tick it went.
+        baker.mark_gone(tick, |entity| world.get::<RigidBody>(entity).is_some());
         world.insert_resource(baker);
         return;
     }
@@ -209,6 +264,7 @@ fn capture(world: &mut World, tick: u64) {
         .map(|(e, t, b, jumped)| (e, *t, b.linear_velocity, b.angular_velocity, jumped.is_some()))
         .collect();
     seen.sort_by_key(|(e, ..)| (e.index(), e.generation()));
+    let seen_now: std::collections::HashSet<Entity> = seen.iter().map(|(e, ..)| *e).collect();
     let mut poses = Vec::with_capacity(seen.len());
     for (entity, transform, linear, angular, jumped) in seen {
         let key = match baker.keys.get(&entity) {
@@ -238,17 +294,7 @@ fn capture(world: &mut World, tick: u64) {
     }
     poses.sort_by_key(|(k, _)| *k);
     // What the baker knew that is there no more is gone from this tick.
-    let here: std::collections::HashSet<u32> = poses.iter().map(|(k, _)| *k).collect();
-    let mut went = Vec::new();
-    for (entity, key) in &baker.keys {
-        if !here.contains(key) {
-            went.push(*entity);
-            baker.take.tracks[*key as usize].gone = Some(tick);
-        }
-    }
-    for entity in went {
-        baker.keys.remove(&entity);
-    }
+    baker.mark_gone(tick, |entity| seen_now.contains(&entity));
     baker.push(Frame { tick, poses });
     world.insert_resource(baker);
 }

@@ -586,7 +586,7 @@ impl Plugin for PhysicsPlugin {
             .reset_on_restart::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
-                (wind::blow, vehicle::drive, crate::water::bear, step.in_set(STEP), publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
+                (wind::blow, vehicle::drive, crate::water::bear, step.in_set(STEP).run_if(crate::ecs::not(crate::ecs::resource_exists::<crate::take::Playback>)), publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
             )
             .add_systems(Stage::PostUpdate, (fluid::update_fluid_meshes, debug::draw));
         app.register_type::<Wind>().register_type::<WindZone>().init_resource::<Air>();
