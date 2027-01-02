@@ -331,4 +331,135 @@ mod windy_and_grounded {
         assert!((later - y).abs() < 1e-3, "the box moved from {y} to {later} at rest");
         assert_eq!(app.world.resource::<Time>().frame_count(), 0);
     }
+
+    /// A game's very first frame: a floor put down before the run holds up what rests on it
+    /// from the frame's first tick. Sixteen ticks in one frame, with no floor, would let a box
+    /// resting on it fall 2 cm and gather 0.65 m/s before the next frame found the floor.
+    #[test]
+    fn the_first_frames_ticks_see_the_floor() {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(PhysicsPlugin);
+        app.set_tick_rate(HZ);
+        app.world.resource_mut::<FixedTime>().max_steps = 16;
+        // A frame of 67 ms: 16 ticks and a little over.
+        app.world.resource_mut::<Time>().set_fixed_step(Some(Duration::from_millis(67)));
+        app.world.spawn((Transform::IDENTITY, Collider::ground()));
+        let body = app.world.spawn((Transform::from_xyz(0.0, 0.25, 0.0), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.25))));
+        app.update();
+        assert_eq!(app.world.resource::<SimClock>().tick(), 16, "one frame of 16 ticks");
+        let y = app.world.get::<Transform>(body).unwrap().translation.y;
+        let fall = app.world.get::<RigidBody>(body).unwrap().linear_velocity.y;
+        assert!((y - 0.25).abs() < 0.005 && fall > -0.05, "the box is at y = {y}, going {fall} m/s: the floor wasn't there");
+    }
+}
+
+/// Actors and navigators walk on the simulation's ticks: a walk comes out the same at any frame
+/// rate, and in a run with no frames at all.
+mod walking {
+    use std::time::Duration;
+
+    use mira::{
+        actor::{Actor, ActorPlugin, Beat, Mark},
+        app::{App, Stage},
+        ecs::{Entity, Query, Res, ResMut, With},
+        glam::{Vec2, Vec3},
+        nav::{NavGrid, NavPlugin, Navigator},
+        physics::{CharacterController, Collider, PhysicsPlugin},
+        sim::SimClock,
+        time::{FixedTime, Time, TimePlugin},
+        transform::{Name, Transform, TransformPlugin},
+    };
+
+    const HZ: u32 = 60;
+    /// Fifteen seconds: long enough for everyone to get where they are going.
+    const TICK: u64 = 900;
+
+    /// Each tick: where everyone who walks is, and which way they face.
+    #[derive(Default)]
+    struct Seen(Vec<(u64, Vec<u32>)>);
+
+    fn see(clock: Res<SimClock>, walkers: Query<&Transform, With<Navigator>>, actors: Query<&Transform, With<Actor>>, mut seen: ResMut<Seen>) {
+        let bits = walkers
+            .iter()
+            .chain(actors.iter())
+            .flat_map(|at| at.translation.to_array().into_iter().chain(at.rotation.to_array()))
+            .map(f32::to_bits)
+            .collect();
+        seen.0.push((clock.tick() + 1, bits));
+    }
+
+    struct Scene {
+        app: App,
+        actor: Entity,
+        passers: [Entity; 2],
+        driven: Entity,
+    }
+
+    /// A floor twenty metres square with a wall across the middle and a gap at the left end. An actor
+    /// crosses to a mark beyond the wall after a pause and with a stop on the way; two walkers
+    /// walk at each other along one line and pass; one with a character controller (moved by the
+    /// physics step) goes round the wall.
+    fn scene() -> Scene {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(PhysicsPlugin).add_plugins(NavPlugin).add_plugins(ActorPlugin);
+        app.set_tick_rate(HZ);
+        app.init_resource::<Seen>();
+        app.add_systems(Stage::FixedLast, see);
+        let mut grid = NavGrid::flat(Vec2::ZERO, 1.0, 20, 20, 0.0);
+        for x in 3..20 {
+            grid.set((x, 10), None);
+        }
+        app.world.insert_resource(grid);
+        app.world.spawn((Transform::IDENTITY, Collider::ground()));
+        app.world.spawn((Name::new("window"), Mark::default(), Transform::from_xyz(5.5, 0.0, 16.5)));
+        let actor = app.world.spawn((
+            Name::new("Marcus"),
+            Actor::new("A senator").with_walk_speed(1.3),
+            Beat { pause: 0.4, stops: 1, pace: 1.5, ..Beat::go_to("window") },
+            Transform::from_xyz(5.5, 0.0, 3.5),
+        ));
+        let walker = |app: &mut App, from: Vec3, to: Vec3| {
+            let mut nav = Navigator::new(1.7);
+            nav.go_to(to);
+            app.world.spawn((Transform::from_translation(from), nav))
+        };
+        let (left, right) = (Vec3::new(2.5, 0.0, 6.5), Vec3::new(17.5, 0.0, 6.5));
+        let passers = [walker(&mut app, left, right), walker(&mut app, right, left)];
+        let mut nav = Navigator::new(3.0);
+        nav.go_to(Vec3::new(8.5, 0.9, 15.5));
+        let driven = app.world.spawn((Transform::from_xyz(8.5, 0.9, 4.5), nav, CharacterController::new(1.8, 0.3)));
+        Scene { app, actor, passers, driven }
+    }
+
+    fn at(app: &App, tick: u64) -> Vec<u32> {
+        app.world.resource::<Seen>().0.iter().find(|(t, _)| *t == tick).unwrap_or_else(|| panic!("tick {tick} not seen")).1.clone()
+    }
+
+    /// An actor and three navigators end in the same place, facing the same way, bit for bit,
+    /// at 30, 60 and 144 frames a second and headless; and they did get where they were going.
+    #[test]
+    fn a_walk_is_the_same_at_every_frame_rate_and_headless() {
+        let Scene { app: mut headless, actor, passers, driven } = scene();
+        headless.run_to_tick(TICK);
+        let want = at(&headless, TICK);
+        for fps in [30u64, 60, 144] {
+            let mut app = scene().app;
+            app.world.resource_mut::<Time>().set_fixed_step(Some(Duration::from_nanos(1_000_000_000 / fps)));
+            app.world.resource_mut::<FixedTime>().max_steps = 16;
+            while app.world.resource::<SimClock>().tick() < TICK {
+                app.update();
+            }
+            assert!(at(&app, TICK) == want, "{fps} fps differs from the headless run at tick {TICK}");
+        }
+        let world = &headless.world;
+        assert_eq!(world.resource::<Time>().frame_count(), 0, "headless ran no frame");
+        let place = |entity: Entity| world.get::<Transform>(entity).unwrap().translation;
+        assert!(Vec2::new(place(actor).x - 5.5, place(actor).z - 16.5).length() < 0.3, "the actor ended at {}", place(actor));
+        assert_eq!(world.get::<Actor>(actor).unwrap().phase(), "there");
+        for passer in passers {
+            assert!(world.get::<Navigator>(passer).unwrap().arrived, "a passer ended at {}", place(passer));
+        }
+        let driven_at = place(driven);
+        assert!(Vec2::new(driven_at.x - 8.5, driven_at.z - 15.5).length() < 0.5, "the driven walker ended at {driven_at}");
+    }
 }

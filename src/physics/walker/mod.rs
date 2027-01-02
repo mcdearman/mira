@@ -358,6 +358,9 @@ struct Figure {
     shown: Pose,
     /// Where its feet were after the last step; none before the first.
     stood: Option<Vec3>,
+    /// Put where it stands (by the game, or for the first time) and not stepped since: it stands
+    /// on nothing it has found, so it is over no bump and between no two stairs.
+    put: bool,
     /// The way it was turned then.
     turned: Quat,
     /// What was last asked of the controller, and what someone else then asked of it: whatever
@@ -426,6 +429,7 @@ impl Figure {
         self.now = Posed { pose: self.body.pose(0.0), feet, facing };
         (self.was, self.shown) = (self.now, self.now.pose);
         (self.stood, self.on, self.ride, self.slips) = (Some(feet), None, Vec2::ZERO, Vec2::ZERO);
+        self.put = true;
     }
 }
 
@@ -632,6 +636,7 @@ fn arrive(world: &mut World, entity: Entity) {
         now: posed,
         shown: posed.pose,
         stood: None,
+        put: true,
         turned: Quat::IDENTITY,
         written: None,
         steered: Vec3::ZERO,
@@ -849,9 +854,14 @@ fn walk_one(world: &mut World, entity: Entity, set: &Set, figure: &mut Figure, d
         }
     } else if !afoot && controller.vertical_velocity <= 0.0 && figure.body.afoot() {
         // Over a bump, or from one step of a stair down to the next, where the controller is a
-        // moment on nothing.
-        afoot = beneath.is_some_and(|(high, _)| feet.y - high < controller.step_height + 0.02);
+        // moment on nothing. One only just put down stands where they were put only if the
+        // ground is there, or was as the step began (a lift going down): put higher, they fall,
+        // and land on it.
+        let gone_down = |on: Option<Entity>| on.and_then(|on| world.get::<RigidBody>(on)).map_or(0.0, |under| (-under.linear_velocity.y * dt).max(0.0));
+        let reach = if figure.put { beneath.map_or(0.0, |(_, on)| gone_down(on)) + 0.02 } else { controller.step_height + 0.02 };
+        afoot = beneath.is_some_and(|(high, _)| feet.y - high < reach);
     }
+    figure.put = false;
     let landed = afoot && !figure.body.afoot();
     let hit = -figure.body.climbing();
 
