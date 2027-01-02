@@ -314,7 +314,7 @@ pub(crate) fn record_simulated_transforms(mut query: Query<(&Transform, &mut Int
     }
 }
 
-fn interpolate_transforms(
+pub(crate) fn interpolate_transforms(
     fixed: Option<Res<FixedTime>>,
     mut query: Query<(&mut Transform, &Interpolate)>,
 ) {
@@ -371,7 +371,7 @@ impl HierarchyCommands for EntityCommands<'_> {
     }
 }
 
-fn add_global_transforms(
+pub(crate) fn add_global_transforms(
     mut commands: Commands,
     mut unsettled: ResMut<Unsettled>,
     query: Query<Entity, (With<Transform>, Without<GlobalTransform>)>,
@@ -387,7 +387,7 @@ fn add_global_transforms(
 /// just given a `GlobalTransform`, or one a `Parent` was taken from, which stands on its own
 /// now. With each, how many times it has been looked for without its matrix being there.
 #[derive(Default)]
-struct Unsettled(Vec<(Entity, u8)>);
+pub(crate) struct Unsettled(Vec<(Entity, u8)>);
 
 fn unparented(world: &mut World, entity: Entity) {
     if let Some(unsettled) = world.get_resource_mut::<Unsettled>() {
@@ -403,7 +403,7 @@ type WrittenOnItsOwn = (Changed<Transform>, Without<Parent>, Without<Children>);
 /// has no transform, is treated as a root. An entity that stands on its own, with no parent
 /// and no children, is looked at only when its `Transform` has been written: most of a big
 /// scene is such entities, and most of them at rest.
-fn propagate_transforms(
+pub(crate) fn propagate_transforms(
     roots: Query<Entity, RootOfATree>,
     parented: Query<(Entity, &Parent), With<GlobalTransform>>,
     alone: Query<Entity, WrittenOnItsOwn>,
