@@ -3,8 +3,8 @@
 The first piece of a filmmaking mode: actors that a person directs as on a set, each played
 by an agent. A language model never moves a bone. The agent playing an actor chooses a
 **beat** (where to go, how fast, what to look at, what to say and when) and the engine
-performs it every frame, so the body keeps breathing, looking and walking while the agent
-thinks.
+performs it every tick of the simulation, so the body keeps breathing, looking and walking
+while the agent thinks.
 
 ```sh
 cargo run --release -p mira_app --bin mira-live -- --rehearsal
