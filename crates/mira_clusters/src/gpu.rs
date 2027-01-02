@@ -1,0 +1,330 @@
+//! What the card's cluster pass (`clusters.wgsl`) reads, as the processor writes it.
+
+/// The pass's source, for the engine to make its pipelines from.
+pub const SHADER: &str = include_str!("clusters.wgsl");
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::{ClusterMesh, ORIGINAL};
+
+/// Must match `Cluster` in `clusters.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuCluster {
+    pub center: [f32; 3],
+    pub radius: f32,
+    pub group: u32,
+    pub refined: u32,
+    pub first_index: u32,
+    pub triangles: u32,
+}
+
+/// Must match `Group` in `clusters.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuGroup {
+    pub center: [f32; 3],
+    pub radius: f32,
+    /// The largest float for the last groups, which the card takes as never simple enough.
+    pub error: f32,
+    pub depth: u32,
+    pub _pad: [u32; 2],
+}
+
+/// One instance of a cluster mesh to draw. Must match `Work` in `clusters.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuWork {
+    pub model: [[f32; 4]; 4],
+    /// The largest of the model's scales.
+    pub scale: f32,
+    /// Where the instance's mesh begins in the clusters, groups and indices sent to the card,
+    /// and how many clusters it has.
+    pub first_cluster: u32,
+    pub clusters: u32,
+    pub first_group: u32,
+    pub first_source: u32,
+    /// The draw this instance's triangles go to.
+    pub draw: u32,
+    pub _pad: [u32; 2],
+}
+
+/// The view the pass picks for. Must match `View` in `clusters.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuView {
+    /// The frustum's planes, pointing inward: near, left, right, bottom, top.
+    pub planes: [[f32; 4]; 5],
+    pub eye: [f32; 3],
+    /// 1 / tan(half the vertical field of view) × half the picture's height.
+    pub pixels_per_unit: f32,
+    pub near: f32,
+    pub pixels: f32,
+    pub works: u32,
+    /// How many indices the packed buffer has room for.
+    pub room: u32,
+}
+
+/// An indexed indirect draw. Must match `Draw` in `clusters.wgsl`; the processor fills in
+/// `base_vertex` and `first_instance`, the card the rest.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct GpuDraw {
+    pub index_count: u32,
+    pub instance_count: u32,
+    pub first_index: u32,
+    pub base_vertex: i32,
+    pub first_instance: u32,
+}
+
+impl ClusterMesh {
+    /// The mesh's clusters as the card reads them.
+    pub fn gpu_clusters(&self) -> Vec<GpuCluster> {
+        self.clusters
+            .iter()
+            .map(|c| GpuCluster {
+                center: c.center,
+                radius: c.radius,
+                group: c.group,
+                refined: c.refined,
+                first_index: c.first_index,
+                triangles: c.triangles,
+            })
+            .collect()
+    }
+
+    /// The mesh's groups as the card reads them.
+    pub fn gpu_groups(&self) -> Vec<GpuGroup> {
+        self.groups
+            .iter()
+            .map(|g| GpuGroup {
+                center: g.center,
+                radius: g.radius,
+                error: if g.error.is_finite() {
+                    g.error
+                } else {
+                    f32::MAX
+                },
+                depth: g.depth,
+                _pad: [0; 2],
+            })
+            .collect()
+    }
+}
+
+const _: () = assert!(ORIGINAL == u32::MAX);
+
+#[cfg(feature = "wgpu")]
+pub use pass::{Buffers, ClusterPass};
+
+#[cfg(feature = "wgpu")]
+mod pass {
+    use wgpu::util::DeviceExt;
+
+    use super::*;
+
+    /// The buffers the pass reads and writes, made together so that they fit one another.
+    pub struct Buffers {
+        pub view: wgpu::Buffer,
+        pub clusters: wgpu::Buffer,
+        pub groups: wgpu::Buffer,
+        pub source: wgpu::Buffer,
+        pub work: wgpu::Buffer,
+        /// How many clusters were kept, the size `pack` is dispatched with, and which
+        /// (instance, cluster) they were: 16 bytes, then 8 for each.
+        pub kept: wgpu::Buffer,
+        pub counts: wgpu::Buffer,
+        /// The size `pack` is dispatched with, copied out of `kept`: a buffer the card reads a
+        /// dispatch from may not be bound for writing in the same pass.
+        pub pack_size: wgpu::Buffer,
+        /// One indexed indirect draw per instance, for `multi_draw_indexed_indirect`.
+        pub draws: wgpu::Buffer,
+        /// The kept triangles, indices counted from each draw's base vertex.
+        pub packed: wgpu::Buffer,
+    }
+
+    impl Buffers {
+        /// `most_kept` clusters can be kept, and `room` indices packed, in a frame.
+        #[allow(clippy::too_many_arguments)]
+        pub fn new(
+            device: &wgpu::Device,
+            view: &GpuView,
+            clusters: &[GpuCluster],
+            groups: &[GpuGroup],
+            source: &[u32],
+            work: &[GpuWork],
+            draws: &[GpuDraw],
+            most_kept: u32,
+            room: u32,
+        ) -> Self {
+            use wgpu::BufferUsages as U;
+            let init = |label: &str, bytes: &[u8], usage: U| {
+                // A storage binding may not be empty.
+                let bytes = if bytes.is_empty() {
+                    &[0u8; 16][..]
+                } else {
+                    bytes
+                };
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytes,
+                    usage: usage | U::COPY_DST,
+                })
+            };
+            let empty = |label: &str, size: u64, usage: U| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: size.max(16),
+                    usage: usage | U::COPY_DST | U::COPY_SRC,
+                    mapped_at_creation: false,
+                })
+            };
+            Buffers {
+                view: init("cluster view", bytemuck::bytes_of(view), U::UNIFORM),
+                clusters: init("clusters", bytemuck::cast_slice(clusters), U::STORAGE),
+                groups: init("cluster groups", bytemuck::cast_slice(groups), U::STORAGE),
+                source: init("cluster indices", bytemuck::cast_slice(source), U::STORAGE),
+                work: init("cluster work", bytemuck::cast_slice(work), U::STORAGE),
+                kept: empty(
+                    "clusters kept",
+                    16 + most_kept.max(1) as u64 * 8,
+                    U::STORAGE,
+                ),
+                pack_size: empty("cluster pack size", 12, U::INDIRECT),
+                counts: empty(
+                    "cluster triangle counts",
+                    draws.len() as u64 * 4,
+                    U::STORAGE,
+                ),
+                draws: init(
+                    "cluster draws",
+                    bytemuck::cast_slice(draws),
+                    U::STORAGE | U::INDIRECT | U::COPY_SRC,
+                ),
+                packed: empty("clusters packed", room as u64 * 4, U::STORAGE | U::INDEX),
+            }
+        }
+    }
+
+    /// The three pipelines of `clusters.wgsl` and how they are bound.
+    pub struct ClusterPass {
+        pub layout: wgpu::BindGroupLayout,
+        pick: wgpu::ComputePipeline,
+        lay_out: wgpu::ComputePipeline,
+        pack: wgpu::ComputePipeline,
+    }
+
+    impl ClusterPass {
+        pub fn new(device: &wgpu::Device) -> Self {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("clusters"),
+                source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            });
+            let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            let read = wgpu::BufferBindingType::Storage { read_only: true };
+            let write = wgpu::BufferBindingType::Storage { read_only: false };
+            let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform)];
+            entries.extend((1..=4).map(|b| entry(b, read)));
+            entries.extend((5..=8).map(|b| entry(b, write)));
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("clusters"),
+                entries: &entries,
+            });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("clusters"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            });
+            let pipeline = |entry: &str| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            };
+            ClusterPass {
+                pick: pipeline("pick"),
+                lay_out: pipeline("lay_out"),
+                pack: pipeline("pack"),
+                layout,
+            }
+        }
+
+        pub fn bind(&self, device: &wgpu::Device, b: &Buffers) -> wgpu::BindGroup {
+            let all = [
+                &b.view,
+                &b.clusters,
+                &b.groups,
+                &b.source,
+                &b.work,
+                &b.kept,
+                &b.counts,
+                &b.draws,
+                &b.packed,
+            ];
+            let entries: Vec<_> = all
+                .iter()
+                .enumerate()
+                .map(|(i, buffer)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("clusters"),
+                layout: &self.layout,
+                entries: &entries,
+            })
+        }
+
+        /// Clears the counters and picks, lays out and packs, for `works` instances whose
+        /// meshes have at most `most_clusters` clusters each.
+        pub fn record(
+            &self,
+            encoder: &mut wgpu::CommandEncoder,
+            bind: &wgpu::BindGroup,
+            b: &Buffers,
+            works: u32,
+            most_clusters: u32,
+        ) {
+            encoder.clear_buffer(&b.kept, 0, Some(4));
+            encoder.clear_buffer(&b.counts, 0, None);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("clusters"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, bind, &[]);
+            if works > 0 && most_clusters > 0 {
+                pass.set_pipeline(&self.pick);
+                pass.dispatch_workgroups(
+                    most_clusters.div_ceil(64),
+                    works.min(65535),
+                    works.div_ceil(65535),
+                );
+            }
+            pass.set_pipeline(&self.lay_out);
+            pass.dispatch_workgroups(1, 1, 1);
+            drop(pass);
+            encoder.copy_buffer_to_buffer(&b.kept, 4, &b.pack_size, 0, 12);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("clusters packed"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, bind, &[]);
+            pass.set_pipeline(&self.pack);
+            pass.dispatch_workgroups_indirect(&b.pack_size, 0);
+        }
+    }
+}
