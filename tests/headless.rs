@@ -243,3 +243,92 @@ fn sampling() {
     // A moment no longer held is not made up.
     assert!(mira::sim::sampled_transform(&app.world, slider, clock(&app).sample_seconds(1.0)).is_none());
 }
+
+// ---- What the simulation reads from outside its bodies: the wind, and fixed colliders.
+
+mod windy_and_grounded {
+    use std::time::Duration;
+
+    use mira::{
+        app::{App, Stage},
+        ecs::{Query, Res, ResMut},
+        glam::Vec3,
+        physics::{soft::cloth::{Cloth, ClothState}, Air, Collider, PhysicsPlugin, RigidBody, Wind},
+        sim::SimClock,
+        time::{FixedTime, Time, TimePlugin},
+        transform::{Transform, TransformPlugin},
+    };
+
+    const HZ: u32 = 240;
+
+    /// Each tick: the wind the step blew at a fixed place, and every cloth point and body.
+    #[derive(Default)]
+    struct Seen(Vec<(u64, Vec<u32>)>);
+
+    fn see(clock: Res<SimClock>, air: Res<Air>, cloths: Query<&ClothState>, bodies: Query<(&Transform, &RigidBody)>, mut seen: ResMut<Seen>) {
+        let mut bits: Vec<u32> = air.now(Vec3::new(3.0, 4.0, 0.0)).to_array().into_iter().map(f32::to_bits).collect();
+        for cloth in &cloths {
+            bits.extend(cloth.points.iter().flat_map(|p| p.to_array()).map(f32::to_bits));
+        }
+        for (place, body) in &bodies {
+            bits.extend(place.translation.to_array().into_iter().chain(body.linear_velocity.to_array()).map(f32::to_bits));
+        }
+        seen.0.push((clock.tick() + 1, bits));
+    }
+
+    /// A gusty day, a flag on its pole, and a box dropped on the ground.
+    fn scene() -> App {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(PhysicsPlugin);
+        app.set_tick_rate(HZ);
+        app.init_resource::<Seen>();
+        app.add_systems(Stage::FixedLast, see);
+        app.world.spawn((Transform::IDENTITY, Collider::ground()));
+        app.world.spawn(Wind { speed: 9.0, toward: 90.0, gusts: 0.9, turbulence: 0.6, ..Wind::default() });
+        app.world.spawn((Transform::from_xyz(-3.0, 0.0, 0.0), Cloth::flag()));
+        app.world.spawn((Transform::from_xyz(4.0, 1.5, 2.0), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.3))));
+        app
+    }
+
+    fn at(app: &App, tick: u64) -> Vec<u32> {
+        app.world.resource::<Seen>().0.iter().find(|(t, _)| *t == tick).unwrap_or_else(|| panic!("tick {tick} not seen")).1.clone()
+    }
+
+    /// The wind's gusts are timed by the simulation's ticks: a gusty scene with a flag and a box
+    /// on the ground is the same, bit for bit, at 30, 60 and 144 frames a second and headless.
+    #[test]
+    fn a_windy_scene_is_the_same_at_every_frame_rate_and_headless() {
+        const TICK: u64 = 480;
+        let mut headless = scene();
+        headless.run_to_tick(TICK);
+        let want = at(&headless, TICK);
+        for fps in [30u64, 60, 144] {
+            let mut app = scene();
+            app.world.resource_mut::<Time>().set_fixed_step(Some(Duration::from_nanos(1_000_000_000 / fps)));
+            app.world.resource_mut::<FixedTime>().max_steps = 16;
+            while app.world.resource::<SimClock>().tick() < TICK {
+                app.update();
+            }
+            assert!(at(&app, TICK) == want, "{fps} fps differs from the headless run at tick {TICK}");
+        }
+        // The gusts did change over the run: the air at the same place differs from the start.
+        assert_ne!(at(&headless, 1)[..3], want[..3], "the wind never changed");
+    }
+
+    /// Headless, with no frame ever run, a box dropped on the ground lands on it and stays.
+    #[test]
+    fn a_headless_body_lands_on_the_ground_and_stays() {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin).add_plugins(TransformPlugin).add_plugins(PhysicsPlugin);
+        app.set_tick_rate(HZ);
+        app.world.spawn((Transform::IDENTITY, Collider::ground()));
+        let body = app.world.spawn((Transform::from_xyz(0.0, 2.0, 0.0), RigidBody::dynamic(), Collider::cuboid(Vec3::splat(0.25))));
+        app.run_to_tick(3 * HZ as u64);
+        let y = app.world.get::<Transform>(body).unwrap().translation.y;
+        assert!((y - 0.25).abs() < 0.02, "the box is at y = {y}, not resting on the ground");
+        app.run_to_tick(6 * HZ as u64);
+        let later = app.world.get::<Transform>(body).unwrap().translation.y;
+        assert!((later - y).abs() < 1e-3, "the box moved from {y} to {later} at rest");
+        assert_eq!(app.world.resource::<Time>().frame_count(), 0);
+    }
+}

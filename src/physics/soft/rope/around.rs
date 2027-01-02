@@ -10,7 +10,8 @@ use crate::{
     ecs::{Entity, World},
     physics::{shape::Aabb, wind::Air, BodyKind, Collider, ColliderRecord, PhysicsSettings, RigidBody},
     render::Color,
-    time::{FixedTime, Time},
+    sim::SimClock,
+    time::FixedTime,
     transform::{Parent, Transform},
 };
 
@@ -107,7 +108,8 @@ pub(in crate::physics::soft) fn this_step(world: &World) -> ThisStep {
     let dt = world.get_resource::<FixedTime>().map_or(1.0 / 60.0, |fixed| fixed.timestep_secs());
     let gravity = PhysicsSettings::of(world.get_resource::<PhysicsSettings>()).gravity;
     let air = world.get_resource::<Air>().cloned().unwrap_or_default();
-    let time = world.get_resource::<Time>().map_or(air.time, |time| time.elapsed_secs());
+    // The simulation's seconds, as the wind's: the same tick is the same moment at any frame rate.
+    let time = world.get_resource::<SimClock>().map_or(air.time, |clock| clock.seconds() as f32);
     ThisStep { dt, gravity, air, time }
 }
 
