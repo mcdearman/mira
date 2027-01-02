@@ -333,7 +333,7 @@ pub fn hoist(world: &mut World) -> Option<Vec3> {
 
 /// Where the bus is drawn, between its steps.
 pub fn bus_drawn(world: &mut World) -> Option<Transform> {
-    world.query_filtered::<&Transform, With<Bus>>().iter().next().copied()
+    world.query_filtered::<(&Transform, Option<&Interpolate>), With<Bus>>().iter().next().map(|(t, shown)| Interpolate::drawn(t, shown))
 }
 
 /// Wheels, lights, guns and the rest, as they are now.

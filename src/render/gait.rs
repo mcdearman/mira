@@ -538,13 +538,13 @@ fn as_people_do(gait: &mut Gait, animator: &mut Animator, model: Mat4, physics: 
 pub(crate) fn walk(
     time: Res<Time>,
     physics: Option<Res<PhysicsWorld>>,
-    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, &mut Gait, &mut Animator), Without<Led>>,
+    mut walkers: Query<(Entity, &Transform, Option<&GlobalTransform>, Option<&Parent>, Option<&crate::transform::Interpolate>, &mut Gait, &mut Animator), Without<Led>>,
     mut strides: Local<std::collections::HashMap<Entity, Stride>>,
 ) {
     let dt = time.delta_secs().clamp(1e-4, 0.1);
     let physics = physics.as_deref();
     let mut seen = std::collections::HashMap::with_capacity(strides.len());
-    for (entity, transform, global, parent, mut gait, mut animator) in &mut walkers {
+    for (entity, transform, global, parent, interpolate, mut gait, mut animator) in &mut walkers {
         let gait = &mut *gait;
         let bones = animator.skeleton.rest.len();
         if gait.legs.is_empty() || !gait.fits(bones) {
@@ -565,7 +565,8 @@ pub(crate) fn walk(
         if gait.person && gait.legs.len() == 2 {
             let model = match (parent, global) {
                 (Some(_), Some(global)) => global.0,
-                _ => transform.matrix(),
+                // Drawn between its ticks, if it is.
+            _ => crate::transform::Interpolate::drawn(transform, interpolate).matrix(),
             };
             as_people_do(gait, &mut animator, model, physics, dt);
             seen.insert(entity, Stride::of(gait));
@@ -577,7 +578,8 @@ pub(crate) fn walk(
         // Where it is in the world: a horse between the shafts goes where its cart goes.
         let model = match (parent, global) {
             (Some(_), Some(global)) => global.0,
-            _ => transform.matrix(),
+            // Drawn between its ticks, if it is.
+            _ => crate::transform::Interpolate::drawn(transform, interpolate).matrix(),
         };
         let inverse = model.inverse();
         let root = model.w_axis.truncate();

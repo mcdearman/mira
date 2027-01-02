@@ -26,8 +26,9 @@ leaves the state of N + 1. So a system that does something "at tick 100" compare
 moves the clock on by one. It is the only way the clock moves.
 
 - **Interactive.** `App::update()` (one frame) asks `FixedTime` how many ticks the frame's wall
-  time owes, and runs that many ticks. After `Update`, `PostUpdate` blends each `Interpolate`
-  entity between its last two ticks for display.
+  time owes, and runs that many ticks. After `Update`, `PostUpdate` draws each `Interpolate`
+  entity between its last two ticks: the blend goes into its `GlobalTransform` only, and its
+  `Transform` stays the simulated pose (see `docs/RIGID_BODIES.md`).
 - **Offline.** `App::run_to_tick(n)` runs every tick up to `n` as fast as it goes: no frames, no
   `Update`, no drawing, no window, no graphics device. It never skips a tick.
 - **Paused.** `Live::pause()` holds the simulation: frames run and draw, and no tick is stepped.
@@ -93,14 +94,16 @@ For whoever takes the next step, the path of one frame through the engine:
 2. `App::run_frame`: `Live::begin_frame` settles run, step, tick or hold; `Time::tick` reads the
    OS clock (`Instant::now`, the one place the simulation's pace comes from the wall);
    `FixedTime::accumulate` turns it into ticks; `input::play_injected`; `First`, `PreUpdate`.
-3. Ticks: `FixedFirst` puts back each `Interpolate` entity's last simulated pose
-   (`transform::restore_simulated_transforms`); `FixedUpdate` runs physics
+3. Ticks: `FixedFirst` puts back each `Interpolate` entity's last simulated pose, undoing any
+   write from outside the ticks (`transform::restore_simulated_transforms`); `FixedUpdate` runs
+   kinematic targets (set `physics::TARGETS`), then physics
    (`physics::step` in set `physics::STEP`, then wind, vehicles, walkers, water, ropes, cloth,
    jelly, ragdolls, breakables, blasts; before the step, `nav::navigate` and `actor::perform`);
    `FixedLast` records the new pose (`record_simulated_transforms`).
 4. `Update`: game logic, and `actor::play_take` (a kept take played back by frame time).
-5. `PostUpdate`: `place_children`, `interpolate_transforms`, `add_global_transforms`,
-   `propagate_transforms`; animation (`render::anim_graph`) and debug drawing.
+5. `PostUpdate`: `place_children`, `interpolate_transforms` (works out `Interpolate::shown`),
+   `add_global_transforms`, `propagate_transforms` (draws the shown pose into `GlobalTransform`);
+   animation (`render::anim_graph`) and debug drawing.
 6. `Extract` (`render::extract` and friends), `Prepare`, `Render`; then panes and extra views.
 
 ## Where the simulation reads from outside its bodies
