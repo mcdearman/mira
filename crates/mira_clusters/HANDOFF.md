@@ -17,6 +17,27 @@ https://claude.ai/artifact/3NPuXm2A5TgLd6SEsg8Nu2 ("Mira virtual geometry: the p
 - `examples/numbers` and `examples/dense` (131 M triangles: 5.7 s a frame drawn whole, 107 k
   triangles and 29 ms with clusters, on lavapipe at 1920x1080).
 
+## Depth pyramid and occlusion (branch `claude/vg-depth-pyramid`, 1 Jan 2027)
+
+- `gpu::DepthPyramid` (`depth_pyramid.wgsl`): an R32Float mip chain made from a Depth32Float
+  depth of one sample or several, one dispatch a level. Level 0 is half the depth's size; odd
+  edges fold into the last texel, so the texel of level n over pixel p is
+  `min(p >> (n + 1), size of level n - 1)`. Keeps the smallest depth for `Depth::Reversed`
+  (the main camera) and the largest for `Depth::Ordinary` (shadow cascades). Meant to be
+  shared with the Lumen work's screen tracing.
+- `gpu::OCCLUSION` (`occlusion.wgsl`): `occluded(pyramid, occlusion, center, radius)`, a
+  piece of WGSL with no bindings, put before `clusters.wgsl` in `SHADER` and usable by any pass.
+- `GpuView` gained `occlusion: GpuOcclusion` (view_proj, screen size, reversed) and
+  `occlude` (0 by default); `pick` skips hidden clusters only when `occlude` is 1. The cluster
+  pass has binding 9, the pyramid (`ClusterPass::bind_with_pyramid`; `bind` puts a
+  placeholder there).
+- Tests: `tests/pyramid.rs` (each level against one worked out on the processor, at 37x23,
+  64x32, 45x1, 1x1 and four samples; spheres behind, beside, across the edge of and in front of
+  a near wall, across the near plane, around and behind the eye; the pass leaving out a ball
+  behind a wall only when asked).
+- Not yet: the two passes in the engine (draw last frame's clusters, build the pyramid, test
+  the rest), and keeping last frame's list of visible clusters.
+
 ## Next
 
 1. Hook into Mira's renderer: a new `src/render/clusters.rs`, a `Dense` marker on a mesh, cluster
@@ -25,7 +46,7 @@ https://claude.ai/artifact/3NPuXm2A5TgLd6SEsg8Nu2 ("Mira virtual geometry: the p
    PR 223 (data-oriented, renderer.rs draw recording); don't touch instances.rs, cull.rs or Vertex
    before it lands. Needs INDIRECT_FIRST_INSTANCE; phones without it need the processor's select().
 2. Cache built clusters on disk (asset_cache.rs).
-3. Two-pass occlusion with a depth pyramid (share it with the Lumen work), then phases 4 to 7 in
+3. Two-pass occlusion in the engine on top of the depth pyramid above, then phases 4 to 7 in
    the plan.
 
 Keep: Mesh's own vertex/index buffers unchanged (raytrace.rs builds BLASes from them).
