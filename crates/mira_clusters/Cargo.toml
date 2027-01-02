@@ -27,6 +27,10 @@ naga = { version = "30", features = ["wgsl-in", "msl-out", "hlsl-out", "spv-out"
 name = "card"
 required-features = ["wgpu"]
 
+[[test]]
+name = "pyramid"
+required-features = ["wgpu"]
+
 [[example]]
 name = "dense"
 required-features = ["wgpu"]

@@ -91,6 +91,26 @@ pub struct GpuOcclusion {
     pub _pad: u32,
 }
 
+/// Which way a depth runs, and so which of two depths is the farther.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// 1 at the near plane, 0 at infinity: the main camera's. The farther is the smaller.
+    Reversed,
+    /// 0 at the near plane, 1 at the far one: the shadows'. The farther is the larger.
+    Ordinary,
+}
+
+/// The size of level 0 of the pyramid of a depth `screen` pixels in size.
+pub fn pyramid_size(screen: [u32; 2]) -> [u32; 2] {
+    [(screen[0] >> 1).max(1), (screen[1] >> 1).max(1)]
+}
+
+/// How many levels the pyramid of a depth `screen` pixels in size has: down to one texel.
+pub fn pyramid_levels(screen: [u32; 2]) -> u32 {
+    let [w, h] = pyramid_size(screen);
+    32 - w.max(h).leading_zeros()
+}
+
 /// An indexed indirect draw. Must match `Draw` in `clusters.wgsl`; the processor fills in
 /// `base_vertex` and `first_instance`, the card the rest.
 #[repr(C)]
@@ -141,7 +161,13 @@ impl ClusterMesh {
 const _: () = assert!(ORIGINAL == u32::MAX);
 
 #[cfg(feature = "wgpu")]
+pub use depth_pyramid::DepthPyramid;
+#[cfg(feature = "wgpu")]
 pub use pass::{Buffers, ClusterPass};
+
+#[cfg(feature = "wgpu")]
+#[path = "depth_pyramid.rs"]
+mod depth_pyramid;
 
 #[cfg(feature = "wgpu")]
 mod pass {
