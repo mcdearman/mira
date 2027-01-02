@@ -13,6 +13,9 @@ struct Bake {
     bounce: vec4<u32>,
     // x: how much of what the probe sees now replaces what it saw before (1 for all of it)
     blend: vec4<f32>,
+    // x: the first row along y this dispatch bakes, y: the row past its last (a phone's
+    // budget may trace part of a slice)
+    rows: vec4<u32>,
 };
 
 @group(1) @binding(0) var<uniform> bake: Bake;
@@ -39,8 +42,8 @@ const REACH_TEXELS = 36;
 
 @compute @workgroup_size(4, 4, 4)
 fn bake_probes(@builtin(global_invocation_id) invocation: vec3<u32>) {
-    let id = invocation + vec3<u32>(0u, 0u, bake.bounce.y);
-    if any(id >= bake.dims.xyz) {
+    let id = invocation + vec3<u32>(0u, bake.rows.x, bake.bounce.y);
+    if any(id >= bake.dims.xyz) || id.y >= bake.rows.y {
         return;
     }
     // Which probe of the grid this texel keeps, and where in the world, wrapped or not.

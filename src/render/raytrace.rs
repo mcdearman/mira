@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use glam::Mat4;
 use wgpu::util::DeviceExt;
 
-use super::{gpu::Gpu, mesh::Mesh, probes::{ProbeGrid, ProbeVolume}, soft_bvh::{BlasId, SoftScene}, Color};
+use super::{gpu::Gpu, lighting::{Governed, LightingTier}, mesh::Mesh, probes::{ProbeGrid, ProbeVolume}, soft_bvh::{BlasId, SoftScene}, Color};
 use crate::assets::Assets;
 
 /// The most instances the ray-traced scene holds at once.
@@ -46,9 +46,18 @@ pub struct RayTracingSettings {
     pub probes: Option<ProbeGrid>,
     /// Where the card has no ray queries (Metal, DirectX 12, most phones), whether the light
     /// probes trace rays in software instead, through hierarchies built on the processor.
-    /// Shadows and reflections are then lit as without rays. On by default on computers, off
-    /// on phones, where it costs too much for now.
+    /// Shadows and reflections are then lit as without rays. On by default; on a phone the
+    /// [`LightingTier::Phone`] tier keeps what they trace within the time a frame has spare.
     pub software: bool,
+    /// How much live lighting the device is given: phones default to
+    /// [`LightingTier::Phone`] (a coarser grid, fewer rays, a governor keeping frames to 30 a
+    /// second, no screen probes), everything else to [`LightingTier::Desktop`], lit as asked.
+    /// `MIRA_LIGHTING_TIER=phone` or `=desktop` says otherwise.
+    pub tier: LightingTier,
+    /// The frame time, in milliseconds, that a governor keeps live probes' rays within: none
+    /// for the tier's own (33.3 on a phone, no governor on a computer), and nothing (0) for no
+    /// governor. `MIRA_FRAME_TARGET_MS` says otherwise (`off` for none).
+    pub frame_target_ms: Option<f32>,
 }
 
 impl Default for RayTracingSettings {
@@ -57,8 +66,25 @@ impl Default for RayTracingSettings {
             enabled: true,
             max_distance: 400.0,
             probes: None,
-            software: !cfg!(any(target_os = "android", target_os = "ios")),
+            software: true,
+            tier: LightingTier::for_this_device(),
+            frame_target_ms: None,
         }
+    }
+}
+
+impl RayTracingSettings {
+    /// These settings as this device's tier traces them, with what `MIRA_LIGHTING_TIER` and
+    /// `MIRA_FRAME_TARGET_MS` say: the tier's probe grid in place of the one asked for.
+    pub(crate) fn as_traced(mut self) -> Self {
+        if let Some(tier) = LightingTier::from_env() {
+            self.tier = tier;
+        }
+        if let Some(target) = super::lighting::frame_target_from_env() {
+            self.frame_target_ms = Some(target);
+        }
+        self.probes = self.probes.map(|grid| self.tier.grid(grid));
+        self
     }
 }
 
@@ -263,6 +289,8 @@ pub struct RayTracing {
     /// was not ready.
     pub(crate) again: Vec<u32>,
     pub settings: RayTracingSettings,
+    /// What keeps live probes' rays within the frame target, where there is one.
+    pub(crate) governor: Option<Governed>,
 
     /// Normals and texture coordinates of every geometry, end to end.
     hit_vertices: Vec<f32>,
@@ -423,9 +451,21 @@ impl RayTracing {
             slots: HashMap::new(),
             sampler,
             generation: 1,
-            probes: ProbeVolume::new(gpu, settings.probes),
+            probes: {
+                let mut probes = ProbeVolume::new(gpu, settings.probes);
+                if settings.tier == LightingTier::Phone {
+                    probes.trace_in_bands();
+                }
+                probes
+            },
+            governor: settings.probes.and_then(|grid| settings.tier.governor(settings.frame_target_ms, &grid)).map(Governed::new),
             soft: (!hardware).then(|| SoftTrace::new(device)),
         }
+    }
+
+    /// The governor keeping live probes' rays within the frame target, if there is one.
+    pub fn governor(&self) -> Option<&super::FrameGovernor> {
+        self.governor.as_ref().map(|g| &g.governor)
     }
 
     /// Whether the scene is traced in software, by the light probes alone.
@@ -786,15 +826,16 @@ impl RayTracing {
             .collect();
         soft.scene.set_instances(&placed);
         let device = &gpu.device;
-        let nodes = soft.scene.node_bytes();
         let fits = |buffer: &wgpu::Buffer, bytes: usize| bytes as u64 <= buffer.size();
-        if soft.stale || !fits(&soft.nodes, nodes.len()) {
+        // The whole node buffer is put together only to be sent whole: a town's meshes make
+        // tens of megabytes of it, too much to copy every frame something moves.
+        if soft.stale || !fits(&soft.nodes, soft.scene.node_byte_len()) {
             soft.stale = false;
-            soft.nodes = storage(device, "soft trace nodes", &grown(&nodes));
+            soft.nodes = storage(device, "soft trace nodes", &grown(&soft.scene.node_bytes()));
             soft.triangles = storage(device, "soft trace triangles", soft.scene.triangle_bytes());
             self.generation += 1;
         } else {
-            gpu.queue.write_buffer(&soft.nodes, 0, &nodes[..32]);
+            gpu.queue.write_buffer(&soft.nodes, 0, soft.scene.header_bytes());
             gpu.queue.write_buffer(&soft.nodes, soft.scene.tlas_byte_offset(), soft.scene.tlas_bytes());
         }
         let instances = soft.scene.instance_bytes();

@@ -488,6 +488,17 @@ impl SoftScene {
         bytes
     }
 
+    /// How long the node buffer is, in bytes.
+    pub fn node_byte_len(&self) -> usize {
+        self.node_count() * std::mem::size_of::<SoftNode>()
+    }
+
+    /// The node buffer's header, its first node: what it says of where the TLAS begins is
+    /// all that changes in it when instances move.
+    pub fn header_bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(&self.blas_nodes[0])
+    }
+
     /// Where the TLAS's nodes start in the node buffer, in bytes: after moving instances
     /// (but adding no meshes), only [`tlas_bytes`](Self::tlas_bytes) need be written there.
     pub fn tlas_byte_offset(&self) -> u64 {

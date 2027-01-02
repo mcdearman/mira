@@ -16,6 +16,7 @@ mod gpu;
 pub mod graph;
 mod image;
 mod instances;
+mod lighting;
 mod lights;
 mod mesh;
 mod motion;
@@ -84,6 +85,7 @@ pub use gait::{Gait, Leg, Pattern};
 pub use reach::{Limb, Reach};
 pub use motion_recording::MotionRecording;
 pub use probes::ProbeGrid;
+pub use lighting::{FrameGovernor, LightingTier};
 pub use volumetric::VolumetricLight;
 pub use water::Water;
 pub use waves::Waves;
@@ -682,7 +684,9 @@ impl SkyRenderer {
 }
 
 fn init_gpu(world: &mut World) {
-    let rt_settings = world.get_resource::<RayTracingSettings>().copied().unwrap_or_default();
+    // As this device's lighting tier traces them: a phone's probes are coarser, and kept to the
+    // frame target.
+    let rt_settings = world.get_resource::<RayTracingSettings>().copied().unwrap_or_default().as_traced();
     // Whether the scene is multisampled is settled before anything is made to draw it.
     let multisampled = match std::env::var("MIRA_MSAA").as_deref() {
         Ok("0") => false,
@@ -724,6 +728,13 @@ fn init_gpu(world: &mut World) {
     }
     if gpu.soft_tracing {
         log::info!("light probes trace rays in software");
+    }
+    if let (true, Some(grid)) = (active.probes, rt_settings.probes.filter(|_| rt_settings.tier == LightingTier::Phone)) {
+        let budget = match rt_settings.tier.governor(rt_settings.frame_target_ms, &grid) {
+            Some(g) => format!("{} rays a frame to start, kept to frames under {:.1} ms", g.budget().unwrap_or(0), g.target_ms()),
+            None => format!("{} rays a frame, with no governor", grid.rays_per_frame),
+        };
+        log::info!("lighting tier phone: probes {} m apart, {} rays each, {budget}", grid.spacing, grid.rays);
     }
     world.insert_resource(active);
     let rt = (gpu.ray_tracing || gpu.soft_tracing).then(|| {
@@ -866,6 +877,9 @@ pub struct ActiveRender {
     pub screen_probes: bool,
     /// Why rays the game asked for aren't traced, if they aren't.
     pub fallback: Option<String>,
+    /// How much live lighting the device is given (`RayTracingSettings::tier`, or
+    /// `MIRA_LIGHTING_TIER`).
+    pub lighting_tier: LightingTier,
 }
 
 impl ActiveRender {
@@ -883,6 +897,7 @@ impl ActiveRender {
             screen_tracing: false,
             screen_probes: false,
             fallback,
+            lighting_tier: asked.tier,
         }
     }
 }
@@ -906,7 +921,9 @@ fn extract_beside(
     let seen_through = cameras.iter().find(|(camera, target)| camera.active && target.is_none());
     let perspective = seen_through.is_some_and(|(camera, _)| camera.orthographic_height.is_none());
     frame.traces_screen = tracing.is_on() && post.taa && !gpu.ray_tracing && frame.through.is_none() && perspective;
-    frame.screen_probes = screen_probes::wanted(gathering.as_deref(), gpu.ray_tracing || gpu.soft_tracing, &frame);
+    // A phone's lighting has no screen probes: they cost too much there.
+    let phone = active.as_deref().is_some_and(|active| active.lighting_tier == LightingTier::Phone);
+    frame.screen_probes = screen_probes::wanted(gathering.as_deref(), gpu.ray_tracing || gpu.soft_tracing, &frame).filter(|_| !phone);
     if let Some(active) = active.as_deref_mut().filter(|_| frame.through.is_none()) {
         active.screen_tracing = frame.traces_screen;
         active.screen_probes = frame.screen_probes.is_some();
@@ -1539,6 +1556,14 @@ fn build_traced_scene(world: &mut World, cx: &mut PassContext) {
             ambient: frame.ambient_color,
         };
         let moving = rt.any_moving();
+        // A governor measures the window's own frames (a view beside it is part of one), and
+        // says what the probes may trace.
+        if frame.through.is_none() {
+            if let Some(governed) = rt.governor.as_mut() {
+                let budget = governed.tick();
+                rt.probes.govern(budget);
+            }
+        }
         if rt.ready() && !world.resource::<sky::SkyShow>().is_awaited() && rt.probes.wants_bake(scene, light, moving) {
             let view = &world.resource::<ViewBinding>().bind_group;
             world
@@ -1977,11 +2002,12 @@ mod tests {
     }
 
     fn probe_box_with(device: wgpu::Device, queue: wgpu::Queue, grid: probes::ProbeGrid) -> App {
+        probe_box_lit(device, queue, RayTracingSettings { probes: Some(grid), ..Default::default() })
+    }
+
+    fn probe_box_lit(device: wgpu::Device, queue: wgpu::Queue, settings: RayTracingSettings) -> App {
         let mut app = App::new();
-        app.insert_resource(RayTracingSettings {
-            probes: Some(grid),
-            ..Default::default()
-        });
+        app.insert_resource(settings);
         app.add_plugins(crate::prelude::DefaultPlugins);
         app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
         let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
@@ -2137,6 +2163,98 @@ mod tests {
         let (a, b) = (total_light(&soft), total_light(&traced));
         let apart = (a - b).abs() / b;
         assert!(apart < 0.05, "probes traced in software gather {a}, by the card's rays {b}: {:.1}% apart", apart * 100.0);
+    }
+
+    /// The probe box's live probes on a phone's tier: on a card without ray queries, so
+    /// traced in software, with no governor unless a target is given.
+    fn phone_box(device: wgpu::Device, queue: wgpu::Queue, rays_per_frame: u32, target: f32) -> App {
+        let grid = probes::ProbeGrid { rays_per_frame, ..probes::ProbeGrid::new(Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5), 1.0) };
+        probe_box_lit(device, queue, RayTracingSettings { probes: Some(grid), tier: LightingTier::Phone, frame_target_ms: Some(target), ..Default::default() })
+    }
+
+    /// The mean brightness of a frame, and how much redder than green it is.
+    fn frame_light(frame: &[[u8; 4]]) -> (f32, f32) {
+        let red = frame.iter().map(|p| (p[0] as f32 - p[1] as f32).max(0.0)).sum::<f32>() / frame.len() as f32;
+        (brightness(frame), red)
+    }
+
+    /// On a card without ray queries, a phone's lighting tier lights the probe box with live
+    /// probes, traced in software on its coarser grid a few rows a frame, about as a computer's
+    /// finer grid does: the frame as bright within a tenth, the red wall's glow in it. Needs a
+    /// card (software Vulkan, opened without ray queries, will do).
+    #[test]
+    fn a_phones_lighting_tier_lights_the_probe_box_as_a_computers_does() {
+        let Some((device, queue)) = card() else { return };
+        // 64 rays a frame: half a row of the phone's 4 by 2 by 4 probes of 32 rays, so a
+        // row a frame, and a pass over the grid every eight.
+        let mut phone = phone_box(device, queue, 64, 0.0);
+        let active = phone.world.resource::<ActiveRender>().clone();
+        assert!(active.soft_probes && active.lighting_tier == LightingTier::Phone, "{active:?}");
+        let rt = phone.world.resource::<RayTracing>();
+        assert!(rt.governor().is_none());
+        assert_eq!((rt.settings.probes.unwrap().spacing, rt.settings.probes.unwrap().rays), (2.0, lighting::PHONE_RAYS_PER_PROBE));
+        trace_passes(&mut phone, 1);
+        let started = phone.world.resource::<RayTracing>().probes.passes();
+        let frames = (0..64).map(|_| phone.update()).count() as u32;
+        let passes = phone.world.resource::<RayTracing>().probes.passes() - started;
+        assert!(passes >= frames / 8 - 1 && passes <= frames / 8 + 1, "{passes} passes in {frames} frames, not one every eight");
+        let phone_probes = trace_passes(&mut phone, 16);
+        assert!(red_glow(&phone_probes) > 0.0, "no probe on the phone's tier sees the red wall in the sun");
+        let on_phone = frame_light(&read_frame(&phone));
+
+        let Some((device, queue)) = card() else { return };
+        let mut computer = probe_box(device, queue, true);
+        assert_eq!(computer.world.resource::<ActiveRender>().lighting_tier, LightingTier::Desktop);
+        trace_passes(&mut computer, 24);
+        let on_computer = frame_light(&read_frame(&computer));
+        // And the box with no probes, to see that the two are nearer each other than to it.
+        let Some((device, queue)) = card() else { return };
+        let mut unlit = probe_box_lit(device, queue, RayTracingSettings::default());
+        for _ in 0..8 {
+            unlit.update();
+        }
+        let without = frame_light(&read_frame(&unlit));
+        eprintln!("probe box: phone {on_phone:?}, computer {on_computer:?}, without probes {without:?}");
+        let apart = (on_phone.0 - on_computer.0).abs() / on_computer.0;
+        assert!(apart < 0.1, "the phone's tier lights the box {:.1} bright, a computer's {:.1}: {:.1}% apart", on_phone.0, on_computer.0, apart * 100.0);
+        assert!((on_phone.0 - on_computer.0).abs() < (without.0 - on_computer.0).abs(), "the phone's tier lights the box no nearer a computer than no probes do");
+        assert!(on_phone.1 > on_computer.1 * 0.5, "the red glow on the phone's tier is {:.2}, a computer's {:.2}", on_phone.1, on_computer.1);
+    }
+
+    /// A phone's governor stops live probes when frames run over its target even at the least
+    /// budget, and they keep the light they held; with a target far off, they go on being
+    /// traced. Needs a card (software Vulkan, opened without ray queries, will do).
+    #[test]
+    fn a_governor_stops_live_probes_when_frames_run_over() {
+        let Some((device, queue)) = card() else { return };
+        // A thousandth of a millisecond: every frame runs over.
+        let mut slow = phone_box(device, queue, lighting::PHONE_START_RAYS, 0.001);
+        let mut frames = 0;
+        while slow.world.resource::<RayTracing>().governor().unwrap().budget().is_some() {
+            slow.update();
+            frames += 1;
+            assert!(frames < 200, "the governor never stopped the probes");
+        }
+        let held = slow.world.resource::<RayTracing>().probes.means(slow.world.resource::<Gpu>());
+        assert!(total_light(&held) > 0.0, "the probes were stopped before they held any light");
+        let passes = slow.world.resource::<RayTracing>().probes.passes();
+        for _ in 0..20 {
+            slow.update();
+        }
+        let probes = &slow.world.resource::<RayTracing>().probes;
+        assert_eq!(probes.passes(), passes, "the probes were traced after the governor stopped them");
+        assert_eq!(probes.means(slow.world.resource::<Gpu>()), held, "the stopped probes lost their light");
+
+        let Some((device, queue)) = card() else { return };
+        // A minute a frame: every frame has room, and the budget rises.
+        let mut fast = phone_box(device, queue, lighting::PHONE_START_RAYS, 60_000.0);
+        let passes = fast.world.resource::<RayTracing>().probes.passes();
+        for _ in 0..40 {
+            fast.update();
+        }
+        let rt = fast.world.resource::<RayTracing>();
+        assert!(rt.probes.passes() > passes + 20, "{} passes in 40 frames", rt.probes.passes() - passes);
+        assert!(rt.governor().unwrap().budget().is_some_and(|b| b > lighting::PHONE_START_RAYS), "{:?}", rt.governor().unwrap().budget());
     }
 
     /// The last frame drawn, as RGBA8 pixels.
