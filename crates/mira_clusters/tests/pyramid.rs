@@ -2,7 +2,7 @@
 //! will do): the pyramid against one worked out here from the same depth, and spheres in
 //! front of, behind and beside something near.
 
-use mira_clusters::gpu::{Depth, DepthPyramid};
+use mira_clusters::gpu::{Depth, DepthPyramid, GpuOcclusion, OCCLUSION};
 use wgpu::util::DeviceExt;
 
 fn card() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -282,4 +282,301 @@ fn a_pyramid_of_a_power_of_two_a_thin_strip_and_one_pixel_is_right() {
 fn a_pyramid_of_a_depth_with_several_samples_counts_every_sample() {
     the_pyramid_keeps_the_farthest([37, 23], 4, Depth::Reversed);
     the_pyramid_keeps_the_farthest([37, 23], 4, Depth::Ordinary);
+}
+
+type Matrix = [[f32; 4]; 4];
+
+/// Looking down -z from the origin, 90 degrees high, with reversed depth to infinity: the main
+/// camera's kind (glam's `perspective_infinite_reverse_rh`).
+fn reversed(size: [u32; 2], near: f32) -> Matrix {
+    let f = 1.0;
+    let a = size[0] as f32 / size[1] as f32;
+    [
+        [f / a, 0.0, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
+        [0.0, 0.0, 0.0, -1.0],
+        [0.0, 0.0, near, 0.0],
+    ]
+}
+
+/// The same with ordinary depth, 0 at `near` and 1 at `far` (glam's `perspective_rh`).
+fn ordinary(size: [u32; 2], near: f32, far: f32) -> Matrix {
+    let a = size[0] as f32 / size[1] as f32;
+    let r = far / (near - far);
+    [
+        [1.0 / a, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, r, -1.0],
+        [0.0, 0.0, r * near, 0.0],
+    ]
+}
+
+/// A box 40 wide looked into along -z, ordinary depth: a shadow cascade's kind
+/// (glam's `orthographic_rh`).
+fn box_view(size: [u32; 2], near: f32, far: f32) -> Matrix {
+    let (w, h) = (20.0, 20.0 * size[1] as f32 / size[0] as f32);
+    [
+        [1.0 / w, 0.0, 0.0, 0.0],
+        [0.0, 1.0 / h, 0.0, 0.0],
+        [0.0, 0.0, 1.0 / (near - far), 0.0],
+        [0.0, 0.0, near / (near - far), 1.0],
+    ]
+}
+
+const QUAD: &str = "
+@group(0) @binding(0) var<uniform> view_proj: mat4x4<f32>;
+
+// A wall at z = -2 over everything left of x = 0.
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let corners = array<vec2<f32>, 6>(
+        vec2(-100.0, -100.0), vec2(0.0, -100.0), vec2(0.0, 100.0),
+        vec2(-100.0, -100.0), vec2(0.0, 100.0), vec2(-100.0, 100.0),
+    );
+    return view_proj * vec4<f32>(corners[i], -2.0, 1.0);
+}
+";
+
+/// A depth with a near wall over the left half of the picture and nothing on the right.
+fn walled(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: [u32; 2],
+    depth: Depth,
+    view_proj: &Matrix,
+) -> wgpu::Texture {
+    let texture = depth_texture(device, size, 1);
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("wall"),
+        source: wgpu::ShaderSource::Wgsl(QUAD.into()),
+    });
+    let (compare, clear) = match depth {
+        Depth::Reversed => (wgpu::CompareFunction::Greater, 0.0),
+        Depth::Ordinary => (wgpu::CompareFunction::Less, 1.0),
+    };
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("wall"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(compare),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
+    let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(view_proj),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        }],
+    });
+    let view = texture.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("wall"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..6, 0..1);
+    }
+    queue.submit([encoder.finish()]);
+    texture
+}
+
+const ASK: &str = "
+@group(0) @binding(0) var pyramid: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> occlusion: Occlusion;
+@group(0) @binding(2) var<storage, read> spheres: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> hidden: array<u32>;
+
+@compute @workgroup_size(1)
+fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
+    let s = spheres[id.x];
+    hidden[id.x] = u32(occluded(pyramid, occlusion, s.xyz, s.w));
+}
+";
+
+/// Asks the card whether each sphere (center, radius) is hidden behind `pyramid`.
+fn ask(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pyramid: &DepthPyramid,
+    occlusion: &GpuOcclusion,
+    spheres: &[[f32; 4]],
+) -> Vec<bool> {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ask"),
+        source: wgpu::ShaderSource::Wgsl(format!("{OCCLUSION}{ASK}").into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("ask"),
+        layout: None,
+        module: &shader,
+        entry_point: Some("ask"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let init = |contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    use wgpu::BufferUsages as U;
+    let uniform = init(bytemuck::bytes_of(occlusion), U::UNIFORM);
+    let spheres_buffer = init(bytemuck::cast_slice(spheres), U::STORAGE);
+    let hidden = init(&vec![0xffu8; spheres.len() * 4], U::STORAGE | U::COPY_SRC);
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: hidden.size(),
+        usage: U::COPY_DST | U::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(pyramid.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: spheres_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: hidden.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(spheres.len() as u32, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&hidden, 0, &staging, 0, hidden.size());
+    queue.submit([encoder.finish()]);
+    staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let got: Vec<u32> =
+        bytemuck::cast_slice(&staging.slice(..).get_mapped_range().unwrap()).to_vec();
+    got.into_iter()
+        .map(|h| {
+            assert!(h <= 1, "the test wrote nothing");
+            h == 1
+        })
+        .collect()
+}
+
+/// Spheres around a wall at z = -2 over the left half, and whether each is hidden by it.
+const SPHERES: [(&str, [f32; 4], bool); 9] = [
+    ("behind the wall", [-6.0, 0.0, -10.0, 1.0], true),
+    ("far behind the wall", [-10.0, 0.0, -60.0, 3.0], true),
+    (
+        "behind the wall and partly off the picture",
+        [-16.0, 0.0, -10.0, 2.0],
+        true,
+    ),
+    ("beside the wall", [6.0, 0.0, -10.0, 1.0], false),
+    ("across the wall's edge", [0.0, 0.0, -10.0, 1.0], false),
+    ("in front of the wall", [-1.5, 0.0, -1.2, 0.2], false),
+    ("across the near plane", [-0.3, 0.0, -0.12, 0.05], false),
+    ("around the eye", [-1.0, 0.0, 0.0, 1.5], false),
+    // Which, divided by a w below zero, would land on the wall.
+    (
+        "behind the eye, across from the wall",
+        [6.0, 0.0, 10.0, 1.0],
+        false,
+    ),
+];
+
+fn spheres_behind_a_wall(size: [u32; 2], depth: Depth, view_proj: Matrix, what: &str) {
+    let Some((device, queue)) = card() else {
+        eprintln!("no card here, not even a software one: skipped");
+        return;
+    };
+    let texture = walled(&device, &queue, size, depth, &view_proj);
+    let mut pyramid = DepthPyramid::new(&device, size, 1, depth);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    pyramid.record(&mut encoder, &texture.create_view(&Default::default()));
+    queue.submit([encoder.finish()]);
+    let spheres: Vec<[f32; 4]> = SPHERES.iter().map(|s| s.1).collect();
+    let got = ask(
+        &device,
+        &queue,
+        &pyramid,
+        &pyramid.occlusion(view_proj),
+        &spheres,
+    );
+    for ((name, _, want), got) in SPHERES.iter().zip(got) {
+        assert_eq!(
+            got, *want,
+            "a sphere {name}, {what} at {size:?}: hidden {got}, should be {want}"
+        );
+    }
+}
+
+#[test]
+fn a_sphere_behind_something_near_is_hidden_with_reversed_depth_and_others_are_not() {
+    for size in [[160, 97], [37, 23]] {
+        spheres_behind_a_wall(size, Depth::Reversed, reversed(size, 0.1), "reversed depth");
+    }
+}
+
+#[test]
+fn a_sphere_behind_something_near_is_hidden_with_ordinary_depth_and_others_are_not() {
+    for size in [[160, 97], [37, 23]] {
+        spheres_behind_a_wall(
+            size,
+            Depth::Ordinary,
+            ordinary(size, 0.1, 1000.0),
+            "ordinary depth",
+        );
+        spheres_behind_a_wall(
+            size,
+            Depth::Ordinary,
+            box_view(size, 0.1, 100.0),
+            "a shadow's box",
+        );
+    }
 }

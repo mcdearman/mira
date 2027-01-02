@@ -16,8 +16,8 @@ struct Occlusion {
 }
 
 // True only when every pixel the sphere could cover already holds something nearer than any
-// point of it. A sphere that reaches the near plane or behind the eye, or lies wholly off the
-// picture, is never hidden: those are for the frustum to decide.
+// point of it. A sphere that reaches past the near plane or behind the eye, or lies wholly off
+// the picture, is never hidden: those are for the frustum to decide.
 fn occluded(pyramid: texture_2d<f32>, o: Occlusion, center: vec3<f32>, radius: f32) -> bool {
     let reversed = o.reversed != 0u;
     // The corners of the box around the sphere, in clip space. A perspective projection keeps
@@ -37,14 +37,13 @@ fn occluded(pyramid: texture_2d<f32>, o: Occlusion, center: vec3<f32>, radius: f
         let sy = select(-1.0, 1.0, (i & 2u) != 0u);
         let sz = select(-1.0, 1.0, (i & 4u) != 0u);
         let p = mid + along[0] * sx + along[1] * sy + along[2] * sz;
+        // Behind the eye, where dividing by w turns the picture around.
         if p.w <= 0.0 {
             return false;
         }
+        // A corner nearer than the near plane is nearer than anything drawn, so a sphere
+        // reaching past it is never hidden, with no test of its own.
         let z = p.z / p.w;
-        // Nearer than the near plane.
-        if (reversed && z > 1.0) || (!reversed && z < 0.0) {
-            return false;
-        }
         let ndc = p.xy / p.w;
         lo = min(lo, ndc);
         hi = max(hi, ndc);
@@ -61,9 +60,13 @@ fn occluded(pyramid: texture_2d<f32>, o: Occlusion, center: vec3<f32>, radius: f
     let p0 = vec2<u32>(clamp(floor(a), vec2<f32>(0.0), top));
     let p1 = vec2<u32>(clamp(floor(b), vec2<f32>(0.0), top));
     // The level where a texel, 2^(level + 1) pixels wide, is wider than the rectangle, so the
-    // rectangle touches at most two texels each way.
+    // rectangle touches at most two texels each way; or the one below, finer and so hiding
+    // more, when the rectangle happens to fall on at most two of its texels too.
     let extent = max(p1.x - p0.x, p1.y - p0.y);
     var at = select(0u, u32(firstLeadingBit(extent)), extent > 0u);
+    if at > 0u && all((p1 >> vec2<u32>(at)) - (p0 >> vec2<u32>(at)) <= vec2<u32>(1u)) {
+        at -= 1u;
+    }
     at = min(at, textureNumLevels(pyramid) - 1u);
     let size = textureDimensions(pyramid, at);
     let shift = vec2<u32>(at + 1u);
