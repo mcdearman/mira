@@ -28,8 +28,19 @@ pub struct TakePlugin;
 
 impl Plugin for TakePlugin {
     fn build(&self, app: &mut App) {
+        // Playback puts the stand-ins before any transform system of the frame runs: the
+        // transform plugin's systems run in the order they were added only while nothing else
+        // is ordered against them, so each is named here, or the world matrices (what is drawn)
+        // are worked out before the poses are set, and show the frame before.
+        use crate::transform::{add_global_transforms, interpolate_transforms, place_children, propagate_transforms, Parent};
+        let show = super::play::show
+            .before(place_children)
+            .before(interpolate_transforms)
+            .before(add_global_transforms)
+            .before(crate::relation::sync::<Parent>)
+            .before(propagate_transforms);
         app.add_systems(Stage::FixedLast, bake_tick.after(crate::transform::record_simulated_transforms).in_set(BAKE))
-            .add_systems(Stage::PostUpdate, super::play::show.before(crate::transform::place_children))
+            .add_systems(Stage::PostUpdate, show)
             .init_resource::<super::PlaybackStats>();
     }
 }
