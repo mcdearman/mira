@@ -333,6 +333,8 @@ fn main() {
         pixels: 1.0,
         works: works.len() as u32,
         room,
+        // No occlusion: nothing is hidden.
+        ..bytemuck::Zeroable::zeroed()
     };
     let pass = ClusterPass::new(&device);
     let buffers = Buffers::new(

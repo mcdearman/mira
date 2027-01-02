@@ -116,6 +116,8 @@ fn the_card_keeps_the_clusters_the_processor_would_and_packs_their_triangles() {
         pixels: lod.pixels,
         works: works.len() as u32,
         room,
+        // No occlusion: nothing is hidden.
+        ..bytemuck::Zeroable::zeroed()
     };
     let draws = [
         GpuDraw {

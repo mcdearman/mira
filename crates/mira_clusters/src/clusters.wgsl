@@ -5,8 +5,9 @@
 //
 // 1. `pick`, a thread for each cluster of each instance being drawn: the cluster is kept when
 //    its own error looks smaller than a pixel from here and its group's simpler version does
-//    not (the rule of `ClusterMesh::select`), and its sphere is in the view. Kept clusters go
-//    on a list, and their triangles are counted toward their instance's draw.
+//    not (the rule of `ClusterMesh::select`), and its sphere is in the view and, when the view
+//    asks, not hidden behind the depth pyramid (occlusion.wgsl, put before this). Kept
+//    clusters go on a list, and their triangles are counted toward their instance's draw.
 // 2. `lay_out`, one workgroup: each draw is given its run of the packed buffer, in order, as
 //    far as the buffer has room, and the third pass is told how many clusters to pack.
 // 3. `pack`, a workgroup for each kept cluster and a thread for each of its triangles: the
@@ -63,6 +64,14 @@ struct View {
     // How many instances are in `work`, and how many indices `packed` has room for.
     works: u32,
     room: u32,
+    // The depth pyramid bound at `pyramid` and how it was drawn.
+    occlusion: Occlusion,
+    // 1 to leave out clusters the pyramid hides, 0 (the default) to keep them.
+    occlude: u32,
+    // Not a vec3, which would be placed 16 bytes in.
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 // An indexed indirect draw as the card reads one.
@@ -99,6 +108,8 @@ struct Kept {
 // Filled in by `lay_out` beside each draw's base vertex and instance, which the processor wrote.
 @group(0) @binding(7) var<storage, read_write> draws: array<Draw>;
 @group(0) @binding(8) var<storage, read_write> packed: array<u32>;
+// All of the pyramid's levels; a placeholder when `view.occlude` is 0.
+@group(0) @binding(9) var pyramid: texture_2d<f32>;
 
 fn world(w: Work, center: vec3<f32>) -> vec3<f32> {
     return (w.model * vec4<f32>(center, 1.0)).xyz;
@@ -140,7 +151,12 @@ fn pick(@builtin(workgroup_id) group_id: vec3<u32>, @builtin(local_invocation_in
     }
     let c = clusters[w.first_cluster + local];
     let wanted = too_coarse(w, c.group) && (c.refined == ORIGINAL || !too_coarse(w, c.refined));
-    if !wanted || !in_view(world(w, c.center), c.radius * w.scale) {
+    let center = world(w, c.center);
+    let radius = c.radius * w.scale;
+    if !wanted || !in_view(center, radius) {
+        return;
+    }
+    if view.occlude != 0u && occluded(pyramid, view.occlusion, center, radius) {
         return;
     }
     let slot = atomicAdd(&kept.count, 1u);

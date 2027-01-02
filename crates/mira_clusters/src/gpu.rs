@@ -1,7 +1,19 @@
 //! What the card's cluster pass (`clusters.wgsl`) reads, as the processor writes it.
 
-/// The pass's source, for the engine to make its pipelines from.
-pub const SHADER: &str = include_str!("clusters.wgsl");
+/// The pass's source, for the engine to make its pipelines from: the occlusion test, then the
+/// pass itself.
+pub const SHADER: &str = concat!(
+    include_str!("occlusion.wgsl"),
+    include_str!("clusters.wgsl")
+);
+
+/// The depth pyramid's passes (see [`DepthPyramid`]).
+pub const DEPTH_PYRAMID: &str = include_str!("depth_pyramid.wgsl");
+
+/// `fn occluded(pyramid, occlusion, center, radius) -> bool` and its `Occlusion`, with no
+/// bindings of their own: for any pass that tests spheres against a [`DepthPyramid`] to put
+/// before its own source.
+pub const OCCLUSION: &str = include_str!("occlusion.wgsl");
 
 use bytemuck::{Pod, Zeroable};
 
@@ -63,6 +75,45 @@ pub struct GpuView {
     pub works: u32,
     /// How many indices the packed buffer has room for.
     pub room: u32,
+    /// The depth pyramid bound with [`ClusterPass::bind_with_pyramid`] and how it was drawn.
+    pub occlusion: GpuOcclusion,
+    /// 1 to leave out clusters the pyramid hides, 0 to keep them whatever it holds.
+    pub occlude: u32,
+    pub _pad: [u32; 3],
+}
+
+/// What `occluded` needs to know of a depth pyramid. Must match `Occlusion` in
+/// `occlusion.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuOcclusion {
+    /// World space to clip space, columns first, as the pyramid's depth was drawn.
+    pub view_proj: [[f32; 4]; 4],
+    /// The size in pixels of the depth the pyramid was made from.
+    pub screen: [f32; 2],
+    /// 1 for reversed depth (1 near, 0 at infinity), 0 for ordinary (0 near, 1 far).
+    pub reversed: u32,
+    pub _pad: u32,
+}
+
+/// Which way a depth runs, and so which of two depths is the farther.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    /// 1 at the near plane, 0 at infinity: the main camera's. The farther is the smaller.
+    Reversed,
+    /// 0 at the near plane, 1 at the far one: the shadows'. The farther is the larger.
+    Ordinary,
+}
+
+/// The size of level 0 of the pyramid of a depth `screen` pixels in size.
+pub fn pyramid_size(screen: [u32; 2]) -> [u32; 2] {
+    [(screen[0] >> 1).max(1), (screen[1] >> 1).max(1)]
+}
+
+/// How many levels the pyramid of a depth `screen` pixels in size has: down to one texel.
+pub fn pyramid_levels(screen: [u32; 2]) -> u32 {
+    let [w, h] = pyramid_size(screen);
+    32 - w.max(h).leading_zeros()
 }
 
 /// An indexed indirect draw. Must match `Draw` in `clusters.wgsl`; the processor fills in
@@ -115,7 +166,13 @@ impl ClusterMesh {
 const _: () = assert!(ORIGINAL == u32::MAX);
 
 #[cfg(feature = "wgpu")]
+pub use depth_pyramid::DepthPyramid;
+#[cfg(feature = "wgpu")]
 pub use pass::{Buffers, ClusterPass};
+
+#[cfg(feature = "wgpu")]
+#[path = "depth_pyramid.rs"]
+mod depth_pyramid;
 
 #[cfg(feature = "wgpu")]
 mod pass {
@@ -209,6 +266,8 @@ mod pass {
     /// The three pipelines of `clusters.wgsl` and how they are bound.
     pub struct ClusterPass {
         pub layout: wgpu::BindGroupLayout,
+        /// Bound in place of a depth pyramid when the view does not ask for occlusion.
+        no_pyramid: wgpu::TextureView,
         pick: wgpu::ComputePipeline,
         lay_out: wgpu::ComputePipeline,
         pack: wgpu::ComputePipeline,
@@ -235,6 +294,16 @@ mod pass {
             let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform)];
             entries.extend((1..=4).map(|b| entry(b, read)));
             entries.extend((5..=8).map(|b| entry(b, write)));
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 9,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            });
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("clusters"),
                 entries: &entries,
@@ -254,7 +323,24 @@ mod pass {
                     cache: None,
                 })
             };
+            let no_pyramid = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("no depth pyramid"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DepthPyramid::FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
             ClusterPass {
+                no_pyramid,
                 pick: pipeline("pick"),
                 lay_out: pipeline("lay_out"),
                 pack: pipeline("pack"),
@@ -262,7 +348,19 @@ mod pass {
             }
         }
 
+        /// The pass's bindings with no depth pyramid: for a view whose `occlude` is 0.
         pub fn bind(&self, device: &wgpu::Device, b: &Buffers) -> wgpu::BindGroup {
+            self.bind_with_pyramid(device, b, &self.no_pyramid)
+        }
+
+        /// The pass's bindings with `pyramid`, a view of every level of a [`DepthPyramid`]'s
+        /// texture, which a view whose `occlude` is 1 tests its clusters against.
+        pub fn bind_with_pyramid(
+            &self,
+            device: &wgpu::Device,
+            b: &Buffers,
+            pyramid: &wgpu::TextureView,
+        ) -> wgpu::BindGroup {
             let all = [
                 &b.view,
                 &b.clusters,
@@ -274,7 +372,7 @@ mod pass {
                 &b.draws,
                 &b.packed,
             ];
-            let entries: Vec<_> = all
+            let mut entries: Vec<_> = all
                 .iter()
                 .enumerate()
                 .map(|(i, buffer)| wgpu::BindGroupEntry {
@@ -282,6 +380,10 @@ mod pass {
                     resource: buffer.as_entire_binding(),
                 })
                 .collect();
+            entries.push(wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(pyramid),
+            });
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("clusters"),
                 layout: &self.layout,
