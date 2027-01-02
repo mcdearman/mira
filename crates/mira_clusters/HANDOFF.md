@@ -1,4 +1,4 @@
-# Virtual geometry: where it stands (handoff, 29 Dec 2026)
+# Virtual geometry: where it stands (handoff, 2 Jan 2027)
 
 Mira's answer to Nanite, phase 1 and the card's pass of phase 2. Plan:
 https://claude.ai/artifact/3NPuXm2A5TgLd6SEsg8Nu2 ("Mira virtual geometry: the plan").
@@ -38,21 +38,28 @@ https://claude.ai/artifact/3NPuXm2A5TgLd6SEsg8Nu2 ("Mira virtual geometry: the p
 - Not yet: the two passes in the engine (draw last frame's clusters, build the pyramid, test
   the rest), and keeping last frame's list of visible clusters.
 
+## In the engine (branch `claude/virtual-geometry-engine`, on PR 223, 2 Jan 2027)
+
+`src/render/clusters.rs` (`Dense`): any mesh of 32,768 triangles or more is built into clusters
+on a worker thread (cached under the asset folder's `.mira/cache`) and, once built, drawn as
+clusters in the main view and all four sun cascades with the usual PBR and shadow pipelines.
+Two-phase occlusion: the early phase tests against last frame's pyramid, the late phase
+("clusters late" pass, before water and glass) retests what was set aside against this frame's
+depth. Works with MSAA. `MIRA_CLUSTERS=0` and `MIRA_OCCLUSION=0` turn them off. Needs
+INDIRECT_FIRST_INSTANCE; without it dense meshes are drawn whole.
+
+`examples/dense_field side=10 level=8 size=1920x1080` (100 balls, 131 M triangles, lavapipe):
+62.3 s a frame whole, 0.52 s as clusters (257,264 triangles drawn). `wall=on` shows occlusion.
+
 ## Next
 
-1. Hook into Mira's renderer: a new `src/render/clusters.rs`, a `Dense` marker on a mesh, cluster
-   vertices in PR 223's `mesh_pool` pages (add STORAGE to page usage only if a pass must read
-   vertices), the packed draws recorded with the PBR pipeline and the shadow cascades. Waits for
-   PR 223 (data-oriented, renderer.rs draw recording); don't touch instances.rs, cull.rs or Vertex
-   before it lands. Needs INDIRECT_FIRST_INSTANCE; phones without it need the processor's select().
-2. Cache built clusters on disk: done in this crate (`ClusterMesh::build_cached(positions,
-   indices, Some(dir))`, `to_bytes`/`from_bytes`, `cache_key`; branch `claude/vg-cluster-cache`).
-   The 5.2 M-triangle ball builds in about 10.4 s and reads back in about 0.3 s (129 MB file).
-   The engine side still has to pass a folder, such as `.mira/cache`, when it builds a mesh.
-   Bump `CLUSTER_FORMAT` when the file layout or the build changes; a test holds `BUILDER` to
-   the meshopt version in Cargo.lock.
-3. Two-pass occlusion in the engine on top of the depth pyramid above, then phases 4 to 7 in
-   the plan.
+1. Light (spot/point) shadow maps still draw dense meshes whole.
+2. Orthographic cameras: the LOD scale assumes perspective.
+3. Fine bumps that show only through shading smooth out at a distance at 1 pixel of error;
+   lower `PIXELS` in clusters.rs if that matters more than triangles.
+4. Nothing prunes old `.clusters` files in the cache.
+5. Phones without INDIRECT_FIRST_INSTANCE: the processor's `select()` could feed them.
+6. Phases 4 to 7 in the plan (streaming, material binning, software raster of tiny triangles).
 
 Keep: Mesh's own vertex/index buffers unchanged (raytrace.rs builds BLASes from them).
 
