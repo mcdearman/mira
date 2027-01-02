@@ -1,0 +1,36 @@
+[package]
+name = "mira_clusters"
+version = "0.1.0"
+edition = "2021"
+description = "mira's virtual geometry, built ahead of drawing: a mesh cut into small clusters with a tree of simpler versions, and which of them a view needs"
+
+[dependencies]
+# meshoptimizer: its cluster builder and simplifier, the same ones its own cluster level of
+# detail example is made of. Built from C++ by the `cc` crate on every platform mira targets.
+meshopt = "0.7"
+bytemuck = { version = "1.13", features = ["derive"] }
+# The card's pass made into pipelines and recorded, for the engine and for the tests that run
+# it on a card.
+wgpu = { version = "30.0.1", optional = true }
+
+[features]
+wgpu = ["dep:wgpu"]
+
+[dev-dependencies]
+# The card's pass is checked the way wgpu would check it, without a card.
+pollster = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+wgpu = "30.0.1"
+naga = { version = "30", features = ["wgsl-in", "msl-out", "hlsl-out", "spv-out"] }
+
+[[test]]
+name = "card"
+required-features = ["wgpu"]
+
+[[test]]
+name = "pyramid"
+required-features = ["wgpu"]
+
+[[example]]
+name = "dense"
+required-features = ["wgpu"]
