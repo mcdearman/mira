@@ -2,7 +2,15 @@
 //! will do): the pyramid against one worked out here from the same depth, and spheres in
 //! front of, behind and beside something near.
 
-use mira_clusters::gpu::{Depth, DepthPyramid, GpuOcclusion, OCCLUSION};
+mod ball;
+
+use mira_clusters::{
+    gpu::{
+        Buffers, ClusterPass, Depth, DepthPyramid, GpuDraw, GpuOcclusion, GpuView, GpuWork,
+        OCCLUSION,
+    },
+    ClusterMesh,
+};
 use wgpu::util::DeviceExt;
 
 fn card() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -579,4 +587,140 @@ fn a_sphere_behind_something_near_is_hidden_with_ordinary_depth_and_others_are_n
             "a shadow's box",
         );
     }
+}
+
+fn read<T: bytemuck::Pod>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+) -> Vec<T> {
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: buffer.size(),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
+    queue.submit([encoder.finish()]);
+    staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let out = bytemuck::cast_slice(&staging.slice(..).get_mapped_range().unwrap()).to_vec();
+    out
+}
+
+/// The frustum's planes, pointing inward and of unit length, from a matrix with reversed
+/// depth to infinity: near, left, right, bottom, top (as `frustum_planes` in Mira's
+/// instances.rs).
+fn planes(m: &Matrix) -> [[f32; 4]; 5] {
+    let row = |i: usize| [m[0][i], m[1][i], m[2][i], m[3][i]];
+    let (x, y, z, w) = (row(0), row(1), row(2), row(3));
+    let sum = |a: [f32; 4], b: [f32; 4], s: f32| {
+        let p = [
+            a[0] + s * b[0],
+            a[1] + s * b[1],
+            a[2] + s * b[2],
+            a[3] + s * b[3],
+        ];
+        let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        p.map(|v| v / l)
+    };
+    [
+        sum(w, z, -1.0),
+        sum(w, x, 1.0),
+        sum(w, x, -1.0),
+        sum(w, y, 1.0),
+        sum(w, y, -1.0),
+    ]
+}
+
+/// Kept clusters counted by instance, with the pass told to leave out what the pyramid hides
+/// or not.
+fn kept_with_occlusion(occlude: bool) -> Option<Vec<usize>> {
+    let (device, queue) = card()?;
+    let size = [160, 97];
+    let view_proj = reversed(size, 0.1);
+    let texture = walled(&device, &queue, size, Depth::Reversed, &view_proj);
+    let mut pyramid = DepthPyramid::new(&device, size, 1, Depth::Reversed);
+
+    let (positions, indices) = ball::ball(4);
+    let mesh = ClusterMesh::build(&positions, &indices);
+    let clusters = mesh.gpu_clusters();
+    let groups = mesh.gpu_groups();
+    let at = |x: f32, draw: u32| GpuWork {
+        model: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [x, 0.0, -10.0, 1.0],
+        ],
+        scale: 1.0,
+        first_cluster: 0,
+        clusters: clusters.len() as u32,
+        first_group: 0,
+        first_source: 0,
+        draw,
+        _pad: [0; 2],
+    };
+    // One ball behind the wall, one beside it.
+    let works = [at(-6.0, 0), at(6.0, 1)];
+    let room = indices.len() as u32 * 2;
+    let view = GpuView {
+        planes: planes(&view_proj),
+        eye: [0.0; 3],
+        pixels_per_unit: 0.5 * size[1] as f32,
+        near: 0.1,
+        // Far finer than the picture needs, so that many clusters are kept and tested.
+        pixels: 0.02,
+        works: works.len() as u32,
+        room,
+        occlusion: pyramid.occlusion(view_proj),
+        occlude: occlude as u32,
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let draws = [GpuDraw::default(); 2];
+    let pass = ClusterPass::new(&device);
+    let buffers = Buffers::new(
+        &device,
+        &view,
+        &clusters,
+        &groups,
+        &mesh.indices,
+        &works,
+        &draws,
+        clusters.len() as u32 * 2,
+        room,
+    );
+    let bind = pass.bind_with_pyramid(&device, &buffers, pyramid.view());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    pyramid.record(&mut encoder, &texture.create_view(&Default::default()));
+    pass.record(
+        &mut encoder,
+        &bind,
+        &buffers,
+        works.len() as u32,
+        clusters.len() as u32,
+    );
+    queue.submit([encoder.finish()]);
+    let raw: Vec<u32> = read(&device, &queue, &buffers.kept);
+    let mut by_work = vec![0; works.len()];
+    for k in raw[4..].chunks(2).take(raw[0] as usize) {
+        by_work[k[0] as usize] += 1;
+    }
+    Some(by_work)
+}
+
+#[test]
+fn the_cluster_pass_leaves_out_what_the_pyramid_hides_only_when_told_to() {
+    let (Some(without), Some(with)) = (kept_with_occlusion(false), kept_with_occlusion(true))
+    else {
+        eprintln!("no card here, not even a software one: skipped");
+        return;
+    };
+    assert!(
+        without[0] > 0 && without[1] > 0,
+        "kept {without:?} with no occlusion"
+    );
+    assert_eq!(with[0], 0, "a ball behind the wall kept clusters");
+    assert_eq!(with[1], without[1], "a ball beside the wall lost clusters");
 }
