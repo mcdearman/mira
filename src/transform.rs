@@ -260,6 +260,11 @@ pub struct Interpolate {
 impl Component for Interpolate {}
 
 impl Interpolate {
+    /// `(previous, current)`: the states of the last two ticks, once there have been any.
+    pub fn steps(&self) -> Option<(Transform, Transform)> {
+        self.steps
+    }
+
     /// Moves the recorded steps by `by`, for something that moves the entity outside its
     /// fixed steps (root motion) and would otherwise be put back.
     pub fn shift(&mut self, by: Vec3) {
@@ -493,7 +498,8 @@ impl Plugin for TransformPlugin {
                     relation::sync::<Parent>,
                     propagate_transforms,
                 ),
-            );
+            )
+            .add_systems(Stage::Settle, (add_global_transforms, relation::sync::<Parent>, propagate_transforms));
     }
 }
 

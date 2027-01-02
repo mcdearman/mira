@@ -58,6 +58,8 @@ pub struct Live {
     pub(crate) paused: bool,
     paused_by_failure: bool,
     steps: u32,
+    /// Single ticks still to run while paused.
+    ticks: u32,
     resume: bool,
     /// A signal that ends stepping early when it becomes true.
     until: Option<String>,
@@ -84,6 +86,7 @@ impl Default for Live {
             paused: std::env::var("MIRA_PAUSED").is_ok_and(|paused| paused != "0"),
             paused_by_failure: false,
             steps: 0,
+            ticks: 0,
             resume: false,
             until: None,
             reached: false,
@@ -108,6 +111,7 @@ impl Live {
         self.paused = false;
         self.paused_by_failure = false;
         self.steps = 0;
+        self.ticks = 0;
         self.until = None;
         self.resume = true;
     }
@@ -116,6 +120,13 @@ impl Live {
     pub fn step_frames(&mut self, frames: u32) {
         self.paused = true;
         self.steps = self.steps.saturating_add(frames);
+    }
+
+    /// Runs this many single ticks of the simulation, one a frame, and pauses again: the
+    /// fixed stages once each, whatever the rate and the wall clock.
+    pub fn step_ticks(&mut self, ticks: u32) {
+        self.paused = true;
+        self.ticks = self.ticks.saturating_add(ticks);
     }
 
     /// Runs the simulation until the named signal is true, or for `max_frames` frames if it
@@ -192,6 +203,9 @@ impl Live {
     pub(crate) fn begin_frame(&mut self) -> Frame {
         let frame = if !self.paused {
             Frame::Run
+        } else if self.ticks > 0 {
+            self.ticks -= 1;
+            Frame::Tick
         } else if self.steps > 0 {
             self.steps -= 1;
             Frame::Step(self.step)
@@ -282,6 +296,8 @@ impl FrameStats {
 pub(crate) enum Frame {
     Run,
     Step(Duration),
+    /// Exactly one tick of the simulation.
+    Tick,
     Hold,
 }
 
