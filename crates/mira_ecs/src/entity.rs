@@ -103,6 +103,61 @@ impl Entities {
     }
 }
 
+/// Which entity ids are in use, which are free, and in what order the free ones are handed out
+/// again: what a world needs to give out the same ids another world did. See
+/// [`crate::World::entity_allocation`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Allocation {
+    /// Each slot's generation: the one in use if it is alive, the next one if it is free.
+    pub generations: Vec<u32>,
+    pub alive: Vec<bool>,
+    /// The free slots; the last is handed out first.
+    pub free: Vec<u32>,
+}
+
+impl Allocation {
+    pub fn contains(&self, entity: Entity) -> bool {
+        let i = entity.index as usize;
+        i < self.alive.len() && self.alive[i] && self.generations[i] == entity.generation
+    }
+
+    /// Every entity alive in it, by index.
+    pub fn alive(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.alive.iter().enumerate().filter(|(_, alive)| **alive).map(|(i, _)| Entity { index: i as u32, generation: self.generations[i] })
+    }
+
+    /// Whether it could be an allocator's: as many generations as slots, and each free slot
+    /// dead and free once.
+    pub fn is_sound(&self) -> bool {
+        if self.generations.len() != self.alive.len() || u32::try_from(self.alive.len()).is_err() {
+            return false;
+        }
+        let mut seen = vec![false; self.alive.len()];
+        self.free.iter().all(|&i| {
+            let i = i as usize;
+            let fine = i < self.alive.len() && !self.alive[i] && !seen[i];
+            if fine {
+                seen[i] = true;
+            }
+            fine
+        })
+    }
+}
+
+impl Entities {
+    pub fn allocation(&self) -> Allocation {
+        Allocation { generations: self.generations.clone(), alive: self.alive.clone(), free: self.free.clone() }
+    }
+
+    /// Takes on `allocation` whole. The caller checks it [`Allocation::is_sound`].
+    pub(crate) fn set_allocation(&mut self, allocation: Allocation) {
+        self.len = allocation.alive.iter().filter(|alive| **alive).count();
+        self.generations = allocation.generations;
+        self.alive = allocation.alive;
+        self.free = allocation.free;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +180,24 @@ mod tests {
             index: first.index,
             generation: 0
         }));
+    }
+
+    #[test]
+    fn an_allocation_taken_on_hands_out_the_same_ids() {
+        let mut a = Entities::default();
+        let ids: Vec<Entity> = (0..6).map(|_| a.alloc()).collect();
+        a.free(ids[4]);
+        a.free(ids[1]);
+        let kept = a.allocation();
+        assert!(kept.is_sound());
+        let mut b = Entities::default();
+        b.set_allocation(kept.clone());
+        assert_eq!(b.len(), 4);
+        assert!(b.contains(ids[0]) && !b.contains(ids[1]));
+        let (from_a, from_b): (Vec<Entity>, Vec<Entity>) = (0..3).map(|_| (a.alloc(), b.alloc())).unzip();
+        assert_eq!(from_a, from_b);
+        let mut bad = kept;
+        bad.free.push(0);
+        assert!(!bad.is_sound());
     }
 }

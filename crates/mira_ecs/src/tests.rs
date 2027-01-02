@@ -1421,3 +1421,48 @@ fn a_component_that_was_written_is_told_of_when_the_stage_has_run() {
     assert_eq!(world.resource::<Counter>().0, 2);
     assert_eq!(world.get::<Vel>(c), Some(&Vel(30)));
 }
+
+/// Reordering a set changes the order a query walks it in, and nothing else.
+#[test]
+fn reordering_a_set_changes_only_the_order_a_query_walks_it_in() {
+    let mut world = World::new();
+    let entities: Vec<Entity> = (0..6).map(|i| world.spawn((Pos(i),))).collect();
+    world.despawn(entities[1]);
+    let walked = |world: &mut World| world.query::<(Entity, &Pos)>().iter().map(|(e, p)| (e, p.0)).collect::<Vec<_>>();
+    let wanted = [entities[5], entities[0], entities[3]];
+    world.reorder::<Pos>(&wanted);
+    let order = walked(&mut world);
+    // The unlisted keep their order, first; the listed follow, as listed.
+    let rest: Vec<Entity> = order[..2].iter().map(|(e, _)| *e).collect();
+    // The despawn swapped 5 into 1's place: 0, 5, 2, 3, 4, so the rest are 2 and 4.
+    assert_eq!(rest, vec![entities[2], entities[4]]);
+    assert_eq!(order[2..].iter().map(|(e, _)| *e).collect::<Vec<_>>(), wanted.to_vec());
+    for (entity, value) in &order {
+        assert_eq!(world.get::<Pos>(*entity), Some(&Pos(*value)));
+        assert_eq!(*value as usize, entities.iter().position(|e| e == entity).unwrap());
+    }
+}
+
+/// A world that takes on another's allocation hands out the ids the other would have.
+#[test]
+fn a_world_takes_on_another_worlds_entity_ids() {
+    let mut a = World::new();
+    let ids: Vec<Entity> = (0..5).map(|_| a.spawn(())).collect();
+    a.despawn(ids[2]);
+    a.despawn(ids[0]);
+    let kept = a.entity_allocation();
+
+    let mut b = World::new();
+    let extra = b.spawn(());
+    b.spawn(());
+    // Alive in b but not in a (slot 0 is free in a): refused, and nothing changed.
+    assert_eq!(b.set_entity_allocation(kept.clone()), Err(super::AllocationError::AliveHere(extra)));
+    assert_eq!(b.entity_count(), 2);
+    b.despawn(extra);
+    b.set_entity_allocation(kept).unwrap();
+    assert!(b.contains_entity(ids[3]) && !b.contains_entity(ids[0]));
+    assert!(b.insert(ids[4], (Pos(4),)));
+    for _ in 0..3 {
+        assert_eq!(a.spawn(()), b.spawn(()));
+    }
+}

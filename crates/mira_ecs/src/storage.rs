@@ -161,6 +161,33 @@ impl<T> ComponentSet<T> {
         Some(self.data.swap_remove(dense).into_inner())
     }
 
+    /// Puts `order`'s members last, in that order, and the rest first as they were: the order a
+    /// query walks them in. Values and their ticks move with them; nothing is added or removed.
+    pub fn reorder(&mut self, order: &[Entity]) {
+        let mut listed = vec![false; self.entities.len()];
+        let mut last = Vec::new();
+        for &entity in order {
+            if let Some(dense) = self.dense_index(entity) {
+                if !listed[dense] {
+                    listed[dense] = true;
+                    last.push(dense);
+                }
+            }
+        }
+        let mut from: Vec<usize> = (0..self.entities.len()).filter(|&dense| !listed[dense]).collect();
+        from.extend(last);
+        let mut data: Vec<Option<UnsafeCell<T>>> = std::mem::take(&mut self.data).into_iter().map(Some).collect();
+        let mut ticks: Vec<Option<UnsafeCell<ComponentTicks>>> = std::mem::take(&mut self.ticks).into_iter().map(Some).collect();
+        let entities = std::mem::take(&mut self.entities);
+        for (dense, &old) in from.iter().enumerate() {
+            let entity = entities[old];
+            self.sparse[entity.index() as usize] = dense as u32;
+            self.entities.push(entity);
+            self.data.push(data[old].take().expect("each slot once"));
+            self.ticks.push(ticks[old].take().expect("each slot once"));
+        }
+    }
+
     /// # Safety
     /// The caller must guarantee no other reference to this slot's value is alive.
     pub(crate) unsafe fn value_mut<'a>(&self, dense: usize) -> &'a mut T {

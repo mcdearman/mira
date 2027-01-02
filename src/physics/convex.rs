@@ -536,6 +536,50 @@ pub fn order_round(points: &mut [Vec3], n: Vec3) {
     });
 }
 
+// ---- For restart checkpoints (`take::checkpoint`): a hull whole, every number as it is, since
+// one made again from its points (as a scene does) may differ in the last bit.
+
+/// A hull's every number: points; each face's normal, offset, first ring index and count; the
+/// rings; each edge's ends, faces and turn; its middle and radius.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HullParts {
+    pub points: Vec<Vec3>,
+    pub faces: Vec<(Vec3, f32, u32, u32)>,
+    pub rings: Vec<u32>,
+    pub edges: Vec<(u32, u32, [u32; 2], Vec3)>,
+    pub middle: Vec3,
+    pub radius: f32,
+}
+
+impl ConvexHull {
+    pub(crate) fn parts(&self) -> HullParts {
+        HullParts {
+            points: self.points.clone(),
+            faces: self.faces.iter().map(|f| (f.normal, f.offset, f.start, f.count)).collect(),
+            rings: self.rings.clone(),
+            edges: self.edges.iter().map(|e| (e.a, e.b, e.faces, e.turn)).collect(),
+            middle: self.middle,
+            radius: self.radius,
+        }
+    }
+
+    /// The hull of `parts`, if every index in them is in range.
+    pub(crate) fn from_parts(parts: HullParts) -> Option<Self> {
+        let HullParts { points, faces, rings, edges, middle, radius } = parts;
+        let (n, r, f) = (points.len() as u32, rings.len() as u64, faces.len() as u32);
+        let faces_fit = faces.iter().all(|&(_, _, start, count)| u64::from(start) + u64::from(count) <= r);
+        let edges_fit = edges.iter().all(|&(a, b, fs, _)| a < n && b < n && fs[0] < f && fs[1] < f);
+        if !faces_fit || !edges_fit || rings.iter().any(|&i| i >= n) {
+            return None;
+        }
+        let faces = faces.into_iter().map(|(normal, offset, start, count)| Face { normal, offset, start, count }).collect();
+        let edges = edges.into_iter().map(|(a, b, faces, turn)| Edge { a, b, faces, turn }).collect();
+        Some(Self { points, faces, rings, edges, middle, radius })
+    }
+}
+
+// ---- End of restart checkpoint parts.
+
 /// Saved as its points; the faces round them are worked out again on loading.
 impl Reflect for Arc<ConvexHull> {
     fn type_name() -> &'static str {
