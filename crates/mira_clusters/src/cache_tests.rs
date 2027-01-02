@@ -160,16 +160,38 @@ fn the_builder_named_in_the_key_is_the_meshoptimizer_in_the_lock_file() {
     // would go on reading clusters an older builder made. This holds the two together.
     let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
         .expect("the workspace's lock file");
-    let version = lock
-        .split("[[package]]")
-        .find(|p| p.contains("name = \"meshopt\"\n"))
-        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = ")))
-        .expect("meshopt in the lock file")
-        .trim_matches('"');
+    let version = locked_version(&lock, "meshopt").expect("meshopt in the lock file");
     assert!(
         BUILDER.contains(&format!("meshopt {version}")),
         "the lock file has meshopt {version}; change BUILDER and CLUSTER_FORMAT's key with it"
     );
+}
+
+/// The version the lock file holds for a package, read line by line so a Windows checkout's
+/// CRLF endings read the same.
+fn locked_version<'a>(lock: &'a str, name: &str) -> Option<&'a str> {
+    let wanted = format!("name = \"{name}\"");
+    let mut lines = lock.lines().map(str::trim_end);
+    while let Some(line) = lines.next() {
+        if line == wanted {
+            return lines
+                .take_while(|l| !l.is_empty())
+                .find_map(|l| l.strip_prefix("version = "))
+                .map(|v| v.trim_matches('"'));
+        }
+    }
+    None
+}
+
+#[test]
+fn a_lock_file_with_windows_line_endings_reads_the_same() {
+    let lock = "[[package]]\nname = \"meshopt-sys\"\nversion = \"9.9.9\"\n\n[[package]]\nname = \"meshopt\"\nversion = \"0.7.0\"\n";
+    assert_eq!(locked_version(lock, "meshopt"), Some("0.7.0"));
+    assert_eq!(
+        locked_version(&lock.replace('\n', "\r\n"), "meshopt"),
+        Some("0.7.0")
+    );
+    assert_eq!(locked_version(lock, "absent"), None);
 }
 
 #[test]
