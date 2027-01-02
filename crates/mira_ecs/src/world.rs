@@ -12,7 +12,7 @@ use std::{
 use super::{
     access::FilteredAccess,
     bundle::Bundle,
-    entity::{Entities, Entity},
+    entity::{Allocation, Entities, Entity},
     query::{Query, QueryData, QueryFilter, SystemTicks},
     storage::{
         BlobSet, Component, ComponentKey, ComponentSet, ComponentTicks, DropFn, ErasedStorage, Tick,
@@ -97,6 +97,26 @@ type Written = std::sync::Arc<dyn Fn(&World, Tick) -> Vec<Entity> + Send + Sync>
 
 /// Run with the world, the entity an event was aimed at, and the event.
 type Observer<E> = std::sync::Arc<dyn Fn(&mut World, Entity, &E) + Send + Sync>;
+
+/// Why [`World::set_entity_allocation`] refused an allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllocationError {
+    /// Its slots and generations don't agree, or a free slot is alive or free twice.
+    NotSound,
+    /// This entity is alive here and not in the allocation.
+    AliveHere(Entity),
+}
+
+impl std::fmt::Display for AllocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSound => write!(f, "the entity allocation is not sound"),
+            Self::AliveHere(entity) => write!(f, "entity {entity:?} is alive here and not in the allocation"),
+        }
+    }
+}
+
+impl std::error::Error for AllocationError {}
 
 /// Who is to hear of one kind of event: everyone listening for it anywhere, and those
 /// listening for it on one entity.
@@ -447,6 +467,35 @@ impl World {
 
     pub fn entities_snapshot(&self) -> Vec<Entity> {
         self.entities().iter().collect()
+    }
+
+    /// Which entity ids are in use and which are to be handed out next, to give another world
+    /// the same ids (a restart checkpoint does).
+    pub fn entity_allocation(&self) -> Allocation {
+        self.entities().allocation()
+    }
+
+    /// Takes on `allocation`: from now on this world has the ids it says are alive and hands
+    /// out the ids it would have. Those alive in it and not here come alive with no components.
+    /// Refuses, changing nothing, an allocation that is not sound, or one in which an entity
+    /// alive here is not alive: despawn that first.
+    pub fn set_entity_allocation(&mut self, allocation: Allocation) -> Result<(), AllocationError> {
+        if !allocation.is_sound() {
+            return Err(AllocationError::NotSound);
+        }
+        if let Some(entity) = self.entities().iter().find(|&entity| !allocation.contains(entity)) {
+            return Err(AllocationError::AliveHere(entity));
+        }
+        self.entities_mut().set_allocation(allocation);
+        Ok(())
+    }
+
+    /// Puts the entities with a `C` in the order a query walks them: `order`'s last, in that
+    /// order, the rest first. Runs no hooks and changes no values or ticks.
+    pub fn reorder<C: Component>(&mut self, order: &[Entity]) {
+        if let Some(set) = self.storage_mut::<C>() {
+            set.reorder(order);
+        }
     }
 
     // --- components ---

@@ -36,6 +36,7 @@ pub mod remote;
 pub mod render;
 pub mod signal;
 pub mod sim;
+pub mod take;
 pub mod signal_rules;
 pub mod state;
 pub mod tasks;

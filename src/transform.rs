@@ -259,6 +259,12 @@ pub struct Interpolate {
     /// Where it is drawn this frame, in its parent's space: the blend of `steps`.
     #[reflect(skip)]
     shown: Option<Transform>,
+    /// `reset` was called since the last tick was recorded.
+    #[reflect(skip)]
+    reset_since: bool,
+    /// The last recorded tick came after a `reset`: the entity got there by a jump.
+    #[reflect(skip)]
+    jumped: bool,
 }
 
 impl Component for Interpolate {}
@@ -310,10 +316,22 @@ impl Interpolate {
         self.steps.is_none()
     }
 
+    /// Puts back recorded steps, for a restart checkpoint (`take::checkpoint`).
+    pub(crate) fn set_steps(&mut self, steps: Option<(Transform, Transform)>) {
+        self.steps = steps;
+    }
+
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
     pub fn reset(&mut self) {
         self.steps = None;
         self.shown = None;
+        self.reset_since = true;
+    }
+
+    /// Whether the last recorded tick came after a [`Interpolate::reset`]: the entity got
+    /// there by a jump (a teleport), so nothing should blend into it. A baked take marks it so.
+    pub fn jumped(&self) -> bool {
+        self.jumped
     }
 }
 
@@ -325,16 +343,17 @@ fn restore_simulated_transforms(mut query: Query<(&mut Transform, &Interpolate)>
     }
 }
 
-fn record_simulated_transforms(mut query: Query<(&Transform, &mut Interpolate)>) {
+pub(crate) fn record_simulated_transforms(mut query: Query<(&Transform, &mut Interpolate)>) {
     for (transform, mut interpolate) in &mut query {
         let previous = interpolate.steps.map_or(*transform, |(_, current)| current);
         interpolate.steps = Some((previous, *transform));
+        interpolate.jumped = std::mem::take(&mut interpolate.reset_since);
     }
 }
 
 /// Works out where each `Interpolate` entity is drawn this frame. Only drawing reads it
 /// (`propagate_transforms` puts it in `GlobalTransform`); its `Transform` stays simulated.
-fn interpolate_transforms(
+pub(crate) fn interpolate_transforms(
     fixed: Option<Res<FixedTime>>,
     mut query: Query<&mut Interpolate>,
 ) {
@@ -391,7 +410,7 @@ impl HierarchyCommands for EntityCommands<'_> {
     }
 }
 
-fn add_global_transforms(
+pub(crate) fn add_global_transforms(
     mut commands: Commands,
     mut unsettled: ResMut<Unsettled>,
     query: Query<Entity, (With<Transform>, Without<GlobalTransform>)>,
@@ -407,7 +426,7 @@ fn add_global_transforms(
 /// just given a `GlobalTransform`, or one a `Parent` was taken from, which stands on its own
 /// now. With each, how many times it has been looked for without its matrix being there.
 #[derive(Default)]
-struct Unsettled(Vec<(Entity, u8)>);
+pub(crate) struct Unsettled(Vec<(Entity, u8)>);
 
 fn unparented(world: &mut World, entity: Entity) {
     if let Some(unsettled) = world.get_resource_mut::<Unsettled>() {
@@ -427,7 +446,7 @@ type DrawnBetweenTicks = (With<Interpolate>, With<GlobalTransform>, Without<Pare
 ///
 /// This is where things are drawn: an `Interpolate` entity is placed where it is shown this
 /// frame, between its last two ticks, and what hangs under it with it.
-fn propagate_transforms(
+pub(crate) fn propagate_transforms(
     roots: Query<Entity, RootOfATree>,
     parented: Query<(Entity, &Parent), With<GlobalTransform>>,
     alone: Query<Entity, WrittenOnItsOwn>,
@@ -522,7 +541,7 @@ pub(crate) fn place_of(world: &World, entity: Entity) -> Option<Mat4> {
 #[derive(Default)]
 pub(crate) struct Placing(pub Vec<fn(&mut World)>);
 
-fn place_children(world: &mut World) {
+pub(crate) fn place_children(world: &mut World) {
     for place in world.get_resource::<Placing>().map_or(Vec::new(), |all| all.0.clone()) {
         place(world);
     }
