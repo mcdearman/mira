@@ -97,11 +97,18 @@ fn bake_app(plan: &Plan, release: &Release) -> App {
     app
 }
 
+/// What the run reads besides its bodies: the release, and the set they land on.
+fn inputs(plan: &Plan, release: &Release) -> Vec<u8> {
+    let mut out = release.bytes();
+    out.extend(scene::set_bytes(plan));
+    out
+}
+
 /// Bakes `ticks` ticks of the scene, writing the take to `path` as it goes if there is one.
 /// Gives the take, and the app as the bake left it.
 fn bake(plan: &Plan, release: &Release, ticks: u64, path: Option<&Path>) -> anyhow::Result<(Take, App)> {
     let mut app = bake_app(plan, release);
-    let fingerprint = Baker::fingerprint_of(&mut app.world, &release.bytes());
+    let fingerprint = Baker::fingerprint_of(&mut app.world, &inputs(plan, release));
     let mut baker = Baker::new(HZ, SAMPLE_EVERY, CHUNK_TICKS, fingerprint);
     if let Some(path) = path {
         baker = baker.writing_to(path);
@@ -488,7 +495,11 @@ mod tests {
         let moved = Release { tick: 61, ..release.clone() };
         let mut one = bake_app(&plan, &release);
         let mut other = bake_app(&plan, &moved);
-        assert_ne!(Baker::fingerprint_of(&mut one.world, &release.bytes()), Baker::fingerprint_of(&mut other.world, &moved.bytes()), "the release is in the fingerprint");
+        assert_ne!(Baker::fingerprint_of(&mut one.world, &inputs(&plan, &release)), Baker::fingerprint_of(&mut other.world, &inputs(&plan, &moved)), "the release is in the fingerprint");
+        let mut same = bake_app(&plan, &release);
+        let wider = Plan { bay: plan.bay + 0.1, ..plan.clone() };
+        assert_ne!(inputs(&plan, &release), inputs(&wider, &release), "the set is in the fingerprint");
+        assert_eq!(Baker::fingerprint_of(&mut one.world, &inputs(&plan, &release)), Baker::fingerprint_of(&mut same.world, &inputs(&plan, &release)));
     }
 
     #[test]
@@ -510,6 +521,27 @@ mod tests {
         assert!(report.cut);
         assert_eq!(report.subframes, 15);
         assert!(report.passed());
+    }
+
+    /// What is drawn is where the take says in the same frame: each stand-in's world matrix
+    /// follows its pose before the frame is drawn, and not a frame late.
+    #[test]
+    fn the_drawn_place_follows_the_seek_in_the_same_frame() {
+        let (take, _) = short_bake(None);
+        let take: SharedTake = Arc::new(take);
+        let mut app = playback_app(take.clone(), &Plan::small());
+        let clock = SimClock::new(take.header.hz);
+        for frame in [20, 2, 21, 5] {
+            show(&mut app, clock.sample_frame(frame, FILM));
+            let late: Vec<u32> = app
+                .world
+                .query::<(&Proxy, &Transform, &mira::transform::GlobalTransform)>()
+                .iter()
+                .filter(|(_, t, g)| g.0.w_axis.truncate().distance(t.translation) > 1e-5)
+                .map(|(p, ..)| p.key)
+                .collect();
+            assert!(late.is_empty(), "frame {frame}: {} stand-ins drawn where they were a frame before", late.len());
+        }
     }
 
     #[test]
