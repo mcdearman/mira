@@ -2286,6 +2286,115 @@ mod tests {
         assert_eq!(most_apart(&read_frame(&was_on), &read_frame(&never)), 0, "screen probes turned off still change the frame");
     }
 
+    /// The root mean square of how far a frame's pixels are from another's.
+    fn rms_apart(a: &[[u8; 4]], b: &[[u8; 4]]) -> f32 {
+        let sum: f32 = a.iter().zip(b).flat_map(|(p, q)| (0..3).map(move |k| (p[k] as f32 - q[k] as f32).powi(2))).sum();
+        (sum / (3 * a.len()) as f32).sqrt()
+    }
+
+    /// A frame's screen probe light, tile by tile, and the frame drawn.
+    type ProbeFrame = (Vec<[f32; 4]>, Vec<[u8; 4]>);
+
+    /// The probe box with screen probes as set, without the blend over time, once the world
+    /// probes have settled: over the next 30 frames, with the camera still, each frame's
+    /// screen probe light (as shading reads it) and the frame drawn.
+    fn screen_probe_run(settings: ScreenProbeSettings) -> Option<Vec<ProbeFrame>> {
+        screen_probe_run_in(settings, |_| {})
+    }
+
+    fn screen_probe_run_in(settings: ScreenProbeSettings, scene: impl FnOnce(&mut App)) -> Option<Vec<ProbeFrame>> {
+        let (device, queue) = tracing_card()?;
+        let mut app = probe_box(device, queue, true);
+        scene(&mut app);
+        app.insert_resource(PostProcess { taa: false, ..Default::default() });
+        app.insert_resource(settings);
+        let _ = trace_passes(&mut app, 16);
+        let frames = (0..30)
+            .map(|_| {
+                app.update();
+                let light = app.world.resource::<screen_probes::ScreenProbes>().read_light(app.world.resource::<Gpu>(), 0);
+                (light, read_frame(&app))
+            })
+            .collect();
+        assert!(app.world.resource::<RenderFrame>().screen_probes_now);
+        Some(frames)
+    }
+
+    /// How far screen probes' light is from what they settle on with many rays, over the
+    /// last 20 of 30 frames: the root mean square of the brightness apart at each tile that
+    /// sees a surface, over the mean brightness. And the same of the frames drawn, in levels
+    /// of 255.
+    fn screen_probe_noise(few: &[ProbeFrame], many: &[ProbeFrame]) -> (f32, f32) {
+        let lum = |t: &[f32; 4]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+        let (mut apart, mut sum, mut n) = (0.0f32, 0.0f32, 0);
+        for ((a, _), (b, _)) in few[10..].iter().zip(&many[10..]) {
+            for (a, b) in a.iter().zip(b).filter(|(a, b)| a[3] > 0.0 && b[3] > 0.0) {
+                apart += (lum(a) - lum(b)).powi(2);
+                sum += lum(b);
+                n += 1;
+            }
+        }
+        let pixels = few[10..].iter().zip(&many[10..]).map(|((_, a), (_, b))| rms_apart(a, b).powi(2)).sum::<f32>() / (few.len() - 10) as f32;
+        ((apart / n as f32).sqrt() / (sum / n as f32), pixels.sqrt())
+    }
+
+    /// Screen probes' light smoothed over the tiles beside each on the same surface is much
+    /// nearer what they settle on with many rays than their light unsmoothed is, at a few rays
+    /// a frame: the blotches a tile or so wide that the rays of neighbouring tiles leave are
+    /// mostly gone, in the probes and in the picture. And the light overall stays as it was.
+    /// Needs a card that traces rays (software Vulkan does).
+    #[test]
+    fn smoothing_screen_probes_takes_out_most_of_their_noise() {
+        let few = ScreenProbeSettings { tile: 4, rays: 4, ..ScreenProbeSettings::on() };
+        let rough = ScreenProbeSettings { smooth: 0, ..few };
+        let Some(rough_settled) = screen_probe_run(ScreenProbeSettings { rays: 256, ..rough }) else { return };
+        let rough_run = screen_probe_run(rough).expect("a card");
+        let smooth_settled = screen_probe_run(ScreenProbeSettings { rays: 256, ..few }).expect("a card");
+        let smooth_run = screen_probe_run(few).expect("a card");
+        let (rough_tiles, rough_pixels) = screen_probe_noise(&rough_run, &rough_settled);
+        let (smooth_tiles, smooth_pixels) = screen_probe_noise(&smooth_run, &smooth_settled);
+        assert!(smooth_tiles < rough_tiles * 0.7, "smoothed, the probes are {smooth_tiles:.4} off what they settle on, unsmoothed {rough_tiles:.4}");
+        assert!(smooth_pixels < rough_pixels * 0.8, "smoothed, the frames are {smooth_pixels:.3} off, unsmoothed {rough_pixels:.3}");
+        let (a, b) = (brightness(&smooth_run[29].1), brightness(&rough_run[29].1));
+        assert!((a - b).abs() / b < 0.02, "smoothing changes the brightness from {b} to {a}");
+    }
+
+    /// A small, very bright lamp in the probe box, out of the camera's sight: a screen probe
+    /// whose ray happens on it sees a hundred times the light around it.
+    fn lamp(app: &mut App) {
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        let glow = Material { color: Color::rgb(1.0, 1.0, 1.0), emissive: Color::rgb(60.0, 50.0, 40.0), ..Default::default() };
+        app.world.spawn((Transform::from_xyz(2.2, 0.3, 2.2).with_scale(Vec3::splat(0.25)), Mesh3d(cube), glow));
+    }
+
+    /// Where a few rays sometimes hit a small, very bright thing, screen probes that keep each
+    /// ray to a few times the light they steadily see sparkle far less than ones that don't,
+    /// and the picture is hardly darker for it. Needs a card that traces rays (software Vulkan
+    /// does).
+    #[test]
+    fn screen_probes_keep_single_bright_rays_from_sparkling() {
+        let few = ScreenProbeSettings { tile: 8, rays: 4, smooth: 0, ..ScreenProbeSettings::on() };
+        let Some(settled) = screen_probe_run_in(ScreenProbeSettings { rays: 256, firefly: 0.0, ..few }, lamp) else { return };
+        let unkept = screen_probe_run_in(ScreenProbeSettings { firefly: 0.0, ..few }, lamp).expect("a card");
+        let kept = screen_probe_run_in(few, lamp).expect("a card");
+        let (unkept_tiles, unkept_pixels) = screen_probe_noise(&unkept, &settled);
+        let (kept_tiles, kept_pixels) = screen_probe_noise(&kept, &settled);
+        assert!(kept_tiles < unkept_tiles * 0.5, "kept down, the probes are {kept_tiles:.4} off what many rays settle on, not kept down {unkept_tiles:.4}");
+        assert!(kept_pixels < unkept_pixels * 0.7, "kept down, the frames are {kept_pixels:.3} off, not kept down {unkept_pixels:.3}");
+        // What the lamp gives is mostly in the few rays that are kept down, so some of its
+        // light is lost; the rest of the light is not.
+        let lum = |t: &[f32; 4]| 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+        let light = |run: &[ProbeFrame]| {
+            let seen: Vec<f32> = run[10..].iter().flat_map(|(tiles, _)| tiles.iter().filter(|t| t[3] > 0.0).map(lum)).collect();
+            seen.iter().sum::<f32>() / seen.len() as f32
+        };
+        let frames = |run: &[ProbeFrame]| run[10..].iter().map(|(_, frame)| brightness(frame)).sum::<f32>() / (run.len() - 10) as f32;
+        let (a, b) = (light(&kept), light(&unkept));
+        assert!((a - b).abs() / b < 0.06, "keeping bright rays down changes the probes' light from {b} to {a}");
+        let (a, b) = (frames(&kept), frames(&unkept));
+        assert!((a - b).abs() / b < 0.02, "keeping bright rays down changes the brightness from {b} to {a}");
+    }
+
     /// When rays a game asked for aren't traced, it can be told why, hosted or not.
     #[test]
     fn the_renderer_says_why_it_lights_without_rays() {

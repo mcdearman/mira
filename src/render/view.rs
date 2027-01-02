@@ -129,7 +129,7 @@ impl Beside {
             screen_probes: device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("nothing"),
-                    size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 2 },
+                    size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: super::screen_probes::LAYERS },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
