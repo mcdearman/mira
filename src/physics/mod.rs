@@ -463,6 +463,15 @@ pub struct PhysicsWorld {
     /// what sleeps wakes to find out whether it still rests. None before the first step, so that
     /// what is put down asleep stays asleep.
     last_world: Option<(usize, Vec3)>,
+    /// How many times the solver has stepped.
+    steps: u64,
+}
+
+impl PhysicsWorld {
+    /// How many times the solver has stepped this world: none while a take only plays back.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
 }
 
 /// One collider as the last step saw it: its shape, where it was and what it is like.
@@ -641,6 +650,7 @@ fn step(
     grown: Query<(Entity, &Grown)>,
     joints: Query<(Entity, &Joint, Option<&JointMotor>)>,
 ) {
+    world.steps += 1;
     let dt = fixed.timestep_secs();
     let settings = PhysicsSettings::of(settings.as_deref());
     let gravity = settings.gravity;
