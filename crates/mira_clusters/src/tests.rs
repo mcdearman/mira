@@ -4,7 +4,7 @@ use super::*;
 
 /// A closed ball of `20 · 4^level` triangles sharing their vertices, bumpy so that
 /// simplifying it has something to lose.
-fn ball(level: u32) -> (Vec<[f32; 3]>, Vec<u32>) {
+pub(crate) fn ball(level: u32) -> (Vec<[f32; 3]>, Vec<u32>) {
     let t = (1.0 + 5f32.sqrt()) / 2.0;
     let mut positions: Vec<[f32; 3]> = [
         [-1.0, t, 0.0],

@@ -15,8 +15,13 @@
 //! each frame for every instance (in the engine's cluster pass); this one is what it is checked
 //! against, and what a test or a tool can use.
 
+mod cache;
 pub mod gpu;
 
+pub use cache::{cache_key, BUILDER, CLUSTER_FORMAT};
+
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]
