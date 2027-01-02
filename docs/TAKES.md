@@ -22,7 +22,8 @@ in the same chunks.
 
 ## Checkpoints
 
-Restart checkpoints are described in their own part, with `take::checkpoint`. (Being written.)
+Restart checkpoints, the input log and `resume_at` are described in `docs/TAKE_CHECKPOINTS.md`.
+A restart from a checkpoint matches the uninterrupted run bit for bit (same build, same machine).
 
 ## What a take holds
 
@@ -247,3 +248,22 @@ cargo test --test takes           # a real run baked, and played back with no so
 file that process wrote. A sampled tick reads back the bits that were stored; a blend between
 two is worked out in `f32` when it is read. Nothing here checks that two platforms, or two
 compilers, bake the same bits from the same scene, or blend to the same bits.
+
+## The first cinematic demo
+
+`examples/takes_facade` is a three-bay Paris stone façade (87 blocks cut beforehand into 263
+convex pieces, points drawn from `SimRng`), held kinematic until tick 240 and then let go with a
+blast behind the shop floor. It is baked headless for ten seconds at 240 Hz, then played back in
+another process from two cameras, with no body in the world and no solver step.
+
+```sh
+cargo run --release --example takes_facade -- --bake facade.mtake
+cargo run --release --example takes_facade -- --check facade.mtake
+DISPLAY=:99 GALLIUM_OVERRIDE_CPU_CAPS=avx cargo run --release --example takes_facade -- --play facade.mtake --pictures frames/
+```
+
+`--check` loads the file twice and compares every stand-in's pose, straight through and scrubbed
+(frames 180, 60, 200, 100, then backward), against each other and against `Take::sample_all`; it
+checks that `PhysicsWorld::steps()` stays 0 and that history is reset on each jump and cut and on
+no other frame.
+
