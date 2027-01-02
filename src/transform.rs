@@ -498,7 +498,8 @@ impl Plugin for TransformPlugin {
                     relation::sync::<Parent>,
                     propagate_transforms,
                 ),
-            );
+            )
+            .add_systems(Stage::Settle, (add_global_transforms, relation::sync::<Parent>, propagate_transforms));
     }
 }
 

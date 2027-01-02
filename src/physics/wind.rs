@@ -16,7 +16,7 @@ use crate::{
     noise::gradient3,
     reflect::Reflect,
     render::Sky,
-    time::Time,
+    sim::SimClock,
     transform::GlobalTransform,
 };
 
@@ -257,8 +257,10 @@ impl Air {
 }
 
 /// Works out the air for this step from the wind, the sky and the zones.
-pub(crate) fn blow(time: Option<Res<Time>>, winds: Query<&Wind>, skies: Query<&Sky>, zones: Query<(&WindZone, &GlobalTransform)>, mut air: ResMut<Air>, particles: Option<ResMut<crate::render::Particles>>) {
-    let now = time.map(|t| t.elapsed_secs()).unwrap_or(0.0);
+pub(crate) fn blow(clock: Option<Res<SimClock>>, winds: Query<&Wind>, skies: Query<&Sky>, zones: Query<(&WindZone, &GlobalTransform)>, mut air: ResMut<Air>, particles: Option<ResMut<crate::render::Particles>>) {
+    // The simulation's own seconds: gusts come at the same tick whatever the frame rate, and in
+    // a run with no frames at all.
+    let now = clock.map_or(0.0, |clock| clock.seconds() as f32);
     let sky = skies.iter().next();
     let mut next = match (winds.iter().next(), sky) {
         (Some(wind), sky) => Air::from_wind(wind, sky.map(|s| s.north).unwrap_or(0.0)),

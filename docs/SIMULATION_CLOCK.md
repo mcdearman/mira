@@ -104,19 +104,32 @@ For whoever takes the next step, the path of one frame through the engine:
    `propagate_transforms`; animation (`render::anim_graph`) and debug drawing.
 6. `Extract` (`render::extract` and friends), `Prepare`, `Render`; then panes and extra views.
 
-## Gaps found, for the next changes
+## Where the simulation reads from outside its bodies
 
-- `physics::wind::blow` runs in `FixedUpdate` but reads the frame clock (`Time::elapsed_secs`)
-  for its gusts, so a windy scene is not frame independent yet. It should read `SimClock`.
-- Static colliders are found through `GlobalTransform`, which `PostUpdate` works out. The
-  offline runner doesn't run `PostUpdate`, so a static collider spawned into a headless world
-  has no place until something propagates transforms. Milestone 2 ("who writes each
-  transform") should make the tick own that for what the simulation reads.
-- `nav::navigate`, `actor::perform` and any game system in `Update` move the world by frame
-  time; they run in neither the offline runner nor a paused single tick.
+- **Wind.** `physics::wind::blow` times its gusts by `SimClock::seconds()`, and so does the step
+  that ropes, cloth and jelly share (`physics::soft` `this_step`). A gusty scene is the same at
+  every frame rate and headless.
+- **Fixed colliders.** Floors, walls and other colliders with no `RigidBody` are found through
+  their `GlobalTransform`. In a frame `PostUpdate` works that out; in the headless runner the
+  stage `Stage::Settle` (`add_global_transforms`, `Parent`/`Children`, `propagate_transforms`)
+  runs before every tick, so a floor put down before the run, or a collider a tick made, is
+  there for the next tick.
+
+Tests: `windy_and_grounded::a_windy_scene_is_the_same_at_every_frame_rate_and_headless` (gusty
+wind, a flag, a box on the ground: bit-identical at tick 480 at 30, 60, 144 fps and headless) and
+`windy_and_grounded::a_headless_body_lands_on_the_ground_and_stays`.
+
+## Gaps still open
+
+- A game's frames work out places once a frame, after the ticks. So the ticks of a run's very
+  first frame (a run started with a fixed frame step, as tests and offline renders do) don't see
+  fixed colliders yet, and a static collider made during a tick is seen one frame later: after
+  one tick at 144 fps, after up to eight at 30 fps. Settling before the first frame's ticks
+  changed how two walker tests and a blast test settle, so it is left for milestone 2, which decides
+  who writes each transform.
+- `nav::navigate`, `actor::perform`, the walker's player controls, water touch, grass and land
+  read frame time (`Time::delta_secs`); they run in neither the offline runner nor a paused
+  single tick.
 - A reset restores what the scene registry knows. Solver state that plugins keep in
   unregistered components, and pending input that isn't an engine event, is put back only if
   the plugin asks (`reset_on_restart`).
-- The fixture has no contacts or joints, so the solver's warm starts (kept in `HashMap`s,
-  whose order differs from one map to the next) are not exercised by these checks. A stack or
-  a rope under the same checks is the next thing to try.
