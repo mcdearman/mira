@@ -210,7 +210,7 @@ fn capture(world: &mut World, tick: u64) {
     }
     let every = u64::from(baker.take.header.sample_every);
     let first = baker.take.header.first_tick;
-    if tick < first || (tick - first) % every != 0 || baker.open.as_ref().and_then(|c| c.frames.last()).is_some_and(|f| f.tick >= tick) {
+    if tick < first || !(tick - first).is_multiple_of(every) || baker.open.as_ref().and_then(|c| c.frames.last()).is_some_and(|f| f.tick >= tick) {
         world.insert_resource(baker);
         return;
     }
