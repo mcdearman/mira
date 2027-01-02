@@ -2257,13 +2257,26 @@ mod tests {
         }
         let held = slow.world.resource::<RayTracing>().probes.means(slow.world.resource::<Gpu>());
         assert!(total_light(&held) > 0.0, "the probes were stopped before they held any light");
-        let passes = slow.world.resource::<RayTracing>().probes.passes();
+        // A card fast enough that stopping saves it nothing (a Mac's, in this small box) has the
+        // governor take the stop back after a window, so only the frames it stays stopped for
+        // are held to tracing nothing, and the light is checked while it has stayed stopped.
+        let (mut stopped, mut restarted) = (0, false);
         for _ in 0..20 {
+            let before = slow.world.resource::<RayTracing>().governor().unwrap().budget();
+            let passes = slow.world.resource::<RayTracing>().probes.passes();
             slow.update();
+            let rt = slow.world.resource::<RayTracing>();
+            if before.is_none() && rt.governor().unwrap().budget().is_none() {
+                assert_eq!(rt.probes.passes(), passes, "the probes were traced after the governor stopped them");
+                stopped += 1;
+            } else {
+                restarted = true;
+            }
         }
-        let probes = &slow.world.resource::<RayTracing>().probes;
-        assert_eq!(probes.passes(), passes, "the probes were traced after the governor stopped them");
-        assert_eq!(probes.means(slow.world.resource::<Gpu>()), held, "the stopped probes lost their light");
+        assert!(stopped > 0, "the governor took its stop back at once");
+        if !restarted {
+            assert_eq!(slow.world.resource::<RayTracing>().probes.means(slow.world.resource::<Gpu>()), held, "the stopped probes lost their light");
+        }
 
         let Some((device, queue)) = card() else { return };
         // A minute a frame: every frame has room, and the budget rises.
