@@ -426,13 +426,35 @@ impl RoomLight {
     pub(crate) fn upload(&self, gpu: &Gpu) -> ([wgpu::TextureView; 4], wgpu::TextureView) {
         let half = |c: Vec3, w: f32| [c.x, c.y, c.z, w].map(f16::from_f32);
         let probes = [0, 1, 2, 3].map(|part| {
-            let texels: Vec<[f16; 4]> = self.probes.iter().map(|p| if part == 0 { half(p.mean, p.open) } else { half(p.lean[part - 1], 0.0) }).collect();
-            let size = wgpu::Extent3d { width: self.dims[0], height: self.dims[1], depth_or_array_layers: self.dims[2] };
-            texture(gpu, "room light probes", wgpu::TextureDimension::D3, size, &[(self.dims[0], self.dims[1], &texels)])
+            let size = super::probes::extent(part, self.dims, self.dims[2]);
+            let texels: Vec<[f16; 4]> = if part == 0 { self.tiles() } else { self.probes.iter().map(|p| half(p.lean[part - 1], 0.0)).collect() };
+            texture(gpu, "room light probes", wgpu::TextureDimension::D3, size, &[(size.width, size.height, &texels)])
         });
         let levels: Vec<(u32, u32, &[[f16; 4]])> = self.picture.iter().map(|(w, h, texels)| (*w, *h, texels.as_slice())).collect();
         let size = wgpu::Extent3d { width: levels[0].0, height: levels[0].1, depth_or_array_layers: 1 };
         (probes, texture(gpu, "picture of the room", wgpu::TextureDimension::D2, size, &levels))
+    }
+}
+
+impl RoomLight {
+    /// The probes' tiles, as the probe bake lays them out: the mean light, and then the
+    /// place (none, the probes staying where they are) and how far each probe's rays went
+    /// (as far as is kept, every way, so that every surface sees every probe).
+    fn tiles(&self) -> Vec<[f16; 4]> {
+        use super::probes::{REACH, TILE};
+        let [x, y, z] = self.dims;
+        let (width, height) = (x * TILE[0], y * TILE[1]);
+        let open = [REACH, REACH * REACH, REACH, REACH * REACH].map(f16::from_f32);
+        let mut texels = vec![open; (width * height * z) as usize];
+        for (index, probe) in self.probes.iter().enumerate() {
+            let index = index as u32;
+            let (i, j, k) = (index % x, index / x % y, index / (x * y));
+            let first = (k * height + j * TILE[1]) * width + i * TILE[0];
+            let p = probe.mean;
+            texels[first as usize] = [p.x, p.y, p.z, probe.open].map(f16::from_f32);
+            texels[first as usize + 1] = [f16::ZERO; 4];
+        }
+        texels
     }
 }
 

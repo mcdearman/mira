@@ -17,8 +17,13 @@
 //! Probes that aren't live are baked once the scene settles, twice over (two bounces), and
 //! kept until it changes.
 //!
-//! Probes inside walls see mostly the backs of surfaces; they mark themselves invalid, and
-//! surfaces also give less weight to probes behind them, so light doesn't leak through walls.
+//! Probes inside walls see mostly the backs of surfaces. They move out through the nearest of
+//! those backs, a little way (never out of their own cell), and probes too near a wall move
+//! away from it; a probe that can't get out marks itself invalid. Surfaces also give less
+//! weight to probes behind them, and each probe keeps how far its rays went each way (the
+//! mean distance and its square, as DDGI does), so a surface gives next to no weight to a
+//! probe whose rays toward it stopped short of it, at a wall between: light doesn't leak
+//! through walls thinner than the probes are apart.
 
 use glam::Vec3;
 
@@ -27,6 +32,16 @@ use super::gpu::Gpu;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Probe counts along each axis are kept below this.
 const MAX_PROBES_PER_AXIS: u32 = 256;
+/// Each probe keeps this many texels, across and down, in the mean light's texture: its mean
+/// light and validity, the place it was traced for, and how far its rays went toward each of
+/// 36 directions, two to a texel (see `probe_tile` in `pbr.wgsl`, which must match). The
+/// widest grid is then 1,275 texels across: within the 2,048 that wgpu asks of a card, and
+/// that desktop and phone cards give; a card that gives less gets fewer probes (see
+/// [`ProbeGrid::dims_within`]).
+pub(crate) const TILE: [u32; 2] = [5, 4];
+/// How far the rays went is kept no farther than this many spacings; what a room bake leaves
+/// there counts as open.
+pub(crate) const REACH: f32 = 3.0;
 /// Slices of probes (along z) baked each frame, when they aren't live.
 const SLICES_PER_FRAME: u32 = 8;
 /// How much of what a live probe sees, each pass over the grid, replaces what it saw: while
@@ -110,6 +125,18 @@ impl ProbeGrid {
         (self.rays_per_frame as u64 / per_slice).clamp(1, dims[2] as u64) as u32
     }
 
+    /// The probe counts, no more along x and y than a probe's tile leaves room for in a 3D
+    /// texture `most` texels a side: the grid then reaches less far.
+    pub(crate) fn dims_within(&self, most: u32) -> [u32; 3] {
+        let dims = self.dims();
+        let fits = [most / TILE[0], most / TILE[1], most].map(|n| n.max(1));
+        let within = [0, 1, 2].map(|i| dims[i].min(fits[i]));
+        if within != dims {
+            log::warn!("light probes: the card's 3D textures hold {most} texels a side, room for {within:?} probes of the {dims:?} asked for");
+        }
+        within
+    }
+
     pub(crate) fn dims(&self) -> [u32; 3] {
         let n = ((self.max - self.min) / self.spacing).ceil();
         // Spacing of nothing (or not a number) makes no more probes than are allowed.
@@ -148,7 +175,9 @@ impl LightKey {
     }
 }
 
-/// Four 3D textures: the mean light (w: the probe's validity) and its lean along x, y and z.
+/// Four 3D textures: a tile for each probe holding its mean light (w: its validity) and how far
+/// its rays went (see [`TILE`]), and the light's lean along x, y and z (w: how far the probe
+/// was moved along each, in spacings).
 struct ProbeTextures {
     textures: [wgpu::Texture; 4],
     views: [wgpu::TextureView; 4],
@@ -156,14 +185,10 @@ struct ProbeTextures {
 
 impl ProbeTextures {
     fn new(device: &wgpu::Device, dims: [u32; 3], usage: wgpu::TextureUsages, label: &str) -> Self {
-        let textures = [0, 1, 2, 3].map(|_| {
+        let textures = [0, 1, 2, 3].map(|i| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d {
-                    width: dims[0],
-                    height: dims[1],
-                    depth_or_array_layers: dims[2],
-                },
+                size: extent(i, dims, dims[2]),
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D3,
@@ -174,6 +199,16 @@ impl ProbeTextures {
         });
         let views = [0, 1, 2, 3].map(|i| textures[i].create_view(&Default::default()));
         Self { textures, views }
+    }
+}
+
+/// The size of the probes' texture `i` (0 holding a tile for each probe), `slices` deep.
+pub(crate) fn extent(i: usize, dims: [u32; 3], slices: u32) -> wgpu::Extent3d {
+    let tile = if i == 0 { TILE } else { [1, 1] };
+    wgpu::Extent3d {
+        width: dims[0] * tile[0],
+        height: dims[1] * tile[1],
+        depth_or_array_layers: slices,
     }
 }
 
@@ -206,7 +241,7 @@ pub(crate) struct ProbeVolume {
 
 impl ProbeVolume {
     pub(crate) fn new(gpu: &Gpu, grid: Option<ProbeGrid>) -> Self {
-        let dims = grid.map_or([1; 3], |g| g.dims());
+        let dims = grid.map_or([1; 3], |g| g.dims_within(gpu.device.limits().max_texture_dimension_3d));
         let device = &gpu.device;
         let read = ProbeTextures::new(
             device,
@@ -345,6 +380,30 @@ impl ProbeVolume {
     /// Each probe's mean light and validity, as the last bounce of the last bake wrote them.
     pub(crate) fn means(&self, gpu: &Gpu) -> Vec<[f32; 4]> {
         let [x, y, z] = self.dims;
+        let tiles = self.texels(gpu, 0);
+        let (width, height) = (x * TILE[0], y * TILE[1]);
+        let mut means = Vec::new();
+        for k in 0..z {
+            for j in 0..y {
+                for i in 0..x {
+                    means.push(tiles[((k * height + j * TILE[1]) * width + i * TILE[0]) as usize]);
+                }
+            }
+        }
+        means
+    }
+
+    /// How far each probe has been moved from its place in the grid, in metres.
+    pub(crate) fn offsets(&self, gpu: &Gpu) -> Vec<Vec3> {
+        let spacing = self.grid.map_or(1.0, |g| g.spacing);
+        let [x, y, z] = [1, 2, 3].map(|i| self.texels(gpu, i));
+        x.iter().zip(&y).zip(&z).map(|((x, y), z)| Vec3::new(x[3], y[3], z[3]) * spacing).collect()
+    }
+
+    /// Every texel of the scratch copy's texture `i`, row by row and slice by slice.
+    fn texels(&self, gpu: &Gpu, i: usize) -> Vec<[f32; 4]> {
+        let size = extent(i, self.dims, self.dims[2]);
+        let (x, y, z) = (size.width, size.height, size.depth_or_array_layers);
         let row = (x * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("probes read back"),
@@ -354,28 +413,28 @@ impl ProbeVolume {
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
-            self.write.textures[0].as_image_copy(),
+            self.write.textures[i].as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(y) },
             },
-            wgpu::Extent3d { width: x, height: y, depth_or_array_layers: z },
+            size,
         );
         gpu.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).expect("the card answers");
         let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
         let half = |at: usize| f16_to_f32(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
-        let mut means = Vec::new();
+        let mut texels = Vec::new();
         for k in 0..z {
             for j in 0..y {
                 for i in 0..x {
                     let at = ((k * y + j) * row + i * 8) as usize;
-                    means.push([half(at), half(at + 2), half(at + 4), half(at + 6)]);
+                    texels.push([half(at), half(at + 2), half(at + 4), half(at + 6)]);
                 }
             }
         }
-        means
+        texels
     }
 }
 
@@ -480,11 +539,6 @@ impl ProbeBaker {
             return;
         };
         let [x, y, z] = volume.dims;
-        let size = wgpu::Extent3d {
-            width: x,
-            height: y,
-            depth_or_array_layers: z,
-        };
         let last = (first + SLICES_PER_FRAME).min(z);
         {
             let o = volume.origin;
@@ -501,8 +555,8 @@ impl ProbeBaker {
             return;
         }
         // The next bounce, and then the frame, read what this one wrote.
-        for (from, to) in volume.write.textures.iter().zip(&volume.read.textures) {
-            encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), size);
+        for (i, (from, to)) in volume.write.textures.iter().zip(&volume.read.textures).enumerate() {
+            encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), extent(i, volume.dims, z));
         }
         if bounce == 0 {
             volume.progress = Some((scene, 1, 0));
@@ -569,16 +623,11 @@ impl ProbeBaker {
         self.dispatch(gpu, encoder, view, volume, &uniform, last - first);
         volume.frame = volume.frame.wrapping_add(1);
         let origin = wgpu::Origin3d { x: 0, y: 0, z: first };
-        let size = wgpu::Extent3d {
-            width: x,
-            height: y,
-            depth_or_array_layers: last - first,
-        };
-        for (from, to) in volume.write.textures.iter().zip(&volume.read.textures) {
+        for (i, (from, to)) in volume.write.textures.iter().zip(&volume.read.textures).enumerate() {
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo { origin, ..from.as_image_copy() },
                 wgpu::TexelCopyTextureInfo { origin, ..to.as_image_copy() },
-                size,
+                extent(i, volume.dims, last - first),
             );
         }
         volume.cursor = if last >= z { 0 } else { last };
@@ -641,6 +690,24 @@ mod tests {
         assert_eq!(huge.slices_per_frame(dims), dims[2]);
         // Baked probes keep their fixed pace.
         assert_eq!(ProbeGrid::baked(Vec3::ZERO, Vec3::splat(10.0), 1.0).slices_per_frame(dims), SLICES_PER_FRAME);
+    }
+
+    #[test]
+    fn the_widest_grid_fits_in_a_cards_textures() {
+        let grid = ProbeGrid::new(Vec3::ZERO, Vec3::splat(1000.0), 1.0);
+        // The limit wgpu asks of a card, which the widest grid fits; and the least a card
+        // may give, where it is cut down to fit.
+        for most in [wgpu::Limits::default().max_texture_dimension_3d, wgpu::Limits::downlevel_defaults().max_texture_dimension_3d] {
+            let dims = grid.dims_within(most);
+            assert!(dims.iter().all(|n| *n >= 1));
+            for i in 0..4 {
+                let size = extent(i, dims, dims[2]);
+                assert!(size.width <= most && size.height <= most && size.depth_or_array_layers <= most, "{size:?} within {most}");
+            }
+        }
+        assert_eq!(grid.dims_within(2048), grid.dims());
+        // A probe's tile holds its light, its place and its 36 directions, two to a texel.
+        assert!(TILE[0] * TILE[1] >= 2 + 36 / 2);
     }
 
     #[test]

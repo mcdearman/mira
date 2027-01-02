@@ -2193,6 +2193,137 @@ mod tests {
         assert!(apart < 0.03 && mean_difference < 12.0, "brightness {:.1}% apart, pixels {mean_difference:.1} apart", apart * 100.0);
     }
 
+    /// A closed box split down the middle by a thin wall, 10 cm thick where the probes stand a
+    /// metre apart. The half on -x has no roof and lies in the sun; the half on +x is roofed
+    /// over and shut, so no light reaches it but what leaks through the wall. Seen from `eye`
+    /// toward `at`, without the blend over time, so each frame stands alone.
+    fn divided_box(device: wgpu::Device, queue: wgpu::Queue, eye: Vec3, at: Vec3, exposure: f32) -> App {
+        let grid = probes::ProbeGrid::new(Vec3::new(-2.5, 0.5, -2.5), Vec3::new(2.5, 2.5, 2.5), 1.0);
+        let mut app = App::new();
+        app.insert_resource(RayTracingSettings { probes: Some(grid), ..Default::default() });
+        app.insert_resource(PostProcess { taa: false, exposure, ..Default::default() });
+        app.add_plugins(crate::prelude::DefaultPlugins);
+        app.host(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, 64, 64);
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        // Grey, not white: in a closed white box light bounces round for so long that the
+        // first pass's guess at the light (the sky's, everywhere) takes many passes to fade.
+        let grey = Material { color: Color::rgb(0.5, 0.5, 0.5), roughness: 0.8, ..Default::default() };
+        let slab = |at: Vec3, size: Vec3| (Transform::from_translation(at).with_scale(size), Mesh3d(cube), grey);
+        app.world.spawn(slab(Vec3::new(0.0, -0.1, 0.0), Vec3::new(8.0, 0.2, 8.0)));
+        for x in [-3.1, 3.1] {
+            app.world.spawn(slab(Vec3::new(x, 1.5, 0.0), Vec3::new(0.2, 3.0, 8.0)));
+        }
+        for z in [-3.1, 3.1] {
+            app.world.spawn(slab(Vec3::new(0.0, 1.5, z), Vec3::new(8.0, 3.0, 0.2)));
+        }
+        // The dividing wall, halfway between two planes of probes, and the dark half's roof.
+        app.world.spawn(slab(Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.1, 3.0, 6.2)));
+        app.world.spawn(slab(Vec3::new(1.6, 3.1, 0.0), Vec3::new(3.3, 0.2, 8.0)));
+        app.world.spawn((Transform::from_translation(eye).looking_at(at, Vec3::Y), Camera::default()));
+        // High, in over the open top onto the dividing wall and the floor at its foot.
+        app.world.spawn((Transform::IDENTITY.looking_at(Vec3::new(0.35, -1.0, -0.25), Vec3::Y), DirectionalLight::default()));
+        app
+    }
+
+    /// Where the divided box is seen from: in its dark half, toward the foot of the dividing
+    /// wall, eight times as exposed so that any light there shows; and in its sunlit half,
+    /// toward the same.
+    const DARK_VIEW: (Vec3, Vec3, f32) = (Vec3::new(2.7, 2.2, 2.7), Vec3::new(0.0, 0.2, -0.8), 8.0);
+    const LIT_VIEW: (Vec3, Vec3, f32) = (Vec3::new(-2.7, 2.2, 2.7), Vec3::new(0.0, 0.2, -0.8), 1.0);
+
+    /// What the divided box shows once its live probes have settled: the mean brightness of
+    /// its dark half and its lit half as seen from each, and the mean light of the probes in
+    /// each half.
+    #[derive(Clone, Copy)]
+    struct Divided {
+        dark: f32,
+        lit: f32,
+        dark_probes: f32,
+        lit_probes: f32,
+    }
+
+    fn divided_box_light(card: impl Fn() -> Card) -> Option<Divided> {
+        let mut seen = Vec::new();
+        let mut probes = (0.0, 0.0);
+        for (eye, at, exposure) in [DARK_VIEW, LIT_VIEW] {
+            let (device, queue) = card()?;
+            let mut app = divided_box(device, queue, eye, at, exposure);
+            // Long enough for the first pass's guess at the light to have faded.
+            let means = trace_passes(&mut app, 48);
+            // Six probes along x, from -2.5: the first three in the lit half.
+            let half = |lit: bool| {
+                let light: Vec<f32> = means.iter().enumerate().filter(|(n, _)| (n % 6 < 3) == lit).map(|(_, m)| m[0] + m[1] + m[2]).collect();
+                light.iter().sum::<f32>() / light.len() as f32
+            };
+            probes = (half(false), half(true));
+            app.update();
+            seen.push(brightness(&read_frame(&app)));
+        }
+        Some(Divided { dark: seen[0], lit: seen[1], dark_probes: probes.0, lit_probes: probes.1 })
+    }
+
+    /// Light doesn't leak through a wall thinner than the probes are apart: the shut half of
+    /// the divided box, which no light reaches, stays dark beside the wall, though the probes
+    /// just across it are sunlit. Each probe keeps how far its rays went each way, and
+    /// surfaces give next to no weight to a probe whose rays toward them stopped short of
+    /// them. Needs a card that traces rays (software Vulkan does).
+    #[test]
+    fn light_does_not_leak_through_a_thin_wall() {
+        let Some(seen) = divided_box_light(tracing_card) else { return };
+        assert_dark_beside_the_wall(&seen, "traced");
+    }
+
+    /// As `light_does_not_leak_through_a_thin_wall`, with the probes traced in software.
+    /// Needs a card (software Vulkan, opened without ray queries, will do).
+    #[test]
+    fn light_does_not_leak_through_a_thin_wall_traced_in_software() {
+        let Some(seen) = divided_box_light(card) else { return };
+        assert_dark_beside_the_wall(&seen, "software");
+    }
+
+    fn assert_dark_beside_the_wall(seen: &Divided, how: &str) {
+        let Divided { dark, lit, dark_probes, lit_probes } = *seen;
+        eprintln!("divided box, {how}: dark half {dark:.2} (8× exposed), lit half {lit:.2}; probes {dark_probes:.4} dark, {lit_probes:.4} lit");
+        assert!(lit > 100.0, "the sunlit half is dim: {lit}");
+        assert!(dark < 40.0, "light leaks through the wall: the dark half shows {dark:.2}");
+        assert!(dark_probes < lit_probes * 0.01, "light leaks through the wall: probes in the dark half hold {dark_probes:.4}, in the lit half {lit_probes:.4}");
+    }
+
+    /// A probe that stands inside something moves out of it, a little way, and is then in the
+    /// open and lights what is round it: here a column of three probes inside a pillar half a
+    /// metre thick, in the probe box. Probes nowhere near a wall stay where they are. Needs a
+    /// card that traces rays (software Vulkan does).
+    #[test]
+    fn probes_inside_a_pillar_move_out_of_it() {
+        let Some((device, queue)) = tracing_card() else { return };
+        let mut app = probe_box(device, queue, true);
+        let cube = app.world.resource_scope(|world, meshes: &mut Assets<Mesh>| world.resource_mut::<crate::asset_server::AssetServer>().cube(meshes, 1.0));
+        let pillar = Vec3::new(-1.5, 1.5, -0.5);
+        app.world.spawn((Transform::from_translation(pillar).with_scale(Vec3::new(0.5, 3.0, 0.5)), Mesh3d(cube), Material::default()));
+        let means = trace_passes(&mut app, 8);
+        let probes = &app.world.resource::<RayTracing>().probes;
+        let offsets = probes.offsets(app.world.resource::<Gpu>());
+        // Six probes along x and z and three up, from (-2.5, 0.5, -2.5), a metre apart.
+        let place = |n: usize| Vec3::new(-2.5 + (n % 6) as f32, 0.5 + (n / 6 % 3) as f32, -2.5 + (n / 18) as f32);
+        let mut inside = 0;
+        for (n, (mean, offset)) in means.iter().zip(&offsets).enumerate() {
+            let at = place(n);
+            if (at.x - pillar.x).abs() < 0.01 && (at.z - pillar.z).abs() < 0.01 {
+                inside += 1;
+                let now = at + *offset;
+                let out = (now.x - pillar.x).abs().max((now.z - pillar.z).abs());
+                assert!(out > 0.25, "the probe at {at} stands at {now}, still inside the pillar");
+                assert!(offset.abs().max_element() < 0.45, "the probe at {at} moved out of its cell, by {offset}");
+                assert!(mean[3] > 0.5, "the probe at {at}, moved to {now}, is still marked invalid: {}", mean[3]);
+                assert!(mean[0] + mean[1] + mean[2] > 0.0, "the probe at {at}, moved to {now}, holds no light");
+            } else if (at.x - pillar.x).abs() > 1.5 && (at.z - pillar.z).abs() > 1.5 {
+                // Half a metre from the box's walls, floor and roof, as far as a probe can be.
+                assert!(offset.length() < 1e-3, "the probe at {at}, well clear of the pillar, moved by {offset}");
+            }
+        }
+        assert_eq!(inside, 3);
+    }
+
     fn brightness(pixels: &[[u8; 4]]) -> f32 {
         pixels.iter().map(|p| p[0] as f32 + p[1] as f32 + p[2] as f32).sum::<f32>() / pixels.len() as f32
     }
