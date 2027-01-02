@@ -243,18 +243,22 @@ impl Within {
     }
 }
 
-/// Smooths an entity that is moved in `FixedUpdate`. Each frame its `Transform` is set to a blend
-/// of the last two fixed steps, so motion stays smooth when the display and simulation rates
-/// differ. The true simulated value is restored before every fixed step.
+/// Smooths how an entity that is moved in `FixedUpdate` is drawn. Each frame it is drawn (its
+/// `GlobalTransform`, and so whatever hangs under it) at a blend of the last two fixed steps, so
+/// motion stays smooth when the display and simulation rates differ. Its `Transform` is not
+/// touched: it stays the pose the last tick left, for the game and the simulation to read.
 ///
 /// Only move such entities from the fixed stages, or call `Interpolate::reset` after teleporting
-/// them; writes from `Update` are overwritten.
+/// them: a write to its `Transform` from outside them is put back before the next step.
 #[derive(Clone, Copy, Debug, Default, Reflect)]
 #[reflect(name = "mira.Interpolate")]
 pub struct Interpolate {
     /// `(previous, current)` simulated transforms. `None` until the first fixed step.
     #[reflect(skip)]
     steps: Option<(Transform, Transform)>,
+    /// Where it is drawn this frame, in its parent's space: the blend of `steps`.
+    #[reflect(skip)]
+    shown: Option<Transform>,
 }
 
 impl Component for Interpolate {}
@@ -265,12 +269,27 @@ impl Interpolate {
         self.steps
     }
 
+    /// Where it is drawn this frame, in its parent's space: the blend of the last two ticks,
+    /// once a frame has worked it out. Drawing, and nothing else, reads it.
+    pub fn shown(&self) -> Option<Transform> {
+        self.shown
+    }
+
+    /// How an entity with this `Transform` is drawn this frame, in its parent's space: where it is
+    /// shown between ticks if it has an `Interpolate`, else its `Transform`.
+    pub fn drawn(transform: &Transform, interpolate: Option<&Interpolate>) -> Transform {
+        interpolate.and_then(|i| i.shown).unwrap_or(*transform)
+    }
+
     /// Moves the recorded steps by `by`, for something that moves the entity outside its
     /// fixed steps (root motion) and would otherwise be put back.
     pub fn shift(&mut self, by: Vec3) {
         if let Some((previous, current)) = &mut self.steps {
             previous.translation += by;
             current.translation += by;
+        }
+        if let Some(shown) = &mut self.shown {
+            shown.translation += by;
         }
     }
 
@@ -280,6 +299,9 @@ impl Interpolate {
         if let Some((previous, current)) = &mut self.steps {
             previous.rotation = (previous.rotation * by).normalize();
             current.rotation = (current.rotation * by).normalize();
+        }
+        if let Some(shown) = &mut self.shown {
+            shown.rotation = (shown.rotation * by).normalize();
         }
     }
 
@@ -296,6 +318,7 @@ impl Interpolate {
     /// Forgets the recorded steps so the next one doesn't blend from the old location.
     pub fn reset(&mut self) {
         self.steps = None;
+        self.shown = None;
     }
 }
 
@@ -314,22 +337,24 @@ pub(crate) fn record_simulated_transforms(mut query: Query<(&Transform, &mut Int
     }
 }
 
+/// Works out where each `Interpolate` entity is drawn this frame. Only drawing reads it
+/// (`propagate_transforms` puts it in `GlobalTransform`); its `Transform` stays simulated.
 pub(crate) fn interpolate_transforms(
     fixed: Option<Res<FixedTime>>,
-    mut query: Query<(&mut Transform, &Interpolate)>,
+    mut query: Query<&mut Interpolate>,
 ) {
     // Without a fixed timestep there is nothing to blend between.
     let Some(fixed) = fixed else {
         return;
     };
     let t = fixed.overstep_fraction();
-    for (mut transform, interpolate) in &mut query {
+    for mut interpolate in &mut query {
         if let Some((previous, current)) = interpolate.steps {
-            *transform = Transform {
+            interpolate.shown = Some(Transform {
                 translation: previous.translation.lerp(current.translation, t),
                 rotation: previous.rotation.slerp(current.rotation, t),
                 scale: previous.scale.lerp(current.scale, t),
-            };
+            });
         }
     }
 }
@@ -397,22 +422,54 @@ fn unparented(world: &mut World, entity: Entity) {
 
 type RootOfATree = (With<GlobalTransform>, Without<Parent>, With<Children>);
 type WrittenOnItsOwn = (Changed<Transform>, Without<Parent>, Without<Children>);
+type DrawnBetweenTicks = (With<Interpolate>, With<GlobalTransform>, Without<Parent>, Without<Children>);
 
 /// Works out the world-space matrices. A tree is walked down from its root, so each entity
 /// in one costs one matrix multiply however deep it is; an entity whose parent is gone, or
 /// has no transform, is treated as a root. An entity that stands on its own, with no parent
 /// and no children, is looked at only when its `Transform` has been written: most of a big
 /// scene is such entities, and most of them at rest.
+///
+/// This is where things are drawn: an `Interpolate` entity is placed where it is shown this
+/// frame, between its last two ticks, and what hangs under it with it.
 pub(crate) fn propagate_transforms(
     roots: Query<Entity, RootOfATree>,
     parented: Query<(Entity, &Parent), With<GlobalTransform>>,
     alone: Query<Entity, WrittenOnItsOwn>,
+    drawn: Query<Entity, DrawnBetweenTicks>,
+    unsettled: ResMut<Unsettled>,
+    nodes: Query<(&Transform, &mut GlobalTransform, Option<&Children>, Option<&Interpolate>)>,
+    pending: Local<Vec<(Entity, Mat4)>>,
+) {
+    propagate(roots, parented, alone.iter().chain(drawn.iter()), unsettled, nodes, pending, true);
+}
+
+/// The same, for the simulation when no frame runs (`Stage::Settle`): where things are as the
+/// last tick left them, with nothing blended.
+fn settle_transforms(
+    roots: Query<Entity, RootOfATree>,
+    parented: Query<(Entity, &Parent), With<GlobalTransform>>,
+    alone: Query<Entity, WrittenOnItsOwn>,
+    drawn: Query<Entity, DrawnBetweenTicks>,
+    unsettled: ResMut<Unsettled>,
+    nodes: Query<(&Transform, &mut GlobalTransform, Option<&Children>, Option<&Interpolate>)>,
+    pending: Local<Vec<(Entity, Mat4)>>,
+) {
+    propagate(roots, parented, alone.iter().chain(drawn.iter()), unsettled, nodes, pending, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn propagate(
+    roots: Query<Entity, RootOfATree>,
+    parented: Query<(Entity, &Parent), With<GlobalTransform>>,
+    alone: impl Iterator<Item = Entity>,
     mut unsettled: ResMut<Unsettled>,
-    mut nodes: Query<(&Transform, &mut GlobalTransform, Option<&Children>)>,
+    mut nodes: Query<(&Transform, &mut GlobalTransform, Option<&Children>, Option<&Interpolate>)>,
     mut pending: Local<Vec<(Entity, Mat4)>>,
+    shown: bool,
 ) {
     pending.clear();
-    pending.extend(roots.iter().chain(alone.iter()).map(|entity| (entity, Mat4::IDENTITY)));
+    pending.extend(roots.iter().chain(alone).map(|entity| (entity, Mat4::IDENTITY)));
     unsettled.0.retain_mut(|(entity, looked)| {
         // One in a tree is reached from its root. One whose matrix is not there yet is looked
         // for once more, and after that is taken to be gone.
@@ -431,10 +488,11 @@ pub(crate) fn propagate_transforms(
         }
     }
     while let Some((entity, parent_matrix)) = pending.pop() {
-        let Some((transform, mut global, children)) = nodes.get_mut(entity) else {
+        let Some((transform, mut global, children, interpolate)) = nodes.get_mut(entity) else {
             continue;
         };
-        let matrix = parent_matrix * transform.matrix();
+        let local = interpolate.and_then(|i| i.shown).filter(|_| shown).unwrap_or(*transform);
+        let matrix = parent_matrix * local.matrix();
         // Only write on change so `Changed<GlobalTransform>` stays meaningful.
         if global.0 != matrix {
             global.0 = matrix;
@@ -503,7 +561,8 @@ impl Plugin for TransformPlugin {
                     relation::sync::<Parent>,
                     propagate_transforms,
                 ),
-            );
+            )
+            .add_systems(Stage::Settle, (add_global_transforms, relation::sync::<Parent>, settle_transforms));
     }
 }
 

@@ -35,6 +35,10 @@ pub enum Stage {
     Prepare,
     /// Records and submits the frame.
     Render,
+    /// Works out where everything is in the world (`GlobalTransform`) for the simulation when
+    /// no frame does: before every tick of [`App::run_to_tick`]. Not a stage of a frame;
+    /// `PostUpdate` does this there.
+    Settle,
 }
 
 impl Stage {
@@ -412,6 +416,9 @@ impl App {
         self.world.init_resource::<SimClock>();
         let mut ran = 0;
         while self.world.resource::<SimClock>().tick() < tick {
+            // No frame works out where things are in the world, so each tick does: a floor
+            // put down, or a collider made by the last tick, is where the step will look.
+            self.run_stage(Stage::Settle);
             self.run_tick();
             ran += 1;
         }

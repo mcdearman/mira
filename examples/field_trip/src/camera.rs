@@ -62,7 +62,8 @@ pub fn follow(world: &mut World) {
     let time = world.resource::<Time>();
     let (dt, now) = (time.delta_secs(), time.elapsed_secs());
     let shake = world.resource::<show::Shake>().0;
-    let Some((bus, v)) = world.query_filtered::<(&Transform, &RigidBody), With<Bus>>().iter().next().map(|(t, b)| (*t, b.linear_velocity)) else { return };
+    // Where the bus is drawn, between its ticks: the camera moves with what is seen.
+    let Some((bus, v)) = world.query_filtered::<(&Transform, &RigidBody, Option<&Interpolate>), With<Bus>>().iter().next().map(|(t, b, shown)| (Interpolate::drawn(t, shown), b.linear_velocity)) else { return };
     let burning = world.resource::<Chase>().powers.burning;
     let mut rig = *world.resource::<Rig>();
     let level = Vec3::new(v.x, 0.0, v.z);

@@ -4,9 +4,15 @@
 //!
 //! Put a `Collider` on an entity to make it solid. Add a `RigidBody` to make it move: dynamic
 //! bodies are moved by forces and collisions; kinematic ones by setting their velocity, pushing
-//! dynamic ones aside and never pushed back. Colliders without a body are static. Bodies must
-//! be root entities (no `Parent`), but for those the game moves by their `Transform`; add
-//! `Interpolate` for smooth motion between steps.
+//! dynamic ones aside and never pushed back. Colliders without a body are static. A body under a
+//! `Parent` is moved in the world and its `Transform` written back in its parent's space. Add
+//! `Interpolate` for smooth drawing between steps: it changes only what is drawn.
+//!
+//! Who writes a body's `Transform` (see `docs/RIGID_BODIES.md`): before the tick, whatever
+//! animates a kinematic body says where it is to be with a [`KinematicTarget`] (in the set
+//! [`TARGETS`]); the tick moves it there and every dynamic body to where the solver takes it;
+//! drawing blends between ticks only in `GlobalTransform`. [`RigidBody::release`] lets an
+//! animated body go with the pose and velocity it had.
 //!
 //! Each fixed step gathers every collider, finds candidate pairs by sweep and prune along X,
 //! finds contacts (see `collide`), and solves contacts and joints together with sequential
@@ -197,6 +203,17 @@ impl RigidBody {
         self.sleeping = false;
         self.idle = 0.0;
         self.slept_at = None;
+    }
+
+    /// Lets an animated (kinematic) body go: from the next tick it is dynamic, starting from
+    /// where the last tick left it with the velocity and spin that took it there. A body moved
+    /// by a [`KinematicTarget`] keeps both exactly; one moved by its `Transform`
+    /// (`follows_transform`) keeps its measured velocity, and no spin, as that isn't measured.
+    pub fn release(&mut self) {
+        self.kind = BodyKind::Dynamic;
+        self.follows_transform = false;
+        self.last_position = None;
+        self.wake();
     }
 
     pub fn is_sleeping(&self) -> bool {
@@ -604,6 +621,10 @@ struct Body {
     shift: Vec3,
     /// How long it has been still.
     idle: f32,
+    /// Where a kinematic body is to end the tick, exactly.
+    goal: Option<(Vec3, Quat)>,
+    /// Woken this step by a kinematic body moving against it.
+    stirred: bool,
 }
 
 impl Body {
@@ -665,6 +686,7 @@ impl Plugin for PhysicsPlugin {
             .register_type::<Collider>()
             .register_type::<Joint>()
             .register_type::<JointMotor>()
+            .register_type::<KinematicTarget>()
             .register_type::<CharacterController>();
         app.add_plugins(vehicle::VehiclePlugin).add_plugins(walker::WalkerPlugin).add_plugins(crate::land::LandPlugin).add_plugins(crate::grass::GrassPlugin).add_plugins(crate::water::WaterPlugin);
         app.init_resource::<PhysicsDebug>()
@@ -675,7 +697,7 @@ impl Plugin for PhysicsPlugin {
             .reset_on_restart::<PhysicsWorld>()
             .add_systems(
                 Stage::FixedUpdate,
-                (wind::blow, vehicle::drive, crate::water::bear, step.in_set(STEP).run_if(crate::ecs::not(crate::ecs::resource_exists::<crate::take::Playback>)), publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
+                (wind::blow, vehicle::drive, crate::water::bear, step.in_set(STEP).after(TARGETS).run_if(crate::ecs::not(crate::ecs::resource_exists::<crate::take::Playback>)), publish_contacts, walker::think, query::move_characters, walker::walk, fluid::step_water, fluid::step_particles),
             )
             .add_systems(Stage::PostUpdate, (fluid::update_fluid_meshes, debug::draw));
         app.register_type::<Wind>().register_type::<WindZone>().init_resource::<Air>();
@@ -695,6 +717,36 @@ impl PhysicsWorld {
 
 /// The set the rigid-body step is in, for what steps after it in `Stage::FixedUpdate`.
 pub const STEP: &str = "mira.physics.step";
+
+/// The set in `Stage::FixedUpdate` where animation, scripts and the game say where kinematic
+/// bodies are to be this tick ([`KinematicTarget`]). The step runs after it.
+pub const TARGETS: &str = "mira.physics.targets";
+
+/// Where a kinematic body is to be at the end of this tick, in the world, whatever it hangs
+/// under. Written before the step (in [`TARGETS`]); the step moves the body exactly there and
+/// gives it the velocity and spin that took it there, so what it pushes is pushed as hard as it
+/// was hit, and so that [`RigidBody::release`] lets it go at that speed. A target left as it is
+/// holds the body there, still. Dynamic bodies don't read it.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(name = "mira.KinematicTarget", default)]
+pub struct KinematicTarget {
+    pub position: Vec3,
+    pub rotation: Quat,
+}
+
+impl Component for KinematicTarget {}
+
+impl Default for KinematicTarget {
+    fn default() -> Self {
+        Self { position: Vec3::ZERO, rotation: Quat::IDENTITY }
+    }
+}
+
+impl KinematicTarget {
+    pub fn at(position: Vec3, rotation: Quat) -> Self {
+        Self { position, rotation }
+    }
+}
 
 impl RigidBody {
     /// Its mass in kilograms with this collider, as a step works it out.
@@ -734,7 +786,7 @@ fn step(
     settings: Option<Res<PhysicsSettings>>,
     mut world: ResMut<PhysicsWorld>,
     placed: Placed,
-    mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider, Option<&Parent>)>,
+    mut bodies: Query<(Entity, &mut Transform, &mut RigidBody, &Collider, Option<&Parent>, Option<&KinematicTarget>)>,
     statics: Query<(Entity, &Transform, &GlobalTransform, Option<&Parent>, &Collider), Without<RigidBody>>,
     grown: Query<(Entity, &Grown)>,
     joints: Query<(Entity, &Joint, Option<&JointMotor>)>,
@@ -752,7 +804,9 @@ fn step(
     let mut list: Vec<Body> = Vec::new();
     let mut index: HashMap<Entity, usize> = HashMap::new();
     let mut records: Vec<ColliderRecord> = Vec::new();
-    for (entity, mut transform, mut body, collider, parent) in &mut bodies {
+    // The space each body's `Transform` is in, to write back to.
+    let mut spaces: Vec<Within> = Vec::new();
+    for (entity, mut transform, mut body, collider, parent, target) in &mut bodies {
         // A rotation that is not one (all zeros, or scaled) is made one.
         let length = transform.rotation.length();
         if !(length.is_finite() && (length - 1.0).abs() < 1e-3) {
@@ -793,12 +847,29 @@ fn step(
         body.torque = Vec3::ZERO;
         body.impulse = Vec3::ZERO;
         body.angular_impulse = Vec3::ZERO;
-        let follows = body.kind == BodyKind::Kinematic && body.follows_transform;
-        let (mut at, mut turn) = (transform.translation, transform.rotation);
+        let targeted = target.filter(|_| body.kind == BodyKind::Kinematic);
+        let follows = body.kind == BodyKind::Kinematic && body.follows_transform && targeted.is_none();
+        // Wherever it hangs, it moves in the world; and nowhere until where that is is known.
+        let Some(within) = Within::of(parent, &placed) else { continue };
+        let (at, turn) = (within.out(transform.translation), within.turn_out(transform.rotation));
+        let mut goal = None;
+        if let Some(target) = targeted {
+            // Exactly there by the end of the tick, at the speed and spin that take it there.
+            let rotation = target.rotation.normalize();
+            let rotation = if rotation.is_finite() { rotation } else { turn };
+            let position = if target.position.is_finite() { target.position } else { at };
+            let mut turning = rotation * turn.inverse();
+            if turning.w < 0.0 {
+                turning = -turning;
+            }
+            v = (position - at) / dt;
+            w = if body.lock_rotation { Vec3::ZERO } else { turning.to_scaled_axis() / dt };
+            body.linear_velocity = v;
+            body.angular_velocity = w;
+            body.last_position = None;
+            goal = Some((position, if body.lock_rotation { turn } else { rotation }));
+        }
         if follows {
-            // Wherever it hangs, it is where it is seen to be; and nowhere until that is known.
-            let Some(within) = Within::of(parent, &placed) else { continue };
-            (at, turn) = (within.out(at), within.turn_out(turn));
             // Smoothed, as the game may move it once for several steps (or several for one).
             let measured = body.last_position.map_or(Vec3::ZERO, |last| (at - last) / dt);
             let measured = if measured.length() > 30.0 { Vec3::ZERO } else { measured };
@@ -809,6 +880,7 @@ fn step(
         }
         let i = list.len();
         index.insert(entity, i);
+        spaces.push(within);
         let r = Mat3::from_quat(turn);
         list.push(Body {
             kind: body.kind,
@@ -824,6 +896,8 @@ fn step(
             turns: !body.lock_rotation,
             shift: Vec3::ZERO,
             idle: body.idle,
+            goal,
+            stirred: false,
         });
         let base = Iso::new(at, turn);
         push_records(&mut records, entity, collider, &base, Some(i), v, dt);
@@ -935,6 +1009,10 @@ fn step(
             if let (Some(x), Some(y)) = (x, y) {
                 if list[x].sleeping && !list[y].sleeping && (moving(&list[y]).length() + list[y].w.length()) > 0.05 {
                     list[x].rouse(false);
+                    // A kinematic body moving under or against it (a platform, a lift, a door)
+                    // keeps it awake, though this step gives it nothing to hold it by: it has
+                    // no weight on what carries it until the next.
+                    list[x].stirred |= list[y].kind == BodyKind::Kinematic;
                 }
             }
         }
@@ -1103,6 +1181,7 @@ fn step(
     for (entity, mut transform, mut body, ..) in &mut bodies {
         let Some(&i) = index.get(&entity) else { continue };
         let b = &list[i];
+        let within = spaces[i];
         if b.sleeping {
             body.sleeping = true;
             continue;
@@ -1112,15 +1191,25 @@ fn step(
         if body.sleeping && in_joint[i] {
             (body.sleeping, body.slept_at) = (false, None);
         }
+        // Woken by something animated moving against it: awake, and still for no time yet.
+        if body.sleeping && b.stirred {
+            (body.sleeping, body.slept_at, body.idle) = (false, None, 0.0);
+        }
         let moving = (b.kind == BodyKind::Kinematic && !b.follows) || b.inv_mass > 0.0;
         if !moving {
             continue;
         }
-        transform.translation += b.v * dt + b.shift;
+        // Moved in the world, and written back in the space it hangs in.
+        let (mut at, mut turn) = (b.position + (b.v * dt + b.shift), b.rotation);
         if b.w.length_squared() > 1e-12 && !body.lock_rotation {
             let spin = Quat::from_scaled_axis(b.w * dt);
-            transform.rotation = (spin * transform.rotation).normalize();
+            turn = (spin * turn).normalize();
         }
+        if let Some(goal) = b.goal {
+            (at, turn) = goal;
+        }
+        transform.translation = within.back(at);
+        transform.rotation = within.turn_back(turn);
         if b.kind == BodyKind::Dynamic {
             body.linear_velocity = b.v;
             body.angular_velocity = if body.lock_rotation { Vec3::ZERO } else { b.w };
